@@ -55,8 +55,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::{CatalogBuilder, rel};
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
     use rstest::rstest;
 
     fn rule_id() -> RuleId {
@@ -279,5 +280,139 @@ mod tests {
                 .all(|f| f.dedup_key == Some(rel("measurements"))),
             "all three findings must share the parent's key so the pipeline's dedup_findings collapses them to one, got: {findings:?}"
         );
+    }
+
+    fn measurements_and_readings_partitioned() -> Catalog {
+        catalog_from_sql(
+            "CREATE TABLE measurements (id bigint NOT NULL) PARTITION BY RANGE (id);
+             CREATE TABLE measurements_2023 PARTITION OF measurements
+                 FOR VALUES FROM (0) TO (10);
+             CREATE TABLE measurements_2024 PARTITION OF measurements
+                 FOR VALUES FROM (10) TO (20);
+             CREATE TABLE readings (id bigint NOT NULL) PARTITION BY RANGE (id);
+             CREATE TABLE readings_2023 PARTITION OF readings FOR VALUES FROM (0) TO (10);
+             CREATE SCHEMA audit;
+             CREATE TABLE audit.events (id bigint NOT NULL) PARTITION BY RANGE (id);
+             CREATE TABLE audit.events_2023 PARTITION OF audit.events
+                 FOR VALUES FROM (0) TO (10);
+             CREATE TABLE events_2024 PARTITION OF audit.events FOR VALUES FROM (10) TO (20);",
+        )
+    }
+
+    fn finding_lines(sql: &str, run_in_transaction: bool) -> Vec<usize> {
+        let before = measurements_and_readings_partitioned();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: run_in_transaction);
+        rule_id()
+            .check(&normalized(parse_sql(sql)), &ctx)
+            .iter()
+            .map(|finding| finding.start_line)
+            .collect()
+    }
+
+    #[rstest]
+    #[case::parent_dropped_after_its_partitions(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE measurements_2024;\n\
+         DROP TABLE measurements;"
+    )]
+    #[case::parent_dropped_in_the_same_statement("DROP TABLE measurements_2023, measurements;")]
+    #[case::parent_dropped_before_its_partition(
+        "DROP TABLE measurements;\n\
+         DROP TABLE IF EXISTS measurements_2023;"
+    )]
+    #[case::parent_dropped_in_a_later_begin_block(
+        "BEGIN;\n\
+         DROP TABLE measurements_2023;\n\
+         COMMIT;\n\
+         BEGIN;\n\
+         DROP TABLE measurements;\n\
+         COMMIT;"
+    )]
+    #[case::partition_created_then_parent_dropped(
+        "CREATE TABLE measurements_2025 PARTITION OF measurements\n\
+             FOR VALUES FROM (20) TO (30);\n\
+         DROP TABLE measurements;"
+    )]
+    #[case::parent_dropped_with_its_schema(
+        "DROP TABLE audit.events_2023;\n\
+         DROP TABLE events_2024;\n\
+         DROP SCHEMA audit CASCADE;"
+    )]
+    fn no_finding_when_the_unit_drops_the_parent(
+        #[case] sql: &str,
+        #[values(true, false)] run_in_transaction: bool,
+    ) {
+        assert_eq!(finding_lines(sql, run_in_transaction), Vec::<usize>::new());
+    }
+
+    #[rstest]
+    #[case::another_parent_is_dropped(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE measurements;\n\
+         DROP TABLE readings_2023;",
+        &[3]
+    )]
+    #[case::schema_dropped_without_cascade(
+        "DROP TABLE audit.events_2023;\n\
+         DROP SCHEMA audit;",
+        &[1]
+    )]
+    #[case::another_schema_dropped(
+        "DROP TABLE measurements_2023;\n\
+         DROP SCHEMA audit CASCADE;",
+        &[1]
+    )]
+    #[case::parent_renamed_away(
+        "DROP TABLE measurements_2023;\n\
+         ALTER TABLE measurements RENAME TO measurements_old;",
+        &[1]
+    )]
+    fn fires_when_the_parent_outlives_the_unit(
+        #[case] sql: &str,
+        #[case] expected_finding_lines: &[usize],
+        #[values(true, false)] run_in_transaction: bool,
+    ) {
+        assert_eq!(
+            finding_lines(sql, run_in_transaction),
+            expected_finding_lines
+        );
+    }
+
+    fn two_level_partitioning() -> Catalog {
+        catalog_from_sql(
+            "CREATE TABLE metrics (id bigint NOT NULL, region int NOT NULL)
+                 PARTITION BY RANGE (id);
+             CREATE TABLE metrics_2023 PARTITION OF metrics FOR VALUES FROM (0) TO (10)
+                 PARTITION BY LIST (region);
+             CREATE TABLE metrics_2023_eu PARTITION OF metrics_2023 FOR VALUES IN (1);",
+        )
+    }
+
+    #[test]
+    fn no_finding_when_the_unit_drops_an_ancestor_of_the_parent() {
+        let before = two_level_partitioning();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql");
+
+        let stmts = normalized(parse_sql(
+            "DROP TABLE metrics_2023_eu;\n\
+             DROP TABLE metrics;",
+        ));
+
+        let findings = rule_id().check(&stmts, &ctx);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn fires_on_the_drop_of_a_partitioned_partition_whose_own_parent_outlives_the_unit() {
+        let before = two_level_partitioning();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql");
+
+        let stmts = normalized(parse_sql(
+            "DROP TABLE metrics_2023_eu;\n\
+             DROP TABLE metrics_2023;",
+        ));
+
+        let findings = rule_id().check(&stmts, &ctx);
+        insta::assert_yaml_snapshot!(findings);
     }
 }

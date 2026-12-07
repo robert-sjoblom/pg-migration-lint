@@ -530,4 +530,77 @@ mod tests {
         let findings = RuleId::Pgm026.check(&normalized(parse_sql(sql)), &ctx);
         assert_eq!(findings.len(), expected_findings, "{findings:?}");
     }
+
+    fn three_partitioned_parents() -> Catalog {
+        CatalogBuilder::new()
+            .table("measurements", |t| {
+                t.column("id", "bigint", false)
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("measurements_2023", |t| {
+                t.column("id", "bigint", false).partition_of("measurements");
+            })
+            .table("readings", |t| {
+                t.column("id", "bigint", false)
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("readings_2023", |t| {
+                t.column("id", "bigint", false).partition_of("readings");
+            })
+            .table("events", |t| {
+                t.column("id", "bigint", false)
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("events_2023", |t| {
+                t.column("id", "bigint", false).partition_of("events");
+            })
+            .build()
+    }
+
+    #[rstest]
+    #[case::partitions_dropped_before_their_parents(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE measurements;\n\
+         DROP TABLE readings_2023;\n\
+         DROP TABLE readings;"
+    )]
+    #[case::partitions_detached_before_their_parents_are_dropped(
+        "ALTER TABLE measurements DETACH PARTITION measurements_2023;\n\
+         ALTER TABLE readings DETACH PARTITION readings_2023;\n\
+         DROP TABLE measurements, readings;"
+    )]
+    #[case::one_parent_dropped_and_one_outliving_the_unit(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE measurements;\n\
+         DROP TABLE readings_2023;"
+    )]
+    #[case::parent_dropped_after_the_transaction_commits(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE readings_2023;\n\
+         COMMIT;\n\
+         DROP TABLE measurements;"
+    )]
+    fn no_finding_when_the_unit_drops_all_but_one_of_the_locked_parents(#[case] sql: &str) {
+        let before = three_partitioned_parents();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: true);
+
+        let findings = RuleId::Pgm026.check(&normalized(parse_sql(sql)), &ctx);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn names_only_the_parents_that_outlive_the_unit() {
+        let before = three_partitioned_parents();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: true);
+
+        let stmts = normalized(parse_sql(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE measurements;\n\
+             DROP TABLE readings_2023;\n\
+             DROP TABLE events_2023;",
+        ));
+
+        let findings = RuleId::Pgm026.check(&stmts, &ctx);
+        insta::assert_yaml_snapshot!(findings);
+    }
 }

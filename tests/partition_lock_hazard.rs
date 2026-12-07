@@ -80,3 +80,25 @@ fn test_safe_detach_then_drop_no_finding() {
         common::format_findings(&findings)
     );
 }
+
+#[test]
+fn test_dropping_whole_hierarchies_partitions_first_reports_only_the_drops() {
+    let findings = common::lint_fixture_rules(
+        "partition-lock-hazard",
+        &["V004__drop_whole_hierarchies.sql"],
+        &["PGM024", "PGM026", "PGM201"],
+    );
+
+    let reported: Vec<(String, usize)> = findings
+        .iter()
+        .map(|finding| (finding.rule_id.to_string(), finding.start_line))
+        .collect();
+    let each_drop_table = [1, 2, 3, 4].map(|line| ("PGM201".to_string(), line));
+    assert_eq!(
+        reported,
+        each_drop_table,
+        "the file drops both parents, so no partition statement locks a parent that outlives \
+         it, while PGM201 still reports each DROP TABLE. Got:\n  {}",
+        common::format_findings(&findings)
+    );
+}
