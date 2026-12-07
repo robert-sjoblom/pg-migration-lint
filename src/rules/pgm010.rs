@@ -86,7 +86,9 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
+    use crate::rules::test_helpers::{
+        catalog_from_sql, lint_ctx, located, messages_for_change, normalized,
+    };
 
     #[test]
     fn test_drop_column_with_unique_constraint_fires() {
@@ -542,5 +544,97 @@ mod tests {
 
         let findings = RuleId::Pgm010.check(&stmts, &ctx);
         assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    const USERS_WITH_UNIQUE_EMAIL: &str = "CREATE TABLE users (id bigint PRIMARY KEY, email text, tenant bigint, CONSTRAINT users_email_key UNIQUE (email, tenant)); CREATE UNIQUE INDEX users_tenant_idx ON users (tenant, id);";
+
+    #[test]
+    fn unique_constraint_dropped_by_an_earlier_statement_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users DROP CONSTRAINT users_email_key; ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_constraint_dropped_in_the_same_alter_table_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users DROP CONSTRAINT users_email_key, DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_constraint_dropped_in_the_same_alter_table_after_the_column_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users DROP COLUMN email, DROP CONSTRAINT users_email_key;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_index_dropped_by_an_earlier_statement_leaves_only_the_constraint_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "DROP INDEX users_tenant_idx; ALTER TABLE users DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'tenant' from table 'users' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_constraint_added_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users ADD COLUMN phone text; ALTER TABLE users ADD CONSTRAINT users_phone_key UNIQUE (phone); ALTER TABLE users DROP COLUMN phone;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'phone' from table 'users' silently removes unique constraint 'users_phone_key'. Verify that the uniqueness guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_constraint_of_a_table_renamed_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users RENAME TO accounts; ALTER TABLE accounts DROP COLUMN email;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'accounts' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_constraint_spanning_two_columns_dropped_in_one_alter_table_is_reported_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "DROP INDEX users_tenant_idx; ALTER TABLE users DROP COLUMN email, DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+            ]
+        );
     }
 }

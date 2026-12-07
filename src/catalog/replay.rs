@@ -923,6 +923,22 @@ fn drop_constraint(
     }
 }
 
+/// `table` without the constraints the `DROP CONSTRAINT` subcommands of `at`
+/// name, and without their backing indexes: what the explicit constraint
+/// drops of the statement leave of it, whatever `DROP COLUMN` subcommands the
+/// statement has besides. The DROP COLUMN rules read it to tell a constraint
+/// the statement drops by name from one that goes with a column.
+pub(crate) fn without_constraints_dropped_by(table: &TableState, at: &AlterTable) -> TableState {
+    let mut remaining = table.clone();
+    let mut index_registry = IndexRegistryUpdates::default();
+    for action in &at.actions {
+        if let AlterTableAction::DropConstraint { constraint_name } = action {
+            drop_constraint(&mut remaining, constraint_name, &mut index_registry);
+        }
+    }
+    remaining
+}
+
 /// Give a PRIMARY KEY or UNIQUE constraint its backing index, which always
 /// carries the constraint's name, and return the constraint's key columns.
 ///

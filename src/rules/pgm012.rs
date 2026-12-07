@@ -57,7 +57,9 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
+    use crate::rules::test_helpers::{
+        catalog_from_sql, lint_ctx, located, messages_for_change, normalized,
+    };
 
     #[test]
     fn test_drop_fk_column_fires() {
@@ -223,5 +225,72 @@ mod tests {
 
         let findings = RuleId::Pgm012.check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
+    }
+
+    const ORDERS_REFERENCING_CUSTOMERS: &str = "CREATE TABLE customers (id bigint, region bigint, PRIMARY KEY (id, region)); CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint, region bigint, note_id bigint, CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id, region) REFERENCES customers (id, region));";
+
+    #[test]
+    fn foreign_key_dropped_by_an_earlier_statement_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm012,
+            ORDERS_REFERENCING_CUSTOMERS,
+            "ALTER TABLE orders DROP CONSTRAINT orders_customer_fk; ALTER TABLE orders DROP COLUMN customer_id;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn foreign_key_dropped_in_the_same_alter_table_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm012,
+            ORDERS_REFERENCING_CUSTOMERS,
+            "ALTER TABLE orders DROP CONSTRAINT orders_customer_fk, DROP COLUMN customer_id;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn foreign_key_of_a_column_renamed_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm012,
+            ORDERS_REFERENCING_CUSTOMERS,
+            "ALTER TABLE orders RENAME COLUMN customer_id TO buyer_id; ALTER TABLE orders DROP COLUMN buyer_id;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'buyer_id' from table 'orders' silently removes foreign key 'orders_customer_fk' referencing 'customers'. Verify that the referential integrity guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_added_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm012,
+            ORDERS_REFERENCING_CUSTOMERS,
+            "ALTER TABLE orders ADD CONSTRAINT orders_note_fk FOREIGN KEY (note_id) REFERENCES orders (id) NOT VALID; ALTER TABLE orders DROP COLUMN note_id;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'note_id' from table 'orders' silently removes foreign key 'orders_note_fk' referencing 'orders'. Verify that the referential integrity guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_spanning_two_columns_dropped_in_one_alter_table_is_reported_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm012,
+            ORDERS_REFERENCING_CUSTOMERS,
+            "ALTER TABLE orders DROP COLUMN customer_id, DROP COLUMN region;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'customer_id' from table 'orders' silently removes foreign key 'orders_customer_fk' referencing 'customers'. Verify that the referential integrity guarantee is no longer needed."
+            ]
+        );
     }
 }

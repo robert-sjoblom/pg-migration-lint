@@ -54,7 +54,7 @@ mod tests {
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, messages_for_change};
 
     #[test]
     fn test_drop_exclude_column_fires() {
@@ -166,5 +166,183 @@ mod tests {
 
         let findings = RuleId::Pgm025.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    const BOOKINGS_WITH_NO_OVERLAP: &str = "CREATE TABLE bookings (id bigint PRIMARY KEY, room integer NOT NULL, during tstzrange NOT NULL, notes text, CONSTRAINT bookings_no_overlap EXCLUDE USING gist (room WITH =, during WITH &&));";
+
+    #[test]
+    fn constraint_dropped_by_an_earlier_statement_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP CONSTRAINT bookings_no_overlap; ALTER TABLE bookings DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn constraint_dropped_in_the_same_alter_table_before_the_column_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP CONSTRAINT bookings_no_overlap, DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn constraint_dropped_in_the_same_alter_table_after_the_column_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP COLUMN room, DROP CONSTRAINT bookings_no_overlap;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn constraint_replaced_by_one_on_another_column_before_the_drop_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP CONSTRAINT bookings_no_overlap; ALTER TABLE bookings ADD COLUMN suite integer; ALTER TABLE bookings ADD CONSTRAINT bookings_suite_no_overlap EXCLUDE USING gist (suite WITH =, during WITH &&); ALTER TABLE bookings DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn constraint_dropped_only_after_the_column_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP COLUMN room; ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_no_overlap;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'room' from table 'bookings' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn column_renamed_earlier_in_the_migration_is_reported_under_its_new_name() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings RENAME COLUMN room TO room_old; ALTER TABLE bookings DROP COLUMN room_old;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'room_old' from table 'bookings' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn table_renamed_earlier_in_the_migration_is_reported_under_its_new_name() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings RENAME TO reservations; ALTER TABLE reservations DROP COLUMN room;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'room' from table 'reservations' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn constraint_added_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings ADD CONSTRAINT bookings_notes_excl EXCLUDE USING gist (notes WITH =); ALTER TABLE bookings DROP COLUMN notes;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'notes' from table 'bookings' silently removes EXCLUDE constraint 'bookings_notes_excl'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn table_recreated_without_the_constraint_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "DROP TABLE bookings; CREATE TABLE bookings (id bigint PRIMARY KEY, room integer NOT NULL, during tstzrange NOT NULL); ALTER TABLE bookings DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn table_recreated_with_the_constraint_is_a_new_table_and_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "DROP TABLE bookings; CREATE TABLE bookings (room integer, during tstzrange, CONSTRAINT bookings_no_overlap EXCLUDE USING gist (room WITH =, during WITH &&)); ALTER TABLE bookings DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn table_created_in_the_migration_and_renamed_is_still_a_new_table() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            "",
+            "CREATE TABLE bookings (room integer, during tstzrange, CONSTRAINT bookings_no_overlap EXCLUDE USING gist (room WITH =, during WITH &&)); ALTER TABLE bookings RENAME TO reservations; ALTER TABLE reservations DROP COLUMN room;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn existing_table_renamed_onto_the_name_of_a_table_the_migration_created_and_dropped_is_reported()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "CREATE TABLE reservations (id bigint); DROP TABLE reservations; ALTER TABLE bookings RENAME TO reservations; ALTER TABLE reservations DROP COLUMN room;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'room' from table 'reservations' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn constraint_spanning_two_columns_dropped_in_one_alter_table_is_reported_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP COLUMN room, DROP COLUMN during;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'room' from table 'bookings' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn column_drop_as_the_only_statement_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm025,
+            BOOKINGS_WITH_NO_OVERLAP,
+            "ALTER TABLE bookings DROP COLUMN during;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'during' from table 'bookings' silently removes EXCLUDE constraint 'bookings_no_overlap'. Verify that the exclusion guarantee is no longer needed."
+            ]
+        );
     }
 }
