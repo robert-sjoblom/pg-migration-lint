@@ -26,7 +26,7 @@ mod paths;
 
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
-use pg_migration_lint::input::sql::SqlLoader;
+use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{
     Reporter, RuleInfo, SarifReporter, SonarQubeReporter, TextReporter,
@@ -287,6 +287,11 @@ fn run(args: Args) -> Result<bool> {
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
 /// that look suspiciously large.
 ///
+/// The units are taken in `history`'s order, in which the loader has put each
+/// down unit right after its up unit, so a linted down unit sees the schema
+/// right after its up migration even when only the down file is changed. A
+/// linted down unit in `history.unpaired_downs` gets a warning on stderr.
+///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
 /// See [`strip_output_prefix`] for why that step lives at each caller's
@@ -301,7 +306,11 @@ fn lint_history(
     config: &Config,
     changed_files: Option<&[PathBuf]>,
 ) -> Vec<Finding> {
-    let units = normalize::resolve_units(history.units, &config.migrations.default_schema);
+    let MigrationHistory {
+        units,
+        unpaired_downs,
+    } = history;
+    let units = normalize::resolve_units(units, &config.migrations.default_schema);
 
     // Build changed files set for O(1) lookup. Canonicalize paths where
     // possible for reliable matching, and strip any leading `./` -- a
@@ -365,6 +374,10 @@ fn lint_history(
             *changed_units_per_file
                 .entry(unit.source_file.clone())
                 .or_insert(0) += 1;
+
+            if unit.is_down && unpaired_downs.contains(&unit.source_file) {
+                eprintln!("Warning: {}", unpaired_down_warning(&unit.source_file));
+            }
 
             let mut unit_findings = pipeline.lint(unit, &active_rules);
 
@@ -594,7 +607,10 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .map(|r| r.into_migration_unit())
                 .collect();
 
-            Ok(MigrationHistory { units })
+            Ok(MigrationHistory {
+                units,
+                unpaired_downs: HashSet::new(),
+            })
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
@@ -795,6 +811,7 @@ mod repeated_findings_tests {
                     false,
                 ),
             ],
+            unpaired_downs: HashSet::new(),
         };
 
         let findings = timestamp_findings(history);
@@ -819,6 +836,7 @@ mod repeated_findings_tests {
                     true,
                 ),
             ],
+            unpaired_downs: HashSet::new(),
         };
 
         let findings = timestamp_findings(history);
@@ -894,6 +912,7 @@ mod strip_prefix_hunk_routing_tests {
                 run_in_transaction: true,
                 is_down: false,
             }],
+            unpaired_downs: HashSet::new(),
         }
     }
 

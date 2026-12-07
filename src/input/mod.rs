@@ -4,6 +4,7 @@
 
 use crate::names::ResolvedName;
 use crate::parser::ir::{IrNode, Located, QualifiedName};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -42,9 +43,19 @@ pub struct MigrationUnit<N = ResolvedName> {
 
 /// An ordered sequence of migration units representing the full history,
 /// as the loaders produce it: parsed, not yet normalized.
+///
+/// A down unit directly follows the up unit it undoes when the loader found
+/// one (`sql::SqlLoader::load`), so the schema replayed up to a down unit's
+/// position is the schema right after its up migration.
 #[derive(Debug)]
 pub struct MigrationHistory {
     pub units: Vec<MigrationUnit<QualifiedName>>,
+
+    /// The `source_file` of each down unit the loader found no up migration
+    /// for. Such a unit is at its filename sort position, which may not be
+    /// where it runs, and may be a forward migration that is only named like
+    /// a down migration; linting one prints `sql::unpaired_down_warning`.
+    pub unpaired_downs: HashSet<PathBuf>,
 }
 
 /// Raw migration unit with unparsed SQL text. Used by Liquibase loaders

@@ -1960,3 +1960,86 @@ fn test_grouped_finding_keeps_its_severity_for_fail_on() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = fixture_path("paired-downs").join("migrations");
+    let output_dir = tmp.path().join("output");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations_dir.to_string_lossy(),
+        &output_dir.to_string_lossy(),
+        &["sarif"],
+        "blocker",
+    );
+    let config_arg = config_path.to_string_lossy().to_string();
+    let mut args = vec!["--config", config_arg.as_str()];
+    let changed_files = changed_file_names.map(|names| {
+        let files: Vec<PathBuf> = names.iter().map(|name| migrations_dir.join(name)).collect();
+        comma_join(&files)
+    });
+    if let Some(changed_files) = &changed_files {
+        args.extend(["--changed-files", changed_files.as_str()]);
+    }
+
+    let output = run_lint(&args);
+
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    stderr
+}
+
+const UNPAIRED_DOWN_WARNING: &str = "is treated as a down migration, but no up migration";
+
+fn unpaired_down_warnings(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.contains(UNPAIRED_DOWN_WARNING))
+        .collect()
+}
+
+#[test]
+fn linting_every_file_warns_once_about_the_down_without_an_up() {
+    let stderr = stderr_of_linting_paired_downs(None);
+
+    let warnings = unpaired_down_warnings(&stderr);
+    assert_eq!(warnings.len(), 1, "stderr: {stderr}");
+    assert!(
+        warnings[0].starts_with("Warning: '") && warnings[0].contains("000003_scale_down.sql'"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        warnings[0].contains("rename it so that its name does not end in `_down` or `.down`"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_changed_down_without_an_up_is_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&["000003_scale_down.sql"]));
+
+    assert_eq!(unpaired_down_warnings(&stderr).len(), 1, "stderr: {stderr}");
+}
+
+#[test]
+fn a_down_without_an_up_that_is_not_linted_is_not_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&["000002_index_users_email.down.sql"]));
+
+    assert!(
+        unpaired_down_warnings(&stderr).is_empty(),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_changed_down_with_an_up_is_not_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&[
+        "000001_create_users.down.sql",
+        "000002_index_users_email.down.sql",
+    ]));
+
+    assert!(
+        unpaired_down_warnings(&stderr).is_empty(),
+        "stderr: {stderr}"
+    );
+}

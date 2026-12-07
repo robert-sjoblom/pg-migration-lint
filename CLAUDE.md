@@ -132,6 +132,7 @@ The catalog tracks:
 - If in changed files: clone catalog, apply unit, lint with both before/after catalogs
 - Otherwise: just apply unit to catalog
 - A down unit (`is_down`) never changes the catalog or `tables_created_in_change`: if changed, it is linted against the catalog at its position, its own effect only in throwaway copies; otherwise it is skipped
+- `SqlLoader::load` (`src/input/sql.rs`) moves each down unit to directly follow its up unit (same directory; `X.up.sql` or `X.sql` for `X.down.sql`, `X_up.sql` or `X.sql` for `X_down.sql`), so "its position" is right after its up, also when only the down file is changed. A down without an up keeps its sort position and is listed in `MigrationHistory::unpaired_downs`; `lint_history` prints `unpaired_down_warning` to stderr when it lints one
 - No separate "replay_until" phase
 
 ### Rule System
@@ -298,6 +299,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `liquibase-rollback/` - Liquibase changesets with `<rollback>` blocks (inline SQL, nested changes, `<sqlFile>`, a `changeSetId` reference, empty, rollback only) and a derived rollback; both loaders must emit only the forward SQL
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation
+- `paired-downs/` - Down pairing: go-migrate `.down.sql` files that sort before their `.up.sql` and are linted right after it, and `000003_scale_down.sql`, a forward migration named like a down, which has no up and gets the stderr warning when linted
 - `partition-lock-hazard/` - PGM024 and PGM026: a repartition of 5 partitioned parents in one transaction (PGM024: one finding per parent; PGM026: one finding naming all five), the safe DETACH CONCURRENTLY then DROP, and two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (neither rule fires)
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
 - `schema-qualified/` - Schema-qualified names and cross-schema references
@@ -309,7 +311,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - All public functions require doc comments
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
-- Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog
+- Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
 - Error paths: config errors exit 2, parse failures on individual files warn and continue
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 

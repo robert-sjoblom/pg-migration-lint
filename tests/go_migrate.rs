@@ -93,6 +93,30 @@ fn test_gomigrate_down_migration_capped() {
 }
 
 #[test]
+fn a_down_that_sorts_before_its_up_is_linted_against_the_schema_after_that_up() {
+    let findings = lint_fixture_rules(
+        "go-migrate",
+        &["000012_add_primary_key_no_unique.down.sql"],
+        &["PGM009", "PGM011"],
+    );
+
+    let reported: Vec<_> = findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.severity))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("PGM009", pg_migration_lint::rules::Severity::Info),
+            ("PGM011", pg_migration_lint::rules::Severity::Info),
+        ],
+        "audit_log.id is the primary key once 000012's up has run, so dropping it reports \
+         PGM011 next to PGM009, both capped to INFO. Got:\n  {}",
+        format_findings(&findings)
+    );
+}
+
+#[test]
 fn test_gomigrate_changed_file_filtering() {
     // Only lint baseline files (000001-000005). Since these create new tables,
     // they are all in tables_created_in_change. Rules requiring pre-existing
