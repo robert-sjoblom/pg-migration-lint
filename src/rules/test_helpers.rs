@@ -6,7 +6,8 @@ use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::normalize::resolve_node;
 use crate::parser::ir::*;
-use crate::rules::LintContext;
+use crate::pipeline::LintPipeline;
+use crate::rules::{Finding, LintContext, RuleId};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -173,4 +174,30 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
     let mut replayed = catalog.clone();
     crate::catalog::replay::apply(&mut replayed, &unit);
     replayed
+}
+
+/// The findings of `rule` for a changed migration `change` on top of the
+/// unchanged migration `history`, as the pipeline lints it: both are parsed,
+/// resolved with `public` as the default schema and fed to a
+/// [`LintPipeline`], `history` replayed and `change` linted.
+pub fn findings_for_change(rule: RuleId, history: &str, change: &str) -> Vec<Finding> {
+    let unit = |id: &str, sql: &str| MigrationUnit {
+        id: id.to_string(),
+        statements: normalized(crate::parser::pg_query::parse_sql(sql)),
+        source_file: PathBuf::from(format!("migrations/{id}.sql")),
+        source_line_offset: 1,
+        run_in_transaction: true,
+        is_down: false,
+    };
+    let mut pipeline = LintPipeline::new();
+    pipeline.replay(&unit("001", history));
+    pipeline.lint(&unit("002", change), &[rule])
+}
+
+/// The messages of [`findings_for_change`], in order.
+pub fn messages_for_change(rule: RuleId, history: &str, change: &str) -> Vec<String> {
+    findings_for_change(rule, history, change)
+        .into_iter()
+        .map(|finding| finding.message)
+        .collect()
 }

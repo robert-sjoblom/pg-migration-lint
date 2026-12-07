@@ -379,31 +379,40 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM010 — `DROP COLUMN` silently removes unique constraint
 
 - **Severity**: MINOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in a `UNIQUE` constraint or unique index on the table in `catalog_before`.
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in `catalog_before`. Check if the dropped column appears in any `ConstraintState` of kind `Unique` or any `IndexState` where `is_unique` is true. If so, fire.
+- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in a `UNIQUE` constraint or unique index on the table. The table, its constraints and its indexes are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint or index added or renamed earlier in the unit counts, and so does a column or table renamed there.
+- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `Unique` or any `IndexState` where `is_unique` is true. If so, fire.
 - **Does not fire when**:
   - The column is not part of any unique constraint or unique index
-  - The table does not exist in `catalog_before`
+  - The migration dropped the constraint or index explicitly before the column: `DROP CONSTRAINT` or `DROP INDEX` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
+  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the constraint or index: one spanning two columns the statement drops is reported once, with the first of them
+  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
+  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes unique constraint '{constraint}'. Verify that the uniqueness guarantee is no longer needed.`
 
 #### PGM011 — `DROP COLUMN` silently removes primary key
 
 - **Severity**: MAJOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in the table's primary key (in `catalog_before`).
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in `catalog_before`. Check if the dropped column appears in any `ConstraintState` of kind `PrimaryKey`. If so, fire.
+- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in the table's primary key. The table and its constraints are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint added or renamed earlier in the unit counts, and so does a column or table renamed there.
+- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `PrimaryKey`. If so, fire.
 - **Does not fire when**:
   - The column is not part of the primary key
-  - The table does not exist in `catalog_before`
+  - The migration dropped the primary key explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
+  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the primary key: one spanning two columns the statement drops is reported once, with the first of them
+  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
+  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop.`
 
 #### PGM012 — `DROP COLUMN` silently removes foreign key
 
 - **Severity**: MINOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in a `FOREIGN KEY` constraint on the table in `catalog_before`.
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in `catalog_before`. Check if the dropped column appears in any `ConstraintState` of kind `ForeignKey`. If so, fire.
+- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in a `FOREIGN KEY` constraint on the table. The table and its constraints are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint added or renamed earlier in the unit counts, and so does a column or table renamed there.
+- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `ForeignKey`. If so, fire.
 - **Does not fire when**:
   - The column is not part of any foreign key constraint
-  - The table does not exist in `catalog_before`
+  - The migration dropped the foreign key explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
+  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the foreign key: one spanning two columns the statement drops is reported once, with the first of them
+  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
+  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes foreign key '{constraint}' referencing '{ref_table}'. Verify that the referential integrity guarantee is no longer needed.`
 
 #### PGM013 — `SET NOT NULL` on existing table requires `ACCESS EXCLUSIVE` lock
@@ -579,11 +588,14 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM025 — `DROP COLUMN` silently removes EXCLUDE constraint
 
 - **Severity**: MINOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in an `EXCLUDE` constraint on the table in `catalog_before`.
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in `catalog_before`. Check if the dropped column appears in any `ConstraintState` of kind `Exclude`. If so, fire.
+- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in an `EXCLUDE` constraint on the table. The table and its constraints are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint added or renamed earlier in the unit counts, and so does a column or table renamed there.
+- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `Exclude`. If so, fire.
 - **Does not fire when**:
   - The column is not part of any EXCLUDE constraint
-  - The table does not exist in `catalog_before`
+  - The migration dropped the constraint explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
+  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the constraint: one spanning two columns the statement drops is reported once, with the first of them
+  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
+  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Known limitation**: PostgreSQL rejects `DROP COLUMN` without `CASCADE` (2BP01) when an EXCLUDE expression element, such as `lower(e)` or `(lower(e) COLLATE "C")`, references the column. Replay removes the constraint anyway and PGM025 reports it as silently removed. Tracked in #318, measured in `verify/tests/other/drop_column_expression_index.sql`.
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes EXCLUDE constraint '{constraint}'. Verify that the exclusion guarantee is no longer needed.`
 

@@ -775,6 +775,8 @@ ALTER TABLE bookings DROP COLUMN room;
 
 **Fix**: Verify that the exclusion guarantee is no longer needed before dropping the column.
 
+When the column appears only inside an expression element of the constraint, such as `EXCLUDE USING btree (lower(email) WITH =)`, PostgreSQL does not drop the constraint: it rejects the `DROP COLUMN` unless it says `CASCADE`. The rule still reports that statement as a silent removal.
+
 See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm010), [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm011), [PGM012](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm012).
 
 ---

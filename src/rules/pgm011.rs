@@ -52,7 +52,9 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
+    use crate::rules::test_helpers::{
+        catalog_from_sql, lint_ctx, located, messages_for_change, normalized,
+    };
     use std::path::PathBuf;
 
     #[test]
@@ -316,5 +318,82 @@ mod tests {
         let findings = RuleId::Pgm011.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("subscribers"));
+    }
+
+    const ORDERS_WITH_COMPOSITE_PK: &str = "CREATE TABLE orders (id bigint, tenant bigint, status text, CONSTRAINT orders_pkey PRIMARY KEY (id, tenant));";
+
+    #[test]
+    fn primary_key_dropped_by_an_earlier_statement_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders DROP CONSTRAINT orders_pkey; ALTER TABLE orders DROP COLUMN id;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn primary_key_dropped_in_the_same_alter_table_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders DROP CONSTRAINT orders_pkey, DROP COLUMN id;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn primary_key_moved_to_another_column_before_the_drop_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders DROP CONSTRAINT orders_pkey; ALTER TABLE orders ADD COLUMN uid uuid NOT NULL; ALTER TABLE orders ADD PRIMARY KEY (uid); ALTER TABLE orders DROP COLUMN id;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn primary_key_of_a_table_renamed_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders RENAME TO purchases; ALTER TABLE purchases DROP COLUMN id;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'id' from table 'purchases' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_added_earlier_in_the_migration_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE orders (id bigint NOT NULL, status text);",
+            "ALTER TABLE orders ADD PRIMARY KEY (id); ALTER TABLE orders DROP COLUMN id;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'id' from table 'orders' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_spanning_two_columns_dropped_in_one_alter_table_is_reported_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders DROP COLUMN id, DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'id' from table 'orders' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
+            ]
+        );
     }
 }
