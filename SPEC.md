@@ -474,11 +474,14 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `ALTER TABLE ... ADD [CONSTRAINT ...] UNIQUE` on an existing table that does not use `USING INDEX`, or where the referenced index does not exist, is not UNIQUE, or is not btree. Without `USING INDEX` the rule fires even when a unique index or `UNIQUE` constraint on the same columns already exists, since PostgreSQL builds a new index anyway. The index is judged as it stands just before the statement, as PGM027 judges it: `catalog_before` with the earlier statements of the unit replayed on top. An index created, dropped or renamed earlier in the unit counts.
 - **Safe alternative**:
   ```sql
-  -- Step 1: build the unique index concurrently (no lock)
+  -- Migration 1, outside a transaction: build the unique index (concurrent reads and writes OK)
   CREATE UNIQUE INDEX CONCURRENTLY idx_orders_email ON orders (email);
-  -- Step 2: attach the index as a constraint (instant)
+  ```
+  ```sql
+  -- Migration 2: turn the index into the constraint (no index build)
   ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE USING INDEX idx_orders_email;
   ```
+  `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001, `verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), so it is a unit of its own that does not run in a transaction; PGM003 reports it otherwise.
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
   - Table doesn't exist in `catalog_before`
@@ -560,7 +563,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: Either of two shapes, where in both cases the parent exists in `catalog_before` and is not created in the same set of changed files:
   1. `DROP TABLE child`, where `child` is a partition of the parent (per the catalog's `parent_table`).
   2. `CREATE TABLE child PARTITION OF parent`.
-- **Safe alternative (`DROP TABLE`)**: `DETACH PARTITION child CONCURRENTLY` (PostgreSQL 14+) first — see PGM004 — then drop the now-standalone table.
+- **Safe alternative (`DROP TABLE`)**: `DETACH PARTITION child CONCURRENTLY` (PostgreSQL 14+) first, see PGM004, then drop the now-standalone table in a later unit. `DETACH ... CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001, `verify/lock-tests/tests/pgm004_detach_partition_lock.rs`), so it is a unit of its own that does not run in a transaction; PGM003 reports it otherwise.
 - **Safe alternative (`CREATE TABLE ... PARTITION OF`)**: There is no `CONCURRENTLY` form of this statement. Create the table standalone, then `ATTACH PARTITION` it — see PGM005 for the pre-validated `CHECK` constraint that avoids a full scan of the child during attach. `ATTACH PARTITION` takes only `SHARE UPDATE EXCLUSIVE` on the parent.
 - **Does not fire when**:
   - The dropped table has no `parent_table` recorded (not a partition child)
