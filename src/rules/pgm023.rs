@@ -596,14 +596,12 @@ mod tests {
             .collect()
     }
 
-    fn migration_2_of(rule_doc: &str) -> &str {
+    fn validating_migration_of(rule_doc: &str) -> &str {
         rule_doc
             .split("```")
-            .find_map(|block| {
-                let sql = block.strip_prefix("sql\n")?;
-                sql.starts_with("-- Migration 2").then_some(sql)
-            })
-            .expect("the rule doc has a sql block starting with `-- Migration 2`")
+            .filter_map(|block| block.strip_prefix("sql\n"))
+            .find(|sql| sql.contains("VALIDATE CONSTRAINT"))
+            .expect("the rule doc has a sql block with `VALIDATE CONSTRAINT`")
     }
 
     #[rstest]
@@ -632,17 +630,16 @@ mod tests {
     fn documented_validate_set_not_null_drop_constraint_migration_no_finding(
         #[case] rule_doc: &str,
     ) {
-        let migration_2 = migration_2_of(rule_doc);
-        assert!(migration_2.contains("VALIDATE CONSTRAINT"));
-        assert!(migration_2.contains("SET NOT NULL"));
-        assert!(migration_2.contains("DROP CONSTRAINT"));
+        let validating_migration = validating_migration_of(rule_doc);
+        assert!(validating_migration.contains("SET NOT NULL"));
+        assert!(validating_migration.contains("DROP CONSTRAINT"));
         let history = "
             CREATE TABLE orders (id bigint, status text);
             ALTER TABLE orders ADD CONSTRAINT orders_id_nn CHECK (id IS NOT NULL) NOT VALID;
             ALTER TABLE orders ADD CONSTRAINT orders_status_nn
                 CHECK (status IS NOT NULL) NOT VALID;";
 
-        let findings = findings_for_change(history, migration_2);
+        let findings = findings_for_change(history, validating_migration);
 
         assert!(findings.is_empty(), "got {findings:?}");
     }
