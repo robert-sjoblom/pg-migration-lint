@@ -9,6 +9,8 @@
 use std::path::Path;
 
 use minijinja::Environment;
+use minijinja::syntax::SyntaxConfig;
+use minijinja::value::Serde;
 use serde::Serialize;
 use strum::IntoEnumIterator;
 
@@ -168,12 +170,16 @@ pub fn render(context: &DocsContext, template_path: &Path) -> Result<String, Doc
     let template_source = std::fs::read_to_string(template_path)?;
 
     let mut env = Environment::new();
-    env.set_trim_blocks(true);
-    env.set_lstrip_blocks(true);
+    env.set_syntax(
+        SyntaxConfig::builder()
+            .trim_blocks(true)
+            .lstrip_blocks(true)
+            .build()?,
+    );
     env.add_template("rules.md.j2", &template_source)?;
 
     let tmpl = env.get_template("rules.md.j2")?;
-    let rendered = tmpl.render(context)?;
+    let rendered = tmpl.render(Serde(context))?;
 
     Ok(rendered)
 }
