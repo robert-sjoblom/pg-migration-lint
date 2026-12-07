@@ -555,6 +555,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - Table doesn't exist in `catalog_before`
   - Two `ALTER TABLE` statements with different lock levels
   - Statements on the same table are separated by a chain-breaking statement
+  - The statement has a `DROP CONSTRAINT` and an earlier statement of its chain has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`), whichever constraint is dropped. PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, so combined the drop could remove the valid CHECK that lets `SET NOT NULL` skip its scan (PGM013). The statement starts a new chain instead: later statements are reported against it, not against the statements before it. A `DROP CONSTRAINT` before the `SET NOT NULL` does not split the chain.
 - **Message**: `Table '{table}' has multiple ALTER TABLE statements with the same lock level in this migration (preceding statement at line {line}). Combine them into a single ALTER TABLE to reduce lock contention.`
 
 #### PGM024 — `DROP TABLE` or `CREATE TABLE PARTITION OF` locks the parent partitioned table

@@ -695,6 +695,18 @@ ALTER TABLE authors
 
 Chains are broken by any intervening statement that references the same table (e.g., `CREATE INDEX CONCURRENTLY`). Statements with different lock levels (e.g., `VALIDATE CONSTRAINT` vs `SET NOT NULL`) are tracked independently and do not trigger this rule against each other.
 
+A statement with a `DROP CONSTRAINT` is not combined with an earlier statement that has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`). PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in one statement the drop could remove the valid CHECK that lets the `SET NOT NULL` skip its full table scan (see [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013)). The rule does not look at which constraint is dropped. The `DROP CONSTRAINT` statement starts a new chain instead, so later statements can still be combined with it:
+
+```sql
+ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
+-- Not reported: keep the drop out of the SET NOT NULL statement
+ALTER TABLE orders DROP CONSTRAINT orders_status_nn;
+-- Reported: can be combined with the DROP CONSTRAINT above
+ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';
+```
+
+A `DROP CONSTRAINT` written before the `SET NOT NULL` is reported as usual: the drop runs first either way, so combining the two changes nothing.
+
 `ATTACH PARTITION` and `DETACH PARTITION` are never reported by this rule. PostgreSQL's grammar makes `partition_cmd` occupy the entire `ALTER TABLE` statement, so these actions can never be combined with anything else, and "combine them" is not applicable advice for this pair.
 
 Tables created within the same set of changed files are exempt — lock contention for brand-new tables is harmless.
