@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm023.md")]
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan};
@@ -20,10 +21,7 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    // Tracks the most recent ALTER TABLE seen per table key, per lock level:
-    // key = (table, LockLevel), value = SourceSpan of that statement, which the
-    // next finding on the same key reports as the preceding statement.
-    let mut tracking: HashMap<(RelationName, LockLevel), SourceSpan> = HashMap::new();
+    let mut chains: HashMap<(RelationName, LockLevel), Chain> = HashMap::new();
 
     for stmt in statements {
         match &stmt.node {
@@ -38,45 +36,80 @@ pub(super) fn check(
                 let Some(lock) = combinable_lock_level(&at.actions) else {
                     continue;
                 };
-                let map_key = (key.clone(), lock);
+                let sets_not_null = has_set_not_null(&at.actions);
 
-                if let Some(preceding_span) = tracking.get_mut(&map_key) {
-                    // Second (or later) ALTER TABLE on this table with the same lock level.
-                    let preceding_line = preceding_span.start_line;
-                    findings.push(rule.make_finding(
-                        format!(
-                            "Table '{}' has multiple ALTER TABLE statements with the same lock \
-                             level in this migration (preceding statement at line {}). \
-                             Combine them into a single ALTER TABLE to reduce lock contention.",
-                            at.name.display_name(),
-                            preceding_line,
-                        ),
-                        ctx.file,
-                        &stmt.span,
-                    ));
-                    // Update tracking to the current statement so the next firing points to
-                    // the immediately preceding ALTER TABLE (keeps messages unique and
-                    // gives more actionable "combine with line X" guidance).
-                    *preceding_span = stmt.span.clone();
-                } else {
-                    // No existing chain for this (table, lock-level) pair — start one.
-                    // The HashMap key includes LockLevel, so a chain at a different lock level
-                    // for the same table remains unaffected.
-                    tracking.insert(map_key, stmt.span.clone());
+                match chains.entry((key.clone(), lock)) {
+                    Entry::Occupied(mut chain)
+                        if chain.get().sets_not_null && has_drop_constraint(&at.actions) =>
+                    {
+                        chain.insert(Chain {
+                            last_statement: stmt.span.clone(),
+                            sets_not_null,
+                        });
+                    }
+                    Entry::Occupied(mut chain) => {
+                        let chain = chain.get_mut();
+                        findings.push(rule.make_finding(
+                            format!(
+                                "Table '{}' has multiple ALTER TABLE statements with the same lock \
+                                 level in this migration (preceding statement at line {}). \
+                                 Combine them into a single ALTER TABLE to reduce lock contention.",
+                                at.name.display_name(),
+                                chain.last_statement.start_line,
+                            ),
+                            ctx.file,
+                            &stmt.span,
+                        ));
+                        chain.last_statement = stmt.span.clone();
+                        chain.sets_not_null |= sets_not_null;
+                    }
+                    Entry::Vacant(no_chain) => {
+                        no_chain.insert(Chain {
+                            last_statement: stmt.span.clone(),
+                            sets_not_null,
+                        });
+                    }
                 }
             }
             node => {
                 // Non-ALTER statement: if it references a table, break its chain.
                 if let Some(key) = table_key_of(node) {
                     // Remove both lock-level chains for this table.
-                    tracking.remove(&(key.clone(), LockLevel::AccessExclusive));
-                    tracking.remove(&(key.clone(), LockLevel::ShareUpdateExclusive));
+                    chains.remove(&(key.clone(), LockLevel::AccessExclusive));
+                    chains.remove(&(key.clone(), LockLevel::ShareUpdateExclusive));
                 }
             }
         }
     }
 
     findings
+}
+
+/// The consecutive `ALTER TABLE` statements on one table, at one lock level,
+/// that can be written as a single statement doing what they do now.
+struct Chain {
+    /// The statement the next finding names as the preceding one.
+    last_statement: SourceSpan,
+    /// A statement of the chain has a `SET NOT NULL`. A later statement with
+    /// a `DROP CONSTRAINT` then starts a chain of its own: PostgreSQL runs
+    /// every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`,
+    /// whatever the written order, so in one statement the drop could remove
+    /// the CHECK that lets the `SET NOT NULL` skip its table scan (PGM013).
+    /// The rule does not look the constraint up: PostgreSQL accepts more
+    /// CHECK forms as proof than the catalog recognizes.
+    sets_not_null: bool,
+}
+
+fn has_set_not_null(actions: &[AlterTableAction]) -> bool {
+    actions
+        .iter()
+        .any(|a| matches!(a, AlterTableAction::SetNotNull { .. }))
+}
+
+fn has_drop_constraint(actions: &[AlterTableAction]) -> bool {
+    actions
+        .iter()
+        .any(|a| matches!(a, AlterTableAction::DropConstraint { .. }))
 }
 
 /// Lock level classification for a set of ALTER TABLE actions.
@@ -154,8 +187,10 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located, located_at};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, located_at, normalized};
+    use rstest::rstest;
 
     fn existing_catalog() -> Catalog {
         CatalogBuilder::new()
@@ -534,5 +569,158 @@ mod tests {
 
         let findings = RuleId::Pgm023.check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
+    }
+
+    const ORDERS_WITH_VALID_NOT_NULL_CHECKS: &str = "
+        CREATE TABLE customers (id bigint PRIMARY KEY);
+        CREATE TABLE orders (
+            id bigint,
+            status text,
+            customer_id bigint,
+            CONSTRAINT orders_id_nn CHECK (id IS NOT NULL),
+            CONSTRAINT orders_status_nn CHECK (status IS NOT NULL),
+            CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id)
+        );";
+
+    fn findings_for_change(history: &str, change: &str) -> Vec<Finding> {
+        let before = catalog_from_sql(history);
+        let after = catalog_from_sql(&format!("{history}\n{change}"));
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        RuleId::Pgm023.check(&normalized(parse_sql(change)), &ctx)
+    }
+
+    fn reported_lines(history: &str, change: &str) -> Vec<usize> {
+        findings_for_change(history, change)
+            .into_iter()
+            .map(|finding| finding.start_line)
+            .collect()
+    }
+
+    fn migration_2_of(rule_doc: &str) -> &str {
+        rule_doc
+            .split("```")
+            .find_map(|block| {
+                let sql = block.strip_prefix("sql\n")?;
+                sql.starts_with("-- Migration 2").then_some(sql)
+            })
+            .expect("the rule doc has a sql block starting with `-- Migration 2`")
+    }
+
+    #[rstest]
+    #[case::check_proving_the_column_not_null("DROP CONSTRAINT orders_id_nn")]
+    #[case::check_on_another_column("DROP CONSTRAINT orders_status_nn")]
+    #[case::foreign_key("DROP CONSTRAINT orders_customer_fk")]
+    #[case::constraint_the_catalog_does_not_know("DROP CONSTRAINT orders_unknown")]
+    #[case::if_exists("DROP CONSTRAINT IF EXISTS orders_id_nn")]
+    #[case::alongside_another_action(
+        "ALTER COLUMN status SET DEFAULT 'new', DROP CONSTRAINT orders_id_nn"
+    )]
+    fn drop_constraint_after_set_not_null_no_finding(#[case] drop_action: &str) {
+        let change = format!(
+            "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+             ALTER TABLE orders {drop_action};"
+        );
+
+        let findings = findings_for_change(ORDERS_WITH_VALID_NOT_NULL_CHECKS, &change);
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::pgm013(include_str!("docs/pgm013.md"))]
+    #[case::pgm016(include_str!("docs/pgm016.md"))]
+    fn documented_validate_set_not_null_drop_constraint_migration_no_finding(
+        #[case] rule_doc: &str,
+    ) {
+        let migration_2 = migration_2_of(rule_doc);
+        assert!(migration_2.contains("VALIDATE CONSTRAINT"));
+        assert!(migration_2.contains("SET NOT NULL"));
+        assert!(migration_2.contains("DROP CONSTRAINT"));
+        let history = "
+            CREATE TABLE orders (id bigint, status text);
+            ALTER TABLE orders ADD CONSTRAINT orders_id_nn CHECK (id IS NOT NULL) NOT VALID;
+            ALTER TABLE orders ADD CONSTRAINT orders_status_nn
+                CHECK (status IS NOT NULL) NOT VALID;";
+
+        let findings = findings_for_change(history, migration_2);
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::unnamed("ADD NOT NULL id", &[])]
+    #[case::named("ADD CONSTRAINT orders_id_not_null NOT NULL id", &[])]
+    #[case::not_valid("ADD CONSTRAINT orders_id_not_null NOT NULL id NOT VALID", &[2])]
+    fn drop_constraint_after_add_not_null_table_constraint_fires_only_when_not_valid(
+        #[case] add_not_null: &str,
+        #[case] expected_lines: &[usize],
+    ) {
+        let change = format!(
+            "ALTER TABLE orders {add_not_null};\n\
+             ALTER TABLE orders DROP CONSTRAINT orders_id_nn;"
+        );
+
+        assert_eq!(
+            reported_lines(ORDERS_WITH_VALID_NOT_NULL_CHECKS, &change),
+            expected_lines
+        );
+    }
+
+    #[test]
+    fn drop_constraint_before_set_not_null_fires() {
+        let change = "ALTER TABLE orders DROP CONSTRAINT orders_id_nn;\n\
+                      ALTER TABLE orders ALTER COLUMN id SET NOT NULL;";
+
+        let findings = findings_for_change(ORDERS_WITH_VALID_NOT_NULL_CHECKS, change);
+
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn two_drop_constraints_fire() {
+        let change = "ALTER TABLE orders DROP CONSTRAINT orders_id_nn;\n\
+                      ALTER TABLE orders DROP CONSTRAINT orders_status_nn;";
+
+        assert_eq!(
+            reported_lines(ORDERS_WITH_VALID_NOT_NULL_CHECKS, change),
+            [2]
+        );
+    }
+
+    #[test]
+    fn drop_constraint_after_set_not_null_ends_the_chain_it_cannot_join() {
+        let change = "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+                      ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';\n\
+                      ALTER TABLE orders DROP CONSTRAINT orders_id_nn;";
+
+        let findings = findings_for_change(ORDERS_WITH_VALID_NOT_NULL_CHECKS, change);
+
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn statements_after_the_drop_constraint_combine_with_it_not_with_the_set_not_null() {
+        let change = "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+                      ALTER TABLE orders DROP CONSTRAINT orders_id_nn;\n\
+                      ALTER TABLE orders ALTER COLUMN status SET NOT NULL;\n\
+                      ALTER TABLE orders DROP CONSTRAINT orders_status_nn;\n\
+                      ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';";
+
+        let findings = findings_for_change(ORDERS_WITH_VALID_NOT_NULL_CHECKS, change);
+
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn drop_constraint_on_another_table_than_the_set_not_null_fires() {
+        let change = "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+                      ALTER TABLE customers DROP CONSTRAINT customers_unknown;\n\
+                      ALTER TABLE customers DROP CONSTRAINT customers_other;\n\
+                      ALTER TABLE orders ALTER COLUMN status SET NOT NULL;";
+
+        assert_eq!(
+            reported_lines(ORDERS_WITH_VALID_NOT_NULL_CHECKS, change),
+            [3, 4]
+        );
     }
 }
