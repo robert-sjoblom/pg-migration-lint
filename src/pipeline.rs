@@ -43,7 +43,8 @@ impl LintPipeline {
     /// Replay a unit without linting (for non-changed migration files).
     ///
     /// Applies an up unit's statements to the catalog so that subsequent
-    /// units see the correct schema state. A down unit changes nothing.
+    /// units see the correct schema state, without the temporary tables the
+    /// unit created. A down unit changes nothing.
     pub fn replay(&mut self, unit: &MigrationUnit) {
         if unit.is_down {
             return;
@@ -55,7 +56,9 @@ impl LintPipeline {
     ///
     /// An up unit is replayed as [`replay`](LintPipeline::replay) replays it,
     /// and the tables it creates are added to `tables_created_in_change`, so
-    /// later units see both. A down unit changes neither; see `lint_down`.
+    /// later units see both. The rules see the unit's temporary tables in
+    /// `catalog_after`; they leave the catalog once the rules have run. A
+    /// down unit changes neither; see `lint_down`.
     ///
     /// `rules` also sets `LintContext::pgm027_enabled`: with a set that lacks
     /// PGM027, the rules that leave a statement PostgreSQL rejects to PGM027
@@ -72,28 +75,32 @@ impl LintPipeline {
     /// the catalog before and after it.
     fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
-        replay::apply(&mut self.catalog, unit);
+        replay::apply_statements(&mut self.catalog, unit);
         self.tables_created_in_change
             .extend(tables_created_by(unit, &catalog_before).cloned());
 
-        run_rules(
+        let findings = run_rules(
             unit,
             rules,
             &catalog_before,
             &self.catalog,
             &self.tables_created_in_change,
-        )
+        );
+
+        replay::end_session(&mut self.catalog);
+
+        findings
     }
 
     /// Lint a down unit against the schema at its position in the history,
     /// which the loader makes the position right after its up unit when it
     /// has one, without changing it: `catalog_before` is the pipeline's catalog, and
     /// `catalog_after` and `tables_created_in_change` hold the down's own
-    /// effect in copies dropped once the rules have run. Its findings are
-    /// capped to INFO (PGM901).
+    /// effect, its temporary tables included, in copies dropped once the
+    /// rules have run. Its findings are capped to INFO (PGM901).
     fn lint_down(&self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let mut catalog_after = self.catalog.clone();
-        replay::apply(&mut catalog_after, unit);
+        replay::apply_statements(&mut catalog_after, unit);
         let mut tables_created_in_change = self.tables_created_in_change.clone();
         tables_created_in_change.extend(tables_created_by(unit, &self.catalog).cloned());
 

@@ -107,9 +107,15 @@ fn holder_of(name: &str, taken_by: &TakenBy) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use rstest::rstest;
 
+    use crate::catalog::builder::TEST_DEFAULT_SCHEMA;
+    use crate::input::MigrationUnit;
+    use crate::normalize::resolve_units;
     use crate::parser::pg_query::parse_sql;
+    use crate::pipeline::LintPipeline;
     use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
     use crate::rules::{LintContext, Rule, RuleId};
 
@@ -697,6 +703,180 @@ mod tests {
                 .collect()
         };
         assert_eq!(lines, [1, 2]);
+    }
+
+    fn messages_for_last_migration(rule: RuleId, migrations: &[&str]) -> Vec<String> {
+        let units = migrations
+            .iter()
+            .enumerate()
+            .map(|(i, sql)| MigrationUnit {
+                id: format!("V{i:03}"),
+                statements: parse_sql(sql),
+                source_file: PathBuf::from(format!("migrations/V{i:03}.sql")),
+                source_line_offset: 1,
+                run_in_transaction: true,
+                is_down: false,
+            })
+            .collect();
+        let units = resolve_units(units, TEST_DEFAULT_SCHEMA);
+        let Some((changed, history)) = units.split_last() else {
+            panic!("expected at least one migration");
+        };
+        let mut pipeline = LintPipeline::new();
+        for unit in history {
+            pipeline.replay(unit);
+        }
+        pipeline
+            .lint(changed, &[rule])
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect()
+    }
+
+    const ORDERS_AND_A_TEMPORARY_STAGE: &str = "
+        CREATE TABLE orders (id bigint PRIMARY KEY, a int);
+        CREATE INDEX orders_a_idx ON orders (a);
+        CREATE TEMP TABLE stage (id bigint PRIMARY KEY, a int) ON COMMIT DROP;
+        CREATE INDEX stage_idx ON stage (id);";
+
+    #[rstest]
+    #[case::temporary_index_named_as_an_earlier_migrations_temporary_index(
+        "CREATE TEMP TABLE stage2 (id bigint);
+         CREATE INDEX stage_idx ON stage2 (id);"
+    )]
+    #[case::temporary_index_named_as_a_permanent_index(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX orders_a_idx ON stage2 (a);"
+    )]
+    #[case::temporary_index_named_as_a_permanent_table(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX orders ON stage2 (a);"
+    )]
+    #[case::temporary_table_renamed_onto_a_permanent_tables_name(
+        "CREATE TEMP TABLE stage2 (a int);
+         ALTER TABLE stage2 RENAME TO orders;"
+    )]
+    #[case::temporary_table_renamed_onto_an_earlier_migrations_temporary_table(
+        "CREATE TEMP TABLE stage2 (a int);
+         ALTER TABLE stage2 RENAME TO stage;"
+    )]
+    #[case::temporary_index_renamed_onto_a_permanent_index(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX stage2_a_idx ON stage2 (a);
+         ALTER INDEX stage2_a_idx RENAME TO orders_a_idx;"
+    )]
+    #[case::temporary_constraint_renamed_onto_a_permanent_index(
+        "CREATE TEMP TABLE stage2 (a int CONSTRAINT stage2_key UNIQUE);
+         ALTER TABLE stage2 RENAME CONSTRAINT stage2_key TO orders_a_idx;"
+    )]
+    #[case::permanent_index_named_as_an_earlier_migrations_temporary_index(
+        "CREATE INDEX stage_idx ON orders (a);"
+    )]
+    #[case::permanent_index_named_as_an_earlier_migrations_temporary_table(
+        "CREATE INDEX stage ON orders (a);"
+    )]
+    #[case::permanent_index_named_as_a_temporary_index_of_the_same_migration(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX stage2_a_idx ON stage2 (a);
+         CREATE INDEX stage2_a_idx ON orders (a);"
+    )]
+    #[case::permanent_table_renamed_onto_an_earlier_migrations_temporary_table(
+        "ALTER TABLE orders RENAME TO stage;"
+    )]
+    #[case::permanent_index_renamed_onto_an_earlier_migrations_temporary_index(
+        "ALTER INDEX orders_a_idx RENAME TO stage_idx;"
+    )]
+    #[case::using_index_named_as_an_earlier_migrations_temporary_index(
+        "CREATE TABLE ledger (id bigint NOT NULL);
+         ALTER TABLE ledger ADD PRIMARY KEY USING INDEX stage_idx;"
+    )]
+    #[case::using_index_on_a_temporary_table_named_as_a_permanent_index(
+        "CREATE TEMP TABLE stage2 (a int NOT NULL);
+         CREATE UNIQUE INDEX orders_a_idx ON stage2 (a);
+         ALTER TABLE stage2 ADD PRIMARY KEY USING INDEX orders_a_idx;"
+    )]
+    #[case::temporary_table_and_index_named_as_an_earlier_migrations(
+        "CREATE TEMP TABLE stage (id bigint PRIMARY KEY, a int) ON COMMIT DROP;
+         CREATE INDEX stage_idx ON stage (id);"
+    )]
+    #[case::temporary_table_named_as_a_permanent_table_with_an_index_named_as_its_index(
+        "CREATE TEMP TABLE orders (id bigint PRIMARY KEY, a int) ON COMMIT DROP;
+         CREATE INDEX orders_a_idx ON orders (a);
+         ALTER INDEX orders_a_idx RENAME TO orders_a_idx_old;
+         ALTER TABLE orders RENAME TO orders_old;"
+    )]
+    #[case::drop_index_of_a_temporary_index_named_as_a_permanent_constraints_index(
+        "CREATE TEMP TABLE stage2 (id bigint);
+         CREATE INDEX orders_pkey ON stage2 (id);
+         DROP INDEX orders_pkey;"
+    )]
+    fn name_shared_between_a_temporary_and_another_relation_is_silent(#[case] change: &str) {
+        let messages =
+            messages_for_last_migration(RuleId::Pgm027, &[ORDERS_AND_A_TEMPORARY_STAGE, change]);
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[rstest]
+    #[case::permanent_index_onto_a_permanent_index(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX orders_a_idx ON orders (id);",
+        "CREATE INDEX 'orders_a_idx' on table 'orders' fails: index 'orders_a_idx' on table 'orders' already has that name."
+    )]
+    #[case::temporary_index_onto_a_temporary_index_of_the_same_migration(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE INDEX stage2_a_idx ON stage2 (a);
+         CREATE TEMP TABLE stage3 (a int);
+         CREATE INDEX stage2_a_idx ON stage3 (a);",
+        "CREATE INDEX 'stage2_a_idx' on table 'stage3' fails: index 'stage2_a_idx' on table 'stage2' already has that name."
+    )]
+    #[case::temporary_table_renamed_onto_a_temporary_table_of_the_same_migration(
+        "CREATE TEMP TABLE stage2 (a int);
+         CREATE TEMP TABLE stage3 (a int);
+         ALTER TABLE stage3 RENAME TO stage2;",
+        "Renaming table 'stage3' to 'stage2' fails: table 'stage2' already has that name."
+    )]
+    #[case::unlogged_index_onto_an_earlier_migrations_unlogged_index(
+        "CREATE INDEX spool_idx ON orders (a);",
+        "CREATE INDEX 'spool_idx' on table 'orders' fails: index 'spool_idx' on table 'spool' already has that name."
+    )]
+    #[case::permanent_table_renamed_onto_an_earlier_migrations_unlogged_table(
+        "ALTER TABLE orders RENAME TO spool;",
+        "Renaming table 'orders' to 'spool' fails: table 'spool' already has that name."
+    )]
+    fn statement_postgres_rejects_fires_in_a_history_with_temporary_tables(
+        #[case] change: &str,
+        #[case] expected: &str,
+    ) {
+        let history = format!(
+            "{ORDERS_AND_A_TEMPORARY_STAGE}
+             CREATE UNLOGGED TABLE spool (id bigint);
+             CREATE INDEX spool_idx ON spool (id);"
+        );
+
+        assert_eq!(
+            messages_for_last_migration(RuleId::Pgm027, &[&history, change]),
+            [expected]
+        );
+    }
+
+    #[test]
+    fn statement_on_a_permanent_table_after_a_migration_that_shadowed_it_fires() {
+        let messages = messages_for_last_migration(
+            RuleId::Pgm027,
+            &[
+                ORDERS_AND_A_TEMPORARY_STAGE,
+                "CREATE TEMP TABLE orders (id bigint, a int) ON COMMIT DROP;
+                 DROP TABLE orders;",
+                "CREATE INDEX orders_a_idx ON orders (id);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                "CREATE INDEX 'orders_a_idx' on table 'orders' fails: index 'orders_a_idx' on table 'orders' already has that name."
+            ]
+        );
     }
 
     #[test]

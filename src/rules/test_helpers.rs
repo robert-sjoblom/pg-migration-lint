@@ -4,7 +4,7 @@ use crate::catalog::Catalog;
 use crate::catalog::builder::TEST_DEFAULT_SCHEMA;
 use crate::input::MigrationUnit;
 use crate::names::RelationName;
-use crate::normalize::resolve_node;
+use crate::normalize::{SessionNames, resolve_node};
 use crate::parser::ir::*;
 use crate::pipeline::LintPipeline;
 use crate::rules::{Finding, LintContext, RuleId};
@@ -122,31 +122,32 @@ pub fn located_at(node: IrNode<QualifiedName>, line: usize) -> Located<IrNode> {
 /// A statement a test hands to [`normalized`]: parser output, which gets
 /// resolved, or the output of [`located`], which already is.
 pub trait TestStatement {
-    /// The statement in resolved form, with `public` as the default schema.
-    fn into_resolved(self) -> Located<IrNode>;
+    /// The statement in resolved form, as the next statement of `session`.
+    fn into_resolved(self, session: &mut SessionNames<'_>) -> Located<IrNode>;
 }
 
 impl TestStatement for Located<IrNode<QualifiedName>> {
-    fn into_resolved(self) -> Located<IrNode> {
+    fn into_resolved(self, session: &mut SessionNames<'_>) -> Located<IrNode> {
         Located {
-            node: resolve_node(self.node, TEST_DEFAULT_SCHEMA),
+            node: session.resolve_node(self.node),
             span: self.span,
         }
     }
 }
 
 impl TestStatement for Located<IrNode> {
-    fn into_resolved(self) -> Located<IrNode> {
+    fn into_resolved(self, _session: &mut SessionNames<'_>) -> Located<IrNode> {
         self
     }
 }
 
-/// Run statements through the pipeline's name resolution with `public` as
-/// the default schema, so unqualified names display without it.
+/// Run statements through the pipeline's name resolution as one unit, with
+/// `public` as the default schema, so unqualified names display without it.
 pub fn normalized<S: TestStatement>(statements: Vec<S>) -> Vec<Located<IrNode>> {
+    let mut session = SessionNames::new(TEST_DEFAULT_SCHEMA);
     statements
         .into_iter()
-        .map(TestStatement::into_resolved)
+        .map(|statement| statement.into_resolved(&mut session))
         .collect()
 }
 
@@ -161,7 +162,7 @@ pub fn catalog_from_sql(sql: &str) -> Catalog {
 
 /// `catalog` with `statements` replayed on top, as the pipeline replays a
 /// unit of them: the `catalog_after` of a unit whose `catalog_before` is
-/// `catalog`.
+/// `catalog`, which still has the unit's temporary tables.
 pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
     let unit = MigrationUnit {
         id: "replayed".to_string(),
@@ -172,7 +173,7 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
         is_down: false,
     };
     let mut replayed = catalog.clone();
-    crate::catalog::replay::apply(&mut replayed, &unit);
+    crate::catalog::replay::apply_statements(&mut replayed, &unit);
     replayed
 }
 

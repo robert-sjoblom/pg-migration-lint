@@ -145,6 +145,27 @@ fn create_index_onto_another_tables_index_name_is_rejected_and_builds_nothing() 
 }
 
 #[test]
+fn temporary_relations_take_no_name_from_permanent_ones_or_from_an_earlier_migration() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V009__temporary_names_reused.sql"],
+        &["PGM027"],
+    );
+    let reported: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            12,
+            "Renaming table 'invoices' to 'customers' fails: \
+             table 'customers' already has that name."
+        )]
+    );
+}
+
+#[test]
 fn not_null_table_constraint_makes_its_column_not_null_unless_not_valid() {
     let findings = common::lint_fixture_rules(
         "catalog-ops",

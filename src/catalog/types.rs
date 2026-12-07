@@ -54,6 +54,20 @@ impl Catalog {
         Some(table)
     }
 
+    /// Remove every temporary table ([`RelationName::is_temporary`]), with
+    /// its indexes.
+    pub(crate) fn remove_temporary_tables(&mut self) {
+        let temporary: Vec<RelationName> = self
+            .tables
+            .keys()
+            .filter(|table| table.is_temporary())
+            .cloned()
+            .collect();
+        for table in &temporary {
+            self.remove_table(table);
+        }
+    }
+
     /// Register `index` as belonging to `table`. The index must be in the
     /// table's schema.
     pub(crate) fn register_index(&mut self, index: &RelationName, table: &RelationName) {
