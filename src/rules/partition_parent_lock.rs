@@ -1,7 +1,8 @@
 //! The pre-existing partitioned parent a statement takes ACCESS EXCLUSIVE
 //! on. PGM024 reports each `DROP TABLE` and `CREATE TABLE ... PARTITION OF`
 //! that locks one (PGM004 reports a plain `DETACH PARTITION`), and PGM026
-//! counts the parents one transaction locks.
+//! counts the parents one transaction locks. A parent the unit itself drops
+//! is not one of them.
 
 use std::collections::HashSet;
 
@@ -51,6 +52,11 @@ pub(super) struct ParentLocks<'s> {
     /// `DETACH` takes ACCESS EXCLUSIVE on the parent itself, which `taken_by`
     /// reports.
     detached_in_unit: HashSet<&'s RelationName>,
+    /// Tables the unit drops by name, in any of its transactions and at any
+    /// position. A partitioned table among them takes its partitions with it.
+    tables_dropped_in_unit: HashSet<&'s RelationName>,
+    /// Schemas the unit drops with `CASCADE`, which drops their tables.
+    schemas_dropped_in_unit: HashSet<&'s str>,
 }
 
 impl<'s> ParentLocks<'s> {
@@ -69,14 +75,71 @@ impl<'s> ParentLocks<'s> {
                 _ => None,
             })
             .collect();
-        Self { detached_in_unit }
+        let tables_dropped_in_unit = statements
+            .iter()
+            .filter_map(|stmt| match &stmt.node {
+                IrNode::DropTable(dt) => Some(dt.name.relation()),
+                _ => None,
+            })
+            .collect();
+        let schemas_dropped_in_unit = statements
+            .iter()
+            .filter_map(|stmt| match &stmt.node {
+                IrNode::DropSchema(ds) if ds.cascade => Some(ds.schema_name.as_str()),
+                _ => None,
+            })
+            .collect();
+        Self {
+            detached_in_unit,
+            tables_dropped_in_unit,
+            schemas_dropped_in_unit,
+        }
+    }
+
+    /// Whether the unit drops `parent`: by name, with its schema, or with a
+    /// partitioned table it is a partition of, however many levels up.
+    ///
+    /// A lock on such a parent blocks nothing worth protecting. Once the unit
+    /// has run the parent is gone, so reads and writes routed through it fail
+    /// whether or not a partition statement locked it first, and detaching a
+    /// partition `CONCURRENTLY` beforehand would save none of them. That
+    /// holds in whichever of the unit's transactions the parent is dropped,
+    /// so the whole unit is searched and not just the statement's
+    /// transaction window.
+    fn unit_drops(&self, parent: &RelationName, ctx: &LintContext<'_>) -> bool {
+        let mut visited = HashSet::new();
+        let mut ancestor = Some(parent);
+        while let Some(table) = ancestor {
+            if self.tables_dropped_in_unit.contains(table)
+                || self.schemas_dropped_in_unit.contains(table.schema.as_str())
+            {
+                return true;
+            }
+            if !visited.insert(table) {
+                return false;
+            }
+            ancestor = ctx
+                .catalog_before
+                .get_table(table)
+                .and_then(|state| state.parent_table.as_ref());
+        }
+        false
     }
 
     /// The pre-existing parent `node` takes ACCESS EXCLUSIVE on, if any. A
-    /// parent counts when it is in `catalog_before` and not created in the
-    /// change; the parent of a plain `DETACH PARTITION` must also be
-    /// partitioned there.
+    /// parent counts when it is in `catalog_before`, not created in the
+    /// change and not dropped by the unit; the parent of a plain
+    /// `DETACH PARTITION` must also be partitioned there.
     pub(super) fn taken_by(
+        &self,
+        node: &'s IrNode,
+        ctx: &LintContext<'_>,
+    ) -> Option<ParentLock<'s>> {
+        self.taken_on_existing_parent_by(node, ctx)
+            .filter(|lock| !self.unit_drops(&lock.parent.key, ctx))
+    }
+
+    fn taken_on_existing_parent_by(
         &self,
         node: &'s IrNode,
         ctx: &LintContext<'_>,
