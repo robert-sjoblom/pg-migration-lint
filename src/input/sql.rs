@@ -148,10 +148,10 @@ fn is_sql_file(path: &Path) -> bool {
 /// Matches: `000001_create_users.down.sql`, `V001__drop_table_down.sql`
 /// Does not match: `downtown_orders.sql`, `V001_shutdown.sql`
 fn is_down_migration(filename: &str) -> bool {
-    let stem = filename
-        .strip_suffix(".sql")
-        .or_else(|| filename.strip_suffix(".SQL"))
-        .unwrap_or(filename);
+    let stem = match filename.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("sql") => stem,
+        _ => filename,
+    };
     stem.ends_with(".down") || stem.ends_with("_down")
 }
 
@@ -205,8 +205,13 @@ mod tests {
 
     #[test]
     fn test_is_down_migration_case_insensitive_extension() {
-        assert!(is_down_migration("V001__drop.down.SQL"));
-        assert!(is_down_migration("V001__drop_down.SQL"));
+        for ext in ["sql", "sqL", "sQl", "sQL", "Sql", "SqL", "SQl", "SQL"] {
+            assert!(is_down_migration(&format!("V001__drop.down.{ext}")));
+            assert!(is_down_migration(&format!("V001__drop_down.{ext}")));
+            assert!(!is_down_migration(&format!("V001__create_users.{ext}")));
+            assert!(!is_down_migration(&format!("V001__drop.DOWN.{ext}")));
+            assert!(!is_down_migration(&format!("V001__drop_DOWN.{ext}")));
+        }
     }
 
     #[test]
