@@ -5,6 +5,12 @@
 //! configured default schema into a [`ResolvedName`], so every name past that
 //! point carries a real schema.
 
+/// The schema of a session's temporary relations, under the alias PostgreSQL
+/// gives it: each session has a temporary schema of its own, `pg_temp_N`,
+/// which it can name `pg_temp` (PostgreSQL documentation, `CREATE TABLE`,
+/// the `TEMPORARY` parameter, and the `search_path` setting).
+pub const TEMPORARY_SCHEMA: &str = "pg_temp";
+
 /// A schema-qualified relation: table, index, sequence, view.
 ///
 /// Named after Postgres `pg_class` relations, which share one namespace per
@@ -32,6 +38,12 @@ impl RelationName {
     /// schema, so bare index names and `RENAME TO` targets are keyed this way.
     pub fn in_same_schema(&self, name: impl Into<String>) -> Self {
         Self::new(self.schema.clone(), name)
+    }
+
+    /// True for a relation in [`TEMPORARY_SCHEMA`]: a temporary table or an
+    /// index of one. It exists only in the session that created it.
+    pub fn is_temporary(&self) -> bool {
+        self.schema == TEMPORARY_SCHEMA
     }
 }
 

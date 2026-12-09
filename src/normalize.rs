@@ -9,6 +9,8 @@
 //! out, without wildcards, so a new variant or a new name-bearing field fails
 //! to compile until it is handled here.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::input::MigrationUnit;
 use crate::names::ResolvedName;
 use crate::parser::ir::*;
@@ -37,12 +39,13 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         run_in_transaction,
         is_down,
     } = unit;
+    let mut session = SessionNames::new(default_schema);
     MigrationUnit {
         id,
         statements: statements
             .into_iter()
             .map(|Located { node, span }| Located {
-                node: resolve_node(node, default_schema),
+                node: session.resolve_node(node),
                 span,
             })
             .collect(),
@@ -53,167 +56,301 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
     }
 }
 
-/// Resolve every relation name in a single parsed IR node.
+/// Resolve every relation name in a single parsed IR node, as the first
+/// statement of a unit: no temporary table exists yet.
+#[cfg(test)]
 pub(crate) fn resolve_node(node: IrNode<QualifiedName>, default_schema: &str) -> IrNode {
-    let resolve = |name: QualifiedName| name.resolve(default_schema);
-    match node {
-        IrNode::CreateTable(CreateTable {
-            name,
-            columns,
-            constraints,
-            persistence,
-            if_not_exists,
-            partition_by,
-            partition_of,
-        }) => IrNode::CreateTable(CreateTable {
-            name: resolve(name),
-            columns,
-            constraints: constraints
-                .into_iter()
-                .map(|constraint| resolve_constraint(constraint, default_schema))
-                .collect(),
-            persistence,
-            if_not_exists,
-            partition_by,
-            partition_of: partition_of.map(resolve),
-        }),
-        IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
-            name: resolve(name),
-            actions: actions
-                .into_iter()
-                .map(|action| resolve_alter_table_action(action, default_schema))
-                .collect(),
-        }),
-        IrNode::CreateIndex(CreateIndex {
-            index_name,
-            table_name,
-            columns,
-            include_columns,
-            unique,
-            concurrent,
-            if_not_exists,
-            where_clause,
-            only,
-            access_method,
-        }) => IrNode::CreateIndex(CreateIndex {
-            index_name,
-            table_name: resolve(table_name),
-            columns,
-            include_columns,
-            unique,
-            concurrent,
-            if_not_exists,
-            where_clause,
-            only,
-            access_method,
-        }),
-        IrNode::DropIndex(DropIndex {
-            index_name,
-            concurrent,
-            if_exists,
-        }) => IrNode::DropIndex(DropIndex {
-            index_name: resolve(index_name),
-            concurrent,
-            if_exists,
-        }),
-        IrNode::DropTable(DropTable {
-            name,
-            if_exists,
-            cascade,
-        }) => IrNode::DropTable(DropTable {
-            name: resolve(name),
-            if_exists,
-            cascade,
-        }),
-        IrNode::DropSchema(drop_schema) => IrNode::DropSchema(drop_schema),
-        IrNode::TruncateTable(TruncateTable { name, cascade }) => {
-            IrNode::TruncateTable(TruncateTable {
-                name: resolve(name),
-                cascade,
-            })
+    SessionNames::new(default_schema).resolve_node(node)
+}
+
+/// Name resolution for the statements of one migration unit, in order.
+///
+/// A temporary table lives in its session's temporary schema, which
+/// PostgreSQL searches before every other schema. So an unqualified name
+/// means the temporary table of that name from the statement that creates
+/// it until the one that drops or renames it, and the default schema's
+/// relation otherwise (PostgreSQL documentation, `CREATE TABLE`, the
+/// `TEMPORARY` parameter). A unit is taken to be one session: each starts
+/// without temporary tables.
+///
+/// An index of a temporary table lives in the temporary schema too. Its
+/// unqualified name resolves there only when a `CREATE INDEX` or `ALTER
+/// INDEX ... RENAME TO` of the unit wrote that name: the names PostgreSQL
+/// generates for unnamed indexes and for constraints' indexes need the
+/// catalog, which normalization does not have.
+pub(crate) struct SessionNames<'a> {
+    default_schema: &'a str,
+    temporary_tables: HashSet<String>,
+    /// Named index of a temporary table, to the table's name.
+    temporary_indexes: HashMap<String, String>,
+}
+
+impl<'a> SessionNames<'a> {
+    /// A session that has created no temporary table yet.
+    pub(crate) fn new(default_schema: &'a str) -> Self {
+        Self {
+            default_schema,
+            temporary_tables: HashSet::new(),
+            temporary_indexes: HashMap::new(),
         }
-        IrNode::InsertInto(InsertInto { table_name }) => IrNode::InsertInto(InsertInto {
-            table_name: resolve(table_name),
-        }),
-        IrNode::UpdateTable(UpdateTable { table_name }) => IrNode::UpdateTable(UpdateTable {
-            table_name: resolve(table_name),
-        }),
-        IrNode::DeleteFrom(DeleteFrom { table_name }) => IrNode::DeleteFrom(DeleteFrom {
-            table_name: resolve(table_name),
-        }),
-        IrNode::Cluster(Cluster { table, index }) => IrNode::Cluster(Cluster {
-            table: resolve(table),
-            index,
-        }),
-        IrNode::VacuumFull(VacuumFull { table }) => IrNode::VacuumFull(VacuumFull {
-            table: table.map(resolve),
-        }),
-        IrNode::Reindex(Reindex {
-            kind,
-            target,
-            concurrent,
-        }) => IrNode::Reindex(Reindex {
-            kind,
-            target: match target {
-                ReindexTarget::Relation(name) => ReindexTarget::Relation(resolve(name)),
-                ReindexTarget::Named(name) => ReindexTarget::Named(name),
+    }
+
+    /// The table, or for `REINDEX` and `CLUSTER` possibly the index, that
+    /// `name` refers to at this point of the unit.
+    fn relation(&self, name: QualifiedName) -> ResolvedName {
+        if name.schema.is_none()
+            && (self.temporary_tables.contains(&name.name)
+                || self.temporary_indexes.contains_key(&name.name))
+        {
+            return name.resolve_as_temporary();
+        }
+        name.resolve(self.default_schema)
+    }
+
+    /// The table `name` refers to at this point of the unit.
+    fn table(&self, name: QualifiedName) -> ResolvedName {
+        if name.schema.is_none() && self.temporary_tables.contains(&name.name) {
+            return name.resolve_as_temporary();
+        }
+        name.resolve(self.default_schema)
+    }
+
+    /// The index `name` refers to at this point of the unit.
+    fn index(&self, name: QualifiedName) -> ResolvedName {
+        if name.schema.is_none() && self.temporary_indexes.contains_key(&name.name) {
+            return name.resolve_as_temporary();
+        }
+        name.resolve(self.default_schema)
+    }
+
+    /// The name of the table a `CREATE TABLE` creates. An unqualified
+    /// temporary table goes to the temporary schema. Any other table goes
+    /// where its name says, whatever temporary table has that name:
+    /// PostgreSQL never creates a table in the temporary schema unasked.
+    fn created_table(
+        &mut self,
+        name: QualifiedName,
+        persistence: TablePersistence,
+    ) -> ResolvedName {
+        let resolved = match (&name.schema, persistence) {
+            (None, TablePersistence::Temporary) => name.resolve_as_temporary(),
+            _ => name.resolve(self.default_schema),
+        };
+        if resolved.relation().is_temporary() {
+            self.temporary_tables.insert(resolved.name().to_string());
+        }
+        resolved
+    }
+
+    fn forget_temporary_table(&mut self, table: &ResolvedName) {
+        if table.relation().is_temporary() && self.temporary_tables.remove(table.name()) {
+            self.temporary_indexes
+                .retain(|_, owner| owner != table.name());
+        }
+    }
+
+    fn rename_temporary_table(&mut self, table: &ResolvedName, new_name: &str) {
+        if table.relation().is_temporary() && self.temporary_tables.remove(table.name()) {
+            self.temporary_tables.insert(new_name.to_string());
+            for owner in self.temporary_indexes.values_mut() {
+                if owner == table.name() {
+                    *owner = new_name.to_string();
+                }
+            }
+        }
+    }
+
+    fn rename_temporary_index(&mut self, index: &ResolvedName, new_name: &str) {
+        if index.relation().is_temporary()
+            && let Some(owner) = self.temporary_indexes.remove(index.name())
+        {
+            self.temporary_indexes.insert(new_name.to_string(), owner);
+        }
+    }
+
+    /// Resolve every relation name in `node`, the unit's next statement.
+    pub(crate) fn resolve_node(&mut self, node: IrNode<QualifiedName>) -> IrNode {
+        match node {
+            IrNode::CreateTable(CreateTable {
+                name,
+                columns,
+                constraints,
+                persistence,
+                if_not_exists,
+                partition_by,
+                partition_of,
+            }) => IrNode::CreateTable(CreateTable {
+                name: self.created_table(name, persistence),
+                columns,
+                constraints: constraints
+                    .into_iter()
+                    .map(|constraint| resolve_constraint(constraint, self))
+                    .collect(),
+                persistence,
+                if_not_exists,
+                partition_by,
+                partition_of: partition_of.map(|parent| self.table(parent)),
+            }),
+            IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
+                name: self.table(name),
+                actions: actions
+                    .into_iter()
+                    .map(|action| resolve_alter_table_action(action, self))
+                    .collect(),
+            }),
+            IrNode::CreateIndex(CreateIndex {
+                index_name,
+                table_name,
+                columns,
+                include_columns,
+                unique,
+                concurrent,
+                if_not_exists,
+                where_clause,
+                only,
+                access_method,
+            }) => {
+                let table_name = self.table(table_name);
+                if table_name.relation().is_temporary()
+                    && let Some(index_name) = &index_name
+                {
+                    self.temporary_indexes
+                        .entry(index_name.clone())
+                        .or_insert_with(|| table_name.name().to_string());
+                }
+                IrNode::CreateIndex(CreateIndex {
+                    index_name,
+                    table_name,
+                    columns,
+                    include_columns,
+                    unique,
+                    concurrent,
+                    if_not_exists,
+                    where_clause,
+                    only,
+                    access_method,
+                })
+            }
+            IrNode::DropIndex(DropIndex {
+                index_name,
+                concurrent,
+                if_exists,
+            }) => {
+                let index_name = self.index(index_name);
+                if index_name.relation().is_temporary() {
+                    self.temporary_indexes.remove(index_name.name());
+                }
+                IrNode::DropIndex(DropIndex {
+                    index_name,
+                    concurrent,
+                    if_exists,
+                })
+            }
+            IrNode::DropTable(DropTable {
+                name,
+                if_exists,
+                cascade,
+            }) => {
+                let name = self.table(name);
+                self.forget_temporary_table(&name);
+                IrNode::DropTable(DropTable {
+                    name,
+                    if_exists,
+                    cascade,
+                })
+            }
+            IrNode::DropSchema(drop_schema) => IrNode::DropSchema(drop_schema),
+            IrNode::TruncateTable(TruncateTable { name, cascade }) => {
+                IrNode::TruncateTable(TruncateTable {
+                    name: self.table(name),
+                    cascade,
+                })
+            }
+            IrNode::InsertInto(InsertInto { table_name }) => IrNode::InsertInto(InsertInto {
+                table_name: self.table(table_name),
+            }),
+            IrNode::UpdateTable(UpdateTable { table_name }) => IrNode::UpdateTable(UpdateTable {
+                table_name: self.table(table_name),
+            }),
+            IrNode::DeleteFrom(DeleteFrom { table_name }) => IrNode::DeleteFrom(DeleteFrom {
+                table_name: self.table(table_name),
+            }),
+            IrNode::Cluster(Cluster { table, index }) => IrNode::Cluster(Cluster {
+                table: self.table(table),
+                index,
+            }),
+            IrNode::VacuumFull(VacuumFull { table }) => IrNode::VacuumFull(VacuumFull {
+                table: table.map(|table| self.table(table)),
+            }),
+            IrNode::Reindex(Reindex {
+                kind,
+                target,
+                concurrent,
+            }) => IrNode::Reindex(Reindex {
+                kind,
+                target: match target {
+                    ReindexTarget::Relation(name) => ReindexTarget::Relation(self.relation(name)),
+                    ReindexTarget::Named(name) => ReindexTarget::Named(name),
+                },
+                concurrent,
+            }),
+            IrNode::AlterIndexAttachPartition {
+                parent_index_name,
+                child_index_name,
+            } => IrNode::AlterIndexAttachPartition {
+                parent_index_name: self.index(parent_index_name),
+                child_index_name: self.index(child_index_name),
             },
-            concurrent,
-        }),
-        IrNode::AlterIndexAttachPartition {
-            parent_index_name,
-            child_index_name,
-        } => IrNode::AlterIndexAttachPartition {
-            parent_index_name: resolve(parent_index_name),
-            child_index_name: resolve(child_index_name),
-        },
-        IrNode::RenameTable { name, new_name } => IrNode::RenameTable {
-            name: resolve(name),
-            new_name,
-        },
-        IrNode::RenameColumn {
-            table,
-            old_name,
-            new_name,
-        } => IrNode::RenameColumn {
-            table: resolve(table),
-            old_name,
-            new_name,
-        },
-        IrNode::RenameIndex { index, new_name } => IrNode::RenameIndex {
-            index: resolve(index),
-            new_name,
-        },
-        IrNode::RenameConstraint {
-            table,
-            old_name,
-            new_name,
-        } => IrNode::RenameConstraint {
-            table: resolve(table),
-            old_name,
-            new_name,
-        },
-        IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
-        IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
-        IrNode::Unparseable {
-            raw_sql,
-            table_hint,
-        } => IrNode::Unparseable {
-            raw_sql,
-            table_hint: table_hint.map(resolve),
-        },
+            IrNode::RenameTable { name, new_name } => {
+                let name = self.table(name);
+                self.rename_temporary_table(&name, &new_name);
+                IrNode::RenameTable { name, new_name }
+            }
+            IrNode::RenameColumn {
+                table,
+                old_name,
+                new_name,
+            } => IrNode::RenameColumn {
+                table: self.table(table),
+                old_name,
+                new_name,
+            },
+            IrNode::RenameIndex { index, new_name } => {
+                let index = self.index(index);
+                self.rename_temporary_index(&index, &new_name);
+                IrNode::RenameIndex { index, new_name }
+            }
+            IrNode::RenameConstraint {
+                table,
+                old_name,
+                new_name,
+            } => IrNode::RenameConstraint {
+                table: self.table(table),
+                old_name,
+                new_name,
+            },
+            IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
+            IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
+            IrNode::Unparseable {
+                raw_sql,
+                table_hint,
+            } => IrNode::Unparseable {
+                raw_sql,
+                table_hint: table_hint.map(|table| self.table(table)),
+            },
+        }
     }
 }
 
 fn resolve_alter_table_action(
     action: AlterTableAction<QualifiedName>,
-    default_schema: &str,
+    session: &SessionNames<'_>,
 ) -> AlterTableAction<ResolvedName> {
     match action {
         AlterTableAction::AddColumn(column) => AlterTableAction::AddColumn(column),
         AlterTableAction::DropColumn { name } => AlterTableAction::DropColumn { name },
         AlterTableAction::AddConstraint { constraint, origin } => AlterTableAction::AddConstraint {
-            constraint: resolve_constraint(constraint, default_schema),
+            constraint: resolve_constraint(constraint, session),
             origin,
         },
         AlterTableAction::AlterColumnType {
@@ -248,11 +385,11 @@ fn resolve_alter_table_action(
             AlterTableAction::ValidateConstraint { constraint_name }
         }
         AlterTableAction::AttachPartition { child } => AlterTableAction::AttachPartition {
-            child: child.resolve(default_schema),
+            child: session.table(child),
         },
         AlterTableAction::DetachPartition { child, concurrent } => {
             AlterTableAction::DetachPartition {
-                child: child.resolve(default_schema),
+                child: session.table(child),
                 concurrent,
             }
         }
@@ -263,7 +400,7 @@ fn resolve_alter_table_action(
 
 fn resolve_constraint(
     constraint: TableConstraint<QualifiedName>,
-    default_schema: &str,
+    session: &SessionNames<'_>,
 ) -> TableConstraint<ResolvedName> {
     match constraint {
         TableConstraint::PrimaryKey {
@@ -286,7 +423,7 @@ fn resolve_constraint(
         } => TableConstraint::ForeignKey {
             name,
             columns,
-            ref_table: ref_table.resolve(default_schema),
+            ref_table: session.table(ref_table),
             ref_columns,
             not_valid,
         },
@@ -328,6 +465,7 @@ fn resolve_constraint(
 mod tests {
     use super::*;
     use crate::names::RelationName;
+    use rstest::rstest;
     use std::path::PathBuf;
 
     const DEFAULT_SCHEMA: &str = "public";
@@ -468,6 +606,272 @@ mod tests {
             panic!("expected DropTable");
         };
         assert_resolved_into_default_schema(&dt.name, "orders");
+    }
+
+    const TEMPORARY_SCHEMA: &str = "pg_temp";
+
+    fn resolved_sql_units(units: &[&str]) -> Vec<Vec<IrNode>> {
+        let parsed = units
+            .iter()
+            .enumerate()
+            .map(|(i, sql)| MigrationUnit {
+                id: format!("{i:03}"),
+                statements: crate::parser::pg_query::parse_sql(sql),
+                source_file: PathBuf::from(format!("{i:03}.sql")),
+                source_line_offset: 1,
+                run_in_transaction: true,
+                is_down: false,
+            })
+            .collect();
+        resolve_units(parsed, DEFAULT_SCHEMA)
+            .into_iter()
+            .map(|unit| unit.statements.into_iter().map(|stmt| stmt.node).collect())
+            .collect()
+    }
+
+    fn resolved_sql(sql: &str) -> Vec<IrNode> {
+        resolved_sql_units(&[sql]).remove(0)
+    }
+
+    /// The relation name a statement is about: the table of a table
+    /// statement, the index of an index statement.
+    fn subject(node: &IrNode) -> &ResolvedName {
+        match node {
+            IrNode::CreateTable(ct) => &ct.name,
+            IrNode::AlterTable(at) => &at.name,
+            IrNode::CreateIndex(ci) => &ci.table_name,
+            IrNode::DropIndex(di) => &di.index_name,
+            IrNode::DropTable(dt) => &dt.name,
+            IrNode::TruncateTable(tt) => &tt.name,
+            IrNode::InsertInto(ii) => &ii.table_name,
+            IrNode::UpdateTable(ut) => &ut.table_name,
+            IrNode::DeleteFrom(df) => &df.table_name,
+            IrNode::Cluster(c) => &c.table,
+            IrNode::RenameTable { name, .. } => name,
+            IrNode::RenameColumn { table, .. } => table,
+            IrNode::RenameIndex { index, .. } => index,
+            IrNode::RenameConstraint { table, .. } => table,
+            IrNode::Reindex(Reindex {
+                target: ReindexTarget::Relation(name),
+                ..
+            }) => name,
+            other => panic!("statement without a subject relation: {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn assert_resolved_into_temporary_schema(name: &ResolvedName, bare_name: &str) {
+        assert_eq!(
+            name.relation(),
+            &RelationName::new(TEMPORARY_SCHEMA, bare_name)
+        );
+        assert_eq!(name.display_name(), bare_name);
+    }
+
+    #[rstest]
+    #[case::temp("CREATE TEMP TABLE stage (id bigint);")]
+    #[case::temporary_on_commit_drop("CREATE TEMPORARY TABLE stage (id bigint) ON COMMIT DROP;")]
+    #[case::if_not_exists("CREATE TEMP TABLE IF NOT EXISTS stage (id bigint);")]
+    fn temporary_table_resolves_into_the_temporary_schema_and_displays_bare(#[case] sql: &str) {
+        let nodes = resolved_sql(sql);
+
+        assert_resolved_into_temporary_schema(subject(&nodes[0]), "stage");
+    }
+
+    #[rstest]
+    #[case::permanent("CREATE TABLE stage (id bigint);")]
+    #[case::unlogged("CREATE UNLOGGED TABLE stage (id bigint);")]
+    fn table_that_is_not_temporary_resolves_into_the_default_schema(#[case] sql: &str) {
+        let nodes = resolved_sql(sql);
+
+        assert_resolved_into_default_schema(subject(&nodes[0]), "stage");
+    }
+
+    #[rstest]
+    #[case::alter_table("ALTER TABLE stage ADD COLUMN b int;")]
+    #[case::create_index("CREATE INDEX stage_idx ON stage (id);")]
+    #[case::drop_table("DROP TABLE stage;")]
+    #[case::truncate("TRUNCATE stage;")]
+    #[case::insert("INSERT INTO stage VALUES (1);")]
+    #[case::update("UPDATE stage SET id = 2;")]
+    #[case::delete("DELETE FROM stage;")]
+    #[case::rename_table("ALTER TABLE stage RENAME TO staging;")]
+    #[case::rename_column("ALTER TABLE stage RENAME COLUMN id TO ref;")]
+    #[case::rename_constraint("ALTER TABLE stage RENAME CONSTRAINT stage_pkey TO stage_pk;")]
+    #[case::reindex("REINDEX TABLE stage;")]
+    fn unqualified_name_of_a_temporary_table_created_earlier_in_the_unit_resolves_to_it(
+        #[case] statement: &str,
+    ) {
+        let nodes = resolved_sql(&format!(
+            "CREATE TABLE stage (id bigint);
+             CREATE TEMP TABLE stage (id bigint PRIMARY KEY);
+             {statement}"
+        ));
+
+        assert_resolved_into_temporary_schema(subject(&nodes[2]), "stage");
+    }
+
+    #[test]
+    fn name_qualified_with_another_schema_is_not_the_temporary_table() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             ALTER TABLE public.stage ADD COLUMN b int;",
+        );
+
+        assert_resolved_into_written_schema(subject(&nodes[1]), DEFAULT_SCHEMA, "stage");
+    }
+
+    #[test]
+    fn name_written_in_pg_temp_resolves_into_the_temporary_schema_and_displays_it() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             ALTER TABLE pg_temp.stage ADD COLUMN b int;",
+        );
+
+        assert_resolved_into_written_schema(subject(&nodes[1]), TEMPORARY_SCHEMA, "stage");
+    }
+
+    #[test]
+    fn table_created_in_pg_temp_takes_its_unqualified_name_for_the_rest_of_the_unit() {
+        let nodes = resolved_sql(
+            "CREATE TABLE pg_temp.stage (id bigint);
+             ALTER TABLE stage ADD COLUMN b int;",
+        );
+
+        assert_resolved_into_temporary_schema(subject(&nodes[1]), "stage");
+    }
+
+    #[test]
+    fn name_before_the_temporary_table_is_created_resolves_into_the_default_schema() {
+        let nodes = resolved_sql(
+            "ALTER TABLE stage ADD COLUMN b int;
+             CREATE TEMP TABLE stage (id bigint);",
+        );
+
+        assert_resolved_into_default_schema(subject(&nodes[0]), "stage");
+    }
+
+    #[test]
+    fn name_after_the_temporary_table_is_dropped_resolves_into_the_default_schema() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             DROP TABLE stage;
+             ALTER TABLE stage ADD COLUMN b int;",
+        );
+
+        assert_resolved_into_temporary_schema(subject(&nodes[1]), "stage");
+        assert_resolved_into_default_schema(subject(&nodes[2]), "stage");
+    }
+
+    #[test]
+    fn name_in_a_later_unit_resolves_into_the_default_schema() {
+        let units = resolved_sql_units(&[
+            "CREATE TEMP TABLE stage (id bigint);",
+            "ALTER TABLE stage ADD COLUMN b int;",
+        ]);
+
+        assert_resolved_into_default_schema(subject(&units[1][0]), "stage");
+    }
+
+    #[test]
+    fn permanent_table_created_under_a_temporary_tables_name_resolves_into_the_default_schema() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             CREATE TABLE stage (id bigint);",
+        );
+
+        assert_resolved_into_default_schema(subject(&nodes[1]), "stage");
+    }
+
+    #[test]
+    fn renamed_temporary_table_is_found_under_its_new_name_only() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             ALTER TABLE stage RENAME TO staging;
+             ALTER TABLE staging ADD COLUMN b int;
+             ALTER TABLE stage ADD COLUMN b int;",
+        );
+
+        assert_resolved_into_temporary_schema(subject(&nodes[2]), "staging");
+        assert_resolved_into_default_schema(subject(&nodes[3]), "stage");
+    }
+
+    #[rstest]
+    #[case::drop_index("DROP INDEX stage_idx;")]
+    #[case::rename_index("ALTER INDEX stage_idx RENAME TO stage_id_idx;")]
+    #[case::reindex("REINDEX INDEX stage_idx;")]
+    fn unqualified_name_of_an_index_created_on_a_temporary_table_resolves_to_it(
+        #[case] statement: &str,
+    ) {
+        let nodes = resolved_sql(&format!(
+            "CREATE TEMP TABLE stage (id bigint);
+             CREATE INDEX stage_idx ON stage (id);
+             {statement}"
+        ));
+
+        assert_resolved_into_temporary_schema(subject(&nodes[2]), "stage_idx");
+    }
+
+    #[rstest]
+    #[case::dropped("DROP INDEX stage_idx;", "DROP INDEX stage_idx;")]
+    #[case::renamed_away(
+        "ALTER INDEX stage_idx RENAME TO stage_id_idx;",
+        "DROP INDEX stage_idx;"
+    )]
+    #[case::dropped_with_its_table("DROP TABLE stage;", "DROP INDEX stage_idx;")]
+    fn index_name_a_temporary_index_no_longer_has_resolves_into_the_default_schema(
+        #[case] freeing_statement: &str,
+        #[case] statement: &str,
+    ) {
+        let nodes = resolved_sql(&format!(
+            "CREATE TEMP TABLE stage (id bigint);
+             CREATE INDEX stage_idx ON stage (id);
+             {freeing_statement}
+             {statement}"
+        ));
+
+        assert_resolved_into_default_schema(subject(&nodes[3]), "stage_idx");
+    }
+
+    #[test]
+    fn renamed_temporary_index_is_found_under_its_new_name() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             CREATE INDEX stage_idx ON stage (id);
+             ALTER INDEX stage_idx RENAME TO stage_id_idx;
+             DROP INDEX stage_id_idx;",
+        );
+
+        assert_resolved_into_temporary_schema(subject(&nodes[3]), "stage_id_idx");
+    }
+
+    #[test]
+    fn index_created_on_a_permanent_table_resolves_into_the_default_schema() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint);
+             CREATE INDEX stage_idx ON stage (id);
+             CREATE TABLE orders (id bigint);
+             CREATE INDEX orders_idx ON orders (id);
+             DROP INDEX orders_idx;",
+        );
+
+        assert_resolved_into_default_schema(subject(&nodes[4]), "orders_idx");
+    }
+
+    #[test]
+    fn foreign_key_to_a_temporary_table_resolves_to_it() {
+        let nodes = resolved_sql(
+            "CREATE TEMP TABLE stage (id bigint PRIMARY KEY);
+             CREATE TEMP TABLE stage_lines (stage_id bigint REFERENCES stage (id));",
+        );
+
+        let IrNode::CreateTable(ct) = &nodes[1] else {
+            panic!("expected CreateTable");
+        };
+        let [TableConstraint::ForeignKey { ref_table, .. }] = ct.constraints.as_slice() else {
+            panic!("expected one ForeignKey constraint");
+        };
+        assert_resolved_into_temporary_schema(ref_table, "stage");
     }
 
     #[test]

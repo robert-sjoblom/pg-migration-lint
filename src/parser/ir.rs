@@ -3,7 +3,7 @@
 //! The IR layer decouples the parser from the rule engine. It represents
 //! only the information needed for linting, not the full PostgreSQL AST.
 
-use crate::names::{RelationName, ResolvedName};
+use crate::names::{RelationName, ResolvedName, TEMPORARY_SCHEMA};
 use std::fmt;
 
 /// A parsed SQL statement mapped to a high-level operation.
@@ -438,6 +438,12 @@ impl QualifiedName {
             Some(schema) => ResolvedName::new(RelationName::new(schema, self.name), false),
             None => ResolvedName::new(RelationName::new(default_schema, self.name), true),
         }
+    }
+
+    /// Resolve this unqualified name to the temporary relation of that name,
+    /// in [`TEMPORARY_SCHEMA`]. Messages omit the schema, as the SQL did.
+    pub(crate) fn resolve_as_temporary(self) -> ResolvedName {
+        ResolvedName::new(RelationName::new(TEMPORARY_SCHEMA, self.name), true)
     }
 }
 

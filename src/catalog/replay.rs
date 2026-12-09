@@ -16,18 +16,40 @@ mod statement_names;
 #[cfg(test)]
 mod tests;
 
-/// Apply a single migration unit's IR nodes to mutate the catalog.
-///
-/// Called by the pipeline for each unit in order. Each statement in the
-/// unit is applied sequentially. Statements that reference tables not
-/// present in the catalog are silently skipped (the table may belong
-/// to a different schema or be managed outside the tracked migrations).
+/// Apply a single migration unit to the catalog: its statements
+/// ([`apply_statements`]), then the end of its session
+/// ([`end_session`]). The catalog is then what the next unit runs against.
 pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit) {
+    apply_statements(catalog, unit);
+    end_session(catalog);
+}
+
+/// Apply a single migration unit's IR nodes to mutate the catalog, leaving
+/// its session open: the temporary tables it created are still there, as
+/// the unit's last statement leaves them.
+///
+/// Each statement in the unit is applied sequentially. Statements that
+/// reference tables not present in the catalog are silently skipped (the
+/// table may belong to a different schema or be managed outside the tracked
+/// migrations).
+pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
     for located in &unit.statements {
         if let Some(warning) = apply_node(catalog, &located.node) {
             eprintln!("warning: {warning}");
         }
     }
+}
+
+/// End the session a unit ran in: its temporary tables go, with their
+/// indexes, so no later unit sees them or finds their names taken.
+/// PostgreSQL drops a temporary table at the end of its session, or of its
+/// transaction with `ON COMMIT DROP` (PostgreSQL documentation, `CREATE
+/// TABLE`, the `TEMPORARY` parameter). Whether a migration tool runs the
+/// next unit in the same session is not measured; replay takes each unit to
+/// start without temporary tables, so a name only one of them has is never
+/// evidence that a later statement fails.
+pub(crate) fn end_session(catalog: &mut Catalog) {
+    catalog.remove_temporary_tables();
 }
 
 /// Apply a single IR node to the catalog. Returns a warning when the

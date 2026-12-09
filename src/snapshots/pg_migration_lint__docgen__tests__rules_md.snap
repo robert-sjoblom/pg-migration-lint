@@ -830,6 +830,8 @@ Each statement is checked against the schema as it stands just before it, so a n
 
 The statements after a rejected one are still checked, by this rule and by the others, as if the migration went on past it, in or out of a transaction. Once the failing statement is fixed and the migration runs again, they run too, so their findings still apply.
 
+Temporary tables and their indexes live in a schema of their own and are gone when the migration ends, so a name one of them has is free for permanent tables and indexes, and for the temporary tables of later migrations. A table made with `CREATE TEMPORARY TABLE ... AS` or `SELECT ... INTO TEMPORARY` is not recognised as temporary yet: an index on it that reuses the name of a permanent table or index is reported though PostgreSQL accepts it.
+
 Down migrations (`.down.sql`, `_down.sql`) are not checked. This dates from when a down file was linted against the schema at its place in the filename order, which for a go-migrate `000001_create_users.down.sql` is the schema before its up migration ran. A down migration is now linted against the schema right after its up migration, and checking it is planned as the last step of [#328](https://github.com/robert-sjoblom/pg-migration-lint/issues/328). The rules that leave a statement this rule reports to it (listed below) report a down migration's statements as usual.
 
 It currently detects:

@@ -30,7 +30,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 
 1. **Input Layer** (`src/input/`): Loads raw SQL and Liquibase migrations
 2. **Parser** (`src/parser/`): Converts SQL to Intermediate Representation (IR) using `pg_query` bindings
-3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names
+3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
 5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM301-PGM303, PGM401-PGM403, PGM501-PGM509)
 6. **Output** (`src/output/`): Emits SARIF, SonarQube JSON, or text
@@ -125,6 +125,7 @@ The catalog tracks:
 - Primary key existence
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
 - Table, column and index renames. A renamed table stays in its schema and its partitions' `parent_table` follows it. A renamed column is renamed in its table's indexes, constraints and partition key. A table or index rename PostgreSQL rejects because the new name is taken changes nothing
+- Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. `CREATE TEMPORARY TABLE ... AS` is not a `CreateTable` node and is not tracked
 - `incomplete` on a table that an unparseable statement names (its `table_hint`)
 - `DROP SCHEMA ... CASCADE`, which drops every table in the schema. Without CASCADE it changes nothing
 
@@ -226,7 +227,7 @@ The replay engine (`src/catalog/replay.rs`) applies a unit with:
 pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit);
 ```
 
-`MigrationUnit` defaults to `MigrationUnit<ResolvedName>`, so replay only accepts units that have been through `resolve_units`.
+`MigrationUnit` defaults to `MigrationUnit<ResolvedName>`, so replay only accepts units that have been through `resolve_units`. `apply` is `apply_statements` followed by `end_session`, which removes the unit's temporary tables.
 
 `LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Only up units change them:
 ```rust
@@ -241,14 +242,15 @@ impl LintPipeline {
 
     fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
-        apply(&mut self.catalog, unit);
+        apply_statements(&mut self.catalog, unit);
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog
                                                           // pgm027_enabled = rules.contains(&RuleId::Pgm027)
+        end_session(&mut self.catalog);                   // the unit's temporary tables go
     }
 
     fn lint_down(&self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {  // &self: changes nothing
-        let catalog_after = self.catalog.clone() with unit applied;
+        let catalog_after = self.catalog.clone() with the unit's statements applied;  // its temporary tables stay
         created = self.tables_created_in_change plus the tables the unit creates;
         run rules with (&self.catalog, &catalog_after) and created;
                                                           // pgm027_enabled = rules.contains(&RuleId::Pgm027)
@@ -288,7 +290,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` covers both FKs
-- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes)
+- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
 - `clean/` - All migrations correct, expect 0 findings
 - `down-migrations/` - A `_down.sql` that drops the table its up creates; the later `V002__index_users_email.sql` must still see the table (down migrations never change the replayed schema)
 - `enterprise/` - Realistic 31-file migration history
