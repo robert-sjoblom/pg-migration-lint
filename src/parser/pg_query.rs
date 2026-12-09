@@ -126,10 +126,16 @@ fn skip_whitespace_and_line_comments(source: &str, mut pos: usize) -> usize {
 
 /// Convert a byte offset into a 1-based line number.
 ///
-/// Counts the number of newline characters in `source[..offset]` and adds 1.
+/// Counts the newline bytes before `offset` and adds 1. `offset` need not be
+/// a char boundary: the last byte of a statement can be inside a multibyte
+/// character.
 fn byte_offset_to_line(source: &str, offset: usize) -> usize {
     let clamped = offset.min(source.len());
-    source[..clamped].matches('\n').count() + 1
+    source.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
 }
 
 /// Convert a pg_query `NodeEnum` into one or more IR nodes.
