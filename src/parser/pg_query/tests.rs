@@ -2135,6 +2135,25 @@ fn test_detach_partition() {
 }
 
 #[test]
+fn test_detach_partition_finalize() {
+    let nodes = parse_sql("ALTER TABLE measurements DETACH PARTITION measurements_2023 FINALIZE;");
+    assert_eq!(nodes.len(), 1);
+    match &nodes[0].node {
+        IrNode::AlterTable(at) => {
+            assert_eq!(at.actions.len(), 1);
+            match &at.actions[0] {
+                AlterTableAction::DetachPartition { child, concurrent } => {
+                    assert_eq!(child.name, "measurements_2023");
+                    assert!(concurrent);
+                }
+                other => panic!("Expected DetachPartition, got {:?}", other),
+            }
+        }
+        other => panic!("Expected AlterTable, got {:?}", other),
+    }
+}
+
+#[test]
 fn test_detach_partition_concurrently() {
     let nodes =
         parse_sql("ALTER TABLE measurements DETACH PARTITION measurements_2024 CONCURRENTLY;");

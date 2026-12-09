@@ -1274,6 +1274,60 @@ fn spike_partition_cmd_is_not_combinable() {
     }
 }
 
+/// Probe the AST for `DETACH PARTITION ... FINALIZE`: it must get the
+/// `AtDetachPartitionFinalize` subtype, and its `PartitionCmd` must carry the
+/// child name. The plain and `CONCURRENTLY` forms keep `AtDetachPartition`.
+#[test]
+fn spike_detach_partition_finalize_ast() {
+    use pg_query::protobuf::AlterTableType;
+
+    let cases = [
+        (
+            "ALTER TABLE p DETACH PARTITION x FINALIZE;",
+            AlterTableType::AtDetachPartitionFinalize,
+            false,
+        ),
+        (
+            "ALTER TABLE p DETACH PARTITION x CONCURRENTLY;",
+            AlterTableType::AtDetachPartition,
+            true,
+        ),
+        (
+            "ALTER TABLE p DETACH PARTITION x;",
+            AlterTableType::AtDetachPartition,
+            false,
+        ),
+    ];
+    for (sql, expected_subtype, expected_concurrent) in cases {
+        let parsed = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT)
+            .unwrap_or_else(|e| panic!("{sql} failed to parse: {e}"));
+        let stmt = parsed.protobuf.stmts[0]
+            .stmt
+            .as_ref()
+            .and_then(|s| s.node.as_ref())
+            .unwrap_or_else(|| panic!("{sql}: no statement node"));
+        let pg_query::NodeEnum::AlterTableStmt(alter) = stmt else {
+            panic!("{sql}: expected AlterTableStmt, got {stmt:?}");
+        };
+        assert_eq!(alter.cmds.len(), 1, "{sql}: expected one command");
+        let Some(pg_query::NodeEnum::AlterTableCmd(cmd)) = alter.cmds[0].node.as_ref() else {
+            panic!("{sql}: expected AlterTableCmd");
+        };
+        assert_eq!(cmd.subtype(), expected_subtype, "{sql}: subtype");
+        let Some(pg_query::NodeEnum::PartitionCmd(pc)) =
+            cmd.def.as_ref().and_then(|d| d.node.as_ref())
+        else {
+            panic!("{sql}: expected PartitionCmd in def");
+        };
+        let child = pc
+            .name
+            .as_ref()
+            .unwrap_or_else(|| panic!("{sql}: PartitionCmd has no child name"));
+        assert_eq!(child.relname, "x", "{sql}: child name");
+        assert_eq!(pc.concurrent, expected_concurrent, "{sql}: concurrent flag");
+    }
+}
+
 /// Inspect the `exclusions` field on an EXCLUDE `Constraint` node — does each
 /// element come through as a `List` pairing an `IndexElem` with an operator
 /// name list, and how do plain-column vs. expression elements differ?

@@ -102,3 +102,23 @@ fn test_dropping_whole_hierarchies_partitions_first_reports_only_the_drops() {
         common::format_findings(&findings)
     );
 }
+
+/// The recovery from an interrupted `DETACH ... CONCURRENTLY`: `FINALIZE`
+/// makes the child standalone, so the following DROP locks no parent. Replay
+/// must clear the child's `parent_table` for PGM024 to stay silent. Before
+/// `FINALIZE` parsed as a detach, the child stayed attached and PGM024 fired.
+#[test]
+fn test_finalize_then_drop_no_finding() {
+    let findings = common::lint_fixture_rules(
+        "partition-lock-hazard",
+        &["V005__finalize_then_drop.sql"],
+        &["PGM024"],
+    );
+
+    assert!(
+        findings.is_empty(),
+        "DETACH PARTITION ... FINALIZE then DROP TABLE completes the safe detach, so the \
+         DROP locks no parent and PGM024 must not fire. Got:\n  {}",
+        common::format_findings(&findings)
+    );
+}

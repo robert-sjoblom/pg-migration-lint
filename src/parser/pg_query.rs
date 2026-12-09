@@ -732,7 +732,12 @@ fn convert_alter_table_cmd(
                 }],
             }
         }
-        pg_query::protobuf::AlterTableType::AtDetachPartition => {
+        // `FINALIZE` completes an interrupted `DETACH ... CONCURRENTLY`: it takes
+        // no ACCESS EXCLUSIVE lock on the parent, so it is treated as concurrent.
+        pg_query::protobuf::AlterTableType::AtDetachPartition
+        | pg_query::protobuf::AlterTableType::AtDetachPartitionFinalize => {
+            let finalize = cmd.subtype()
+                == pg_query::protobuf::AlterTableType::AtDetachPartitionFinalize;
             let result = cmd
                 .def
                 .as_ref()
@@ -746,7 +751,10 @@ fn convert_alter_table_cmd(
                 });
             match result {
                 Some((child, concurrent)) => {
-                    vec![AlterTableAction::DetachPartition { child, concurrent }]
+                    vec![AlterTableAction::DetachPartition {
+                        child,
+                        concurrent: concurrent || finalize,
+                    }]
                 }
                 None => vec![AlterTableAction::Other {
                     description: "DETACH PARTITION (unparseable)".to_string(),
