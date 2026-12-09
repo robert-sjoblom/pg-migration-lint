@@ -58,6 +58,23 @@ jobs:
       - name: Run Clippy (verify/lock-tests)
         run: cargo clippy --manifest-path verify/lock-tests/Cargo.toml --all-targets -- -D warnings
 
+  download-script:
+    name: Download script test
+    # ubuntu-latest, unlike the other jobs: consumers run the action there,
+    # and this job builds nothing, so it does not need the image's libclang.
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run download-binary.sh tests
+        run: bash scripts/tests/test-download-binary.sh
+
   test:
     name: Test
     runs-on: ubuntu-24.04

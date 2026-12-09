@@ -1,28 +1,35 @@
 #!/usr/bin/env bash
 #
-# gh-stub.sh — fake `gh` CLI for test-download-binary.sh. Simulates
-# `gh release view` / `gh release download` / `gh api repos/<repo>/releases`
-# without any network access, and logs every invocation for the test to
-# assert against.
+# gh-stub.sh: fake `gh` CLI for test-download-binary.sh. Simulates
+# `gh release view <tag>` / `gh release download` /
+# `gh api repos/<repo>/releases` without any network access, and logs every
+# invocation for the test to assert against. `gh release view` without a tag
+# (the latest release) is deliberately unstubbed: download-binary.sh must not
+# ask for it, because the latest release can still lack its assets.
 #
 # Required environment (set by the test harness, not a real caller):
 #   GH_STUB_LOG          file to append "gh <args...>" invocation lines to.
-#   GH_STUB_KNOWN_TAG    a ref that this stub treats as an existing release
-#                        tag (i.e. `gh release view <that ref>` succeeds).
-#   GH_STUB_LATEST_TAG   the tag name returned as the "latest release" when
-#                        queried without a positional ref.
-#   GH_STUB_SHA256_MODE  how this stub responds to a `--pattern *.sha256`
-#                        download request:
-#                          match    - writes a correct .sha256 file for the
-#                                     tarball already written into $dir.
-#                          mismatch - writes a .sha256 file with a
-#                                     deliberately wrong digest.
-#                          missing  - exits non-zero, mirroring real gh's
-#                                     "no assets matched patterns" behavior
-#                                     for a release published before
-#                                     checksums existed.
+#   GH_STUB_KNOWN_TAGS   space-separated tags that are releases. `gh release
+#                        view <tag>` of any other tag fails with gh's
+#                        "release not found".
+#   GH_STUB_SHA256_MODE  the state of the release's .sha256 asset:
+#                          match          - listed; downloads a correct
+#                                           .sha256 file for the tarball
+#                                           already written into $dir.
+#                          mismatch       - listed; downloads a .sha256 file
+#                                           with a deliberately wrong digest.
+#                          unlisted       - not in the release's asset list,
+#                                           as on a release published before
+#                                           checksums existed.
+#                          download-fails - listed, but downloading it fails.
 #
 # Optional environment:
+#   GH_STUB_TARBALL_MODE       the state of the release's tarball asset: `ok`
+#                              (the default: listed and downloadable),
+#                              `unlisted` or `download-fails`, as above.
+#   GH_STUB_RELEASE_VIEW_ERROR makes every `gh release view <tag>` fail with
+#                              this message on stderr, known tag or not, like
+#                              an API error or a rate limit.
 #   GH_STUB_RELEASES_RESPONSE  the JSON array that
 #                              `gh api repos/<repo>/releases` responds with.
 #                              The stub applies the caller's `--jq` filter to
@@ -35,9 +42,18 @@
 set -euo pipefail
 
 : "${GH_STUB_LOG:?}"
-: "${GH_STUB_KNOWN_TAG:?}"
-: "${GH_STUB_LATEST_TAG:?}"
+: "${GH_STUB_KNOWN_TAGS:?}"
 : "${GH_STUB_SHA256_MODE:?}"
+tarball_mode="${GH_STUB_TARBALL_MODE:-ok}"
+
+case "$GH_STUB_SHA256_MODE" in
+  match|mismatch|unlisted|download-fails) ;;
+  *) echo "gh-stub: unknown GH_STUB_SHA256_MODE: $GH_STUB_SHA256_MODE" >&2; exit 99 ;;
+esac
+case "$tarball_mode" in
+  ok|unlisted|download-fails) ;;
+  *) echo "gh-stub: unknown GH_STUB_TARBALL_MODE: $tarball_mode" >&2; exit 99 ;;
+esac
 
 printf 'gh %s\n' "$*" >> "$GH_STUB_LOG"
 
@@ -61,14 +77,32 @@ fi
 case "${1:-} ${2:-}" in
   "release view")
     shift 2
-    if [[ "${1:-}" != --* ]]; then
-      # Positional ref form: gh release view <ref> --repo <repo>
-      ref="$1"
-      [[ "$ref" == "$GH_STUB_KNOWN_TAG" ]] && exit 0 || exit 1
+    if [[ $# -eq 0 || "$1" == --* ]]; then
+      echo "gh-stub: unstubbed invocation: release view without a tag" >&2
+      exit 99
     fi
-    # No positional ref: gh release view --repo <repo> --json tagName -q .tagName
-    printf '%s\n' "$GH_STUB_LATEST_TAG"
-    exit 0
+    ref="$1"
+    shift
+    jq_filter="."
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --jq|-q) jq_filter="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [[ -n "${GH_STUB_RELEASE_VIEW_ERROR:-}" ]]; then
+      echo "$GH_STUB_RELEASE_VIEW_ERROR" >&2
+      exit 1
+    fi
+    if [[ " $GH_STUB_KNOWN_TAGS " != *" $ref "* ]]; then
+      echo "release not found" >&2
+      exit 1
+    fi
+    asset_names=("liquibase-bridge.jar")
+    [[ "$tarball_mode" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz")
+    [[ "$GH_STUB_SHA256_MODE" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz.sha256")
+    printf '%s\n' "${asset_names[@]}" | jq -R '{name: .}' | jq -s '{assets: .}' | jq -r "$jq_filter"
+    exit
     ;;
   "release download")
     shift 2
@@ -89,28 +123,30 @@ case "${1:-} ${2:-}" in
     : "$tag" "$repo" # asserted by the caller via the invocation log, not here
     mkdir -p "$dir"
 
+    asset_mode="$tarball_mode"
+    [[ "$pattern" == *.sha256 ]] && asset_mode="$GH_STUB_SHA256_MODE"
+    case "$asset_mode" in
+      unlisted)
+        echo "no assets match the file pattern" >&2
+        exit 1
+        ;;
+      download-fails)
+        echo "gh-stub: simulated download failure of $pattern" >&2
+        exit 1
+        ;;
+    esac
+
     if [[ "$pattern" == *.sha256 ]]; then
       tarball_name="${pattern%.sha256}"
-      case "$GH_STUB_SHA256_MODE" in
-        missing)
-          exit 1
-          ;;
-        match)
-          (cd "$dir" && sha256sum "$tarball_name") > "$dir/$pattern"
-          exit 0
-          ;;
-        mismatch)
-          real_line="$(cd "$dir" && sha256sum "$tarball_name")"
-          bad_line="0${real_line:1}"
-          [[ "$bad_line" == "$real_line" ]] && bad_line="1${real_line:1}"
-          printf '%s\n' "$bad_line" > "$dir/$pattern"
-          exit 0
-          ;;
-        *)
-          echo "gh-stub: unknown GH_STUB_SHA256_MODE: $GH_STUB_SHA256_MODE" >&2
-          exit 99
-          ;;
-      esac
+      if [[ "$GH_STUB_SHA256_MODE" == match ]]; then
+        (cd "$dir" && sha256sum "$tarball_name") > "$dir/$pattern"
+      else
+        real_line="$(cd "$dir" && sha256sum "$tarball_name")"
+        bad_line="0${real_line:1}"
+        [[ "$bad_line" == "$real_line" ]] && bad_line="1${real_line:1}"
+        printf '%s\n' "$bad_line" > "$dir/$pattern"
+      fi
+      exit 0
     fi
 
     workdir="$(mktemp -d)"

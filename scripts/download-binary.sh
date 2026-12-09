@@ -55,14 +55,14 @@
 # Checksum verification: .github/workflows/release-please.yml publishes a
 # `.sha256` asset alongside pg-migration-lint-x86_64-linux.tar.gz, and this
 # script downloads and verifies it (`sha256sum -c`) before extracting.
-# Releases published before this verification step was added have no
-# `.sha256` asset; when that download fails, this script warns loudly and
-# falls back to installing unverified, matching this script's original
-# behavior. A `.sha256` asset that is present but fails verification is
-# treated as fatal — the script exits before extracting anything.
-# A major-version ref such as `v2` only resolves to a release that has both
-# assets, so that fallback applies only to an exact release tag or to the
-# latest release.
+# Whether a release has the `.sha256` is read from its asset list, never
+# inferred from a failed download: when it is listed, failing to download or
+# verify it is fatal. Releases before v2.16.0 never got one, so an exact tag
+# older than that installs unverified, with a warning. From v2.16.0 on, a
+# release without it is an error.
+# A major-version ref such as `v2`, and a ref that is no release tag at all,
+# only resolve to a release that has both assets, so the unverified install
+# applies only to an exact release tag older than v2.16.0.
 
 set -euo pipefail
 
@@ -70,6 +70,10 @@ readonly ASSET_PATTERN='pg-migration-lint-x86_64-linux.tar.gz'
 readonly ASSET_RUNNER_OS='Linux'
 readonly ASSET_RUNNER_ARCH='X64'
 readonly BINARY_NAME='pg-migration-lint'
+readonly RELEASE_TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+$'
+# v2.16.0 is the first release of robert-sjoblom/pg-migration-lint that
+# published a .sha256 asset; v2.15.0 and everything older has none.
+readonly FIRST_RELEASE_WITH_CHECKSUM='v2.16.0'
 
 : "${ACTION_REPOSITORY:?ACTION_REPOSITORY is required — see header comment}"
 : "${ACTION_REF:?ACTION_REF is required — see header comment}"
@@ -82,17 +86,24 @@ if [[ "$RUNNER_OS" != "$ASSET_RUNNER_OS" || "$RUNNER_ARCH" != "$ASSET_RUNNER_ARC
   exit 1
 fi
 
+for required_tool in gh tar sha256sum; do
+  if ! command -v "$required_tool" >/dev/null 2>&1; then
+    echo "ERROR: ${required_tool} is not installed or not on PATH. The ${BINARY_NAME} action needs gh, tar and sha256sum on the runner." >&2
+    exit 1
+  fi
+done
+
 # release-please publishes a release before the release workflow uploads its
 # assets, so the newest release can lack the binary or its checksum for a few
-# minutes. Requiring both keeps a `vN` ref on the previous release during
-# that window instead of installing unverified.
+# minutes. Requiring both keeps a `vN` ref, or a ref that is no release tag,
+# on the previous release during that window instead of installing unverified.
 readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")) | .tag_name"
 
-newest_release_in_major() {
-  local repo="$1" major="$2" release_tags
+newest_verifiable_release() {
+  local repo="$1" tag_regex="$2" release_tags
 
   release_tags="$(gh api "repos/${repo}/releases?per_page=100" --paginate --jq "$RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ")" || return 1
-  { grep -E "^${major}\.[0-9]+\.[0-9]+$" <<<"$release_tags" || true; } | sort -V | tail -n 1
+  { grep -E "$tag_regex" <<<"$release_tags" || true; } | sort -V | tail -n 1
 }
 
 # Resolve the release tag to download from the ref the action was pinned to:
@@ -100,14 +111,22 @@ newest_release_in_major() {
 #     .github/workflows/release-please.yml): the newest published v2.x.y
 #     release that ships the binary and its .sha256, so a newer major is
 #     never picked up;
-#   - an exact release tag such as `v1.2.3`: that release;
-#   - anything else, such as `@main` or a commit SHA: the latest release.
+#   - an exact release tag such as `v1.2.3`: that release and no other. It is
+#     returned without a lookup; the asset lookup below fails if it does not
+#     exist or cannot be read;
+#   - anything else, such as `@main` or a commit SHA: the newest published
+#     release of any major that ships the binary and its .sha256, with a
+#     notice naming it.
 resolve_tag() {
-  local repo="$1" ref="$2"
+  local repo="$1" ref="$2" tag
+
+  if [[ "$ref" =~ $RELEASE_TAG_REGEX ]]; then
+    printf '%s\n' "$ref"
+    return 0
+  fi
 
   if [[ "$ref" =~ ^v[0-9]+$ ]]; then
-    local tag
-    if ! tag="$(newest_release_in_major "$repo" "$ref")"; then
+    if ! tag="$(newest_verifiable_release "$repo" "^${ref}\.[0-9]+\.[0-9]+$")"; then
       echo "ERROR: could not list the releases of ${repo} to resolve ${ref}." >&2
       return 1
     fi
@@ -119,32 +138,73 @@ resolve_tag() {
     return 0
   fi
 
-  if gh release view "$ref" --repo "$repo" >/dev/null 2>&1; then
-    printf '%s\n' "$ref"
-    return 0
+  if ! tag="$(newest_verifiable_release "$repo" "$RELEASE_TAG_REGEX")"; then
+    echo "ERROR: could not list the releases of ${repo} to find the newest one for the ref '${ref}'." >&2
+    return 1
   fi
+  if [[ -z "$tag" ]]; then
+    echo "ERROR: ${repo} has no published release with both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets (drafts and prereleases do not count), so there is nothing to install for the ref '${ref}'." >&2
+    return 1
+  fi
+  echo "::notice::${BINARY_NAME}: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, ${tag}, is installed. Pin the action to a release tag to choose the version." >&2
+  printf '%s\n' "$tag"
+}
 
-  gh release view --repo "$repo" --json tagName -q .tagName
+is_at_least() {
+  local version="$1" minimum="$2"
+
+  [[ "$(printf '%s\n' "$version" "$minimum" | sort -V | head -n 1)" == "$minimum" ]]
 }
 
 tag="$(resolve_tag "$ACTION_REPOSITORY" "$ACTION_REF")"
 
+# 2>&1 so a failure message can quote what gh said. On success a stray
+# stderr line is harmless: asset names are only ever matched as whole lines.
+if ! release_assets="$(gh release view "$tag" --repo "$ACTION_REPOSITORY" --json assets --jq '.assets[].name' 2>&1)"; then
+  echo "ERROR: could not look up release ${tag} of ${ACTION_REPOSITORY}, so nothing was installed. gh reported: ${release_assets}" >&2
+  exit 1
+fi
+
+release_has_asset() {
+  grep -Fxq -- "$1" <<<"$release_assets"
+}
+
+if ! release_has_asset "$ASSET_PATTERN"; then
+  echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise pin the action to a release that has the asset." >&2
+  exit 1
+fi
+
+verify_checksum=true
+if ! release_has_asset "$ASSET_PATTERN.sha256"; then
+  if is_at_least "$tag" "$FIRST_RELEASE_WITH_CHECKSUM"; then
+    echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN}.sha256 asset, which every release from ${FIRST_RELEASE_WITH_CHECKSUM} on must have. Refusing to install without verification. If ${tag} was just released, its assets may still be uploading: run the job again." >&2
+    exit 1
+  fi
+  echo "WARNING: no ${ASSET_PATTERN}.sha256 asset on ${tag}; this release predates checksum publishing (${FIRST_RELEASE_WITH_CHECKSUM}). Installing ${BINARY_NAME} without verification." >&2
+  verify_checksum=false
+fi
+
 install_dir="${RUNNER_TEMP:-$(mktemp -d)}/pg-migration-lint-bin"
 mkdir -p "$install_dir"
 
-gh release download "$tag" \
+if ! gh release download "$tag" \
   --repo "$ACTION_REPOSITORY" \
   --pattern "$ASSET_PATTERN" \
   --dir "$install_dir" \
-  --clobber
-
-if ! gh release download "$tag" \
-  --repo "$ACTION_REPOSITORY" \
-  --pattern "$ASSET_PATTERN.sha256" \
-  --dir "$install_dir" \
   --clobber; then
-  echo "WARNING: no ${ASSET_PATTERN}.sha256 asset found for ${tag}; this release predates checksum publishing. Installing ${BINARY_NAME} without verification." >&2
-else
+  echo "ERROR: could not download ${ASSET_PATTERN} from release ${tag} of ${ACTION_REPOSITORY}." >&2
+  exit 1
+fi
+
+if [[ "$verify_checksum" == true ]]; then
+  if ! gh release download "$tag" \
+    --repo "$ACTION_REPOSITORY" \
+    --pattern "$ASSET_PATTERN.sha256" \
+    --dir "$install_dir" \
+    --clobber; then
+    echo "ERROR: release ${tag} lists ${ASSET_PATTERN}.sha256 but it could not be downloaded. Refusing to install without verification." >&2
+    exit 1
+  fi
   if ! (cd "$install_dir" && sha256sum -c "$ASSET_PATTERN.sha256"); then
     echo "ERROR: checksum verification failed for ${ASSET_PATTERN} (release ${tag}). Refusing to install." >&2
     exit 1
