@@ -497,3 +497,27 @@ fn severity_counts_count_a_group_once() {
         }
     );
 }
+
+#[test]
+fn repo_relative_finding_path_is_relative_to_the_repository_root() {
+    let paths = PathNormalizer::new(Path::new("/repo"), Path::new("/repo/backend"));
+
+    assert_eq!(
+        paths.repo_relative_finding_path(Path::new("./db/001.sql")),
+        Some(PathBuf::from("backend/db/001.sql"))
+    );
+    assert_eq!(
+        paths.repo_relative_finding_path(Path::new("/repo/db/002.sql")),
+        Some(PathBuf::from("db/002.sql"))
+    );
+}
+
+#[test]
+fn repo_relative_finding_path_of_a_file_outside_the_repository_is_none() {
+    let paths = PathNormalizer::new(Path::new("/repo"), Path::new("/repo"));
+
+    assert_eq!(
+        paths.repo_relative_finding_path(Path::new("/elsewhere/001.sql")),
+        None
+    );
+}

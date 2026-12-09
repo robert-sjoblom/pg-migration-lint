@@ -29,7 +29,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: 'Exit code returned by the pg-migration-lint CLI (0 = clean, 1 = findings at/above threshold, 2 = tool/config error).'
+    description: 'Exit code returned by the pg-migration-lint CLI (0 = no findings at/above threshold, 1 = findings at/above threshold). Empty when the tool itself fails (exit code 2, a tool/config error). A permission error when posting comments, as on fork pull requests, is not a tool error: the findings go to the job log and annotations and the code is 0 or 1.'
     value: ${{ steps.github-review.outputs.exit-code }}
   findings-count:
     description: 'Total number of findings reported by pg-migration-lint. Repeated findings grouped into one (output.group_threshold) count once.'

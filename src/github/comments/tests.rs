@@ -33,6 +33,59 @@ fn inline_entry(finding: Finding, path: &str, anchor_line: usize) -> InlineEntry
     }
 }
 
+fn outside_diff(finding: Finding) -> SummaryEntry {
+    SummaryEntry {
+        finding,
+        reason: SummaryReason::OutsideDiff,
+    }
+}
+
+fn finding_with_message_of_len(severity: Severity, file: &str, message_len: usize) -> Finding {
+    let mut padded = finding(RuleId::Pgm501, severity, file, 1, 1);
+    padded.message = "x".repeat(message_len);
+    padded
+}
+
+fn all_rule_ids() -> Vec<RuleId> {
+    use strum::IntoEnumIterator as _;
+    RuleId::iter().collect()
+}
+
+/// The summary body for one short finding followed by one whose message is
+/// `padding` bytes long, both for the single rule PGM501.
+fn padded_summary_body(padding: usize) -> String {
+    let summary = [
+        outside_diff(finding(RuleId::Pgm501, Severity::Major, "a.sql", 1, 1)),
+        outside_diff(finding_with_message_of_len(
+            Severity::Major,
+            "b.sql",
+            padding,
+        )),
+    ];
+    summary_comment_body(&summary, SeverityCounts::default(), &[RuleId::Pgm501], None)
+}
+
+/// The padding that makes [`padded_summary_body`] exactly
+/// [`SUMMARY_BODY_MAX_BYTES`] long with the rule explanation embedded.
+fn padding_filling_the_cap_with_embedded_explanations() -> usize {
+    SUMMARY_BODY_MAX_BYTES - padded_summary_body(0).len()
+}
+
+/// The padding that makes [`padded_summary_body`] exactly
+/// [`SUMMARY_BODY_MAX_BYTES`] long with the rule explanation replaced by a
+/// docs link.
+fn padding_filling_the_cap_with_rule_links() -> usize {
+    let linked_padding = padding_filling_the_cap_with_embedded_explanations() + 1;
+    let linked_len = padded_summary_body(linked_padding).len();
+    linked_padding + SUMMARY_BODY_MAX_BYTES - linked_len
+}
+
+fn finding_lines(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter(|line| line.starts_with("- **"))
+        .collect()
+}
+
 mod pure_body_tests {
     use super::*;
 
@@ -213,6 +266,321 @@ mod pure_body_tests {
         assert_eq!(body.matches("<details>").count(), 2);
         assert!(body.contains(RuleId::Pgm001.explain()));
         assert!(body.contains(RuleId::Pgm501.explain()));
+    }
+
+    #[test]
+    fn small_summary_body_is_rendered_in_full() {
+        let summary = [outside_diff(finding(
+            RuleId::Pgm501,
+            Severity::Major,
+            "a.sql",
+            4,
+            6,
+        ))];
+        let counts = SeverityCounts {
+            error: 0,
+            warning: 1,
+            note: 0,
+        };
+
+        let body = summary_comment_body(&summary, counts, &[RuleId::Pgm501], None);
+
+        assert_eq!(
+            body,
+            format!(
+                "## pg-migration-lint\n\n\
+                 | Severity | Count |\n|---|---|\n\
+                 | Error | 0 |\n| Warning | 1 |\n| Note | 0 |\n\n\
+                 ### Findings not shown inline\n\n\
+                 These findings couldn't be anchored to a line in this pull request's diff:\n\n\
+                 - **warning** `PGM501` a.sql:4-6 -- PGM501 test finding \
+                 (outside this pull request's diff)\n\n\
+                 ### Rule explanations\n\n\
+                 <details>\n<summary>PGM501 -- {}</summary>\n\n{}\n\n</details>\n\n\
+                 {SUMMARY_MARKER}\n",
+                RuleId::Pgm501.description(),
+                RuleId::Pgm501.explain(),
+            )
+        );
+    }
+
+    #[test]
+    fn summary_body_for_every_rule_and_thousands_of_findings_stays_under_the_cap() {
+        let summary: Vec<SummaryEntry> = (1..=3000)
+            .map(|line| {
+                outside_diff(finding(
+                    RuleId::Pgm501,
+                    Severity::Major,
+                    "migrations/V042__a_rather_long_migration_file_name.sql",
+                    line,
+                    line,
+                ))
+            })
+            .collect();
+
+        let body = summary_comment_body(&summary, SeverityCounts::default(), &all_rule_ids(), None);
+
+        assert!(
+            body.len() <= SUMMARY_BODY_MAX_BYTES,
+            "body is {} bytes",
+            body.len()
+        );
+        assert!(body.ends_with(&format!("{SUMMARY_MARKER}\n")));
+        let shown = finding_lines(&body).len();
+        assert!(shown > 0 && shown < 3000, "{shown} findings shown");
+        assert!(
+            body.contains(&format!(
+                "{} more findings are not shown here",
+                3000 - shown
+            )),
+            "tail: {}",
+            &body[body.len() - 12_000..body.len() - 11_000]
+        );
+        assert!(body.contains("the Action log and the SARIF report"));
+    }
+
+    #[test]
+    fn every_rule_explanation_together_exceeds_the_cap_and_is_replaced_by_docs_links() {
+        let rule_ids = all_rule_ids();
+
+        let body = summary_comment_body(&[], SeverityCounts::default(), &rule_ids, None);
+
+        assert!(body.len() <= SUMMARY_BODY_MAX_BYTES);
+        assert!(!body.contains("<details>"));
+        for rule_id in rule_ids {
+            let anchor = rule_id.to_string().to_lowercase();
+            assert!(
+                body.contains(&format!(
+                    "- [{rule_id}](https://robert-sjoblom.github.io/pg-migration-lint/rules#{anchor}) -- {}\n",
+                    rule_id.description()
+                )),
+                "no docs link for {rule_id}"
+            );
+        }
+        assert!(body.ends_with(&format!("{SUMMARY_MARKER}\n")));
+    }
+
+    #[test]
+    fn summary_body_exactly_at_the_cap_keeps_embedded_rule_explanations() {
+        let body = padded_summary_body(padding_filling_the_cap_with_embedded_explanations());
+
+        assert_eq!(body.len(), SUMMARY_BODY_MAX_BYTES);
+        assert!(body.contains(RuleId::Pgm501.explain()));
+    }
+
+    #[test]
+    fn summary_body_one_byte_over_the_cap_links_to_the_rule_docs_instead() {
+        let body = padded_summary_body(padding_filling_the_cap_with_embedded_explanations() + 1);
+
+        assert!(body.len() < SUMMARY_BODY_MAX_BYTES);
+        assert!(!body.contains("<details>"));
+        assert!(body.contains(
+            "- [PGM501](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm501) -- "
+        ));
+        assert_eq!(finding_lines(&body).len(), 2);
+        assert!(!body.contains("not shown here"));
+    }
+
+    #[test]
+    fn summary_body_with_rule_links_exactly_at_the_cap_lists_every_finding() {
+        let body = padded_summary_body(padding_filling_the_cap_with_rule_links());
+
+        assert_eq!(body.len(), SUMMARY_BODY_MAX_BYTES);
+        assert_eq!(finding_lines(&body).len(), 2);
+        assert!(!body.contains("not shown here"));
+    }
+
+    #[test]
+    fn summary_body_with_rule_links_one_byte_over_the_cap_omits_the_finding_that_does_not_fit() {
+        let body = padded_summary_body(padding_filling_the_cap_with_rule_links() + 1);
+
+        assert!(body.len() <= SUMMARY_BODY_MAX_BYTES);
+        assert_eq!(
+            finding_lines(&body),
+            ["- **warning** `PGM501` a.sql:1-1 -- PGM501 test finding \
+              (outside this pull request's diff)"]
+        );
+        assert!(body.contains("1 more finding is not shown here"));
+        assert!(body.ends_with(&format!("{SUMMARY_MARKER}\n")));
+    }
+
+    #[test]
+    fn truncated_summary_body_ends_with_the_omission_notice_the_rule_links_and_the_marker() {
+        let body = padded_summary_body(padding_filling_the_cap_with_rule_links() + 1);
+
+        assert!(
+            body.ends_with(&format!(
+                "(outside this pull request's diff)\n\n\
+                 1 more finding is not shown here, because this comment would exceed GitHub's \
+                 size limit. The full list is in the Action log and the SARIF report.\n\n\
+                 ### Rule explanations\n\n\
+                 - [PGM501](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm501) \
+                 -- {}\n\n\
+                 {SUMMARY_MARKER}\n",
+                RuleId::Pgm501.description()
+            )),
+            "tail: {}",
+            &body[body.len().saturating_sub(600)..]
+        );
+    }
+
+    #[test]
+    fn truncated_summary_body_lists_errors_before_notes() {
+        let mut summary: Vec<SummaryEntry> = (1..=3000)
+            .map(|line| outside_diff(finding(RuleId::Pgm101, Severity::Info, "a.sql", line, line)))
+            .collect();
+        summary.push(outside_diff(finding(
+            RuleId::Pgm001,
+            Severity::Critical,
+            "z.sql",
+            7,
+            7,
+        )));
+
+        let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
+
+        let lines = finding_lines(&body);
+        assert!(lines.len() < 3001);
+        assert!(lines[0].starts_with("- **error** `PGM001` z.sql:7-7"));
+    }
+
+    #[test]
+    fn truncated_summary_body_never_cuts_a_finding_line_short() {
+        let summary: Vec<SummaryEntry> = (1..=3000)
+            .map(|line| outside_diff(finding(RuleId::Pgm101, Severity::Info, "a.sql", line, line)))
+            .collect();
+
+        let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
+
+        let lines = finding_lines(&body);
+        assert!(lines.len() < 3000);
+        for line in lines {
+            assert!(
+                line.ends_with("-- PGM101 test finding (outside this pull request's diff)"),
+                "cut line: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn summary_body_lists_the_unposted_inline_findings_after_a_failed_inline_review() {
+        let unposted = [
+            inline_entry(
+                finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
+                "a.sql",
+                3,
+            ),
+            inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3),
+        ];
+        let summary = [outside_diff(finding(
+            RuleId::Pgm101,
+            Severity::Minor,
+            "b.sql",
+            5,
+            5,
+        ))];
+
+        let body = summary_comment_body(
+            &summary,
+            SeverityCounts::default(),
+            &[],
+            Some(InlineFailure {
+                error: "boom",
+                unposted: &unposted,
+            }),
+        );
+
+        assert_eq!(
+            finding_lines(&body),
+            [
+                "- **note** `PGM101` b.sql:5-5 -- PGM101 test finding \
+                 (outside this pull request's diff)",
+                "- **error** `PGM001` a.sql:3-3 -- PGM001 test finding \
+                 (inline comment could not be posted)",
+                "- **note** `PGM401` a.sql:3-3 -- PGM401 test finding Also at lines 8, 13. \
+                 (inline comment could not be posted)",
+            ]
+        );
+        assert!(!body.contains("landed inline"));
+        assert!(!body.contains("couldn't be anchored"));
+    }
+
+    #[test]
+    fn summary_body_after_a_failed_inline_review_with_only_inline_findings_lists_them() {
+        let unposted = [inline_entry(
+            finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
+            "a.sql",
+            3,
+        )];
+
+        let body = summary_comment_body(
+            &[],
+            SeverityCounts::default(),
+            &[],
+            Some(InlineFailure {
+                error: "boom",
+                unposted: &unposted,
+            }),
+        );
+
+        assert_eq!(finding_lines(&body).len(), 1);
+        assert!(!body.contains("landed inline"));
+    }
+
+    #[test]
+    fn summary_body_after_a_failed_inline_review_with_thousands_of_findings_stays_under_the_cap() {
+        let unposted: Vec<InlineEntry> = (1..=3000)
+            .map(|line| {
+                inline_entry(
+                    finding(RuleId::Pgm001, Severity::Critical, "a.sql", line, line),
+                    "a.sql",
+                    line,
+                )
+            })
+            .collect();
+        let error = "E".repeat(100_000);
+
+        let body = summary_comment_body(
+            &[],
+            SeverityCounts::default(),
+            &all_rule_ids(),
+            Some(InlineFailure {
+                error: &error,
+                unposted: &unposted,
+            }),
+        );
+
+        assert!(
+            body.len() <= SUMMARY_BODY_MAX_BYTES,
+            "body is {} bytes",
+            body.len()
+        );
+        assert!(body.contains("Inline review comments could not be posted"));
+        let shown = finding_lines(&body).len();
+        assert!(shown > 0, "no finding shown");
+        assert!(body.contains(&format!(
+            "{} more findings are not shown here",
+            3000 - shown
+        )));
+        assert!(body.ends_with(&format!("{SUMMARY_MARKER}\n")));
+    }
+
+    #[test]
+    fn summary_body_cuts_a_multi_byte_inline_error_on_a_character_boundary() {
+        let error = "é".repeat(5_000);
+
+        let body = summary_comment_body(
+            &[],
+            SeverityCounts::default(),
+            &[],
+            Some(InlineFailure {
+                error: &error,
+                unposted: &[],
+            }),
+        );
+
+        assert!(body.len() < 5_000, "body is {} bytes", body.len());
+        assert!(body.contains("é..."));
     }
 
     #[test]
@@ -480,11 +848,18 @@ mod http_tests {
             .await;
 
         let client = test_client(&mock_server.uri());
-        let inline = vec![inline_entry(
-            finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
-            "a.sql",
-            3,
-        )];
+        let inline = vec![
+            inline_entry(
+                finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
+                "a.sql",
+                3,
+            ),
+            inline_entry(
+                finding(RuleId::Pgm501, Severity::Major, "db/b.sql", 8, 9),
+                "db/b.sql",
+                8,
+            ),
+        ];
 
         post_comments(
             &client,
@@ -514,6 +889,87 @@ mod http_tests {
             body.contains("Inline review comments could not be posted"),
             "the summary must say the inline comments are missing: {body}"
         );
+        assert!(
+            body.contains(
+                "- **error** `PGM001` a.sql:3-3 -- PGM001 test finding \
+                 (inline comment could not be posted)\n"
+            ),
+            "the summary must list the first unposted inline finding: {body}"
+        );
+        assert!(
+            body.contains(
+                "- **warning** `PGM501` db/b.sql:8-9 -- PGM501 test finding \
+                 (inline comment could not be posted)\n"
+            ),
+            "the summary must list the second unposted inline finding: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn posted_inline_findings_are_not_repeated_in_the_summary_comment() {
+        let mock_server = MockServer::start().await;
+        mount_comment_listings(&mock_server, serde_json::json!([]), serde_json::json!([])).await;
+
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/pulls/1/reviews"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/issues/1/comments"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(issue_comment_json(99, "summary")),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let client = test_client(&mock_server.uri());
+        let inline = vec![inline_entry(
+            finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
+            "a.sql",
+            3,
+        )];
+        let summary = vec![outside_diff(finding(
+            RuleId::Pgm101,
+            Severity::Minor,
+            "b.sql",
+            5,
+            5,
+        ))];
+
+        post_comments(
+            &client,
+            pr_ref(),
+            "deadbeef",
+            &inline,
+            &summary,
+            SeverityCounts::default(),
+            &[],
+        )
+        .await
+        .expect("posting should succeed");
+
+        let requests = mock_server
+            .received_requests()
+            .await
+            .expect("request recording should be enabled");
+        let summary_request = requests
+            .iter()
+            .find(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/issues/1/comments"))
+            .expect("the summary comment must have been posted");
+        let sent_body: serde_json::Value = summary_request
+            .body_json()
+            .expect("request body should be JSON");
+        let body = sent_body["body"].as_str().unwrap_or_default();
+        assert_eq!(
+            finding_lines(body),
+            ["- **note** `PGM101` b.sql:5-5 -- PGM101 test finding \
+              (outside this pull request's diff)"]
+        );
+        assert!(!body.contains("PGM001"), "body: {body}");
     }
 
     #[tokio::test]
