@@ -385,13 +385,19 @@ impl TableState {
     }
 
     /// Check if any usable index on this table indexes at least one of the
-    /// given FK columns, in any position. An index covering only some of the
-    /// FK columns still lets PostgreSQL avoid a genuine sequential scan
-    /// (Index Scan with a Filter on the uncovered columns, or Bitmap Heap
-    /// Scan with a Recheck), so it counts as coverage even though a fully
-    /// covering index performs better. Column order and position do not
-    /// matter here -- contrast with PGM508's `is_prefix`, which does care
-    /// about order.
+    /// given FK columns, in any position. An index that leads with an FK
+    /// column lets PostgreSQL avoid a sequential scan even when it holds
+    /// only some of the FK columns (Index Scan with a Filter on the others,
+    /// or Bitmap Heap Scan with a Recheck), though an index on all of them
+    /// performs better. Column order and position are not looked at here --
+    /// contrast with PGM508's `is_prefix`, which does care about order.
+    ///
+    /// Accepted false negative: an index holding the FK columns only after
+    /// another column, such as a bridge table's `PRIMARY KEY (x_id, y_id)`
+    /// for the FK on `y_id`, counts too, though PostgreSQL 14 to 17 still
+    /// scan the table sequentially, and so do 18 and 19 unless the leading
+    /// column has few distinct values (skip scan). Measured in
+    /// `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`.
     ///
     /// Skipped indexes:
     /// - Partial indexes — they only index a subset of rows.

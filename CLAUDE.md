@@ -289,7 +289,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 
 Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
-- `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` covers both FKs
+- `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
 - `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
 - `clean/` - All migrations correct, expect 0 findings
 - `down-migrations/` - A `_down.sql` that drops the table its up creates; the later `V002__index_users_email.sql` must still see the table (down migrations never change the replayed schema)

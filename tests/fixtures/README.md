@@ -6,7 +6,7 @@ This directory contains test fixtures for pg-migration-lint.
 
 - `repos/` - Full fixture repositories for integration tests
   - `all-rules/` - One violation per rule, expect findings for all rules
-  - `bridge-table/` - Tests PGM501 on a bridge table whose composite PK `(x_id, y_id)` covers both FKs, expect no PGM501 finding
+  - `bridge-table/` - Tests PGM501 on a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs, expect no PGM501 finding. The FK on `y_id` is an accepted false negative: PostgreSQL does not use that index for it (`verify/tests/fk/pgm501_fk_nonleading_index_column.sql`)
   - `catalog-ops/` - Tests catalog operations: DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes, an `ADD PRIMARY KEY USING INDEX` of another table's index and a `CREATE UNIQUE INDEX` onto another table's index name, which replay leaves out
   - `clean/` - All migrations correct, expect 0 findings
   - `down-migrations/` - Tests that a down migration never changes the replayed schema: `V001__create_users_down.sql` drops the table `V001__create_users.sql` creates, and `V002__index_users_email.sql` still indexes an existing table (PGM001), linted or replayed
