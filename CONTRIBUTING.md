@@ -150,7 +150,7 @@ Provided to every rule's `check()` function:
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `catalog_before` | `&Catalog` | State before the current unit was applied |
+| `catalog_before` | `&Catalog` | State before the current unit was applied. For a down unit: the state right after its up unit, or at its filename sort position when it has no up unit |
 | `catalog_after` | `&Catalog` | State after the current unit was applied |
 | `tables_created_in_change` | `&HashSet<RelationName>` | Tables created by the changed up units so far, plus, while a changed down unit is linted, the tables it creates |
 | `run_in_transaction` | `bool` | Whether the migration unit runs in a transaction |

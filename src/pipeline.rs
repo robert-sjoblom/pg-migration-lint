@@ -20,7 +20,9 @@ use crate::rules::{self, Finding, LintContext, Rule, RuleId};
 /// `tables_created_in_change` set, handling the clone-replay-track-cap
 /// sequence internally. Only up units change them: a down unit
 /// (`MigrationUnit::is_down`) undoes an up rather than following it, so it is
-/// linted against them and never replayed into them.
+/// linted against them and never replayed into them. The loader orders a down
+/// unit right after its up unit (`input::sql::SqlLoader::load`), so feeding
+/// the units in order lints a down unit against the schema it undoes.
 ///
 /// [`replay`]: LintPipeline::replay
 /// [`lint`]: LintPipeline::lint
@@ -84,7 +86,8 @@ impl LintPipeline {
     }
 
     /// Lint a down unit against the schema at its position in the history,
-    /// without changing it: `catalog_before` is the pipeline's catalog, and
+    /// which the loader makes the position right after its up unit when it
+    /// has one, without changing it: `catalog_before` is the pipeline's catalog, and
     /// `catalog_after` and `tables_created_in_change` hold the down's own
     /// effect in copies dropped once the rules have run. Its findings are
     /// capped to INFO (PGM901).

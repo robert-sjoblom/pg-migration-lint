@@ -22,13 +22,17 @@ pub struct LintContext<'a> {
     /// Built incrementally during the single-pass replay: when a changed
     /// up file contains a CreateTable, add it to this set before linting
     /// subsequent changed files. A changed down file's CreateTables count
-    /// only while that down file is linted.
+    /// only while that down file is linted. A down file is linted right
+    /// after its up file, so the tables a changed up file creates are in
+    /// this set while its down file is linted.
     pub tables_created_in_change: &'a HashSet<RelationName>,
 
     /// Whether this migration unit runs in a transaction.
     pub run_in_transaction: bool,
 
-    /// Whether this is a down/rollback migration.
+    /// Whether this is a down/rollback migration. `catalog_before` is then
+    /// the schema right after its up migration, or the schema at its
+    /// filename sort position when the loader found no up migration.
     pub is_down: bool,
 
     /// Whether PGM027 is among the rules the unit is linted with. While it

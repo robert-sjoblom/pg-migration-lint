@@ -1,3 +1,3 @@
 -- Down migration placeholder: in go-migrate, down files pair with up files.
--- This file is ignored during full-set linting (sorted before the up file).
--- Test PGM901 separately by targeting specific down files at higher numbers.
+-- This file sorts before its up file and is linted right after it. It has no
+-- statements, so it reports nothing.
