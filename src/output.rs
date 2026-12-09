@@ -211,7 +211,7 @@ mod tests {
         let first = vec![Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "first".to_string(),
+            "message of the first emit".to_string(),
             Path::new("a.sql"),
             &SourceSpan::at(1, 1),
         )];
@@ -220,16 +220,19 @@ mod tests {
         let second = vec![Finding::new(
             RuleId::Pgm501,
             Severity::Major,
-            "second".to_string(),
+            "message of the second emit".to_string(),
             Path::new("b.sql"),
             &SourceSpan::at(2, 2),
         )];
         reporter.emit(&second, dir.path()).expect("emit second");
 
         let content = std::fs::read_to_string(dir.path().join("findings.sarif")).expect("read");
-        assert!(content.contains("second"), "second emit should win");
         assert!(
-            !content.contains("first"),
+            content.contains("message of the second emit"),
+            "second emit should win"
+        );
+        assert!(
+            !content.contains("message of the first emit"),
             "first emit should be overwritten"
         );
     }

@@ -4,14 +4,18 @@
 //! compatible with GitHub Code Scanning. Upload via `github/codeql-action/upload-sarif@v3`.
 
 use crate::output::{ReportError, Reporter, SarifReporter};
-use crate::rules::{Finding, FindingLocation, RuleId, Severity};
+use crate::rules::{DOCS_BASE_URL, Finding, FindingLocation, Rule, RuleId, Severity};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// GitHub Code Scanning rejects a whole SARIF upload when one result has
 /// more locations than this, so a larger group is split across several
 /// results.
 const MAX_LOCATIONS_PER_RESULT: usize = 1000;
+
+/// GitHub Code Scanning documents a 1024 character limit for a rule's
+/// `shortDescription.text` and `fullDescription.text`.
+const MAX_DESCRIPTION_CHARS: usize = 1024;
 
 /// Top-level SARIF envelope.
 #[derive(Serialize)]
@@ -50,11 +54,24 @@ struct SarifDriver {
 #[serde(rename_all = "camelCase")]
 struct SarifRuleDescriptor {
     id: String,
+    name: String,
     short_description: SarifMessage,
+    full_description: SarifMessage,
+    help_uri: String,
+    help: SarifHelp,
     default_configuration: SarifDefaultConfiguration,
 }
 
-/// SARIF default configuration for a rule (severity level).
+/// A rule's documentation, as plain text and as markdown. GitHub shows the
+/// markdown when both are present.
+#[derive(Serialize)]
+struct SarifHelp {
+    text: &'static str,
+    markdown: &'static str,
+}
+
+/// A rule's default level, from its default severity. A result carries its
+/// own level, which a severity override or a down migration's cap changes.
 #[derive(Serialize)]
 struct SarifDefaultConfiguration {
     level: &'static str,
@@ -122,37 +139,75 @@ fn path_to_uri(path: &std::path::Path) -> String {
     super::normalize_path(path)
 }
 
-/// Collect unique rules from findings, keyed by rule_id.
+/// The descriptor of every rule that has a finding, in rule ID order.
 ///
-/// Returns a map from rule_id to the highest severity seen for that rule,
-/// preserving deterministic ordering via BTreeMap. Uses the first finding's
-/// message as the rule's short description.
+/// A descriptor is built from the rule alone, never from its findings, so
+/// it is the same in every run: GitHub Code Scanning titles an alert with
+/// the rule's short description.
 fn collect_rule_descriptors(findings: &[Finding]) -> Vec<SarifRuleDescriptor> {
-    let mut rule_map: BTreeMap<RuleId, (&Severity, &str)> = BTreeMap::new();
+    let fired: BTreeSet<RuleId> = findings.iter().map(|f| f.rule_id).collect();
+    fired.into_iter().map(rule_descriptor).collect()
+}
 
-    for f in findings {
-        rule_map
-            .entry(f.rule_id)
-            .and_modify(|(existing_sev, _)| {
-                if f.severity > **existing_sev {
-                    *existing_sev = &f.severity;
-                }
-            })
-            .or_insert((&f.severity, &f.message));
+fn rule_descriptor(rule: RuleId) -> SarifRuleDescriptor {
+    let explain = rule.explain();
+    SarifRuleDescriptor {
+        id: rule.to_string(),
+        name: rule_name(rule.description()),
+        short_description: SarifMessage {
+            text: rule.description().to_string(),
+        },
+        full_description: SarifMessage {
+            text: full_description(explain),
+        },
+        help_uri: format!("{DOCS_BASE_URL}#{}", rule.to_string().to_lowercase()),
+        help: SarifHelp {
+            text: explain,
+            markdown: explain,
+        },
+        default_configuration: SarifDefaultConfiguration {
+            level: sarif_level(&rule.default_severity()),
+        },
     }
+}
 
-    rule_map
-        .into_iter()
-        .map(|(id, (severity, message))| SarifRuleDescriptor {
-            id: id.to_string(),
-            short_description: SarifMessage {
-                text: message.to_string(),
-            },
-            default_configuration: SarifDefaultConfiguration {
-                level: sarif_level(severity),
-            },
+/// A rule's title as a PascalCase identifier, the form SARIF suggests for
+/// `name`: "Table without primary key" becomes `TableWithoutPrimaryKey`.
+fn rule_name(description: &str) -> String {
+    description
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase())
+                .into_iter()
+                .chain(chars.map(|c| c.to_ascii_lowercase()))
         })
         .collect()
+}
+
+/// The first paragraph of a rule's markdown on one line, cut at a word to
+/// fit [`MAX_DESCRIPTION_CHARS`].
+fn full_description(explain: &str) -> String {
+    let paragraph = explain
+        .lines()
+        .map(str::trim)
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if paragraph.chars().count() <= MAX_DESCRIPTION_CHARS {
+        return paragraph;
+    }
+
+    const ELLIPSIS: &str = "...";
+    let budget = MAX_DESCRIPTION_CHARS - ELLIPSIS.len();
+    let through_next_char: String = paragraph.chars().take(budget + 1).collect();
+    let cut = match through_next_char.rfind(char::is_whitespace) {
+        Some(last_space) => through_next_char[..last_space].trim_end().to_string(),
+        None => through_next_char.chars().take(budget).collect(),
+    };
+    format!("{cut}{ELLIPSIS}")
 }
 
 /// The SARIF results for one finding: one result whose `locations` hold
@@ -240,6 +295,7 @@ mod tests {
     use crate::parser::SourceSpan;
     use crate::rules::{Finding, Severity};
     use std::path::Path;
+    use strum::IntoEnumIterator;
 
     /// Helper: render findings via SarifReporter and parse the resulting JSON.
     fn emit_and_parse(findings: &[Finding]) -> serde_json::Value {
@@ -255,6 +311,158 @@ mod tests {
         insta::assert_json_snapshot!(parsed, {
             ".runs[0].tool.driver.version" => "[version]",
         });
+    }
+
+    fn no_primary_key_finding(table: &str, severity: Severity) -> Finding {
+        Finding::new(
+            RuleId::Pgm502,
+            severity,
+            format!("Table '{table}' has no primary key."),
+            Path::new("db/migrations/V044__create_tables.sql"),
+            &SourceSpan::at(1, 1),
+        )
+    }
+
+    fn rule_descriptors(parsed: &serde_json::Value) -> &Vec<serde_json::Value> {
+        parsed["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .expect("rules array")
+    }
+
+    #[test]
+    fn rule_descriptor_does_not_depend_on_which_finding_comes_first() {
+        let events = no_primary_key_finding("events", Severity::Major);
+        let audit_log = no_primary_key_finding("audit_log", Severity::Major);
+
+        let events_first = emit_and_parse(&[events.clone(), audit_log.clone()]);
+        let audit_log_first = emit_and_parse(&[audit_log, events]);
+
+        let descriptors = rule_descriptors(&events_first);
+        assert_eq!(descriptors, rule_descriptors(&audit_log_first));
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(
+            descriptors[0]["shortDescription"]["text"],
+            RuleId::Pgm502.description()
+        );
+    }
+
+    #[test]
+    fn rule_whose_only_finding_is_capped_to_info_keeps_its_default_level() {
+        assert_eq!(RuleId::Pgm502.default_severity(), Severity::Major);
+
+        let parsed = emit_and_parse(&[no_primary_key_finding("events", Severity::Info)]);
+
+        assert_eq!(
+            rule_descriptors(&parsed)[0]["defaultConfiguration"]["level"],
+            "warning"
+        );
+        assert_eq!(parsed["runs"][0]["results"][0]["level"], "note");
+    }
+
+    #[test]
+    fn rule_descriptor_links_and_documents_the_rule() {
+        let parsed = emit_and_parse(&[no_primary_key_finding("events", Severity::Major)]);
+
+        let descriptor = &rule_descriptors(&parsed)[0];
+        assert_eq!(descriptor["id"], "PGM502");
+        assert_eq!(descriptor["name"], "TableWithoutPrimaryKey");
+        assert_eq!(
+            descriptor["fullDescription"]["text"],
+            "Detects `CREATE TABLE` (non-temporary) that results in a table without a primary key \
+             after the entire file is processed."
+        );
+        assert_eq!(
+            descriptor["helpUri"],
+            "https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502"
+        );
+        assert_eq!(descriptor["help"]["text"], RuleId::Pgm502.explain());
+        assert_eq!(descriptor["help"]["markdown"], RuleId::Pgm502.explain());
+    }
+
+    fn one_finding_per_rule() -> Vec<Finding> {
+        RuleId::iter()
+            .map(|rule| {
+                Finding::new(
+                    rule,
+                    rule.default_severity(),
+                    format!("{rule} finding"),
+                    Path::new("a.sql"),
+                    &SourceSpan::at(1, 1),
+                )
+            })
+            .collect()
+    }
+
+    fn text_of<'a>(descriptor: &'a serde_json::Value, pointer: &str) -> &'a str {
+        descriptor
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("{} has no string at {pointer}", descriptor["id"]))
+    }
+
+    #[test]
+    fn every_rule_gets_a_descriptor_within_github_size_limits() {
+        let parsed = emit_and_parse(&one_finding_per_rule());
+
+        let descriptors = rule_descriptors(&parsed);
+        assert_eq!(descriptors.len(), RuleId::iter().count());
+        for descriptor in descriptors {
+            assert!(text_of(descriptor, "/name").chars().count() <= 255);
+            for pointer in ["/shortDescription/text", "/fullDescription/text"] {
+                let text = text_of(descriptor, pointer);
+                assert!(!text.is_empty());
+                assert!(text.chars().count() <= 1024, "{pointer} of {descriptor}");
+            }
+            assert!(!text_of(descriptor, "/help/text").is_empty());
+        }
+    }
+
+    #[test]
+    fn rule_names_are_distinct_pascal_case_identifiers() {
+        let parsed = emit_and_parse(&one_finding_per_rule());
+
+        let names: Vec<&str> = rule_descriptors(&parsed)
+            .iter()
+            .map(|descriptor| text_of(descriptor, "/name"))
+            .collect();
+        for name in &names {
+            assert!(name.starts_with(|c: char| c.is_ascii_uppercase()), "{name}");
+            assert!(name.chars().all(|c| c.is_ascii_alphanumeric()), "{name}");
+        }
+        let distinct: std::collections::HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(distinct.len(), names.len());
+    }
+
+    #[test]
+    fn full_description_longer_than_github_limit_is_cut_at_a_word() {
+        let paragraph = "word ".repeat(300);
+
+        let cut = full_description(&paragraph);
+
+        assert_eq!(cut.chars().count(), 1022);
+        assert!(cut.ends_with("word..."));
+    }
+
+    #[test]
+    fn full_description_is_the_first_paragraph() {
+        assert_eq!(
+            full_description("Detects a thing.\nStill the same paragraph.\n\n**Example**:\n"),
+            "Detects a thing. Still the same paragraph."
+        );
+    }
+
+    #[test]
+    fn every_result_rule_id_has_a_descriptor() {
+        let parsed = emit_and_parse(&one_finding_per_rule());
+
+        let described: std::collections::HashSet<&str> = rule_descriptors(&parsed)
+            .iter()
+            .map(|descriptor| text_of(descriptor, "/id"))
+            .collect();
+        for result in parsed["runs"][0]["results"].as_array().expect("results") {
+            let rule_id = result["ruleId"].as_str().expect("ruleId");
+            assert!(described.contains(rule_id), "{rule_id}");
+        }
     }
 
     #[test]

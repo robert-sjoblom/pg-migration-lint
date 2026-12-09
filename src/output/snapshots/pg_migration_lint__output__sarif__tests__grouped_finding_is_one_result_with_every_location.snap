@@ -96,9 +96,18 @@ expression: parsed
               "defaultConfiguration": {
                 "level": "note"
               },
+              "fullDescription": {
+                "text": "Detects `DROP TABLE` or `DROP INDEX` without the `IF EXISTS` clause. Without `IF EXISTS`, the statement fails if the object does not exist, causing hard failures in migration pipelines that may be re-run."
+              },
+              "help": {
+                "markdown": "Detects `DROP TABLE` or `DROP INDEX` without the `IF EXISTS` clause. Without `IF EXISTS`, the statement fails if the object does not exist, causing hard failures in migration pipelines that may be re-run.\n\n**Example** (bad):\n```sql\nDROP TABLE orders;\nDROP INDEX idx_orders_status;\n```\n\n**Fix**:\n```sql\nDROP TABLE IF EXISTS orders;\nDROP INDEX IF EXISTS idx_orders_status;\n```\n\nWhile [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL rejects it with or without `IF EXISTS`, and PGM027 reports it.\n",
+                "text": "Detects `DROP TABLE` or `DROP INDEX` without the `IF EXISTS` clause. Without `IF EXISTS`, the statement fails if the object does not exist, causing hard failures in migration pipelines that may be re-run.\n\n**Example** (bad):\n```sql\nDROP TABLE orders;\nDROP INDEX idx_orders_status;\n```\n\n**Fix**:\n```sql\nDROP TABLE IF EXISTS orders;\nDROP INDEX IF EXISTS idx_orders_status;\n```\n\nWhile [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL rejects it with or without `IF EXISTS`, and PGM027 reports it.\n"
+              },
+              "helpUri": "https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm401",
               "id": "PGM401",
+              "name": "MissingIfExistsOnDropTableDropIndex",
               "shortDescription": {
-                "text": "DROP TABLE 'legacy_report_01' without IF EXISTS will fail if the table does not exist."
+                "text": "Missing IF EXISTS on DROP TABLE / DROP INDEX"
               }
             }
           ],

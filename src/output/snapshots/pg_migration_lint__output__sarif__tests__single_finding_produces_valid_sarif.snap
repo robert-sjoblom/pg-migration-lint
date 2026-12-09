@@ -37,9 +37,18 @@ expression: parsed
               "defaultConfiguration": {
                 "level": "error"
               },
+              "fullDescription": {
+                "text": "Detects `CREATE INDEX` on an existing table without the `CONCURRENTLY` option. Without `CONCURRENTLY`, PostgreSQL acquires a SHARE lock for the entire duration of the index build, blocking all writes (inserts, updates, deletes) while allowing reads."
+              },
+              "help": {
+                "markdown": "Detects `CREATE INDEX` on an existing table without the `CONCURRENTLY` option. Without `CONCURRENTLY`, PostgreSQL acquires a SHARE lock for the entire duration of the index build, blocking all writes (inserts, updates, deletes) while allowing reads.\n\n**Example** (bad):\n```sql\nCREATE INDEX idx_orders_status ON orders (status);\n```\n\n**Fix**:\n```sql\nCREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);\n```\n\nDoes not fire when the table is created in the same set of changed files (locking an empty table is harmless). It does fire on a `CREATE INDEX` whose name a table or index in the schema already has, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: with a free name, the statement still needs `CONCURRENTLY`. See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).\n",
+                "text": "Detects `CREATE INDEX` on an existing table without the `CONCURRENTLY` option. Without `CONCURRENTLY`, PostgreSQL acquires a SHARE lock for the entire duration of the index build, blocking all writes (inserts, updates, deletes) while allowing reads.\n\n**Example** (bad):\n```sql\nCREATE INDEX idx_orders_status ON orders (status);\n```\n\n**Fix**:\n```sql\nCREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);\n```\n\nDoes not fire when the table is created in the same set of changed files (locking an empty table is harmless). It does fire on a `CREATE INDEX` whose name a table or index in the schema already has, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: with a free name, the statement still needs `CONCURRENTLY`. See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).\n"
+              },
+              "helpUri": "https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001",
               "id": "PGM001",
+              "name": "MissingConcurrentlyOnCreateIndex",
               "shortDescription": {
-                "text": "CREATE INDEX on existing table 'orders' should use CONCURRENTLY."
+                "text": "Missing CONCURRENTLY on CREATE INDEX"
               }
             }
           ],

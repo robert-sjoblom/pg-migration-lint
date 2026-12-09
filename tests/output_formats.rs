@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use pg_migration_lint::{
-    RuleId, RuleInfo,
-    output::{Reporter, SarifReporter, SonarQubeReporter},
+    Rule, RuleId, RuleInfo,
+    output::{Reporter, SarifReporter, SonarQubeReporter, sarif_level},
 };
 
 use crate::common::{changed_files_for, lint_fixture};
@@ -99,20 +99,32 @@ fn test_sarif_output_valid_structure() {
         "SARIF rules array should have one entry per distinct rule ID"
     );
     for rule in rules {
-        assert!(rule["id"].is_string(), "Each rule must have an id");
-        assert!(
-            rule["shortDescription"]["text"].is_string(),
-            "Each rule must have shortDescription.text"
+        let id = rule["id"].as_str().expect("Each rule must have an id");
+        let rule_id: RuleId = id.parse().expect("descriptor id should be a rule ID");
+        assert_eq!(
+            rule["shortDescription"]["text"],
+            rule_id.description(),
+            "shortDescription.text of {id} should be the rule's title"
         );
-        assert!(
-            rule["defaultConfiguration"]["level"].is_string(),
-            "Each rule must have defaultConfiguration.level"
+        assert_eq!(
+            rule["defaultConfiguration"]["level"],
+            sarif_level(&rule_id.default_severity()),
+            "defaultConfiguration.level of {id} should come from the rule's default severity"
         );
-        let level = rule["defaultConfiguration"]["level"].as_str().unwrap();
+        for pointer in ["/name", "/fullDescription/text", "/helpUri", "/help/text"] {
+            assert!(
+                rule.pointer(pointer).is_some_and(|v| v.is_string()),
+                "{id} must have a string at {pointer}"
+            );
+        }
+        assert_eq!(rule["help"]["markdown"], rule_id.explain());
+    }
+    let described: HashSet<&str> = rules.iter().filter_map(|r| r["id"].as_str()).collect();
+    for result in results {
+        let rule_id = result["ruleId"].as_str().expect("ruleId");
         assert!(
-            ["error", "warning", "note"].contains(&level),
-            "Rule level must be error, warning, or note; got: {}",
-            level
+            described.contains(rule_id),
+            "result ruleId {rule_id} should have a descriptor"
         );
     }
 
