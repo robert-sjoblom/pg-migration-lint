@@ -52,11 +52,14 @@ dir = "build/reports/migration-lint"
 fail_on = "critical"
 
 [rules]
-# Liquibase tracks execution state in DATABASECHANGELOG — each changeset runs
-# exactly once.  The idempotency-guard rules assume bare SQL files that might
-# be re-run, so they don't apply here:
+# The idempotency-guard rules are opt-in: they are off by default and run only
+# when listed in `enabled`. They assume bare SQL files that might be re-run.
+# Liquibase tracks execution state in DATABASECHANGELOG, so each changeset
+# runs exactly once: leave them off here.
 #
-#   PGM401 — Missing IF EXISTS on DROP TABLE / DROP INDEX
-#   PGM402 — Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
-#   PGM403 — CREATE TABLE IF NOT EXISTS for already-existing table (silent no-op)
-disabled = ["PGM401", "PGM402", "PGM403"]
+#   PGM401: Missing IF EXISTS on DROP TABLE / DROP INDEX
+#   PGM402: Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
+#   PGM403: CREATE TABLE IF NOT EXISTS for already-existing table (silent no-op)
+#
+# To turn them on: enabled = ["PGM401", "PGM402", "PGM403"]
+enabled = []

@@ -36,6 +36,8 @@ mod reserved_keywords;
 #[cfg(test)]
 mod reserved_keywords_tests;
 #[cfg(test)]
+mod rule_doc_examples_tests;
+#[cfg(test)]
 mod rule_docs_tests;
 mod rule_id;
 mod severity;

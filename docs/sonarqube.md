@@ -16,7 +16,7 @@ Create or update your `pg-migration-lint.toml`:
 formats = ["sarif", "sonarqube"]
 ```
 
-The SonarQube JSON file will be written to `build/reports/migration-lint/findings.json`.
+The SonarQube JSON file is written to `findings.json` in `[output] dir`, which defaults to `build/reports/migration-lint`. A relative `dir` is resolved against the directory of the config file, not the working directory: with the config file in the repository root the report is `build/reports/migration-lint/findings.json` there, and with `--config ci/pg-migration-lint.toml` it is `ci/build/reports/migration-lint/findings.json`. Point `sonar.externalIssuesReportPaths` below at the same file.
 
 ## SonarQube scanner setup
 

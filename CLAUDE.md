@@ -201,7 +201,7 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
    - `EXPLAIN: &str` - `include_str!("docs/pgmXXX.md")`
    - `DEFAULT_SEVERITY: Severity` - Critical, Major, Minor, Info
    - `fn check(rule: impl Rule, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>` - main rule logic; build findings with `rule.make_finding(..)`
-2. Write `src/rules/docs/pgmXXX.md`, the rule's markdown body. It is the module doc, the `--explain` output (printed verbatim) and the `docs/rules.md` body. No title line, no headings, a language tag on every fence, absolute docs URLs for cross-references; `src/rules/rule_docs_tests.rs` enforces this.
+2. Write `src/rules/docs/pgmXXX.md`, the rule's markdown body. It is the module doc, the `--explain` output (printed verbatim) and the `docs/rules.md` body. No title line, no headings, a language tag on every fence, absolute docs URLs for cross-references; `src/rules/rule_docs_tests.rs` enforces this. Every `sql` block sits under an `**Example**` (the rule reports it), `**Fix**` (the rule does not, and no rule reports it at MAJOR or above) or `**Still reported**` label, and `src/rules/rule_doc_examples_tests.rs` lints it that way; give the example's schema in that file's `SCHEMAS_BEFORE` when the doc does not show it. `CONTRIBUTING.md` step 6 has the conventions.
 3. Register the rule:
    - `src/rules/rule_id.rs`: add a `PgmXXX` variant to `RuleId` in its family section (doc comment plus `#[strum(serialize = "PGMXXX")]`), and a `PgmXXX => pgmXXX,` line to the `dispatch_rules!` invocation
    - `src/rules/mod.rs`: add `mod pgmXXX;`, and bump the `RuleId::iter().count()` assertion in `test_rule_id_display_round_trip`
@@ -314,7 +314,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
 - Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
-- Error paths: config errors exit 2, parse failures on individual files warn and continue
+- Error paths: config errors exit 2. A file with a statement that fails to parse is skipped without a warning, neither linted nor replayed, and does not change the exit code (known limitation, issue #352)
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 
 ## Key Files Reference

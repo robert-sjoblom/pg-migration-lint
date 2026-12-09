@@ -122,6 +122,14 @@ The file has to satisfy rustdoc, a terminal and Jekyll at once, so `src/rules/ru
 - cross-references use the absolute docs URL, `[PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004)`, never a bare `#pgm004` anchor, so they resolve in the terminal, in GitHub comments and in rustdoc
 - the file ends with exactly one newline
 
+The SQL examples are linted too. `src/rules/rule_doc_examples_tests.rs` runs every `sql` block through the rules, with the default rule set plus the documented rule, and goes by the label that opens the paragraph above the block:
+
+- `**Example**`: the rule must report it. Comment lines such as `-- V001` and `-- V002` split the block into migrations, the last one the changed migration and the earlier ones history.
+- `**Fix**`: the rule must not report it, and no rule may report it at MAJOR or above. A block that directly follows another one is the next migration of the same fix.
+- `**Still reported**`: for a mitigation the rule cannot see. The rule must report it, and the block carries the `-- pgm-lint:suppress` comment that acknowledges the finding.
+
+A migration that has to run outside a transaction says `outside a transaction` in its label or in its first comment line, and is then linted with `run_in_transaction = false`. The schema an example runs against, when the doc does not show it, goes into `SCHEMAS_BEFORE` in the test file. A fix that keeps a finding of another rule needs an entry in `FINDINGS_A_FIX_KEEPS` that says why, and a fenced block that is not SQL an entry in `BLOCKS_NOT_LINTED`.
+
 ### 7. Update the rule count and family range
 
 The rule count and the family ranges are written by hand in a few places. Bump the count in `README.md` (it appears twice) and `docs/index.md`. If the new ID extends its family's range, update the range in `README.md` and `docs/rules.md.j2`. `docs/rules.md` fills in its count from `{{ rule_count }}`, so the template's count needs no change.
