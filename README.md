@@ -40,8 +40,14 @@ Three active static analyzers exist for PostgreSQL migrations. This is how their
 
 ### Install from release
 
+The prebuilt binary is for Linux x86_64. On other platforms, build from source with `cargo build --release`.
+
 ```bash
-curl -LO https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download/pg-migration-lint-x86_64-linux.tar.gz
+base=https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download
+curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz"
+# Optional: verify the download against the published checksum
+curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz.sha256"
+sha256sum -c pg-migration-lint-x86_64-linux.tar.gz.sha256
 tar xzf pg-migration-lint-x86_64-linux.tar.gz
 chmod +x pg-migration-lint
 ```
@@ -72,14 +78,19 @@ on:
   pull_request:
 
 permissions:
+  contents: read
   pull-requests: write
+
+concurrency:
+  group: migration-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout PR head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
@@ -89,13 +100,14 @@ jobs:
           fail-on: major
 ```
 
-Five details matter here:
+Six details matter here:
 
 - **The action requires a Linux x86_64 runner, such as `ubuntu-latest`.** It installs the Linux x86_64 release binary, so on a macOS, Windows or ARM runner it stops with an error before downloading anything.
 
 - **`@v2` follows the newest v2 release.** After each `v2.x.y` release the release workflow moves the `v2` tag to it, and the action installs the binary of the newest published `v2.x.y` release, so you get fixes and new rules without editing the workflow, but never a new major version. When a release changes this repository's own workflow files, the tag may have to be moved by hand and can lag behind that release for a while; the binary still comes from the newest `v2.x.y` release. Since minor releases can add rules, a pull request can get new findings with no change on your side. To upgrade on your own schedule, pin an exact release tag such as `@v2.16.2`, which runs that release's action and binary, and bump it when you want a newer version; [the releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists them. Any other ref, such as `@main` or a commit SHA, runs the action code from that ref with the binary of the latest release, whatever its major version.
 
-- **`permissions: pull-requests: write` is required.** Posting PR review comments needs this scope on `GITHUB_TOKEN`. Many orgs default `GITHUB_TOKEN` to read-only repository permissions, so omitting this block is the single most common way to get a silent 403 the first time you wire this action up.
+- **`permissions:` needs both `pull-requests: write` and `contents: read`.** Posting PR review comments needs `pull-requests: write` on `GITHUB_TOKEN`. Many orgs default `GITHUB_TOKEN` to read-only repository permissions, so omitting this block is the single most common way to get a silent 403 the first time you wire this action up. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed too, or `actions/checkout` cannot read a private repository.
+- **The `concurrency:` group cancels a run that a newer push to the same pull request has superseded**, so two quick pushes do not race each other and leave a duplicate summary comment.
 - **Check out the PR head commit explicitly**, via `ref: ${{ github.event.pull_request.head.sha }}`. On a `pull_request` trigger, `actions/checkout` defaults to the ephemeral merge commit rather than the PR's actual head, and this action's line numbers come from the GitHub Files API computed against head content -- checking out anything else risks mismatched line numbers on PRs with conflicts. The default (shallow) `fetch-depth: 1` is fine as-is: the action never runs `git diff` itself, it only reads whatever files are on disk plus the changed-file list from the GitHub API.
 - **Pull requests from forks cannot be commented on with the default token.** On a `pull_request` trigger, a run originating from a fork always receives a read-only `GITHUB_TOKEN`, no matter what the `permissions:` block asks for, so comment posting fails with a 403 (the action reports this explicitly rather than dumping a raw API error). GitHub's supported answer is the [`pull_request_target`](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target) trigger, which carries real security trade-offs -- read that documentation before adopting it. Same-repository pull requests, including those from branches pushed by org members, are unaffected.
 

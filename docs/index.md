@@ -10,14 +10,14 @@ Static analysis for PostgreSQL migration files. Catches unsafe DDL, type anti-pa
 ## Quick links
 
 - [Rule Reference](rules) -- all 56 lint rules with examples and fixes
-- [GitHub Actions Integration](github-actions) -- workflow YAML for PR linting with SARIF
+- [GitHub Actions Integration](github-actions) -- the GitHub Action for PR review comments, and SARIF upload to Code Scanning
 - [SonarQube Integration](sonarqube) -- Generic Issue Import JSON setup
 - [Liquibase XML Support](liquibase) -- bridge JAR and update-sql configuration
 - [GitHub Repository](https://github.com/robert-sjoblom/pg-migration-lint)
 
 ## Installation
 
-Download the latest release binary from the [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases), or build from source:
+Download the latest release binary (Linux x86_64) from the [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases), or build from source:
 
 ```bash
 git clone https://github.com/robert-sjoblom/pg-migration-lint.git
@@ -33,7 +33,7 @@ cargo build --release
 pg-migration-lint --config pg-migration-lint.toml
 
 # Lint only changed files (typical CI usage)
-pg-migration-lint --changed-files V042__add_index.sql,V043__add_fk.sql
+pg-migration-lint --changed-files db/migrations/V042__add_index.sql,db/migrations/V043__add_fk.sql
 
 # Explain a specific rule
 pg-migration-lint --explain PGM001

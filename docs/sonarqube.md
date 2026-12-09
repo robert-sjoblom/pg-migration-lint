@@ -30,21 +30,26 @@ sonar.externalIssuesReportPaths=build/reports/migration-lint/findings.json
 
 ## GitHub Actions example
 
-In your GitHub Actions workflow, run the linter before the SonarQube scanner step:
+In your GitHub Actions workflow, run the linter before the SonarQube scanner step. These steps follow the "List changed migration files" and "Download pg-migration-lint" steps of the [workflow without the Action](github-actions#alternative-run-the-binary-without-the-action), which write the changed paths to a file, one per line, and download the Linux x86_64 binary:
 
+{% raw %}
 ```yaml
       - name: Run migration linter
-        if: steps.changes.outputs.files != ''
+        if: steps.changes.outputs.found == 'true'
         run: |
           ./pg-migration-lint \
-            --changed-files "${{ steps.changes.outputs.files }}" \
+            --changed-files-from "$RUNNER_TEMP/changed-migrations.txt" \
             --fail-on critical
 
       - name: SonarQube Scan
-        uses: SonarSource/sonarqube-scan-action@v3
+        uses: SonarSource/sonarqube-scan-action@v8
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}  # SonarQube Server only; leave out for SonarQube Cloud
 ```
+{% endraw %}
+
+The changed file names come from the pull request, so the linter reads them from a file. Never interpolate them into the script with a workflow expression.
 
 When using the config file, the `--format` flag is not needed -- the tool reads formats from `[output].formats` in the config.
 
