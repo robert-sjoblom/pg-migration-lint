@@ -908,6 +908,44 @@ fn test_no_config_falls_back_to_defaults() {
 }
 
 #[test]
+fn migrations_section_without_paths_lints_the_default_migrations_dir() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_migrations = tmp.path().join("db/migrations");
+    std::fs::create_dir_all(&db_migrations).expect("create db/migrations");
+    std::fs::write(
+        db_migrations.join("V001__create_orders.sql"),
+        "CREATE TABLE orders (id bigint PRIMARY KEY, status text);\n",
+    )
+    .expect("write migration");
+    let index_migration = db_migrations.join("V002__index_orders_status.sql");
+    std::fs::write(
+        &index_migration,
+        "CREATE INDEX idx_orders_status ON orders (status);\n",
+    )
+    .expect("write migration");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(&config_path, "[migrations]\nrun_in_transaction = false\n")
+        .expect("write config");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &index_migration.to_string_lossy(),
+        "--format",
+        "text",
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("PGM001"),
+        "Should report PGM001. stdout: {stdout} stderr: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+}
+
+#[test]
 fn test_changed_files_from_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");

@@ -40,7 +40,7 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MigrationsConfig {
     /// Paths to migration directories or changelog files
-    #[serde(default)]
+    #[serde(default = "default_paths")]
     pub paths: Vec<PathBuf>,
 
     /// Migration ordering strategy
@@ -71,7 +71,7 @@ pub struct MigrationsConfig {
 impl Default for MigrationsConfig {
     fn default() -> Self {
         Self {
-            paths: vec![PathBuf::from("db/migrations")],
+            paths: default_paths(),
             strategy: default_strategy(),
             include: default_include(),
             exclude: vec![],
@@ -84,9 +84,11 @@ impl Default for MigrationsConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LiquibaseConfig {
     /// Path to liquibase-bridge.jar
+    #[serde(default = "default_bridge_jar_path")]
     pub bridge_jar_path: Option<PathBuf>,
 
     /// Path to liquibase binary
+    #[serde(default = "default_liquibase_binary_path")]
     pub binary_path: Option<PathBuf>,
 
     /// Path to liquibase properties file (passed as --defaults-file to liquibase CLI)
@@ -100,8 +102,8 @@ pub struct LiquibaseConfig {
 impl Default for LiquibaseConfig {
     fn default() -> Self {
         Self {
-            bridge_jar_path: Some(PathBuf::from("tools/liquibase-bridge.jar")),
-            binary_path: Some(PathBuf::from("liquibase")),
+            bridge_jar_path: default_bridge_jar_path(),
+            binary_path: default_liquibase_binary_path(),
             properties_file: None,
             strategy: default_liquibase_strategy(),
         }
@@ -191,6 +193,10 @@ impl RulesConfig {
     }
 }
 
+fn default_paths() -> Vec<PathBuf> {
+    vec![PathBuf::from("db/migrations")]
+}
+
 fn default_schema() -> String {
     "public".to_string()
 }
@@ -201,6 +207,14 @@ fn default_strategy() -> String {
 
 fn default_include() -> Vec<String> {
     vec!["*.sql".to_string(), "*.xml".to_string()]
+}
+
+fn default_bridge_jar_path() -> Option<PathBuf> {
+    Some(PathBuf::from("tools/liquibase-bridge.jar"))
+}
+
+fn default_liquibase_binary_path() -> Option<PathBuf> {
+    Some(PathBuf::from("liquibase"))
 }
 
 fn default_liquibase_strategy() -> String {
@@ -491,6 +505,33 @@ mod tests {
         let config: Config = toml::from_str(toml_str)?;
         config.validate()?;
         Ok(config)
+    }
+
+    #[test]
+    fn migrations_section_without_paths_gets_the_default_paths() {
+        let config = parse_and_validate("[migrations]\nrun_in_transaction = false\n").unwrap();
+        assert_eq!(
+            config.migrations.paths,
+            vec![PathBuf::from("db/migrations")]
+        );
+        assert_eq!(config.migrations.run_in_transaction, Some(false));
+    }
+
+    #[test]
+    fn explicitly_empty_migrations_paths_stay_empty() {
+        let config = parse_and_validate("[migrations]\npaths = []\n").unwrap();
+        assert!(config.migrations.paths.is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::migrations("[migrations]\n")]
+    #[case::liquibase("[liquibase]\n")]
+    #[case::output("[output]\n")]
+    #[case::cli("[cli]\n")]
+    #[case::rules("[rules]\n")]
+    fn empty_section_equals_the_default_config(#[case] toml: &str) {
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(format!("{config:?}"), format!("{:?}", Config::default()));
     }
 
     #[test]

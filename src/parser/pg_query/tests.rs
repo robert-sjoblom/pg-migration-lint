@@ -558,6 +558,40 @@ fn test_source_span_multi_line_statement() {
     assert_eq!(nodes[0].span.end_line, 4);
 }
 
+#[rstest]
+#[case::multi_line_statement_ending_in_a_two_byte_identifier(
+    "ALTER TABLE kund\n  DROP COLUMN å;",
+    1,
+    2
+)]
+#[case::statement_ending_in_a_three_byte_identifier(
+    "CREATE TABLE t (id int);\nDROP TABLE 表;",
+    2,
+    2
+)]
+#[case::unterminated_statement_ending_in_a_three_byte_identifier(
+    "CREATE TABLE t (id int);\nDROP TABLE 表",
+    2,
+    2
+)]
+#[case::unterminated_statement_followed_by_a_comment_ending_in_a_two_byte_character(
+    "CREATE TABLE t (id int);\nDROP TABLE t\n-- tar bort å",
+    2,
+    3
+)]
+fn test_source_span_of_last_statement_ending_in_a_multibyte_character(
+    #[case] sql: &str,
+    #[case] start_line: usize,
+    #[case] end_line: usize,
+) {
+    let nodes = parse_sql(sql);
+    let last = nodes.last().expect("at least one statement");
+    assert_eq!(
+        (last.span.start_line, last.span.end_line),
+        (start_line, end_line)
+    );
+}
+
 #[test]
 fn test_source_span_statement_after_leading_comment() {
     // pg_query sets stmt_location=0 for the first statement even when it is
