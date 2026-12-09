@@ -12,13 +12,24 @@ title: Rule Reference
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
 - **DML in Migrations** (PGM301-PGM303) — flag data manipulation statements on existing tables.
-- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards.
+- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
 - **Meta-behavior** (PGM901) — cross-cutting behavior modifiers (not standalone lint rules).
 
 ## How to use
 
 Run `pg-migration-lint --explain PGM001` to see the full explanation for any rule from the CLI.
+
+### Opt-in rules
+
+{{ opt_in_rules | length }} of the {{ rule_count }} rules are opt-in: {% for rule in opt_in_rules %}[{{ rule.id }}](#{{ rule.anchor }}){% if not loop.last %}, {% endif %}{% endfor %}. They are off by default and run only when the configuration file lists them:
+
+```toml
+[rules]
+enabled = [{% for rule in opt_in_rules %}"{{ rule.id }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+```
+
+`pg-migration-lint --list-rules disabled` lists them from the CLI.
 
 ### Suppression
 
@@ -29,9 +40,19 @@ Rules can be suppressed inline with SQL comments:
 -- pgm-lint:suppress PGM001
 CREATE INDEX idx_foo ON bar (col);
 
--- Suppress an entire file (must appear before any SQL statements):
+-- Suppress an entire file:
 -- pgm-lint:suppress-file PGM001,PGM501
 ```
+
+A `suppress-file` comment applies to the whole file wherever it stands, also after the statements it suppresses. Put it at the top, where a reader sees it first.
+
+A directive is a whole-line `--` comment that starts with exactly `pgm-lint:suppress` or `pgm-lint:suppress-file`, followed by rule IDs separated by commas. The following are not directives, and suppress nothing:
+
+- A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
+- A `/* pgm-lint:suppress PGM001 */` block comment.
+- A space after the colon (`-- pgm-lint: suppress PGM001`).
+- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 ## Severity levels
 
@@ -55,7 +76,7 @@ CREATE INDEX idx_foo ON bar (col);
 ### {{ rule.id }} — {{ rule.description }}
 {: #{{ rule.anchor }}}
 
-**Severity**: {{ rule.severity }}
+**Severity**: {{ rule.severity }}{{ " · **Opt-in** (off by default)" if rule.opt_in else "" }}
 
 {{ rule.body }}
 
@@ -65,8 +86,8 @@ CREATE INDEX idx_foo ON bar (col);
 
 ## Quick reference table
 
-| Rule | Severity | Description |
-|------|----------|-------------|
+| Rule | Severity | Default | Description |
+|------|----------|---------|-------------|
 {% for rule in all_rules -%}
-| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {{ rule.description }} |
+| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {% if rule.is_meta %}Always applied{% elif rule.opt_in %}Off (opt-in){% else %}On{% endif %} | {{ rule.description }} |
 {% endfor -%}

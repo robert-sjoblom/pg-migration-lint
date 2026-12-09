@@ -1,5 +1,5 @@
 ---
-source: "../pg-migration-lint-ws-prcomments/src/docgen.rs"
+source: src/docgen.rs
 expression: rendered
 ---
 ---
@@ -16,13 +16,24 @@ title: Rule Reference
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
 - **DML in Migrations** (PGM301-PGM303) — flag data manipulation statements on existing tables.
-- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards.
+- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
 - **Meta-behavior** (PGM901) — cross-cutting behavior modifiers (not standalone lint rules).
 
 ## How to use
 
 Run `pg-migration-lint --explain PGM001` to see the full explanation for any rule from the CLI.
+
+### Opt-in rules
+
+3 of the 56 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+
+```toml
+[rules]
+enabled = ["PGM401", "PGM402", "PGM403"]
+```
+
+`pg-migration-lint --list-rules disabled` lists them from the CLI.
 
 ### Suppression
 
@@ -33,9 +44,19 @@ Rules can be suppressed inline with SQL comments:
 -- pgm-lint:suppress PGM001
 CREATE INDEX idx_foo ON bar (col);
 
--- Suppress an entire file (must appear before any SQL statements):
+-- Suppress an entire file:
 -- pgm-lint:suppress-file PGM001,PGM501
 ```
+
+A `suppress-file` comment applies to the whole file wherever it stands, also after the statements it suppresses. Put it at the top, where a reader sees it first.
+
+A directive is a whole-line `--` comment that starts with exactly `pgm-lint:suppress` or `pgm-lint:suppress-file`, followed by rule IDs separated by commas. The following are not directives, and suppress nothing:
+
+- A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
+- A `/* pgm-lint:suppress PGM001 */` block comment.
+- A space after the colon (`-- pgm-lint: suppress PGM001`).
+- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 ## Severity levels
 
@@ -62,12 +83,14 @@ Detects `CREATE INDEX` on an existing table without the `CONCURRENTLY` option. W
 CREATE INDEX idx_orders_status ON orders (status);
 ```
 
-**Fix**:
+**Fix** (in a migration of its own, outside a transaction):
 ```sql
 CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);
 ```
 
-Does not fire when the table is created in the same set of changed files (locking an empty table is harmless). It does fire on a `CREATE INDEX` whose name a table or index in the schema already has, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: with a free name, the statement still needs `CONCURRENTLY`. See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).
+`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+
+Does not fire when the table is created in the same set of changed files (locking an empty table is harmless). It does fire on a `CREATE INDEX` whose name a table or index in the schema already has, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: with a free name, the statement still needs `CONCURRENTLY`.
 
 ---
 
@@ -83,14 +106,14 @@ Detects `DROP INDEX` without the `CONCURRENTLY` option, where the index belongs 
 DROP INDEX idx_orders_status;
 ```
 
-**Fix**:
+**Fix** (in a migration of its own, outside a transaction):
 ```sql
 DROP INDEX CONCURRENTLY idx_orders_status;
 ```
 
-While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint, alone or with other indexes. PostgreSQL rejects the whole statement and drops nothing, and PGM027 reports it.
+`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).
+While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint, alone or with other indexes. PostgreSQL rejects the whole statement and drops nothing, and PGM027 reports it.
 
 ---
 
@@ -119,6 +142,24 @@ A `COMMIT` in a migration the tool runs in a transaction does not get the statem
 </changeSet>
 ```
 
+**Example** (bad, a plain SQL file while `run_in_transaction` is true, the default):
+```sql
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
+The statement has to run outside a transaction, and the linter has to be told that it does. How a migration tool is made to run a plain SQL file outside a transaction is up to that tool, and the linter does not see it. It reads one setting for all plain SQL files: `run_in_transaction` under `[migrations]` in the configuration.
+
+**Fix** (the migration tool runs plain SQL files outside a transaction, and the configuration says so with `run_in_transaction = false`):
+```sql
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
+**Still reported** (the migration tool runs only this file without a transaction, and `run_in_transaction` stays true for the other files): the linter reads no per-file setting for plain SQL files ([#353](https://github.com/robert-sjoblom/pg-migration-lint/issues/353)), so the rule reports the file all the same. A `suppress-file` comment in the file acknowledges the finding:
+```sql
+-- pgm-lint:suppress-file PGM003
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
 **Example** (bad, a plain SQL file with `run_in_transaction = false` that opens a transaction block itself):
 ```sql
 BEGIN;
@@ -126,7 +167,7 @@ CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
 COMMIT;
 ```
 
-**Fix**: drop the `BEGIN` and `COMMIT`, so the statement runs on its own:
+**Fix**: drop the `BEGIN` and `COMMIT`, so the statement runs outside a transaction:
 ```sql
 CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
 ```
@@ -146,7 +187,7 @@ Detects `ALTER TABLE ... DETACH PARTITION` on a pre-existing partitioned table w
 
 Two things to plan for with `CONCURRENTLY`:
 
-1. It cannot run inside a transaction block, so the statement must be issued on its own (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere). PGM003 flags this.
+1. It cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 2. It still waits for conflicting traffic on the parent, and an interrupted wait does not roll back. The first phase has already committed, so the child is left pending-detach in `pg_inherits` (`inhdetachpending`). Queries routed through the parent already skip the partition's rows while the rows remain in it, and the state does not self-resolve. A retry of the same `DETACH ... CONCURRENTLY` fails with SQLSTATE `55000` (hint: `FINALIZE`). Recovery is `DETACH PARTITION ... FINALIZE` or `DROP TABLE` on the child. While pending, that `DROP TABLE` still takes ACCESS EXCLUSIVE on the parent. It can lose to the same traffic that caused the interruption.
 
 When one transaction locks several partitioned parents, with plain `DETACH PARTITION` or the statements [PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) reports, [PGM026](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm026) reports that as well: each parent stays locked while the transaction waits for the next.
@@ -156,7 +197,7 @@ When one transaction locks several partitioned parents, with plain `DETACH PARTI
 ALTER TABLE measurements DETACH PARTITION measurements_2023;
 ```
 
-**Fix**:
+**Fix** (in a migration of its own, outside a transaction):
 ```sql
 ALTER TABLE measurements DETACH PARTITION measurements_2023 CONCURRENTLY;
 ```
@@ -176,7 +217,7 @@ ALTER TABLE measurements ATTACH PARTITION measurements_2024
     FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
 ```
 
-**Recommended approach** (three migrations):
+**Fix** (recommended approach, three migrations):
 1. Add a CHECK constraint mirroring the partition bound with `NOT VALID`.
 2. Validate the constraint (`VALIDATE CONSTRAINT`, which allows concurrent reads and writes).
 3. Attach the partition (the scan is skipped because the constraint is already validated).
@@ -282,12 +323,13 @@ ALTER TABLE orders ADD COLUMN status text NOT NULL;
 ALTER TABLE orders ADD COLUMN status text NOT NULL DEFAULT 'pending';
 ```
 
-**Fix** (option B — add nullable, backfill, then constrain):
+**Fix** (option B: add nullable and backfill, then constrain in later migrations):
 ```sql
 ALTER TABLE orders ADD COLUMN status text;
 UPDATE orders SET status = 'pending' WHERE status IS NULL;
-ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
 ```
+
+Then make the column NOT NULL using the safe CHECK-constraint pattern from [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013). A plain `ALTER COLUMN status SET NOT NULL` scans the whole table under an ACCESS EXCLUSIVE lock, and PGM013 reports it.
 
 ---
 
@@ -500,7 +542,7 @@ ALTER TABLE orders ADD PRIMARY KEY USING INDEX idx_orders_pk;
 
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-If the PK columns are nullable, `USING INDEX` alone is not enough: PostgreSQL still runs an implicit `SET NOT NULL` (full table scan under ACCESS EXCLUSIVE). Make columns NOT NULL first using the safe CHECK-constraint pattern from [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013), which adds the CHECK in a migration of its own:
+**Fix** when the primary key columns are nullable: `USING INDEX` alone is not enough, as PostgreSQL still runs an implicit `SET NOT NULL` (full table scan under ACCESS EXCLUSIVE). Make columns NOT NULL first using the safe CHECK-constraint pattern from [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013), which adds the CHECK in a migration of its own:
 
 ```sql
 -- Migration 1: add a CHECK constraint with NOT VALID (no scan)
@@ -608,8 +650,9 @@ ALTER TABLE orders DISABLE TRIGGER ALL;
 INSERT INTO orders SELECT * FROM staging;
 ```
 
-**Fix** (re-enable in the same migration):
+**Still reported** (re-enabled in the same migration): re-enables are not tracked, so the rule reports this migration like the one above. Re-enabling in the same migration does keep the triggers from being left disabled. Once that is checked, acknowledge the finding with a suppression comment:
 ```sql
+-- pgm-lint:suppress PGM020
 ALTER TABLE orders DISABLE TRIGGER ALL;
 INSERT INTO orders SELECT * FROM staging;
 ALTER TABLE orders ENABLE TRIGGER ALL;
@@ -680,23 +723,24 @@ See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm00
 
 Detects multiple separate `ALTER TABLE` statements targeting the same table within a single migration file, where all statements operate at the same lock level. Each separate statement acquires and releases the table lock independently, increasing the total lock contention window unnecessarily.
 
-**Example** (bad — two lock acquisitions):
+**Example** (bad, two lock acquisitions):
 ```sql
-ALTER TABLE authors ALTER COLUMN name SET NOT NULL;
-ALTER TABLE authors ALTER COLUMN email SET NOT NULL;
+ALTER TABLE authors ADD COLUMN bio text;
+ALTER TABLE authors ADD COLUMN website text;
 ```
 
 **Fix** (one lock acquisition):
 ```sql
 ALTER TABLE authors
-  ALTER COLUMN name SET NOT NULL,
-  ALTER COLUMN email SET NOT NULL;
+  ADD COLUMN bio text,
+  ADD COLUMN website text;
 ```
 
 Chains are broken by any intervening statement that references the same table (e.g., `CREATE INDEX CONCURRENTLY`). Statements with different lock levels (e.g., `VALIDATE CONSTRAINT` vs `SET NOT NULL`) are tracked independently and do not trigger this rule against each other.
 
-A statement with a `DROP CONSTRAINT` is not combined with an earlier statement that has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`). PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in one statement the drop could remove the valid CHECK that lets the `SET NOT NULL` skip its full table scan (see [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013)). The rule does not look at which constraint is dropped. The `DROP CONSTRAINT` statement starts a new chain instead, so later statements can still be combined with it:
+A statement with a `DROP CONSTRAINT` is not combined with an earlier statement that has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`). PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in one statement the drop could remove the valid CHECK that lets the `SET NOT NULL` skip its full table scan (see [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013)). The rule does not look at which constraint is dropped. The `DROP CONSTRAINT` statement starts a new chain instead, so later statements can still be combined with it.
 
+**Example** (the `SET DEFAULT` is reported, the `DROP CONSTRAINT` is not):
 ```sql
 ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
 -- Not reported: keep the drop out of the SET NOT NULL statement
@@ -807,15 +851,19 @@ CREATE TABLE readings_2026 PARTITION OF readings
 COMMIT;
 ```
 
-**Fix**: one migration per parent:
+**Fix** where the ACCESS EXCLUSIVE locks are acceptable: one migration per parent:
 ```sql
--- V010__drop_measurements_2023.sql
+-- Migration 1: locks measurements only
 DROP TABLE measurements_2023;
+```
 
--- V011__create_readings_2026.sql
+```sql
+-- Migration 2: locks readings only
 CREATE TABLE readings_2026 PARTITION OF readings
     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
 ```
+
+[PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) still reports both statements, as each one locks its parent. Its fixes clear both rules.
 
 ---
 
@@ -896,12 +944,12 @@ Detects columns declared as `timestamp` (which PostgreSQL interprets as `timesta
 
 **Example** (bad):
 ```sql
-CREATE TABLE events (created_at timestamp NOT NULL);
+CREATE TABLE events (id bigint PRIMARY KEY, created_at timestamp NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE events (created_at timestamptz NOT NULL);
+CREATE TABLE events (id bigint PRIMARY KEY, created_at timestamptz NOT NULL);
 ```
 
 ---
@@ -915,12 +963,12 @@ Detects timestamp columns with precision 0. Precision 0 causes **rounding**, not
 
 **Example** (bad):
 ```sql
-CREATE TABLE events (created_at timestamptz(0));
+CREATE TABLE events (id bigint PRIMARY KEY, created_at timestamptz(0));
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE events (created_at timestamptz);
+CREATE TABLE events (id bigint PRIMARY KEY, created_at timestamptz);
 ```
 
 ---
@@ -934,12 +982,12 @@ Detects columns declared as `char(n)` or `character(n)`. In PostgreSQL, `char(n)
 
 **Example** (bad):
 ```sql
-CREATE TABLE countries (code char(2) NOT NULL);
+CREATE TABLE countries (id bigint PRIMARY KEY, code char(2) NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE countries (code text NOT NULL);
+CREATE TABLE countries (id bigint PRIMARY KEY, code text NOT NULL);
 -- or: code varchar(2) NOT NULL
 ```
 
@@ -954,12 +1002,12 @@ Detects columns declared as `money`. The `money` type formats output according t
 
 **Example** (bad):
 ```sql
-CREATE TABLE orders (total money NOT NULL);
+CREATE TABLE orders (id bigint PRIMARY KEY, total money NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE orders (total numeric(12,2) NOT NULL);
+CREATE TABLE orders (id bigint PRIMARY KEY, total numeric(12,2) NOT NULL);
 ```
 
 ---
@@ -994,12 +1042,12 @@ Detects columns declared as `json`. The `json` type stores exact input text and 
 
 **Example** (bad):
 ```sql
-CREATE TABLE events (payload json NOT NULL);
+CREATE TABLE events (id bigint PRIMARY KEY, payload json NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE events (payload jsonb NOT NULL);
+CREATE TABLE events (id bigint PRIMARY KEY, payload jsonb NOT NULL);
 ```
 
 ---
@@ -1036,14 +1084,14 @@ Detects columns declared as `varchar(n)` or `character varying(n)`. In PostgreSQ
 
 **Example** (bad):
 ```sql
-CREATE TABLE users (name varchar(100) NOT NULL);
+CREATE TABLE users (id bigint PRIMARY KEY, name varchar(100) NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE users (name text NOT NULL);
+CREATE TABLE users (id bigint PRIMARY KEY, name text NOT NULL);
 -- If a length limit is needed, use a CHECK constraint:
--- CREATE TABLE users (name text NOT NULL CONSTRAINT chk_name_len CHECK (length(name) <= 100));
+-- CREATE TABLE users (id bigint PRIMARY KEY, name text NOT NULL CONSTRAINT chk_name_len CHECK (length(name) <= 100));
 ```
 
 To add such a CHECK to an existing table, add it `NOT VALID` and validate it in a later migration, as [PGM015](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm015) shows.
@@ -1059,12 +1107,12 @@ Detects columns declared as `real` (`float4`), `double precision` (`float8`), or
 
 **Example** (bad):
 ```sql
-CREATE TABLE products (price double precision NOT NULL);
+CREATE TABLE products (id bigint PRIMARY KEY, price double precision NOT NULL);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE products (price numeric(10,2) NOT NULL);
+CREATE TABLE products (id bigint PRIMARY KEY, price numeric(10,2) NOT NULL);
 ```
 
 ---
@@ -1248,21 +1296,29 @@ DELETE FROM audit_log WHERE created_at < '2020-01-01';
 ### PGM401 — Missing IF EXISTS on DROP TABLE / DROP INDEX
 {: #pgm401}
 
-**Severity**: Minor
+**Severity**: Minor · **Opt-in** (off by default)
 
 Detects `DROP TABLE` or `DROP INDEX` without the `IF EXISTS` clause. Without `IF EXISTS`, the statement fails if the object does not exist, causing hard failures in migration pipelines that may be re-run.
 
+This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM401"]`.
+
 **Example** (bad):
 ```sql
-DROP TABLE orders;
+DROP TABLE legacy_orders;
 DROP INDEX idx_orders_status;
 ```
 
 **Fix**:
 ```sql
-DROP TABLE IF EXISTS orders;
-DROP INDEX IF EXISTS idx_orders_status;
+DROP TABLE IF EXISTS legacy_orders;
 ```
+
+```sql
+-- In a migration of its own, outside a transaction
+DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;
+```
+
+The index of an existing table is dropped with `CONCURRENTLY` as well, or [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002) reports the statement. `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL rejects it with or without `IF EXISTS`, and PGM027 reports it.
 
@@ -1271,9 +1327,11 @@ While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) 
 ### PGM402 — Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
 {: #pgm402}
 
-**Severity**: Minor
+**Severity**: Minor · **Opt-in** (off by default)
 
 Detects `CREATE TABLE` or `CREATE INDEX` without the `IF NOT EXISTS` clause. Without `IF NOT EXISTS`, the statement fails if the object already exists, causing hard failures in migration pipelines that may be re-run.
+
+This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM402"]`.
 
 An unnamed `CREATE INDEX` is not reported. PostgreSQL gives it a generated name that is free in the schema, so it cannot fail on an existing index, and `IF NOT EXISTS` requires a name.
 
@@ -1281,13 +1339,13 @@ Nor, while [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm
 
 **Example** (bad):
 ```sql
-CREATE TABLE orders (id bigint PRIMARY KEY);
+CREATE TABLE orders (id bigint PRIMARY KEY, status text);
 CREATE INDEX idx_orders_status ON orders (status);
 ```
 
 **Fix**:
 ```sql
-CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY, status text);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 ```
 
@@ -1298,9 +1356,11 @@ See also [PGM401](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm40
 ### PGM403 — CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op
 {: #pgm403}
 
-**Severity**: Minor
+**Severity**: Minor · **Opt-in** (off by default)
 
 Detects `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in the migration history. `IF NOT EXISTS` makes the statement a silent no-op — if the column definitions differ from the actual table state, the migration author may believe the table has the shape described in this statement, when in reality PostgreSQL ignores it entirely.
+
+This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM403"]`.
 
 **Example** (bad):
 ```sql
@@ -1337,17 +1397,30 @@ ALTER TABLE order_items
 -- No index on order_items(order_id)
 ```
 
-**Fix**:
+**Fix** (safe pattern on an existing table, three migrations):
 ```sql
-CREATE INDEX idx_order_items_order_id ON order_items (order_id);
+-- Migration 1, outside a transaction: build the index (concurrent reads and writes OK)
+CREATE INDEX CONCURRENTLY idx_order_items_order_id ON order_items (order_id);
+```
+
+```sql
+-- Migration 2: add the foreign key with NOT VALID (no scan)
 ALTER TABLE order_items
   ADD CONSTRAINT fk_order
-  FOREIGN KEY (order_id) REFERENCES orders(id);
+  FOREIGN KEY (order_id) REFERENCES orders(id)
+  NOT VALID;
 ```
+
+```sql
+-- Migration 3: validate (scans under SHARE UPDATE EXCLUSIVE, concurrent reads and writes OK)
+ALTER TABLE order_items VALIDATE CONSTRAINT fk_order;
+```
+
+The index comes first, so the foreign key is covered from the migration that adds it. On an existing table the index is built with `CONCURRENTLY` ([PGM001](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001)), and the foreign key is added `NOT VALID` and validated in a later migration ([PGM014](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm014)). `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 **Dropping the covering index**: the rule also fires when a migration removes the last usable index covering a foreign key that already exists and stays. That happens with `DROP INDEX` (with or without `CONCURRENTLY`), with `ALTER TABLE ... DROP CONSTRAINT` of a PRIMARY KEY or UNIQUE constraint, whose index goes with it, and with `ALTER TABLE ... DROP COLUMN` of any column of the index, even one the foreign key does not use. A partition's foreign key covered by its parent's index loses that coverage when the parent's index is dropped. Each statement is checked against the schema as it stands just before it, so an index renamed earlier in the same migration is found under its new name: with `ALTER INDEX ... RENAME TO`, with `ALTER TABLE ... RENAME CONSTRAINT` of its PRIMARY KEY or UNIQUE constraint, or with `ADD CONSTRAINT ... USING INDEX`, which gives it the constraint's name. So is an index the migration created.
 
-**Example** (bad):
+**Example** (bad, dropping the covering index):
 ```sql
 -- order_items has FOREIGN KEY (order_id) REFERENCES orders(id),
 -- covered only by idx_order_items_order_id.
@@ -1366,7 +1439,9 @@ It does not fire when the same file drops the foreign key too, when another usab
 - From PostgreSQL 18, a B-tree skip scan serves the lookup when `c` has few distinct values (3 in the measurement). When `c` is different in every row, PostgreSQL 18 and 19 still scan the table sequentially.
 - When the rows are wide, so that the index is much smaller than the table, every version reads the whole index instead of the table. The plan shows an Index Scan, but the work still grows with the table.
 
-A bridge table is the common case. Neither foreign key below is reported, though only the one on `x_id` leads an index. Deleting a row of `y` scans all of `xy`: always on PostgreSQL 14 to 17, and from 18 unless `x_id` has few distinct values.
+A bridge table is the common case. With only its primary key `(x_id, y_id)`, neither foreign key of `xy` is reported, though only the one on `x_id` leads an index. Deleting a row of `y` scans all of `xy`: always on PostgreSQL 14 to 17, and from 18 unless `x_id` has few distinct values.
+
+**Fix** (bridge table, an index that leads with `y_id` avoids the scan):
 
 ```sql
 CREATE TABLE xy (
@@ -1374,7 +1449,7 @@ CREATE TABLE xy (
   y_id bigint NOT NULL REFERENCES y(id),
   PRIMARY KEY (x_id, y_id)
 );
--- Not reported. An index that leads with y_id avoids the scan:
+-- The primary key leads with x_id only:
 CREATE INDEX idx_xy_y_id ON xy (y_id);
 ```
 
@@ -1447,8 +1522,9 @@ ALTER TABLE orders RENAME TO orders_archive;
 -- All queries referencing 'orders' will fail.
 ```
 
-**Fix** (backward-compatible):
+**Still reported** (backward-compatible, a view takes the old name): the linter does not track views, so the rule reports the rename all the same. Once everything that used the old name is known to work through the view, acknowledge the finding with a suppression comment:
 ```sql
+-- pgm-lint:suppress PGM504
 ALTER TABLE orders RENAME TO orders_v2;
 CREATE VIEW orders AS SELECT * FROM orders_v2;
 ```
@@ -1551,10 +1627,12 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 - The new index's name is already taken by a relation in the table's schema, an index or a table alike. PostgreSQL creates nothing: it skips a `CREATE INDEX IF NOT EXISTS` with a notice and rejects any other, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports. An unnamed index never has a taken name: when its generated name (`{table}_{columns}_idx`) is taken, PostgreSQL adds a numeric suffix (`orders_customer_id_idx1`), and the finding uses that name.
 - A later statement of the file adds a constraint of the new index's name to the table, so the linter cannot tell which of the two indexes the statement created. PostgreSQL rejects that later statement.
 
-**Fix**: Drop the redundant index:
+**Fix**: leave the redundant index out of the migration. When it is already deployed, drop it in a migration of its own, outside a transaction:
 ```sql
 DROP INDEX CONCURRENTLY idx_orders_cust_short;
 ```
+
+`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 ---
 
@@ -1567,7 +1645,7 @@ Detects table and column names that require perpetual double-quoting — either 
 
 **Example** (flagged):
 ```sql
-CREATE TABLE "User" ("Id" bigint, "order" text);
+CREATE TABLE "User" ("Id" bigint PRIMARY KEY, "order" text);
 -- Every query must now use: SELECT "Id", "order" FROM "User";
 ```
 
@@ -1582,7 +1660,7 @@ CREATE TABLE "User" ("Id" bigint, "order" text);
 
 **Fix**: Use a lowercase, non-reserved name:
 ```sql
-CREATE TABLE users (id bigint, order_status text);
+CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 ```
 
 ---
@@ -1615,62 +1693,62 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 
 ## Quick reference table
 
-| Rule | Severity | Description |
-|------|----------|-------------|
-| [PGM001](#pgm001) | Critical | Missing CONCURRENTLY on CREATE INDEX |
-| [PGM002](#pgm002) | Critical | Missing CONCURRENTLY on DROP INDEX |
-| [PGM003](#pgm003) | Critical | CONCURRENTLY inside transaction |
-| [PGM004](#pgm004) | Critical | DETACH PARTITION on existing table without CONCURRENTLY |
-| [PGM005](#pgm005) | Major | ATTACH PARTITION of existing table without pre-validated CHECK |
-| [PGM006](#pgm006) | Minor | Volatile default on column |
-| [PGM007](#pgm007) | Critical | ALTER COLUMN TYPE on existing table causes table rewrite |
-| [PGM008](#pgm008) | Critical | ADD COLUMN NOT NULL without DEFAULT on existing table |
-| [PGM009](#pgm009) | Info | DROP COLUMN on existing table |
-| [PGM010](#pgm010) | Minor | DROP COLUMN silently removes unique constraint |
-| [PGM011](#pgm011) | Major | DROP COLUMN silently removes primary key |
-| [PGM012](#pgm012) | Minor | DROP COLUMN silently removes foreign key |
-| [PGM013](#pgm013) | Critical | SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock |
-| [PGM014](#pgm014) | Critical | ADD FOREIGN KEY on existing table without NOT VALID |
-| [PGM015](#pgm015) | Critical | ADD CHECK on existing table without NOT VALID |
-| [PGM016](#pgm016) | Major | ADD PRIMARY KEY on existing table without USING INDEX |
-| [PGM017](#pgm017) | Critical | ADD UNIQUE on existing table without USING INDEX |
-| [PGM018](#pgm018) | Critical | CLUSTER on existing table |
-| [PGM019](#pgm019) | Critical | ADD EXCLUDE constraint on existing table |
-| [PGM020](#pgm020) | Minor | DISABLE TRIGGER on table suppresses FK enforcement |
-| [PGM021](#pgm021) | Critical | VACUUM FULL on existing table |
-| [PGM022](#pgm022) | Critical | Missing CONCURRENTLY on REINDEX |
-| [PGM023](#pgm023) | Minor | Multiple ALTER TABLE statements on the same table can be combined |
-| [PGM024](#pgm024) | Critical | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM025](#pgm025) | Minor | DROP COLUMN silently removes EXCLUDE constraint |
-| [PGM026](#pgm026) | Critical | One transaction locks several partitioned parent tables |
-| [PGM027](#pgm027) | Major | Statement fails against the schema from earlier migrations |
-| [PGM101](#pgm101) | Minor | Column uses timestamp without time zone |
-| [PGM102](#pgm102) | Minor | Column uses timestamp or timestamptz with precision 0 |
-| [PGM103](#pgm103) | Minor | Column uses char(n) type |
-| [PGM104](#pgm104) | Minor | Column uses the money type |
-| [PGM105](#pgm105) | Info | Column uses serial/bigserial instead of identity column |
-| [PGM106](#pgm106) | Minor | Column uses json type instead of jsonb |
-| [PGM107](#pgm107) | Major | Primary key column uses integer or smallint instead of bigint |
-| [PGM108](#pgm108) | Info | Column uses varchar(n) instead of text |
-| [PGM109](#pgm109) | Minor | Column uses floating-point type instead of numeric |
-| [PGM201](#pgm201) | Minor | DROP TABLE on existing table |
-| [PGM202](#pgm202) | Major | DROP TABLE CASCADE on existing table |
-| [PGM203](#pgm203) | Minor | TRUNCATE TABLE on existing table |
-| [PGM204](#pgm204) | Major | TRUNCATE TABLE CASCADE on existing table |
-| [PGM205](#pgm205) | Critical | DROP SCHEMA CASCADE |
-| [PGM301](#pgm301) | Info | INSERT INTO existing table in migration |
-| [PGM302](#pgm302) | Minor | UPDATE on existing table in migration |
-| [PGM303](#pgm303) | Minor | DELETE FROM existing table in migration |
-| [PGM401](#pgm401) | Minor | Missing IF EXISTS on DROP TABLE / DROP INDEX |
-| [PGM402](#pgm402) | Minor | Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX |
-| [PGM403](#pgm403) | Minor | CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op |
-| [PGM501](#pgm501) | Major | Foreign key without covering index on referencing columns |
-| [PGM502](#pgm502) | Major | Table without primary key |
-| [PGM503](#pgm503) | Info | UNIQUE NOT NULL used instead of PRIMARY KEY |
-| [PGM504](#pgm504) | Info | RENAME TABLE on existing table |
-| [PGM505](#pgm505) | Info | RENAME COLUMN on existing table |
-| [PGM506](#pgm506) | Info | CREATE UNLOGGED TABLE |
-| [PGM507](#pgm507) | Info | DROP NOT NULL on existing table allows NULL values |
-| [PGM508](#pgm508) | Info | Duplicate or redundant index detected (prefix of another index) |
-| [PGM509](#pgm509) | Info | Mixed-case identifier or reserved word requires double-quoting |
-| [PGM901](#pgm901) | Info | Down migration severity cap |
+| Rule | Severity | Default | Description |
+|------|----------|---------|-------------|
+| [PGM001](#pgm001) | Critical | On | Missing CONCURRENTLY on CREATE INDEX |
+| [PGM002](#pgm002) | Critical | On | Missing CONCURRENTLY on DROP INDEX |
+| [PGM003](#pgm003) | Critical | On | CONCURRENTLY inside transaction |
+| [PGM004](#pgm004) | Critical | On | DETACH PARTITION on existing table without CONCURRENTLY |
+| [PGM005](#pgm005) | Major | On | ATTACH PARTITION of existing table without pre-validated CHECK |
+| [PGM006](#pgm006) | Minor | On | Volatile default on column |
+| [PGM007](#pgm007) | Critical | On | ALTER COLUMN TYPE on existing table causes table rewrite |
+| [PGM008](#pgm008) | Critical | On | ADD COLUMN NOT NULL without DEFAULT on existing table |
+| [PGM009](#pgm009) | Info | On | DROP COLUMN on existing table |
+| [PGM010](#pgm010) | Minor | On | DROP COLUMN silently removes unique constraint |
+| [PGM011](#pgm011) | Major | On | DROP COLUMN silently removes primary key |
+| [PGM012](#pgm012) | Minor | On | DROP COLUMN silently removes foreign key |
+| [PGM013](#pgm013) | Critical | On | SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock |
+| [PGM014](#pgm014) | Critical | On | ADD FOREIGN KEY on existing table without NOT VALID |
+| [PGM015](#pgm015) | Critical | On | ADD CHECK on existing table without NOT VALID |
+| [PGM016](#pgm016) | Major | On | ADD PRIMARY KEY on existing table without USING INDEX |
+| [PGM017](#pgm017) | Critical | On | ADD UNIQUE on existing table without USING INDEX |
+| [PGM018](#pgm018) | Critical | On | CLUSTER on existing table |
+| [PGM019](#pgm019) | Critical | On | ADD EXCLUDE constraint on existing table |
+| [PGM020](#pgm020) | Minor | On | DISABLE TRIGGER on table suppresses FK enforcement |
+| [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
+| [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
+| [PGM023](#pgm023) | Minor | On | Multiple ALTER TABLE statements on the same table can be combined |
+| [PGM024](#pgm024) | Critical | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
+| [PGM025](#pgm025) | Minor | On | DROP COLUMN silently removes EXCLUDE constraint |
+| [PGM026](#pgm026) | Critical | On | One transaction locks several partitioned parent tables |
+| [PGM027](#pgm027) | Major | On | Statement fails against the schema from earlier migrations |
+| [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
+| [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |
+| [PGM103](#pgm103) | Minor | On | Column uses char(n) type |
+| [PGM104](#pgm104) | Minor | On | Column uses the money type |
+| [PGM105](#pgm105) | Info | On | Column uses serial/bigserial instead of identity column |
+| [PGM106](#pgm106) | Minor | On | Column uses json type instead of jsonb |
+| [PGM107](#pgm107) | Major | On | Primary key column uses integer or smallint instead of bigint |
+| [PGM108](#pgm108) | Info | On | Column uses varchar(n) instead of text |
+| [PGM109](#pgm109) | Minor | On | Column uses floating-point type instead of numeric |
+| [PGM201](#pgm201) | Minor | On | DROP TABLE on existing table |
+| [PGM202](#pgm202) | Major | On | DROP TABLE CASCADE on existing table |
+| [PGM203](#pgm203) | Minor | On | TRUNCATE TABLE on existing table |
+| [PGM204](#pgm204) | Major | On | TRUNCATE TABLE CASCADE on existing table |
+| [PGM205](#pgm205) | Critical | On | DROP SCHEMA CASCADE |
+| [PGM301](#pgm301) | Info | On | INSERT INTO existing table in migration |
+| [PGM302](#pgm302) | Minor | On | UPDATE on existing table in migration |
+| [PGM303](#pgm303) | Minor | On | DELETE FROM existing table in migration |
+| [PGM401](#pgm401) | Minor | Off (opt-in) | Missing IF EXISTS on DROP TABLE / DROP INDEX |
+| [PGM402](#pgm402) | Minor | Off (opt-in) | Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX |
+| [PGM403](#pgm403) | Minor | Off (opt-in) | CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op |
+| [PGM501](#pgm501) | Major | On | Foreign key without covering index on referencing columns |
+| [PGM502](#pgm502) | Major | On | Table without primary key |
+| [PGM503](#pgm503) | Info | On | UNIQUE NOT NULL used instead of PRIMARY KEY |
+| [PGM504](#pgm504) | Info | On | RENAME TABLE on existing table |
+| [PGM505](#pgm505) | Info | On | RENAME COLUMN on existing table |
+| [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
+| [PGM507](#pgm507) | Info | On | DROP NOT NULL on existing table allows NULL values |
+| [PGM508](#pgm508) | Info | On | Duplicate or redundant index detected (prefix of another index) |
+| [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
+| [PGM901](#pgm901) | Info | Always applied | Down migration severity cap |

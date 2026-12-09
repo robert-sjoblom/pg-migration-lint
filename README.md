@@ -25,7 +25,7 @@ Three active static analyzers exist for PostgreSQL migrations. This is how their
 | Missing FK index | Yes — catalog-aware, detects across migration boundaries | No | Trace-only (E15) |
 | Destructive operations (`DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`) | Yes | Partial (`ban-drop-table`, `ban-truncate-cascade`) | No |
 | DML in migrations (`INSERT`/`UPDATE`/`DELETE` on existing tables) | Yes | No | No |
-| Idempotency guards (`IF EXISTS` / `IF NOT EXISTS`) | Yes | No | No |
+| Idempotency guards (`IF EXISTS` / `IF NOT EXISTS`) | Yes (opt-in) | No | No |
 | Schema design (missing PK, risky renames, unlogged tables, redundant indexes, reserved-word identifiers) | Yes | No | No |
 | Catalog-aware analysis (schema state before vs. after each migration) | Yes — replays full migration history | No | No |
 | PostgreSQL version-aware rules | No | Yes (`pg_version` config suppresses rules that don't apply to your version) | No |
@@ -135,7 +135,7 @@ Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax su
 
 ## Rules
 
-pg-migration-lint ships with 56 rules across seven categories:
+pg-migration-lint ships with 56 rules across seven categories. 53 run by default; the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
 - **Unsafe DDL (PGM001-PGM027)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
 `VACUUM FULL`, `CLUSTER`, statements that fail against the schema from earlier migrations.
@@ -143,7 +143,7 @@ pg-migration-lint ships with 56 rules across seven categories:
 Derived from the PostgreSQL wiki "Don't Do This" page.
 - **Destructive Operations (PGM201-PGM205)** -- Minor/Major/Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
 - **DML in Migrations (PGM301-PGM303)** -- Info/Minor. `INSERT`, `UPDATE`, `DELETE` on existing tables.
-- **Idempotency Guards (PGM401-PGM403)** -- Minor. Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops.
+- **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
 - **Schema Design (PGM501-PGM509)** -- Major/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
 - **Meta-behavior (PGM901)** -- Down migrations cap all findings to Info.
 
@@ -166,6 +166,8 @@ See the [full rule reference](https://robert-sjoblom.github.io/pg-migration-lint
 Default config file: `pg-migration-lint.toml` in the working directory. Override with `--config <path>`.
 
 If no config file is found at the default path, the tool uses built-in defaults and prints a warning.
+
+Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` that contains a directory) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
 
 You can also view this reference from the CLI with `--explain-config`:
 
@@ -275,8 +277,8 @@ group_threshold = 5
 disabled = []
 
 # Rule IDs to force-enable. Some rules are opt-in and only run when listed
-# here -- run `--explain <RULE>` to check whether a given rule is enabled
-# by default. Listing the same rule in both `enabled` and `disabled` is a
+# here: PGM401, PGM402 and PGM403 today. Run `--list-rules disabled` to
+# list them, or `--explain <RULE>` to check one rule. Listing the same rule in both `enabled` and `disabled` is a
 # config error.
 # Default: []
 enabled = []
@@ -310,11 +312,21 @@ CREATE INDEX idx_foo ON bar (col);
 CREATE INDEX idx_foo ON bar (col);
 ```
 
-**Suppress rules for the entire file** (must appear before any SQL statements):
+**Suppress rules for the entire file:**
 
 ```sql
 -- pgm-lint:suppress-file PGM001,PGM501
 ```
+
+The comment applies to the whole file wherever it stands, also after the statements it suppresses. Put it at the top, where a reader sees it first.
+
+A directive is a whole-line `--` comment that starts with exactly `pgm-lint:suppress` or `pgm-lint:suppress-file`, followed by rule IDs separated by commas. The following are not directives, and suppress nothing:
+
+- A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
+- A `/* pgm-lint:suppress PGM001 */` block comment.
+- A space after the colon (`-- pgm-lint: suppress PGM001`).
+- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.
 
@@ -372,7 +384,9 @@ When `--format` is provided, it overrides the `[output].formats` setting from th
 |------|---------|
 | 0 | No findings at or above the configured severity threshold |
 | 1 | One or more findings at or above the threshold (blocks CI) |
-| 2 | Tool error (invalid config, missing files, parse failure) |
+| 2 | Tool error (invalid config, missing files, I/O error) |
+
+**Known limitation:** a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the run can still exit 0 ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
 
 ## Building from Source
 

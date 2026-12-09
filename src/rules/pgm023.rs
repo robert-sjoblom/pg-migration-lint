@@ -189,7 +189,9 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, located_at, normalized};
+    use crate::rules::test_helpers::{
+        catalog_from_sql, lint_ctx, located, located_at, normalized, sql_blocks,
+    };
     use rstest::rstest;
 
     fn existing_catalog() -> Catalog {
@@ -597,9 +599,8 @@ mod tests {
     }
 
     fn validating_migration_of(rule_doc: &str) -> &str {
-        rule_doc
-            .split("```")
-            .filter_map(|block| block.strip_prefix("sql\n"))
+        sql_blocks(rule_doc)
+            .into_iter()
             .find(|sql| sql.contains("VALIDATE CONSTRAINT"))
             .expect("the rule doc has a sql block with `VALIDATE CONSTRAINT`")
     }

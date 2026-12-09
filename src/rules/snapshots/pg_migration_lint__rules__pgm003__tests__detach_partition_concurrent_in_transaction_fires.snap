@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM003
   severity: Critical
-  message: "CONCURRENTLY cannot run inside a transaction. Set runInTransaction=\"false\" (Liquibase) or disable transactions for this migration."
+  message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: once the migration tool runs the file outside a transaction, tell the linter with run_in_transaction = false in the config (all files) or -- pgm-lint:suppress-file PGM003 (this file)."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

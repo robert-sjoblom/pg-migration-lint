@@ -5,7 +5,11 @@
 //! Exit codes:
 //! - 0: No findings at or above the configured severity threshold
 //! - 1: One or more findings at or above the threshold
-//! - 2: Tool error (config error, parse failure, I/O error, etc.)
+//! - 2: Tool error (config error, missing files, I/O error, etc.)
+//!
+//! A SQL statement that cannot be parsed is not a tool error: the file that
+//! contains it is skipped without a warning, neither linted nor replayed
+//! (<https://github.com/robert-sjoblom/pg-migration-lint/issues/352>).
 
 use anyhow::{Context, Result};
 use clap::Parser;

@@ -78,15 +78,18 @@ fn transaction_block_message(
 
 fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String {
     match previous_end {
-        None => "CONCURRENTLY cannot run inside a transaction. \
-                 Set runInTransaction=\"false\" (Liquibase) or disable \
-                 transactions for this migration."
+        None => "CONCURRENTLY cannot run inside a transaction. Run this migration \
+                 outside one. Liquibase: runInTransaction=\"false\" on the changeset. \
+                 Plain SQL: once the migration tool runs the file outside a transaction, \
+                 tell the linter with run_in_transaction = false in the config (all files) \
+                 or -- pgm-lint:suppress-file PGM003 (this file)."
             .to_string(),
         Some(ToolTransactionEnd { keyword, line }) => format!(
             "CONCURRENTLY cannot run inside a transaction. The {keyword} on line {line} \
              ends the migration tool's transaction, but the tool runs the statements \
-             after it in a new one. Move this statement to a migration of its own and \
-             disable transactions for it (runInTransaction=\"false\" in Liquibase)."
+             after it in a new one. Move this statement to a migration of its own that \
+             runs outside a transaction (runInTransaction=\"false\" in Liquibase; \
+             for plain SQL see --explain PGM003)."
         ),
     }
 }

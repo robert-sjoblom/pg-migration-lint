@@ -301,8 +301,8 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The statement is outside a transaction block: the unit does not run in a tool transaction, and the statement is not in a transaction block the file opens (`BEGIN`, `START TRANSACTION` or `COMMIT AND CHAIN`, to the `COMMIT` or `ROLLBACK` that ends it or the end of the unit).
   - PGM027 is enabled and `DROP INDEX CONCURRENTLY` names the index behind a PRIMARY KEY or UNIQUE constraint, as PGM027 judges it. PostgreSQL rejects it in or out of a transaction, and PGM027 reports it; its fix, `ALTER TABLE ... DROP CONSTRAINT`, needs no `CONCURRENTLY`.
 - **Other rules**: fires on a `CREATE INDEX CONCURRENTLY` onto a taken name that PGM027 reports. Inside a transaction block PostgreSQL fails it with 25001 before it looks at the name (`verify/tests/other/pgm027_create_index_onto_taken_name.sql`), and PGM027's fix, a free name, still needs `CONCURRENTLY`.
-- **Message (tool transaction from the start of the unit)**: `CONCURRENTLY cannot run inside a transaction. Set runInTransaction="false" (Liquibase) or disable transactions for this migration.`
-- **Message (tool transaction after a `COMMIT` or `ROLLBACK` in the file)**: `CONCURRENTLY cannot run inside a transaction. The {COMMIT|ROLLBACK} on line {line} ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own and disable transactions for it (runInTransaction="false" in Liquibase).`
+- **Message (tool transaction from the start of the unit)**: `CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction="false" on the changeset. Plain SQL: once the migration tool runs the file outside a transaction, tell the linter with run_in_transaction = false in the config (all files) or -- pgm-lint:suppress-file PGM003 (this file).`
+- **Message (tool transaction after a `COMMIT` or `ROLLBACK` in the file)**: `CONCURRENTLY cannot run inside a transaction. The {COMMIT|ROLLBACK} on line {line} ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own that runs outside a transaction (runInTransaction="false" in Liquibase; for plain SQL see --explain PGM003).`
 - **Message (transaction block the file opens)**: `CONCURRENTLY cannot run inside a transaction block, and this statement runs in the one the file opens on line {line}. Move it out of the BEGIN ... COMMIT block.`
 - **Known limitation**: golang-migrate's default mode is neither setting exactly. It sends the file as one query, which PostgreSQL runs as one implicit transaction up to a `COMMIT`, and a new one after it, so `run_in_transaction = true` is the setting that matches a file of several statements. A file of one statement is not in a transaction block there, so the rule reports a `CONCURRENTLY` statement that runs fine on its own in such a file; the README suggests suppressing it with `-- pgm-lint:suppress-file PGM003`. Under `run_in_transaction`, a runner that sends each statement on its own and starts no transaction after the file's `COMMIT`, as `psql --single-transaction` does, runs a `CONCURRENTLY` statement after that `COMMIT` outside a transaction, and the rule still reports it.
 
@@ -751,6 +751,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM402 — Missing `IF NOT EXISTS` on `CREATE TABLE` / `CREATE INDEX`
 
 - **Severity**: MINOR
+- **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
 - **Triggers**: `CREATE TABLE` or `CREATE INDEX` without the `IF NOT EXISTS` clause.
 - **Does not fire when**:
   - The statement already includes `IF NOT EXISTS`
@@ -762,6 +763,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM403 — `CREATE TABLE IF NOT EXISTS` for already-existing table is a misleading no-op
 
 - **Severity**: MINOR
+- **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
 - **Triggers**: `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in `catalog_before` at that point in the migration history.
 - **Does not fire when**:
   - The table does not already exist in the catalog (the statement genuinely creates it).
@@ -771,6 +773,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM401 — Missing `IF EXISTS` on `DROP TABLE` / `DROP INDEX`
 
 - **Severity**: MINOR
+- **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
 - **Triggers**: `DROP TABLE` or `DROP INDEX` without the `IF EXISTS` clause.
 - **Does not fire when**:
   - The statement already includes `IF EXISTS`
@@ -983,7 +986,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 
 #### Deferred "Don't Do This" Rules
 
-The following rules are specified but deferred until per-rule enable/disable configuration is implemented. Rule IDs are assigned only when a rule is promoted to implementation.
+The following rules are specified but deferred. Rule IDs are assigned only when a rule is promoted to implementation.
 
 - Don't use `INHERITS` for partitioning (MINOR). Requires IR extension to detect `CREATE TABLE ... INHERITS`.
 
@@ -1014,7 +1017,15 @@ CREATE INDEX idx_foo ON bar (col);
 -- pgm-lint:suppress-file PGM001
 ```
 
-File-level suppression must appear before any SQL statements in the file.
+File-level suppression applies to the whole file wherever the comment stands, also after the statements it suppresses (`parse_suppressions` scans every line). The top of the file is the recommended place.
+
+A directive is a whole-line `--` comment (or a single-line `<!-- ... -->` comment in XML) that starts with exactly `pgm-lint:suppress` or `pgm-lint:suppress-file`, followed by rule IDs separated by commas. The following are not directives, and suppress nothing:
+
+- A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
+- A `/* pgm-lint:suppress PGM001 */` block comment.
+- A space after the colon (`-- pgm-lint: suppress PGM001`).
+- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 Multiple rules in one comment: `-- pgm-lint:suppress PGM001,PGM501`
 
@@ -1030,7 +1041,9 @@ SonarQube's built-in "Won't Fix" / "False Positive" workflow applies to imported
 
 ## 6. Configuration
 
-File: project root, name TBD (e.g., `pg-migration-lint.toml`).
+File: `pg-migration-lint.toml` in the working directory, or the path given with `--config`.
+
+Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` with more than one path component) are resolved against the directory of the config file, not the working directory (`Config::resolve_paths`). A bare `liquibase.binary_path` such as `liquibase` is looked up on `$PATH`. Absolute paths are left unchanged.
 
 ```toml
 [migrations]
@@ -1069,8 +1082,8 @@ strategy = "auto"
 disabled = []
 
 # Rule IDs to force-enable, overriding a rule's default-enabled state.
-# Some rules are opt-in and only run when listed here -- run
-# `--explain <RULE>` to check whether a given rule is enabled by default.
+# Some rules are opt-in and only run when listed here (PGM401, PGM402 and
+# PGM403 today) -- run `--list-rules disabled` to list them.
 # Listing the same rule in both `enabled` and `disabled` is a config error.
 enabled = []
 
@@ -1202,8 +1215,10 @@ OPTIONS:
 EXIT CODES:
   0  No findings at or above threshold
   1  Findings at or above threshold
-  2  Tool error (config, parse failure, etc.)
+  2  Tool error (config error, missing files, I/O error)
 ```
+
+**Known limitation**: a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the exit code is the one the remaining findings give, 0 when there are none ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
 
 ---
 
@@ -1277,7 +1292,6 @@ pg-migration-lint/
 
 - **Upgrade SonarQube output to 10.3+ Generic Issue Import format.** The current reporter emits the deprecated pre-10.3 format where each issue carries `engineId`, `ruleId`, `severity`, and `type`. The 10.3+ format moves rule metadata to a top-level `rules` array (with `cleanCodeAttribute`, `type`, `impacts`) and slims issues down to `ruleId` + `primaryLocation`. Upgrading gives proper control over clean-code attributes and software-quality impacts in the SonarQube UI. Requires injecting `RuleInfo` into `SonarQubeReporter` at construction time. See `PLAN_SONARQUBE_UPGRADE.md` for full implementation plan.
 - Make meta-behavior rules (PGM9xx) disablable via `rules.disabled` config, so e.g. ignoring PGM901 skips the down-migration severity cap
-- Per-rule enable/disable in config (needed for deferred "Don't Do This" rules)
 - Severity overrides in config
 - Config parsing unit tests (TOML validation, error paths, default handling)
 - Native SonarQube plugin (Java, Plugin API)

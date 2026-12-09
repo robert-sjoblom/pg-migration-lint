@@ -36,6 +36,8 @@ pub struct DocsContext {
     pub families: Vec<FamilyContext>,
     /// Flat list of all rules (for the quick-reference table).
     pub all_rules: Vec<RuleEntry>,
+    /// The rules that run only when `rules.enabled` lists them.
+    pub opt_in_rules: Vec<RuleEntry>,
 }
 
 /// A family of related rules (e.g. "0xx — Unsafe DDL Rules").
@@ -50,7 +52,7 @@ pub struct FamilyContext {
 }
 
 /// A single rule entry.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleEntry {
     /// Rule ID (e.g. "PGM001").
     pub id: String,
@@ -62,6 +64,10 @@ pub struct RuleEntry {
     pub severity: String,
     /// Full body content (markdown with examples inline).
     pub body: String,
+    /// Whether the rule is off unless `rules.enabled` lists it.
+    pub opt_in: bool,
+    /// Whether it is a meta-behavior rather than a lint rule.
+    pub is_meta: bool,
 }
 
 /// Family metadata: heading text and optional intro paragraph.
@@ -123,6 +129,8 @@ pub fn build_context() -> DocsContext {
                 description: id.description().to_string(),
                 severity: id.default_severity().title_case().to_string(),
                 body: id.explain().trim_end().to_string(),
+                opt_in: !id.default_enabled(),
+                is_meta: id.is_meta(),
             }
         })
         .collect();
@@ -137,13 +145,7 @@ pub fn build_context() -> DocsContext {
                 let family_digit = &meta.prefix[0..1];
                 prefix == family_digit
             })
-            .map(|r| RuleEntry {
-                id: r.id.clone(),
-                anchor: r.anchor.clone(),
-                description: r.description.clone(),
-                severity: r.severity.clone(),
-                body: r.body.clone(),
-            })
+            .cloned()
             .collect();
 
         if !rules.is_empty() {
@@ -157,11 +159,13 @@ pub fn build_context() -> DocsContext {
 
     // PGM901 is a meta-behavior, not a standalone rule — exclude from count
     let rule_count = all_rules.iter().filter(|r| r.id != "PGM901").count();
+    let opt_in_rules = all_rules.iter().filter(|r| r.opt_in).cloned().collect();
 
     DocsContext {
         rule_count,
         families,
         all_rules,
+        opt_in_rules,
     }
 }
 
