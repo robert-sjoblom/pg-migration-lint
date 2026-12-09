@@ -42,7 +42,7 @@ strum_macros = "0.28.0"
 # including a semver-major one, which would silently break the
 # `github-review` subcommand's use of the API quirks documented in
 # `src/github/comments.rs`.
-octocrab = { version = "0.54", default-features = false, optional = true, features = [
+octocrab = { version = "0.55", default-features = false, optional = true, features = [
     "follow-redirect",
     "retry",
     "rustls",
