@@ -102,15 +102,18 @@ fn test_bridge_table_shared_composite_index_no_finding() {
     // The composite PK index covers x_id as a leading column, and contains
     // y_id too (just not in leading position). PGM501's predicate only
     // requires that a usable index contain at least one of the FK columns,
-    // in any position — an index covering only some of the FK columns
-    // still lets PostgreSQL avoid a genuine sequential scan. So neither FK
-    // should fire here. All tables are new.
+    // in any position. So neither FK fires here, though the one on y_id is
+    // an accepted false negative: PostgreSQL does not use this index to
+    // avoid a sequential scan of xy when a row of y is deleted, except
+    // through a skip scan from PostgreSQL 18 when x_id has few distinct
+    // values (verify/tests/fk/pgm501_fk_nonleading_index_column.sql).
+    // All tables are new.
     let findings =
         common::lint_fixture_rules("bridge-table", &["V001__bridge_table.sql"], &["PGM501"]);
     assert!(
         findings.is_empty(),
-        "PK index (x_id, y_id) covers both FKs — x_id as a leading column, y_id at a \
-         non-leading position — so PGM501 should not fire. Got:\n  {}",
+        "PGM501 counts PK index (x_id, y_id) as covering both FKs, x_id as a leading \
+         column and y_id at a non-leading position, so it should not fire. Got:\n  {}",
         common::format_findings(&findings)
     );
 }
