@@ -33,10 +33,11 @@
 use anyhow::Context;
 use octocrab::Octocrab;
 use pg_migration_lint::output::{also_at_lines, sarif_level};
+use pg_migration_lint::rules::DOCS_BASE_URL;
 use pg_migration_lint::{Finding, Rule as _, RuleId};
 
 use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
-use super::github_path;
+use super::{github_path, single_line};
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,53 @@ const INLINE_MARKER: &str = "<!-- pg-migration-lint:inline -->";
 /// the two comment kinds live in different GitHub APIs (review comments vs.
 /// issue comments) and are never searched for together.
 const SUMMARY_MARKER: &str = "<!-- pg-migration-lint:summary -->";
+
+/// Upper bound on the summary comment's body, in bytes of UTF-8.
+///
+/// GitHub rejects an issue comment whose body is longer than 65536
+/// characters with HTTP 422. Bytes are counted here instead of `chars()`
+/// because a string never has more characters, nor more UTF-16 code units,
+/// than it has UTF-8 bytes, so the byte count is the conservative one
+/// whichever of them GitHub means. The 5536 bytes of headroom cover anything
+/// GitHub might count that this tool does not, such as `\r\n` line endings.
+const SUMMARY_BODY_MAX_BYTES: usize = 60_000;
+
+/// Upper bound, in characters, on the inline review error quoted in the
+/// summary comment. The error is the only part of the body other than the
+/// finding list whose length this tool does not control.
+const INLINE_ERROR_MAX_CHARS: usize = 500;
+
+/// A failed attempt to post the batched inline review (see
+/// [`post_comments`]): the summary comment then has to carry what the
+/// inline comments would have.
+#[derive(Debug, Clone, Copy)]
+struct InlineFailure<'a> {
+    /// The rendered error GitHub answered the review with.
+    error: &'a str,
+    /// The findings the review would have posted inline.
+    unposted: &'a [InlineEntry],
+}
+
+/// Why a finding is listed in the summary comment instead of shown inline.
+#[derive(Debug, Clone, Copy)]
+enum NotInlineReason {
+    /// [`super::filter::split_findings`] routed it to the summary.
+    Routed(SummaryReason),
+    /// It was routed inline, but the inline review could not be posted.
+    InlineReviewFailed,
+}
+
+impl NotInlineReason {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Routed(SummaryReason::OutsideDiff) => "outside this pull request's diff",
+            Self::Routed(SummaryReason::PatchTooLarge) => {
+                "file's diff is too large for GitHub to report line ranges"
+            }
+            Self::InlineReviewFailed => "inline comment could not be posted",
+        }
+    }
+}
 
 /// The repository and pull request every helper in this module posts
 /// comments against. Grouping these three (otherwise repeated on every
@@ -89,9 +137,10 @@ impl std::fmt::Display for PullRequestRef<'_> {
 /// against.
 ///
 /// A failure to post the batched inline review is deliberately **not**
-/// fatal: it's folded into the summary comment's body instead, since the
-/// delete pass above has already run and bailing out would leave the pull
-/// request worse off than before this run.
+/// fatal: the error and the findings the review would have carried are
+/// folded into the summary comment's body instead, since the delete pass
+/// above has already run and bailing out would leave the pull request
+/// worse off than before this run.
 ///
 /// # Errors
 ///
@@ -121,7 +170,11 @@ pub async fn post_comments(
         }
     };
 
-    let body = summary_comment_body(summary, severity_counts, rule_ids, inline_error.as_deref());
+    let inline_failure = inline_error.as_deref().map(|error| InlineFailure {
+        error,
+        unposted: inline,
+    });
+    let body = summary_comment_body(summary, severity_counts, rule_ids, inline_failure);
     upsert_summary_comment(octocrab, pr, &body).await?;
 
     Ok(())
@@ -337,91 +390,203 @@ async fn find_summary_comment_id(
         .map(|comment| comment.id))
 }
 
-/// Builds the summary comment's body: a severity-count table, then (if
-/// non-empty) a list of every `summary`-routed finding with its
-/// [`SummaryReason`] (a grouped finding once, naming its other lines), then
-/// one `<details>` block per *unique* triggered
-/// rule (`rule_ids` is already deduped, so `.explain()` runs once per rule
-/// regardless of how many findings it produced).
+/// Builds the summary comment's body: a severity-count table, then a list
+/// of every finding that is not shown inline with the reason why (a grouped
+/// finding once, naming its other lines), then one `<details>` block per
+/// *unique* triggered rule (`rule_ids` is already deduped, so `.explain()`
+/// runs once per rule regardless of how many findings it produced), then
+/// [`SUMMARY_MARKER`].
 ///
-/// `inline_error`, when present, is the rendered error from a failed
-/// batched-inline-review post (see [`post_comments`]): surfaced in the
-/// body so a reader learns the findings that should have been inline are
-/// missing, rather than silently seeing fewer comments than the severity
-/// table implies.
+/// The findings listed are the `summary`-routed ones and, when
+/// `inline_failure` is present, the inline-routed ones the failed review
+/// did not post, so that every finding is readable in some comment. The
+/// failure's error is quoted above them.
+///
+/// The body is never longer than [`SUMMARY_BODY_MAX_BYTES`]. When the full
+/// body is, the rule explanations give way to one docs link per rule; when
+/// that is still too long, the finding list is cut after the last finding
+/// that fits, most severe first, and a line counts the rest. The table,
+/// the error and the marker are always kept.
 fn summary_comment_body(
     summary: &[SummaryEntry],
     severity_counts: SeverityCounts,
     rule_ids: &[RuleId],
-    inline_error: Option<&str>,
+    inline_failure: Option<InlineFailure<'_>>,
 ) -> String {
+    let header = summary_header(severity_counts, inline_failure.map(|failure| failure.error));
+    let footer = format!("{SUMMARY_MARKER}\n");
+
+    let unposted = inline_failure.map_or(&[][..], |failure| failure.unposted);
+    let mut findings: Vec<(&Finding, NotInlineReason)> = summary
+        .iter()
+        .map(|entry| (&entry.finding, NotInlineReason::Routed(entry.reason)))
+        .chain(
+            unposted
+                .iter()
+                .map(|entry| (&entry.finding, NotInlineReason::InlineReviewFailed)),
+        )
+        .collect();
+    let intro = if unposted.is_empty() {
+        "These findings couldn't be anchored to a line in this pull request's diff:"
+    } else {
+        "These findings are not shown as inline comments:"
+    };
+    let every_finding = findings_section(intro, &finding_lines(&findings), 0);
+
+    let assemble = |findings: &str, rules: &str| format!("{header}{findings}{rules}{footer}");
+
+    let with_explanations = assemble(&every_finding, &rule_explanations(rule_ids));
+    if with_explanations.len() <= SUMMARY_BODY_MAX_BYTES {
+        return with_explanations;
+    }
+
+    let links = rule_links(rule_ids);
+    let with_links = assemble(&every_finding, &links);
+    if with_links.len() <= SUMMARY_BODY_MAX_BYTES {
+        return with_links;
+    }
+
+    findings.sort_by_key(|(finding, _)| std::cmp::Reverse(finding.severity));
+    let budget = SUMMARY_BODY_MAX_BYTES.saturating_sub(header.len() + links.len() + footer.len());
+    assemble(
+        &findings_section_within(intro, &finding_lines(&findings), budget),
+        &links,
+    )
+}
+
+/// The part of the summary body above the finding list: the title, the
+/// severity-count table and, after a failed inline review, a warning
+/// quoting `inline_error` on one line, cut to [`INLINE_ERROR_MAX_CHARS`].
+fn summary_header(severity_counts: SeverityCounts, inline_error: Option<&str>) -> String {
     use std::fmt::Write as _;
 
-    let mut body = String::new();
-    body.push_str("## pg-migration-lint\n\n");
-    body.push_str("| Severity | Count |\n|---|---|\n");
-    let _ = writeln!(body, "| Error | {} |", severity_counts.error);
-    let _ = writeln!(body, "| Warning | {} |", severity_counts.warning);
-    let _ = writeln!(body, "| Note | {} |", severity_counts.note);
-    body.push('\n');
+    let mut header = String::new();
+    header.push_str("## pg-migration-lint\n\n");
+    header.push_str("| Severity | Count |\n|---|---|\n");
+    let _ = writeln!(header, "| Error | {} |", severity_counts.error);
+    let _ = writeln!(header, "| Warning | {} |", severity_counts.warning);
+    let _ = writeln!(header, "| Note | {} |", severity_counts.note);
+    header.push('\n');
 
     if let Some(error) = inline_error {
+        let error = single_line(error);
+        let quoted = match error.char_indices().nth(INLINE_ERROR_MAX_CHARS) {
+            Some((cut, _)) => format!("{}...", &error[..cut]),
+            None => error,
+        };
         let _ = writeln!(
-            body,
+            header,
             "> [!WARNING]\n\
              > Inline review comments could not be posted, so findings inside this \
-             pull request's diff are missing from the files view: `{error}`\n",
+             pull request's diff are missing from the files view: `{quoted}`\n",
         );
     }
 
-    if summary.is_empty() {
-        body.push_str(
-            "Every finding landed inline on a line this pull request's diff touches.\n\n",
-        );
-    } else {
-        body.push_str(
-            "### Findings not shown inline\n\n\
-             These findings couldn't be anchored to a line in this pull request's diff:\n\n",
-        );
-        for entry in summary {
-            let finding = &entry.finding;
-            let reason = match entry.reason {
-                SummaryReason::OutsideDiff => "outside this pull request's diff",
-                SummaryReason::PatchTooLarge => {
-                    "file's diff is too large for GitHub to report line ranges"
-                }
-            };
+    header
+}
+
+/// One markdown list item per finding, each ending in a newline.
+fn finding_lines(findings: &[(&Finding, NotInlineReason)]) -> Vec<String> {
+    findings
+        .iter()
+        .map(|(finding, reason)| {
             let other_lines = also_at_lines(finding.start_line, &finding.additional_locations)
                 .map(|also_at| format!(" {also_at}"))
                 .unwrap_or_default();
-            let _ = writeln!(
-                body,
-                "- **{}** `{}` {}:{}-{} -- {}{other_lines} ({reason})",
+            format!(
+                "- **{}** `{}` {}:{}-{} -- {}{other_lines} ({})\n",
                 sarif_level(&finding.severity),
                 finding.rule_id,
                 github_path(&finding.file),
                 finding.start_line,
                 finding.end_line,
                 finding.message,
-            );
-        }
-        body.push('\n');
+                reason.describe(),
+            )
+        })
+        .collect()
+}
+
+/// The finding list of the summary body: `shown` under a heading and
+/// `intro`, then, when `omitted` is not zero, a line saying how many
+/// findings the list leaves out and where to read them.
+fn findings_section(intro: &str, shown: &[String], omitted: usize) -> String {
+    if shown.is_empty() && omitted == 0 {
+        return "Every finding landed inline on a line this pull request's diff touches.\n\n"
+            .to_string();
     }
 
+    let mut section = String::from("### Findings not shown inline\n\n");
+    if !shown.is_empty() {
+        section.push_str(intro);
+        section.push_str("\n\n");
+        section.extend(shown.iter().map(String::as_str));
+        section.push('\n');
+    }
+    match omitted {
+        0 => {}
+        1 => section.push_str(&omission_notice("1 more finding is")),
+        count => section.push_str(&omission_notice(&format!("{count} more findings are"))),
+    }
+    section
+}
+
+fn omission_notice(omitted_findings_are: &str) -> String {
+    format!(
+        "{omitted_findings_are} not shown here, because this comment would exceed GitHub's \
+         size limit. The full list is in the Action log and the SARIF report.\n\n"
+    )
+}
+
+/// [`findings_section`] with as many of `lines`, from the first on, as keep
+/// it within `budget` bytes, and the rest counted as omitted.
+fn findings_section_within(intro: &str, lines: &[String], budget: usize) -> String {
+    let fits = |shown: usize| {
+        findings_section(intro, &lines[..shown], lines.len() - shown).len() <= budget
+    };
+    let shown = (1..=lines.len())
+        .take_while(|&shown| fits(shown))
+        .last()
+        .unwrap_or(0);
+    findings_section(intro, &lines[..shown], lines.len() - shown)
+}
+
+/// One `<details>` block per rule holding its full `--explain` text.
+fn rule_explanations(rule_ids: &[RuleId]) -> String {
+    use std::fmt::Write as _;
+
+    let mut section = String::new();
     if !rule_ids.is_empty() {
-        body.push_str("### Rule explanations\n\n");
+        section.push_str("### Rule explanations\n\n");
         for rule_id in rule_ids {
             let _ = writeln!(
-                body,
+                section,
                 "<details>\n<summary>{rule_id} -- {}</summary>\n\n{}\n\n</details>\n",
                 rule_id.description(),
                 rule_id.explain(),
             );
         }
     }
+    section
+}
 
-    body.push_str(SUMMARY_MARKER);
-    body.push('\n');
+/// One list item per rule linking to its section of the published rule
+/// docs, for a body the full [`rule_explanations`] would make too long.
+fn rule_links(rule_ids: &[RuleId]) -> String {
+    use std::fmt::Write as _;
 
-    body
+    let mut section = String::new();
+    if !rule_ids.is_empty() {
+        section.push_str("### Rule explanations\n\n");
+        for rule_id in rule_ids {
+            let anchor = rule_id.to_string().to_lowercase();
+            let _ = writeln!(
+                section,
+                "- [{rule_id}]({DOCS_BASE_URL}#{anchor}) -- {}",
+                rule_id.description(),
+            );
+        }
+        section.push('\n');
+    }
+    section
 }

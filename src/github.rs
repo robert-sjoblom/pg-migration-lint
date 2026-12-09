@@ -157,7 +157,9 @@ fn resolve_token(
 /// # Errors
 ///
 /// Returns an error if any step fails: argument resolution, the GitHub
-/// API calls, config/migration loading, or posting PR comments.
+/// API calls, config/migration loading, or posting PR comments. A
+/// permission error from posting is not one of them; see
+/// [`post_review_and_conclude`].
 pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let resolved = ResolvedGithubReviewArgs::resolve(args)?;
     let (owner, repo) = split_owner_repo(&resolved.repo)?;
@@ -219,9 +221,8 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
             .join(", "),
     );
 
-    log_finding_routing(&inline, &summary);
-
-    comments::post_comments(
+    let fail_on = resolved.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
+    post_review_and_conclude(
         &octocrab,
         comments::PullRequestRef {
             owner,
@@ -229,41 +230,208 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
             number: resolved.pr,
         },
         &commit_sha,
-        &inline,
-        &summary,
-        severity_counts,
-        &rule_ids,
+        &RoutedFindings {
+            all: &all_findings,
+            inline: &inline,
+            summary: &summary,
+            severity_counts,
+            rule_ids: &rule_ids,
+            paths: &paths,
+        },
+        fail_on,
+        &mut ReviewStreams {
+            log: &mut std::io::stderr(),
+            annotations: &mut std::io::stdout(),
+        },
+        write_outputs,
     )
     .await
-    .map_err(|err| {
-        if is_permission_error(&err) {
-            err.context(PERMISSION_ERROR_HINT)
-        } else {
-            err.context("Failed to post PR comments")
-        }
-    })?;
-    if all_findings.is_empty() {
+}
+
+/// A pull request's findings as [`run`] routed them, for
+/// [`post_review_and_conclude`].
+struct RoutedFindings<'a> {
+    /// Every finding: what the exit code and `findings-count` are computed
+    /// from.
+    all: &'a [pg_migration_lint::Finding],
+    /// The findings to post as inline review comments.
+    inline: &'a [filter::InlineEntry],
+    /// The findings to list in the summary comment.
+    summary: &'a [filter::SummaryEntry],
+    /// The summary comment's severity table.
+    severity_counts: filter::SeverityCounts,
+    /// The rules the summary comment explains.
+    rule_ids: &'a [pg_migration_lint::RuleId],
+    /// What the findings were routed with; spells a summary-routed
+    /// finding's path the way GitHub does.
+    paths: &'a filter::PathNormalizer,
+}
+
+/// Where [`post_review_and_conclude`] writes: [`run`] passes the process's
+/// own streams, tests pass buffers.
+struct ReviewStreams<'a> {
+    /// The Action log (stderr).
+    log: &'a mut dyn std::io::Write,
+    /// Workflow commands, which the Actions runner reads from stdout.
+    annotations: &'a mut dyn std::io::Write,
+}
+
+/// The last part of [`run`]: logs every finding, posts the pull request's
+/// comments, then writes the outputs through `write_outputs` and returns
+/// the exit code `fail_on` gives the findings.
+///
+/// A permission error (HTTP 403) from posting does not end the run, since
+/// the read-only token of a fork's pull request always causes one. The log
+/// then gets a warning, each finding becomes a workflow annotation, which
+/// needs no write access, and the outputs and exit code are the ones a
+/// successful post gives.
+///
+/// # Errors
+///
+/// Returns an error if posting fails for any other reason, if `fail_on` is
+/// not a severity, or if `write_outputs` fails.
+async fn post_review_and_conclude(
+    octocrab: &octocrab::Octocrab,
+    pr: comments::PullRequestRef<'_>,
+    commit_sha: &str,
+    findings: &RoutedFindings<'_>,
+    fail_on: &str,
+    streams: &mut ReviewStreams<'_>,
+    write_outputs: impl FnOnce(i32, usize) -> anyhow::Result<()>,
+) -> anyhow::Result<i32> {
+    for line in routing_log_lines(findings.inline, findings.summary) {
+        let _ = writeln!(streams.log, "{line}");
+    }
+
+    let posted = comments::post_comments(
+        octocrab,
+        pr,
+        commit_sha,
+        findings.inline,
+        findings.summary,
+        findings.severity_counts,
+        findings.rule_ids,
+    )
+    .await;
+    match posted {
         // `post_comments` deliberately posts nothing on a clean run (it
         // only clears out any stale comments a previous run left), so
         // claiming "comments posted" here would be a lie.
-        eprintln!(
-            "github-review: PR #{} is clean -- no comments posted",
-            resolved.pr
-        );
-    } else {
-        eprintln!("github-review: PR #{} comments posted", resolved.pr);
+        Ok(()) if findings.all.is_empty() => {
+            let _ = writeln!(
+                streams.log,
+                "github-review: PR #{} is clean -- no comments posted",
+                pr.number
+            );
+        }
+        Ok(()) => {
+            let _ = writeln!(
+                streams.log,
+                "github-review: PR #{} comments posted",
+                pr.number
+            );
+        }
+        Err(err) if is_permission_error(&err) => {
+            let _ = writeln!(
+                streams.log,
+                "Warning: {PERMISSION_ERROR_HINT}.\n\
+                 Warning: no comments were posted on PR #{}. Its {} finding(s) are the \
+                 [inline] and [summary] lines above and annotations on this workflow run; \
+                 the exit code follows --fail-on as usual. Cause: {}",
+                pr.number,
+                findings.all.len(),
+                single_line(&format!("{err:#}")),
+            );
+            for annotation in
+                workflow_annotations(findings.inline, findings.summary, findings.paths)
+            {
+                let _ = writeln!(streams.annotations, "{annotation}");
+            }
+        }
+        Err(err) => return Err(err.context("Failed to post PR comments")),
     }
 
-    let fail_on_str = resolved.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
-    let exit_code = if crate::exceeds_fail_on_threshold(&all_findings, fail_on_str)? {
+    let exit_code = if crate::exceeds_fail_on_threshold(findings.all, fail_on)? {
         1
     } else {
         0
     };
 
-    write_outputs(exit_code, all_findings.len())?;
+    write_outputs(exit_code, findings.all.len())?;
 
     Ok(exit_code)
+}
+
+/// One GitHub workflow command per finding that annotates its lines on the
+/// workflow run, at the level its SARIF level maps to.
+///
+/// `file` is the path as GitHub spells it: an inline entry's own `path`,
+/// and for a summary entry the finding's path made relative to the
+/// repository root.
+fn workflow_annotations(
+    inline: &[filter::InlineEntry],
+    summary: &[filter::SummaryEntry],
+    paths: &filter::PathNormalizer,
+) -> Vec<String> {
+    let inline_annotations = inline
+        .iter()
+        .map(|entry| workflow_annotation(&entry.path, &entry.finding));
+    let summary_annotations = summary.iter().map(|entry| {
+        let finding = &entry.finding;
+        let path = paths
+            .repo_relative_finding_path(&finding.file)
+            .unwrap_or_else(|| finding.file.clone());
+        workflow_annotation(&github_path(&path), finding)
+    });
+    inline_annotations.chain(summary_annotations).collect()
+}
+
+fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> String {
+    let command = match pg_migration_lint::output::sarif_level(&finding.severity) {
+        "note" => "notice",
+        level => level,
+    };
+    let other_lines =
+        pg_migration_lint::output::also_at_lines(finding.start_line, &finding.additional_locations)
+            .map(|also_at| format!(" {also_at}"))
+            .unwrap_or_default();
+    format!(
+        "::{command} file={},line={},endLine={},title={}::{}",
+        escape_workflow_command(path, WorkflowCommandPart::Property),
+        finding.start_line,
+        finding.end_line,
+        escape_workflow_command(
+            &format!("pg-migration-lint {}", finding.rule_id),
+            WorkflowCommandPart::Property
+        ),
+        escape_workflow_command(
+            &format!("{}{other_lines}", finding.message),
+            WorkflowCommandPart::Message
+        ),
+    )
+}
+
+/// The part of a workflow command a text is written into, which decides
+/// what [`escape_workflow_command`] escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkflowCommandPart {
+    /// A `key=value` property value, such as `file` or `title`.
+    Property,
+    /// The message after the closing `::`.
+    Message,
+}
+
+/// Escapes `text` for a GitHub workflow command: `%`, `\r` and `\n`
+/// everywhere, and in a property value also `:` and `,`, which end it.
+fn escape_workflow_command(text: &str, part: WorkflowCommandPart) -> String {
+    let escaped = text
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    match part {
+        WorkflowCommandPart::Message => escaped,
+        WorkflowCommandPart::Property => escaped.replace(':', "%3A").replace(',', "%2C"),
+    }
 }
 
 /// Writes this action's public `exit-code` and `findings-count` outputs to
@@ -323,34 +491,47 @@ fn write_outputs_to(
     Ok(())
 }
 
-/// Logs each finding's routing decision to stderr: one line per finding,
-/// tagged `inline` or `summary(<reason>)`.
+/// Each finding's routing decision for the Action log: one line per
+/// finding, inline findings first, tagged `inline` or `summary:<reason>`,
+/// with the finding's severity and message, so the log alone says what to
+/// fix when a comment could not be posted.
 ///
-/// This is deliberately just a diagnostic Action-log line, independent of
-/// [`comments::post_comments`] turning the same `inline`/`summary` slices
-/// into actual PR review/summary comments.
-fn log_finding_routing(inline: &[filter::InlineEntry], summary: &[filter::SummaryEntry]) {
-    for entry in inline {
-        let f = &entry.finding;
-        eprintln!(
-            "  [inline] {} {}:{}-{}",
-            f.rule_id,
-            f.file.display(),
-            f.start_line,
-            f.end_line,
-        );
-    }
-    for entry in summary {
-        let f = &entry.finding;
-        eprintln!(
-            "  [summary:{:?}] {} {}:{}-{}",
-            entry.reason,
-            f.rule_id,
-            f.file.display(),
-            f.start_line,
-            f.end_line,
-        );
-    }
+/// These are diagnostic lines, independent of [`comments::post_comments`]
+/// turning the same `inline`/`summary` slices into review and summary
+/// comments.
+fn routing_log_lines(
+    inline: &[filter::InlineEntry],
+    summary: &[filter::SummaryEntry],
+) -> Vec<String> {
+    let inline_lines = inline
+        .iter()
+        .map(|entry| routing_log_line("inline", &entry.finding));
+    let summary_lines = summary
+        .iter()
+        .map(|entry| routing_log_line(&format!("summary:{:?}", entry.reason), &entry.finding));
+    inline_lines.chain(summary_lines).collect()
+}
+
+fn routing_log_line(route: &str, finding: &pg_migration_lint::Finding) -> String {
+    let other_lines =
+        pg_migration_lint::output::also_at_lines(finding.start_line, &finding.additional_locations)
+            .map(|also_at| format!(" {also_at}"))
+            .unwrap_or_default();
+    format!(
+        "  [{route}] {} {} {}:{}-{} -- {}{other_lines}",
+        finding.severity,
+        finding.rule_id,
+        finding.file.display(),
+        finding.start_line,
+        finding.end_line,
+        single_line(&finding.message),
+    )
+}
+
+/// Collapses every run of whitespace in `text`, line breaks included, into
+/// one space, for text that has to stay on one line of a log or of markdown.
+pub fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Renders `path` the way GitHub's own API always does: forward slashes,
@@ -367,8 +548,8 @@ pub fn github_path(path: &std::path::Path) -> String {
 /// The overwhelmingly common cause is a fork pull request: a
 /// `pull_request`-triggered workflow run from a fork gets a read-only
 /// `GITHUB_TOKEN` no matter what the workflow's `permissions:` block asks
-/// for. [`run`] uses this to replace a raw octocrab error dump with an
-/// actionable message.
+/// for. [`post_review_and_conclude`] uses this to carry on without
+/// comments instead of failing the run.
 fn is_permission_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
@@ -378,8 +559,8 @@ fn is_permission_error(error: &anyhow::Error) -> bool {
     })
 }
 
-/// The actionable message [`run`] attaches to a 403 from comment posting,
-/// in place of octocrab's raw error text.
+/// The actionable message [`post_review_and_conclude`] logs for a 403 from
+/// comment posting.
 const PERMISSION_ERROR_HINT: &str = "Posting PR comments failed with a permission error (HTTP 403). \
       Check that the workflow grants 'permissions: pull-requests: write'. \
       If this is a pull request from a fork, note that a pull_request-triggered \
@@ -586,6 +767,520 @@ mod tests {
             contents,
             "some-other-output=already-here\nexit-code=0\nfindings-count=0\n"
         );
+    }
+
+    fn routed_finding(message: &str) -> pg_migration_lint::Finding {
+        pg_migration_lint::Finding::new(
+            pg_migration_lint::RuleId::Pgm001,
+            pg_migration_lint::Severity::Critical,
+            message.to_string(),
+            std::path::Path::new("db/a.sql"),
+            &pg_migration_lint::parser::SourceSpan::at(3, 4),
+        )
+    }
+
+    #[test]
+    fn routing_log_lines_carry_each_finding_message() {
+        let inline = [filter::InlineEntry {
+            finding: routed_finding("CREATE INDEX on existing table 'orders'"),
+            path: "db/a.sql".to_string(),
+            anchor_line: 3,
+        }];
+        let summary = [filter::SummaryEntry {
+            finding: routed_finding("DROP TABLE 'orders'"),
+            reason: filter::SummaryReason::OutsideDiff,
+        }];
+
+        assert_eq!(
+            routing_log_lines(&inline, &summary),
+            [
+                "  [inline] CRITICAL PGM001 db/a.sql:3-4 -- CREATE INDEX on existing table 'orders'",
+                "  [summary:OutsideDiff] CRITICAL PGM001 db/a.sql:3-4 -- DROP TABLE 'orders'",
+            ]
+        );
+    }
+
+    #[test]
+    fn routing_log_line_of_a_multi_line_message_stays_on_one_line() {
+        let summary = [filter::SummaryEntry {
+            finding: routed_finding("first line\r\n  second line\nthird"),
+            reason: filter::SummaryReason::PatchTooLarge,
+        }];
+
+        assert_eq!(
+            routing_log_lines(&[], &summary),
+            [
+                "  [summary:PatchTooLarge] CRITICAL PGM001 db/a.sql:3-4 -- first line second line third"
+            ]
+        );
+    }
+
+    #[test]
+    fn routing_log_line_of_a_grouped_finding_names_its_other_lines() {
+        let findings = [3, 8, 13]
+            .into_iter()
+            .map(|line| {
+                pg_migration_lint::Finding::new(
+                    pg_migration_lint::RuleId::Pgm401,
+                    pg_migration_lint::Severity::Minor,
+                    "DROP TABLE without IF EXISTS".to_string(),
+                    std::path::Path::new("a.sql"),
+                    &pg_migration_lint::parser::SourceSpan::at(line, line),
+                )
+            })
+            .collect();
+        let grouped = pg_migration_lint::rules::group_repeated_findings(findings, 3).remove(0);
+        let summary = [filter::SummaryEntry {
+            finding: grouped,
+            reason: filter::SummaryReason::OutsideDiff,
+        }];
+
+        assert_eq!(
+            routing_log_lines(&[], &summary),
+            [
+                "  [summary:OutsideDiff] MINOR PGM401 a.sql:3-3 -- DROP TABLE without IF EXISTS \
+              Also at lines 8, 13."
+            ]
+        );
+    }
+
+    #[test]
+    fn workflow_command_message_escapes_percent_and_line_breaks_only() {
+        assert_eq!(
+            escape_workflow_command("50% of rows: a, b\r\nnext", WorkflowCommandPart::Message),
+            "50%25 of rows: a, b%0D%0Anext"
+        );
+    }
+
+    #[test]
+    fn workflow_command_property_also_escapes_colons_and_commas() {
+        assert_eq!(
+            escape_workflow_command("db/a,b:c%.sql\n", WorkflowCommandPart::Property),
+            "db/a%2Cb%3Ac%25.sql%0A"
+        );
+    }
+
+    #[test]
+    fn workflow_command_escaping_leaves_plain_text_alone() {
+        for part in [WorkflowCommandPart::Message, WorkflowCommandPart::Property] {
+            assert_eq!(
+                escape_workflow_command("db/migrations/V1__init.sql", part),
+                "db/migrations/V1__init.sql"
+            );
+        }
+    }
+
+    fn finding_of(
+        rule_id: pg_migration_lint::RuleId,
+        severity: pg_migration_lint::Severity,
+        file: &str,
+        message: &str,
+    ) -> pg_migration_lint::Finding {
+        pg_migration_lint::Finding::new(
+            rule_id,
+            severity,
+            message.to_string(),
+            std::path::Path::new(file),
+            &pg_migration_lint::parser::SourceSpan::at(3, 4),
+        )
+    }
+
+    fn summary_entry(finding: pg_migration_lint::Finding) -> filter::SummaryEntry {
+        filter::SummaryEntry {
+            finding,
+            reason: filter::SummaryReason::OutsideDiff,
+        }
+    }
+
+    #[test]
+    fn workflow_annotations_use_the_command_of_each_sarif_level() {
+        use pg_migration_lint::{RuleId, Severity};
+        let paths = filter::PathNormalizer::new(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("/repo"),
+        );
+        let summary = [
+            summary_entry(finding_of(RuleId::Pgm001, Severity::Blocker, "a.sql", "m")),
+            summary_entry(finding_of(RuleId::Pgm001, Severity::Critical, "a.sql", "m")),
+            summary_entry(finding_of(RuleId::Pgm501, Severity::Major, "a.sql", "m")),
+            summary_entry(finding_of(RuleId::Pgm101, Severity::Minor, "a.sql", "m")),
+            summary_entry(finding_of(RuleId::Pgm101, Severity::Info, "a.sql", "m")),
+        ];
+
+        assert_eq!(
+            workflow_annotations(&[], &summary, &paths),
+            [
+                "::error file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m",
+                "::error file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m",
+                "::warning file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM501::m",
+                "::notice file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM101::m",
+                "::notice file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM101::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn workflow_annotation_of_an_inline_finding_uses_the_path_github_gave() {
+        use pg_migration_lint::{RuleId, Severity};
+        let paths = filter::PathNormalizer::new(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("/repo/backend"),
+        );
+        let inline = [filter::InlineEntry {
+            finding: finding_of(RuleId::Pgm001, Severity::Critical, "./db/a.sql", "m"),
+            path: "backend/db/a.sql".to_string(),
+            anchor_line: 3,
+        }];
+
+        assert_eq!(
+            workflow_annotations(&inline, &[], &paths),
+            ["::error file=backend/db/a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m"]
+        );
+    }
+
+    #[test]
+    fn workflow_annotation_of_a_summary_finding_uses_its_repository_relative_path() {
+        use pg_migration_lint::{RuleId, Severity};
+        let paths = filter::PathNormalizer::new(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("/repo/backend"),
+        );
+        let summary = [summary_entry(finding_of(
+            RuleId::Pgm001,
+            Severity::Critical,
+            "./db/a.sql",
+            "m",
+        ))];
+
+        assert_eq!(
+            workflow_annotations(&[], &summary, &paths),
+            ["::error file=backend/db/a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m"]
+        );
+    }
+
+    #[test]
+    fn workflow_annotation_escapes_its_path_and_message() {
+        use pg_migration_lint::{RuleId, Severity};
+        let paths = filter::PathNormalizer::new(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("/repo"),
+        );
+        let summary = [summary_entry(finding_of(
+            RuleId::Pgm001,
+            Severity::Critical,
+            "db/a,b.sql",
+            "100% of 'orders': locked\nsecond line",
+        ))];
+
+        assert_eq!(
+            workflow_annotations(&[], &summary, &paths),
+            [
+                "::error file=db/a%2Cb.sql,line=3,endLine=4,title=pg-migration-lint PGM001::\
+                 100%25 of 'orders': locked%0Asecond line"
+            ]
+        );
+    }
+
+    #[test]
+    fn workflow_annotation_of_a_grouped_finding_names_its_other_lines() {
+        let paths = filter::PathNormalizer::new(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("/repo"),
+        );
+        let findings = [3, 8, 13]
+            .into_iter()
+            .map(|line| {
+                pg_migration_lint::Finding::new(
+                    pg_migration_lint::RuleId::Pgm401,
+                    pg_migration_lint::Severity::Minor,
+                    "DROP TABLE without IF EXISTS".to_string(),
+                    std::path::Path::new("a.sql"),
+                    &pg_migration_lint::parser::SourceSpan::at(line, line),
+                )
+            })
+            .collect();
+        let grouped = pg_migration_lint::rules::group_repeated_findings(findings, 3).remove(0);
+
+        assert_eq!(
+            workflow_annotations(&[], &[summary_entry(grouped)], &paths),
+            [
+                "::notice file=a.sql,line=3,endLine=3,title=pg-migration-lint PGM401::\
+                 DROP TABLE without IF EXISTS Also at lines 8, 13."
+            ]
+        );
+    }
+
+    mod posting {
+        use super::*;
+        use pg_migration_lint::{Finding, RuleId, Severity};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        fn test_client(base_uri: &str) -> octocrab::Octocrab {
+            octocrab::Octocrab::builder()
+                .base_uri(base_uri)
+                .expect("mock server URI should be a valid base_uri")
+                .build()
+                .expect("failed to build a test Octocrab client")
+        }
+
+        async fn mount_empty_comment_listings(mock_server: &MockServer) {
+            for listing in [
+                "/repos/o/r/pulls/1/comments",
+                "/repos/o/r/issues/1/comments",
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(listing))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                    .mount(mock_server)
+                    .await;
+            }
+        }
+
+        async fn mount_comment_posting_failure(mock_server: &MockServer, status: u16) {
+            for posting in ["/repos/o/r/pulls/1/reviews", "/repos/o/r/issues/1/comments"] {
+                Mock::given(method("POST"))
+                    .and(path(posting))
+                    .respond_with(
+                        ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                            "message": "Resource not accessible by integration",
+                            "documentation_url": "https://docs.github.com/rest",
+                        })),
+                    )
+                    .mount(mock_server)
+                    .await;
+            }
+        }
+
+        async fn mount_comment_posting_success(mock_server: &MockServer) {
+            Mock::given(method("POST"))
+                .and(path("/repos/o/r/pulls/1/reviews"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .mount(mock_server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/repos/o/r/issues/1/comments"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                    "id": 99,
+                    "node_id": "n",
+                    "url": "https://example.com/c",
+                    "html_url": "https://example.com/c",
+                    "body": "summary",
+                    "user": {
+                        "login": "someone",
+                        "id": 1,
+                        "node_id": "n",
+                        "avatar_url": "https://example.com/a",
+                        "gravatar_id": "",
+                        "url": "https://example.com/u",
+                        "html_url": "https://example.com/u",
+                        "followers_url": "https://example.com/u/followers",
+                        "following_url": "https://example.com/u/following",
+                        "gists_url": "https://example.com/u/gists",
+                        "starred_url": "https://example.com/u/starred",
+                        "subscriptions_url": "https://example.com/u/subscriptions",
+                        "organizations_url": "https://example.com/u/orgs",
+                        "repos_url": "https://example.com/u/repos",
+                        "events_url": "https://example.com/u/events",
+                        "received_events_url": "https://example.com/u/received_events",
+                        "type": "User",
+                        "site_admin": false,
+                        "name": null,
+                        "patch_url": null,
+                    },
+                    "created_at": "2024-01-01T00:00:00Z",
+                })))
+                .mount(mock_server)
+                .await;
+        }
+
+        /// What one [`post_review_and_conclude`] call returned and wrote.
+        struct Conclusion {
+            result: anyhow::Result<i32>,
+            log: String,
+            annotations: String,
+            outputs: String,
+        }
+
+        /// Runs [`post_review_and_conclude`] against `mock_server` with
+        /// `inline_finding` routed inline and `summary_finding` to the
+        /// summary.
+        async fn conclude(
+            mock_server: &MockServer,
+            inline_finding: Finding,
+            summary_finding: Finding,
+            fail_on: &str,
+        ) -> Conclusion {
+            let all = [inline_finding.clone(), summary_finding.clone()];
+            let inline = [filter::InlineEntry {
+                finding: inline_finding,
+                path: "db/a.sql".to_string(),
+                anchor_line: 3,
+            }];
+            let summary = [summary_entry(summary_finding)];
+            let paths = filter::PathNormalizer::new(
+                std::path::Path::new("/repo"),
+                std::path::Path::new("/repo"),
+            );
+            let outputs_file = tempfile::NamedTempFile::new().expect("tempfile");
+            let mut log = Vec::new();
+            let mut annotations = Vec::new();
+
+            let result = post_review_and_conclude(
+                &test_client(&mock_server.uri()),
+                comments::PullRequestRef {
+                    owner: "o",
+                    repo: "r",
+                    number: 1,
+                },
+                "deadbeef",
+                &RoutedFindings {
+                    all: &all,
+                    inline: &inline,
+                    summary: &summary,
+                    severity_counts: filter::count_by_severity(&all),
+                    rule_ids: &filter::unique_rule_ids(&all),
+                    paths: &paths,
+                },
+                fail_on,
+                &mut ReviewStreams {
+                    log: &mut log,
+                    annotations: &mut annotations,
+                },
+                |exit_code, findings_count| {
+                    write_outputs_to(outputs_file.path(), exit_code, findings_count)
+                },
+            )
+            .await;
+
+            Conclusion {
+                result,
+                log: String::from_utf8(log).expect("log is UTF-8"),
+                annotations: String::from_utf8(annotations).expect("annotations are UTF-8"),
+                outputs: std::fs::read_to_string(outputs_file.path()).expect("outputs file"),
+            }
+        }
+
+        fn info_finding() -> Finding {
+            finding_of(
+                RuleId::Pgm101,
+                Severity::Info,
+                "db/a.sql",
+                "Column 'created_at' uses timestamp without time zone",
+            )
+        }
+
+        fn major_finding() -> Finding {
+            finding_of(
+                RuleId::Pgm501,
+                Severity::Major,
+                "db/b.sql",
+                "Foreign key 'fk_customer' has no covering index",
+            )
+        }
+
+        fn critical_finding() -> Finding {
+            finding_of(
+                RuleId::Pgm001,
+                Severity::Critical,
+                "db/b.sql",
+                "CREATE INDEX on existing table 'orders' should use CONCURRENTLY",
+            )
+        }
+
+        #[tokio::test]
+        async fn a_403_with_every_finding_below_the_threshold_exits_0_and_writes_the_outputs() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 403).await;
+
+            let conclusion =
+                conclude(&mock_server, info_finding(), major_finding(), "critical").await;
+
+            assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 0);
+            assert_eq!(conclusion.outputs, "exit-code=0\nfindings-count=2\n");
+        }
+
+        #[tokio::test]
+        async fn a_403_with_a_finding_at_the_threshold_exits_1_and_writes_the_outputs() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 403).await;
+
+            let conclusion =
+                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+
+            assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 1);
+            assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
+        }
+
+        #[tokio::test]
+        async fn a_403_logs_the_hint_after_every_finding_and_annotates_each() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 403).await;
+
+            let conclusion =
+                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+
+            let listing = "  [inline] INFO PGM101 db/a.sql:3-4 -- \
+                           Column 'created_at' uses timestamp without time zone\n  \
+                           [summary:OutsideDiff] CRITICAL PGM001 db/b.sql:3-4 -- \
+                           CREATE INDEX on existing table 'orders' should use CONCURRENTLY\n";
+            assert!(
+                conclusion.log.starts_with(listing),
+                "log: {}",
+                conclusion.log
+            );
+            assert_eq!(conclusion.log.matches("PGM101").count(), 1, "listed twice");
+            assert!(conclusion.log.contains(PERMISSION_ERROR_HINT));
+            assert!(
+                conclusion
+                    .log
+                    .contains("no comments were posted on PR #1. Its 2 finding(s) are")
+            );
+            assert_eq!(
+                conclusion.annotations,
+                "::notice file=db/a.sql,line=3,endLine=4,title=pg-migration-lint PGM101::\
+                 Column 'created_at' uses timestamp without time zone\n\
+                 ::error file=db/b.sql,line=3,endLine=4,title=pg-migration-lint PGM001::\
+                 CREATE INDEX on existing table 'orders' should use CONCURRENTLY\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_posting_error_other_than_403_is_a_tool_error_and_writes_no_outputs() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 422).await;
+
+            let conclusion =
+                conclude(&mock_server, info_finding(), major_finding(), "critical").await;
+
+            let error = conclusion.result.expect_err("a 422 is a tool error");
+            assert!(format!("{error:#}").starts_with("Failed to post PR comments"));
+            assert_eq!(conclusion.outputs, "");
+            assert_eq!(conclusion.annotations, "");
+        }
+
+        #[tokio::test]
+        async fn successful_posting_emits_no_annotations_and_follows_the_threshold() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_success(&mock_server).await;
+
+            let conclusion =
+                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+
+            assert_eq!(conclusion.result.expect("posting succeeds"), 1);
+            assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
+            assert_eq!(conclusion.annotations, "");
+            assert!(
+                conclusion
+                    .log
+                    .ends_with("github-review: PR #1 comments posted\n")
+            );
+        }
     }
 
     #[test]

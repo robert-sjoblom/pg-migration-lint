@@ -123,6 +123,16 @@ impl PathNormalizer {
         self.resolve_against(path, &self.repo_root)
     }
 
+    /// A [`Finding`]'s own `file` path relative to the repository root,
+    /// which is how GitHub spells it, or `None` for a file outside the
+    /// repository.
+    pub fn repo_relative_finding_path(&self, path: &Path) -> Option<PathBuf> {
+        self.normalize_finding_path(path)
+            .strip_prefix(&self.repo_root)
+            .map(Path::to_path_buf)
+            .ok()
+    }
+
     /// Shared core of the two `normalize_*` methods: drops `./`
     /// components, resolves a relative path against `base`, and
     /// canonicalizes the result -- needed since a finding's path can
