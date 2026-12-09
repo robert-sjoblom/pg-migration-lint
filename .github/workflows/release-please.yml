@@ -4,9 +4,8 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
+# No job gets a token permission it does not ask for itself.
+permissions: {}
 
 env:
   # Runners are pinned to ubuntu-24.04 because that image has clang-18 and
@@ -21,8 +20,11 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - uses: googleapis/release-please-action@v5.0.0
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
         with:
           release-type: rust
@@ -32,26 +34,35 @@ jobs:
     runs-on: ubuntu-24.04
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        # A commit of the master branch: the action's README says a pinned
+        # SHA must be in master's history, as the commits of its stable
+        # branch are garbage-collected. master has no default toolchain, so
+        # toolchain is set here.
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
 
       - name: Install musl toolchain
         run: sudo apt-get install -y musl-tools
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
         run: cargo build --release --target x86_64-unknown-linux-musl
 
       - name: Upload release binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pg-migration-lint
           path: target/x86_64-unknown-linux-musl/release/pg-migration-lint
@@ -62,9 +73,13 @@ jobs:
     runs-on: ubuntu-24.04
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build fat JAR with Maven (via Docker)
         run: |
@@ -75,7 +90,7 @@ jobs:
             sh -c 'mvn package -q -DskipTests && cp target/liquibase-bridge-1.0.0.jar target/liquibase-bridge.jar'
 
       - name: Upload bridge JAR
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: liquibase-bridge
           path: bridge/target/liquibase-bridge.jar
@@ -85,15 +100,17 @@ jobs:
     name: Upload release assets
     runs-on: ubuntu-24.04
     needs: [release-please, build, build-bridge]
+    permissions:
+      contents: write
     steps:
       - name: Download release binary
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pg-migration-lint
           path: artifacts
 
       - name: Download bridge JAR
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: liquibase-bridge
           path: artifacts
@@ -106,7 +123,7 @@ jobs:
           cp artifacts/liquibase-bridge.jar liquibase-bridge.jar
 
       - name: Upload assets to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.release-please.outputs.tag_name }}
           files: |

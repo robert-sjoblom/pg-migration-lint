@@ -1,31 +1,33 @@
 #!/usr/bin/env bash
 #
-# test-download-binary.sh — manual test for scripts/download-binary.sh.
+# test-download-binary.sh: test for scripts/download-binary.sh.
 #
 # There's no shell test framework in this repo, so this is a small
 # self-contained bash script: it shadows `gh` on PATH with gh-stub.sh (no
 # network access, no real GitHub API calls), runs download-binary.sh across
-# fifteen scenarios (tag resolution x2, checksum verification x2 more, runner
-# platform x5 more, major-version refs x6 more), and asserts:
+# the scenarios below, and asserts:
 #   1. the script resolves the right tag in each case: an exact release tag
-#      as is, a branch through the latest release, and a major-version ref
-#      such as `v2` to the newest published v2.x.y release that ships both
-#      the binary and its .sha256, failing clearly when there is none or the
-#      listing fails;
+#      to that release or to a failure, never to another release; a
+#      major-version ref such as `v2` to the newest published v2.x.y release
+#      that ships both the binary and its .sha256; any other ref, such as a
+#      branch or a commit SHA, to the newest such release of any major, with
+#      a notice; failing clearly when there is none or a lookup fails;
 #   2. it invokes `gh` with the right --repo / --pattern;
 #   3. it extracts the tarball and chmods the binary executable, unless
-#      checksum verification failed, in which case it must not.
+#      a download or checksum verification failed, in which case it must not.
 #   4. checksum verification behaves correctly: a matching .sha256 lets the
-#      install proceed, a mismatching one hard-fails before extraction, and
-#      a missing .sha256 (old release) warns and falls back to installing
-#      unverified.
+#      install proceed; a mismatching one, or a listed one that cannot be
+#      downloaded, hard-fails before extraction; a release without one
+#      installs unverified with a warning only when it is older than v2.16.0,
+#      and is an error otherwise.
 #   5. a runner other than Linux x86_64, or a missing RUNNER_OS /
 #      RUNNER_ARCH, fails with a clear error before any `gh` call.
+#   6. a missing `gh` or `sha256sum` fails with an error naming the tool.
 #
-# Needs `jq`: the gh stub runs the script's own `--jq` filter with it.
+# Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 #
 # Run manually: bash scripts/tests/test-download-binary.sh
-# Not wired into CI.
+# CI runs it too (the download-script job in .github/workflows/ci.yml).
 
 set -euo pipefail
 
@@ -95,8 +97,11 @@ releases_response() {
 # Runs download-binary.sh once, in a fresh sandbox, with the given
 # ACTION_REF, GH_STUB_SHA256_MODE and, optionally, RUNNER_OS / RUNNER_ARCH
 # (default Linux / X64; an empty value leaves that variable unset) and a
-# GH_STUB_RELEASES_RESPONSE for `gh api` to answer with. Leaves
-# behind (as globals for the caller to inspect):
+# GH_STUB_RELEASES_RESPONSE for `gh api` to answer with. A caller can also
+# prefix the call with SCENARIO_TARBALL_MODE (GH_STUB_TARBALL_MODE),
+# SCENARIO_RELEASE_VIEW_ERROR (GH_STUB_RELEASE_VIEW_ERROR) or SCENARIO_PATH
+# (the whole PATH, instead of the stub directory in front of the caller's
+# PATH). Leaves behind (as globals for the caller to inspect):
 #   SANDBOX        sandbox root for this run
 #   GH_LOG         path to this run's gh-invocation log
 #   INSTALL_DIR    where download-binary.sh should have installed the binary
@@ -117,10 +122,9 @@ run_scenario() {
   ln -sf "$gh_stub" "$stub_bin_dir/gh"
 
   set +e
-  PATH="$stub_bin_dir:$PATH" \
+  PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GH_STUB_LOG="$GH_LOG" \
-    GH_STUB_KNOWN_TAG="v2.15.0" \
-    GH_STUB_LATEST_TAG="v9.9.9" \
+    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.2 v2.17.0 v9.9.9" \
     GH_STUB_SHA256_MODE="$sha256_mode" \
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
@@ -128,9 +132,12 @@ run_scenario() {
     GITHUB_PATH="$GITHUB_PATH_FILE" \
     RUNNER_TEMP="$SANDBOX/runner-temp" \
     env -u RUNNER_OS -u RUNNER_ARCH -u GH_STUB_RELEASES_RESPONSE \
+    -u GH_STUB_TARBALL_MODE -u GH_STUB_RELEASE_VIEW_ERROR \
     ${runner_os:+"RUNNER_OS=$runner_os"} \
     ${runner_arch:+"RUNNER_ARCH=$runner_arch"} \
     ${releases_response:+"GH_STUB_RELEASES_RESPONSE=$releases_response"} \
+    ${SCENARIO_TARBALL_MODE:+"GH_STUB_TARBALL_MODE=$SCENARIO_TARBALL_MODE"} \
+    ${SCENARIO_RELEASE_VIEW_ERROR:+"GH_STUB_RELEASE_VIEW_ERROR=$SCENARIO_RELEASE_VIEW_ERROR"} \
     "$download_binary" > "$SANDBOX/stdout.log" 2>"$SANDBOX/stderr.log"
   RUN_EXIT=$?
   set -e
@@ -160,7 +167,24 @@ assert_stopped_before_any_gh_call() {
     "does not add the install directory to \$GITHUB_PATH"
 }
 
-assert_resolved_major_ref_to() {
+assert_failed_without_installing() {
+  if [[ "$RUN_EXIT" -ne 0 ]]; then
+    pass "script exits non-zero"
+  else
+    fail "script exits non-zero (got $RUN_EXIT)"
+  fi
+
+  if [[ -e "$INSTALL_DIR/pg-migration-lint" ]]; then
+    fail "does not install the binary (found $INSTALL_DIR/pg-migration-lint)"
+  else
+    pass "does not install the binary"
+  fi
+
+  assert_not_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+    "does not add the install directory to \$GITHUB_PATH"
+}
+
+assert_installed_from_release_list() {
   local expected_tag="$1"
 
   if [[ "$RUN_EXIT" -eq 0 ]]; then
@@ -172,10 +196,12 @@ assert_resolved_major_ref_to() {
 
   assert_contains "$GH_LOG" "gh api repos/test-owner/test-repo/releases?per_page=100 --paginate --jq" \
     "lists every page of the repo's releases"
-  assert_not_contains "$GH_LOG" "--json tagName" \
-    "does not fall back to the latest release"
+  assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
+    "reads the asset list of $expected_tag"
   assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
     "downloads $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+    "downloads the .sha256 of $expected_tag"
 
   if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
     pass "extracted binary exists and is executable"
@@ -187,8 +213,25 @@ assert_resolved_major_ref_to() {
     "adds the install directory to \$GITHUB_PATH"
 }
 
-echo "Scenario A: ACTION_REF is itself an existing release tag (v2.15.0); no .sha256 asset published (old release)"
-run_scenario "v2.15.0" "missing"
+assert_resolved_major_ref_to() {
+  assert_installed_from_release_list "$1"
+  assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+    "does not announce a fallback to the newest release"
+}
+
+# Prints a new directory holding links to the named tools and nothing else,
+# for use as a PATH that lacks some tool.
+directory_with_only() {
+  local dir tool
+  dir="$(mktemp -d)"
+  for tool in "$@"; do
+    ln -s "$(command -v "$tool")" "$dir/$tool"
+  done
+  printf '%s\n' "$dir"
+}
+
+echo "Scenario A: ACTION_REF is itself an existing release tag (v2.15.0); no .sha256 asset listed (old release)"
+run_scenario "v2.15.0" "unlisted"
 
 if [[ "$RUN_EXIT" -eq 0 ]]; then
   pass "script exits 0"
@@ -197,16 +240,16 @@ else
   sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
 fi
 
-assert_contains "$GH_LOG" "gh release view v2.15.0 --repo test-owner/test-repo" \
-  "resolves the pinned ref directly when it is already a release tag"
-assert_not_contains "$GH_LOG" "--json tagName" \
-  "does not query for the latest release when the pinned ref already resolved"
+assert_contains "$GH_LOG" "gh release view v2.15.0 --repo test-owner/test-repo --json assets" \
+  "reads the asset list of the pinned release tag"
+assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+  "does not announce a fallback to the newest release"
 assert_not_contains "$GH_LOG" "gh api" \
   "does not list releases when the pinned ref is an exact release tag"
 assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
   "invokes gh release download with the right tag/repo/pattern"
-assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
-  "invokes gh release download for the .sha256 asset too"
+assert_not_contains "$GH_LOG" "--pattern pg-migration-lint-x86_64-linux.tar.gz.sha256" \
+  "does not try to download a .sha256 asset the release does not list"
 assert_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
   "warns that this release predates checksum publishing"
 
@@ -220,35 +263,17 @@ assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
   "adds the install directory to \$GITHUB_PATH"
 
 echo
-echo "Scenario B: ACTION_REF is not a release tag (main), falls back to latest; no .sha256 asset published (old release)"
-run_scenario "main" "missing"
+echo "Scenario B: ACTION_REF is a branch (main); installs the newest release of any major, with a notice"
+run_scenario "main" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.16.2)" \
+  "$(release_entry v9.9.9)" \
+  "$(release_entry v2.15.0 no-checksum)")"
 
-if [[ "$RUN_EXIT" -eq 0 ]]; then
-  pass "script exits 0"
-else
-  fail "script exits 0 (got $RUN_EXIT)"
-  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
-fi
-
-assert_contains "$GH_LOG" "gh release view main --repo test-owner/test-repo" \
-  "attempts to resolve the pinned ref (main) directly first"
-assert_contains "$GH_LOG" "gh release view --repo test-owner/test-repo --json tagName -q .tagName" \
-  "falls back to querying the latest release when the pinned ref isn't a tag"
-assert_contains "$GH_LOG" "gh release download v9.9.9 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
-  "downloads using the resolved latest tag (v9.9.9), not the literal ref (main)"
-assert_not_contains "$GH_LOG" "gh api" \
-  "does not list releases when the pinned ref is a branch"
-assert_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
-  "warns that this release predates checksum publishing"
-
-if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
-  pass "extracted binary exists and is executable"
-else
-  fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
-fi
-
-assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
-  "adds the install directory to \$GITHUB_PATH"
+assert_installed_from_release_list "v9.9.9"
+assert_not_contains "$GH_LOG" "gh release view main" \
+  "does not look the branch name up as a release"
+assert_contains "$SANDBOX/stderr.log" "::notice::pg-migration-lint: the action ref 'main' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, v9.9.9, is installed." \
+  "prints a notice naming the release it picked and why"
 
 echo
 echo "Scenario C: Linux x86_64 runner (ubuntu-latest); .sha256 asset present and matches (normal case going forward)"
@@ -267,6 +292,10 @@ assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-re
   "invokes gh release download for the .sha256 asset"
 assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
   "does not warn about a missing checksum when one was verified"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases when the pinned ref is an exact release tag"
+assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  "downloads exactly the pinned release"
 
 if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
   pass "extracted binary exists and is executable"
@@ -387,8 +416,8 @@ fi
 
 assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v4.x.y release" \
   "says no release matches the major version"
-assert_not_contains "$GH_LOG" "--json tagName" \
-  "does not fall back to the latest release"
+assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+  "does not fall back to the newest release of another major"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 
@@ -413,8 +442,8 @@ fi
 
 assert_contains "$SANDBOX/stderr.log" "could not list the releases of test-owner/test-repo to resolve v2" \
   "says the release listing failed"
-assert_not_contains "$GH_LOG" "--json tagName" \
-  "does not fall back to the latest release"
+assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+  "does not fall back to the newest release of another major"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 
@@ -427,6 +456,140 @@ run_scenario "v2" "match" "Linux" "X64" "$(releases_response \
 assert_resolved_major_ref_to "v2.16.2"
 assert_not_contains "$GH_LOG" "gh release download v2.17.0" \
   "does not download the release whose checksum is not uploaded yet"
+
+echo
+echo "Scenario P: ACTION_REF is shaped like a release tag (v2.99.0) but no such release exists"
+run_scenario "v2.99.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not look up release v2.99.0 of test-owner/test-repo" \
+  "says the pinned release could not be looked up"
+assert_contains "$SANDBOX/stderr.log" "gh reported: release not found" \
+  "includes gh's own error"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario Q: ACTION_REF is an existing release tag (v2.15.0) but looking it up fails (rate limit)"
+SCENARIO_RELEASE_VIEW_ERROR="HTTP 403: API rate limit exceeded" run_scenario "v2.15.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not look up release v2.15.0 of test-owner/test-repo" \
+  "says the pinned release could not be looked up"
+assert_contains "$SANDBOX/stderr.log" "gh reported: HTTP 403: API rate limit exceeded" \
+  "includes gh's own error"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario R: .sha256 asset is listed but downloading it fails"
+run_scenario "v2.16.2" "download-fails"
+
+assert_contains "$GH_LOG" "gh release download v2.16.2 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+  "tries to download the .sha256 asset"
+assert_contains "$SANDBOX/stderr.log" "lists pg-migration-lint-x86_64-linux.tar.gz.sha256 but it could not be downloaded" \
+  "says the listed checksum could not be downloaded"
+assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
+  "does not take the failed download for a release without a checksum"
+assert_failed_without_installing
+
+echo
+echo "Scenario S: no .sha256 asset listed on a release from v2.16.0 on (v2.17.0)"
+run_scenario "v2.17.0" "unlisted"
+
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset, which every release from v2.16.0 on must have" \
+  "says the release must have a checksum"
+assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
+  "does not call the release older than checksum publishing"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario T: ACTION_REF is a commit SHA; the newest releases have no assets or no .sha256 yet, or are a draft or a prerelease"
+run_scenario "177bf30c259b67837a30ce9d0ac741df6f763d6b" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v9.9.9 no-binary)" \
+  "$(release_entry v3.1.0 draft)" \
+  "$(release_entry v3.0.0 prerelease)" \
+  "$(release_entry v2.17.0 no-checksum)" \
+  "$(release_entry v2.16.2)" \
+  "$(release_entry v2.15.0 no-checksum)")"
+
+assert_installed_from_release_list "v2.16.2"
+assert_not_contains "$GH_LOG" "gh release download v9.9.9" \
+  "does not download the newest release, whose assets are not uploaded yet"
+assert_not_contains "$GH_LOG" "gh release download v2.17.0" \
+  "does not download the release whose checksum is not uploaded yet"
+assert_contains "$SANDBOX/stderr.log" "so the newest published release, v2.16.2, is installed" \
+  "prints a notice naming the release it picked"
+
+echo
+echo "Scenario U: ACTION_REF is a branch and listing the releases fails (API error)"
+run_scenario "main" "match" "Linux" "X64" "HTTP 502: Bad Gateway"
+
+assert_contains "$SANDBOX/stderr.log" "could not list the releases of test-owner/test-repo to find the newest one for the ref 'main'" \
+  "says the release listing failed"
+assert_contains "$SANDBOX/stderr.log" "HTTP 502: Bad Gateway" \
+  "shows gh's own error"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario V: ACTION_REF is a branch and no release has both assets"
+run_scenario "main" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0 no-binary)" \
+  "$(release_entry v2.15.0 no-checksum)")"
+
+assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published release with both" \
+  "says no release can be installed"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario W: the tarball is listed but downloading it fails"
+SCENARIO_TARBALL_MODE="download-fails" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not download pg-migration-lint-x86_64-linux.tar.gz from release v2.16.2 of test-owner/test-repo" \
+  "says the tarball could not be downloaded"
+assert_not_contains "$GH_LOG" "--pattern pg-migration-lint-x86_64-linux.tar.gz.sha256" \
+  "does not go on to the .sha256 asset"
+assert_failed_without_installing
+
+echo
+echo "Scenario X: ACTION_REF is an existing release tag whose tarball is not uploaded (yet)"
+SCENARIO_TARBALL_MODE="unlisted" run_scenario "v2.17.0" "unlisted"
+
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz asset" \
+  "says the release has no tarball"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario Y: gh is not installed"
+SCENARIO_PATH="$(directory_with_only env bash tar sha256sum)" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: gh is not installed or not on PATH." \
+  "names gh as the missing tool"
+assert_stopped_before_any_gh_call
+
+echo
+echo "Scenario Z: sha256sum is not installed"
+path_without_sha256sum="$(directory_with_only env bash tar)"
+ln -s "$gh_stub" "$path_without_sha256sum/gh"
+SCENARIO_PATH="$path_without_sha256sum" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: sha256sum is not installed or not on PATH." \
+  "names sha256sum as the missing tool"
+assert_stopped_before_any_gh_call
 
 echo
 if [[ "$failures" -eq 0 ]]; then
