@@ -236,7 +236,7 @@ IndexState {
 The tool does NOT invoke `git` directly. CI passes changed files via:
 
 ```
-pg-migration-lint --changed-files file1.sql,file2.sql ...
+pg-migration-lint --changed-files db/migrations/V042__add_index.sql,db/migrations/V043__add_fk.sql ...
 ```
 
 Or via a file:
@@ -1143,7 +1143,7 @@ An ungrouped finding has no `secondaryLocations`.
 
 ### 7.2 SARIF
 
-Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v3`. This produces inline PR annotations with no API integration needed.
+Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v4`. This produces inline PR annotations with no API integration needed.
 
 A grouped finding (§7.4) is one result. Its `locations` hold one location per finding, lowest line first, and each location carries that finding's own `message`. GitHub Code Scanning shows only the first location, so the result message is the first finding's message followed by the other lines (§7.4), for example `Also at lines 2, 3.` GitHub rejects an upload in which one result has more than 1,000 locations, so a group of more than 1,000 findings becomes one result per 1,000 findings, each built the same way.
 

@@ -2,14 +2,134 @@
 layout: default
 title: GitHub Actions Integration
 ---
-
+{% raw %}
 # GitHub Actions Integration
 
-## Basic: Lint changed migrations on pull requests
+pg-migration-lint ships as a GitHub Action, `robert-sjoblom/pg-migration-lint@v2`. It lints the migration files changed in a pull request and posts the findings as inline review comments. The same run writes a SARIF report, which you can optionally upload to GitHub Code Scanning.
 
-This workflow detects changed SQL migration files, runs pg-migration-lint, and uploads SARIF results so that findings appear as inline annotations on the pull request.
+## The GitHub Action
 
 Copy this file to `.github/workflows/migration-lint.yml` in your repository:
+
+```yaml
+name: PostgreSQL Migration Lint
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: migration-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@v2
+        with:
+          fail-on: major
+```
+
+### What each part does
+
+- **`runs-on: ubuntu-latest`** -- The action installs the Linux x86_64 release binary, so it needs a Linux x86_64 runner. On a macOS, Windows or ARM runner it stops with an error.
+
+- **`permissions:`** -- `pull-requests: write` lets the action post review comments. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed too, or `actions/checkout` cannot read a private repository.
+
+- **`concurrency:`** -- Cancels a run that a newer push to the same pull request has superseded, so two quick pushes do not race each other and leave a duplicate summary comment.
+
+- **`ref: ${{ github.event.pull_request.head.sha }}`** -- Checks out the pull request's head commit instead of the merge commit `actions/checkout` uses by default, so the line numbers of the comments match the files GitHub shows. The default shallow clone is enough: the action gets the list of changed files from the GitHub API, not from `git diff`.
+
+- **`fail-on: major`** -- The step fails when a finding has Major severity or higher, which blocks the pull request when branch protection requires the check. Without it the threshold is `critical`.
+
+The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) covers what the `@v2` tag follows and how to pin an exact release.
+
+### Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `github-token` | `${{ github.token }}` | Token for GitHub API calls (fetching changed files, posting comments) and for downloading the action's own release binary. Usually fine to leave at its default. |
+| `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the repository root. |
+| `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
+| `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `blocker`, `critical`, `major`, `minor`, `info`, `none`. |
+
+### Outputs
+
+| Output | Description |
+|---|---|
+| `exit-code` | Exit code of the linter: 0 = clean, 1 = findings at or above the threshold. When the tool itself fails (exit code 2, for example a configuration error) the step fails and this output is empty. |
+| `findings-count` | Total number of findings. Repeated findings grouped into one (see [Repeated findings](#repeated-findings)) count once. |
+
+### Pull requests from forks
+
+A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there and fails with a message that says so. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.
+
+## Uploading SARIF to Code Scanning
+
+This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. Upload it with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
+
+```yaml
+name: PostgreSQL Migration Lint
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  actions: read
+
+concurrency:
+  group: migration-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@v2
+        with:
+          fail-on: major
+
+      - name: Upload SARIF
+        if: always() && hashFiles('build/reports/migration-lint/findings.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: build/reports/migration-lint/findings.sarif
+```
+
+What the extra lines do:
+
+- **`security-events: write`** -- Required to upload SARIF to Code Scanning. Without it the upload fails with a 403 error.
+
+- **`actions: read`** -- `upload-sarif` needs it in a private repository.
+
+- **`if: always() && hashFiles(...) != ''`** -- The lint step fails when it finds something at or above `fail-on`, which would skip the following steps. `always()` runs the upload anyway, and the `hashFiles` test skips it when no report was written, for example after a configuration error.
+
+- **`sarif_file`** -- A relative `[output] dir` is resolved against the directory of the config file. Without a config file the report goes under `working-directory`. Adjust the path in both places if you set either of them.
+
+Code Scanning has to be enabled for the repository. A run from a fork cannot upload either, for the same read-only token reason as above.
+
+## Alternative: run the binary without the Action
+
+Use this workflow when you want Code Scanning alerts but no pull request comments. It downloads the release binary, which is built for Linux x86_64 only, and passes it the changed files itself.
 
 ```yaml
 name: Migration Lint
@@ -19,55 +139,73 @@ on:
     paths:
       - 'db/migrations/**'
 
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
-    permissions:
-      security-events: write  # Required for uploading SARIF to GitHub Code Scanning
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # Full history so git diff can compare against the base branch
+          fetch-depth: 0
 
-      - name: Get changed migration files
+      - name: List changed migration files
         id: changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          files=$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- 'db/migrations/*.sql' | tr '\n' ',')
-          echo "files=$files" >> "$GITHUB_OUTPUT"
+          git -c core.quotePath=false diff --name-only "origin/$BASE_REF...HEAD" -- 'db/migrations/*.sql' > "$RUNNER_TEMP/changed-migrations.txt"
+          if [ -s "$RUNNER_TEMP/changed-migrations.txt" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Download pg-migration-lint
+        if: steps.changes.outputs.found == 'true'
         run: |
-          curl -LO https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download/pg-migration-lint-x86_64-linux.tar.gz
+          base=https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download
+          curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz"
+          curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz.sha256"
+          sha256sum -c pg-migration-lint-x86_64-linux.tar.gz.sha256
           tar xzf pg-migration-lint-x86_64-linux.tar.gz
           chmod +x pg-migration-lint
 
       - name: Run linter
-        if: steps.changes.outputs.files != ''
+        if: steps.changes.outputs.found == 'true'
         run: |
           ./pg-migration-lint \
-            --changed-files "${{ steps.changes.outputs.files }}" \
+            --changed-files-from "$RUNNER_TEMP/changed-migrations.txt" \
             --format sarif \
             --fail-on critical
 
       - name: Upload SARIF
-        if: always() && steps.changes.outputs.files != ''
-        uses: github/codeql-action/upload-sarif@v3
+        if: always() && steps.changes.outputs.found == 'true'
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: build/reports/migration-lint/findings.sarif
 ```
 
-## What each step does
+### What each step does
 
 - **`fetch-depth: 0`** -- By default, `actions/checkout` performs a shallow clone (only the latest commit). The `git diff` step needs the full commit history to compare your PR branch against the base branch. Without this, the diff will fail or produce incorrect results.
 
-- **`permissions: security-events: write`** -- GitHub requires this permission to upload SARIF files to the Code Scanning API. Without it, the "Upload SARIF" step will fail with a 403 error.
+- **`permissions:`** -- `security-events: write` is required to upload SARIF to Code Scanning, and `upload-sarif` needs `actions: read` in a private repository. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed for `actions/checkout` to read a private repository.
 
-- **Get changed migration files** -- This step runs `git diff --name-only` to list only the SQL files that changed between the base branch and the PR head. The filenames are joined with commas because `--changed-files` expects a comma-separated list. If no migration files changed, the output is empty and subsequent steps are skipped.
+- **List changed migration files** -- Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
+
+- **No workflow expressions inside `run:`** -- File names come from the pull request, and a `${{ }}` expression is pasted into the script before the shell runs it, so a file named with `$(...)` would run as a command. That is why the base branch reaches the script through `env:` and the file list through `--changed-files-from`.
+
+- **`curl -f`** -- Makes the download fail on an HTTP error instead of saving the error page. `sha256sum -c` then checks the archive against the checksum published with the release.
 
 - **`--fail-on critical`** -- The linter exits with code 1 if any finding has Critical severity or higher. This blocks the PR (when branch protection requires the check to pass). Set to `major`, `minor`, or `info` to be stricter, or `none` to never fail.
 
-- **`if: always()`** on the SARIF upload step -- The "Run linter" step exits with code 1 when it finds Critical issues, which normally causes subsequent steps to be skipped. The `if: always()` condition ensures the SARIF file is still uploaded so that findings appear as inline annotations on the PR, even when the lint step "fails."
+- **`if: always()`** on the SARIF upload step -- The "Run linter" step exits with code 1 when it finds Critical issues, which normally causes subsequent steps to be skipped. The `always()` condition ensures the SARIF file is still uploaded, even when the lint step "fails."
 
 ## Repeated findings
 
 When one rule fires at least `group_threshold` times in one file (default 5, set under `[output]` in `pg-migration-lint.toml`), the SARIF report holds one result for them. Code Scanning shows it as one alert at the lowest line, and the alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding.
+{% endraw %}
