@@ -248,7 +248,9 @@ const SECTION_MIGRATIONS: &str = "\
   running the tool from any directory with --config pointing at the file.
 
   paths = [\"db/migrations\"]
-    Paths to migration directories or changelog files.
+    Paths to migration directories or changelog files. A directory is
+    scanned for .sql files with its subdirectories, except those whose
+    name starts with \".\".
     Type: list of paths
     Default: [\"db/migrations\"]
 

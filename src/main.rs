@@ -591,7 +591,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 
 /// Load migration files using the strategy configured in `config.migrations.strategy`.
 ///
-/// - `"filename_lexicographic"` (default): Load `.sql` files sorted by filename.
+/// - `"filename_lexicographic"` (default): Load `.sql` files, subdirectories included, sorted by filename.
 /// - `"liquibase"`: Use the Liquibase two-tier fallback (bridge JAR -> update-sql).
 ///
 /// For the Liquibase strategy, the sub-strategy is controlled by `config.liquibase.strategy`

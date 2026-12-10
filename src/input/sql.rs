@@ -32,8 +32,8 @@ impl SqlLoader {
     /// Load migrations from the given paths.
     ///
     /// Each path can be either a directory (in which case all `.sql` files
-    /// within it are loaded, sorted lexicographically) or a direct path to
-    /// a `.sql` file.
+    /// within it and its subdirectories are loaded, sorted lexicographically
+    /// by filename) or a direct path to a `.sql` file.
     ///
     /// Files that fail to read or parse are reported as errors. The loader
     /// collects all SQL files across all paths, sorts them, moves each down
@@ -119,28 +119,63 @@ impl Default for SqlLoader {
     }
 }
 
-/// Collect all `.sql` files from a directory (non-recursive).
+/// Collect all `.sql` files from a directory and its subdirectories.
+///
+/// The files of a directory come first, in name order, then those of its
+/// subdirectories, in name order. A subdirectory whose name starts with `.`
+/// is skipped, and so is a symbolic link to a directory, which could lead
+/// back into the tree. A symbolic link to a file is loaded.
 fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
-    let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io {
-        path: dir.to_path_buf(),
-        source: e,
-    })?;
-
     let mut files: Vec<PathBuf> = Vec::new();
+    let mut directories_to_scan: Vec<PathBuf> = vec![dir.to_path_buf()];
 
-    for entry in entries {
-        let entry = entry.map_err(|e| LoadError::Io {
-            path: dir.to_path_buf(),
-            source: e,
-        })?;
-
-        let path = entry.path();
-        if path.is_file() && is_sql_file(&path) {
-            files.push(path);
-        }
+    while let Some(directory) = directories_to_scan.pop() {
+        let DirectoryListing {
+            mut sql_files,
+            mut subdirectories,
+        } = list_directory(&directory)?;
+        sql_files.sort();
+        files.extend(sql_files);
+        subdirectories.sort();
+        directories_to_scan.extend(subdirectories.into_iter().rev());
     }
 
     Ok(files)
+}
+
+struct DirectoryListing {
+    sql_files: Vec<PathBuf>,
+    subdirectories: Vec<PathBuf>,
+}
+
+fn list_directory(dir: &Path) -> Result<DirectoryListing, LoadError> {
+    let io_error = |source: std::io::Error| LoadError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let mut listing = DirectoryListing {
+        sql_files: Vec::new(),
+        subdirectories: Vec::new(),
+    };
+
+    for entry in std::fs::read_dir(dir).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let path = entry.path();
+        if entry.file_type().map_err(io_error)?.is_dir() {
+            if !is_hidden(&path) {
+                listing.subdirectories.push(path);
+            }
+        } else if path.is_file() && is_sql_file(&path) {
+            listing.sql_files.push(path);
+        }
+    }
+
+    Ok(listing)
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 /// Check if a path has a `.sql` extension.
@@ -849,6 +884,151 @@ mod tests {
         let loader = SqlLoader::default();
         let unit = loader.load_file(&file_path).expect("Failed to load file");
         assert!(unit.run_in_transaction);
+    }
+
+    fn write_migration(root: &Path, relative_path: &str) {
+        let file = root.join(relative_path);
+        fs::create_dir_all(file.parent().expect("a parent directory")).expect("create dirs");
+        fs::write(file, "SELECT 1;").expect("write");
+    }
+
+    fn collected_relative_to(root: &Path) -> Vec<PathBuf> {
+        collect_sql_files(root)
+            .expect("collect failed")
+            .into_iter()
+            .map(|file| {
+                file.strip_prefix(root)
+                    .expect("a file under the root")
+                    .to_path_buf()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sql_files_in_subdirectories_are_collected_at_any_depth() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(dir.path(), "2024/V002__b.sql");
+        write_migration(dir.path(), "2024/q1/V003__c.sql");
+        write_migration(dir.path(), "2024/q1/notes.txt");
+
+        assert_eq!(
+            collected_relative_to(dir.path()),
+            paths(&["V001__a.sql", "2024/V002__b.sql", "2024/q1/V003__c.sql"])
+        );
+    }
+
+    #[test]
+    fn a_directory_is_collected_before_its_subdirectories_each_in_name_order() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "b/V001__same.sql");
+        write_migration(dir.path(), "a/z/V001__same.sql");
+        write_migration(dir.path(), "a/V001__same.sql");
+        write_migration(dir.path(), "V002__top.sql");
+        write_migration(dir.path(), "V001__same.sql");
+
+        assert_eq!(
+            collected_relative_to(dir.path()),
+            paths(&[
+                "V001__same.sql",
+                "V002__top.sql",
+                "a/V001__same.sql",
+                "a/z/V001__same.sql",
+                "b/V001__same.sql",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_hidden_subdirectory_is_not_scanned() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(dir.path(), ".git/V002__b.sql");
+        write_migration(dir.path(), "2024/.cache/V003__c.sql");
+
+        assert_eq!(collected_relative_to(dir.path()), paths(&["V001__a.sql"]));
+    }
+
+    #[test]
+    fn a_directory_named_like_a_sql_file_is_scanned_not_loaded() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "archive.sql/V001__a.sql");
+
+        assert_eq!(
+            collected_relative_to(dir.path()),
+            paths(&["archive.sql/V001__a.sql"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_to_a_directory_is_not_followed_and_one_to_a_file_is_loaded() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let outside = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(outside.path(), "V002__b.sql");
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).expect("symlink");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked")).expect("symlink");
+        std::os::unix::fs::symlink(
+            outside.path().join("V002__b.sql"),
+            dir.path().join("V002__b.sql"),
+        )
+        .expect("symlink");
+
+        assert_eq!(
+            collected_relative_to(dir.path()),
+            paths(&["V001__a.sql", "V002__b.sql"])
+        );
+    }
+
+    #[test]
+    fn the_loader_orders_the_files_of_all_subdirectories_together_by_filename() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "2025/V003__c.sql");
+        write_migration(dir.path(), "2024/V001__a.sql");
+        write_migration(dir.path(), "V002__b.sql");
+        write_migration(dir.path(), "2024/V004__d.sql");
+
+        let history = SqlLoader::default()
+            .load(&[dir.path().to_path_buf()])
+            .expect("Failed to load migrations");
+
+        let files: Vec<PathBuf> = history
+            .units
+            .iter()
+            .map(|unit| {
+                unit.source_file
+                    .strip_prefix(dir.path())
+                    .expect("a file under the root")
+                    .to_path_buf()
+            })
+            .collect();
+        assert_eq!(
+            files,
+            paths(&[
+                "2024/V001__a.sql",
+                "V002__b.sql",
+                "2025/V003__c.sql",
+                "2024/V004__d.sql",
+            ])
+        );
+    }
+
+    #[test]
+    fn the_loader_pairs_a_down_in_a_subdirectory_with_the_up_next_to_it() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "a/000001_users.down.sql");
+        write_migration(dir.path(), "a/000001_users.up.sql");
+        write_migration(dir.path(), "b/000001_users.down.sql");
+
+        let history = SqlLoader::default()
+            .load(&[dir.path().to_path_buf()])
+            .expect("Failed to load migrations");
+
+        assert_eq!(
+            history.unpaired_downs,
+            HashSet::from([dir.path().join("b/000001_users.down.sql")])
+        );
     }
 
     #[test]

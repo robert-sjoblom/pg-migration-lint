@@ -26,6 +26,8 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
+A directory in `migrations.paths` is scanned with all its subdirectories, at any depth, for files with the `.sql` extension (in any letter case). A subdirectory whose name starts with `.` (such as `.git`) is not scanned, and a symbolic link to a directory is not followed. A symbolic link to a file is loaded. The files of all directories are ordered together (§2.3). A path in `migrations.paths` that names a file loads that file.
+
 Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 
 A down migration undoes a migration rather than following it, so it never changes the replayed schema (§3.3): every migration after it is linted against the schema the up migrations build. A changed down migration is linted against the schema right after its up migration: `catalog_before` is the catalog there, and `catalog_after` and `tables_created_in_change` add the down migration's own effect in copies that are dropped once its rules have run. Its findings are capped to INFO (PGM901).

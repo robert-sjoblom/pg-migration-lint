@@ -179,7 +179,8 @@ You can also view this reference from the CLI with `--explain-config`:
 ```toml
 [migrations]
 # Paths to migration sources. Scanned in order.
-# For filename_lexicographic: directories containing .sql files.
+# For filename_lexicographic: directories containing .sql files. Their
+#   subdirectories are scanned too, except those whose name starts with ".".
 # For liquibase: the root changelog file (e.g. "db/changelog/migrations.xml").
 # Default: ["db/migrations"]
 paths = ["db/migrations"]
