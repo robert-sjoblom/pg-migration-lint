@@ -14,7 +14,7 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    existing_table_check::check_existing_table(statements, ctx, rule, |node| {
+    existing_table_check::check_each_statement_on_existing_table(statements, ctx, rule, |node| {
         if let IrNode::RenameColumn {
             table,
             old_name,
@@ -88,5 +88,25 @@ mod tests {
 
         let findings = RuleId::Pgm505.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn test_each_rename_on_one_table_keeps_its_finding_through_dedup() {
+        let mut findings = crate::rules::test_helpers::findings_for_change(
+            RuleId::Pgm505,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text, note text);",
+            "ALTER TABLE orders RENAME COLUMN status TO state;
+             ALTER TABLE orders RENAME COLUMN note TO remark;",
+        );
+        crate::rules::dedup_findings(&mut findings);
+
+        let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "Renaming column 'status' to 'state' on existing table 'orders' will break queries referencing the old column name.",
+                "Renaming column 'note' to 'remark' on existing table 'orders' will break queries referencing the old column name.",
+            ]
+        );
     }
 }

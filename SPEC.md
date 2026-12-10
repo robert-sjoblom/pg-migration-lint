@@ -137,9 +137,9 @@ IR node types (non-exhaustive):
 
 | IR Node | Source AST |
 |---|---|
-| `CreateTable { name, columns, constraints, persistence, partition_by, partition_of }` | `CreateStmt` |
+| `CreateTable { name, columns, constraints, persistence, partition_by, partition_of, like_clauses }` | `CreateStmt` |
 | `AlterTable { name, actions[] }` | `AlterTableStmt` (objtype = ObjectTable) |
-| `CreateIndex { index_name, table_name, columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
+| `CreateIndex { index_name, table_name, columns, key_options, include_columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
 | `DropIndex { index_name, concurrent, if_exists }` | `DropStmt(OBJECT_INDEX)` |
 | `DropTable { name, if_exists, cascade }` | `DropStmt(OBJECT_TABLE)` |
 | `DropSchema { schema_name, cascade, if_exists }` | `DropStmt(OBJECT_SCHEMA)` |
@@ -151,11 +151,15 @@ IR node types (non-exhaustive):
 | `Cluster { table, index }` | `ClusterStmt` |
 | `VacuumFull { table }` | `VacuumStmt` (FULL option) |
 | `Reindex { kind, target, concurrent }` | `ReindexStmt` |
-| `InsertInto { table_name }` | `InsertStmt` |
-| `UpdateTable { table_name }` | `UpdateStmt` |
-| `DeleteFrom { table_name }` | `DeleteStmt` |
+| `InsertInto { table_name, source }` | `InsertStmt`; `MergeStmt` with an `INSERT` action; `CopyStmt` with `FROM` |
+| `UpdateTable { table_name, in_merge }` | `UpdateStmt`; `MergeStmt` with an `UPDATE` action |
+| `DeleteFrom { table_name, in_merge }` | `DeleteStmt`; `MergeStmt` with a `DELETE` action |
 | `TruncateTable { table_name, cascade }` | `TruncateStmt` |
 | `TransactionControl(Begin \| Commit \| Rollback)` | `TransactionStmt` (BEGIN/START, COMMIT/END, ROLLBACK/ABORT) |
+
+One statement can give several row-changing nodes, all with its span. A data-modifying statement in a `WITH` clause (of `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE`, including the `WITH` written on the `SELECT` of an `INSERT`) gives the node it would give on its own, before the node of the statement it is written in; a `SELECT` gives no node of its own. `MERGE` gives one node per kind of action among its `WHEN` clauses (`InsertInto` with `source = Merge`, `UpdateTable` and `DeleteFrom` with `in_merge`), in the order each kind first appears, on the target table; `DO NOTHING` gives none. `COPY table FROM` gives `InsertInto` with `source = CopyFrom`; `COPY ... TO` stays `Ignored`.
+
+`CreateTable.like_clauses` holds each `LIKE source [INCLUDING ...]` element as `LikeClause { source, including_defaults, including_indexes }`; `INCLUDING ALL` sets both flags and `EXCLUDING` clears one again. `CreateIndex.key_options` holds, per key in `columns`, `IndexKeyOptions { descending, nulls_first, operator_class, collation }`, with `nulls_first` filled in from the direction when the statement does not say (`DESC` sorts NULLs first); it is empty when every key has the defaults.
 
 `AlterTableAction` variants: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition`, `DisableTrigger`, `Other`.
 
@@ -211,6 +215,8 @@ TableState {
 IndexState {
     name: String,
     entries: Vec<IndexColumn>,       // Column(name) or Expression { text, referenced_columns }
+    key_options: Vec<IndexKeyOptions>,  // per entry: sort order, operator class, collation; empty = all default
+    include_columns: Vec<String>,    // INCLUDE columns of a CREATE INDEX; not recorded for a constraint's index (#360)
     unique: bool,
     where_clause: Option<String>,    // partial index WHERE clause
     only: bool,                      // CREATE INDEX ON ONLY (parent stub, not recursive)
@@ -219,6 +225,7 @@ IndexState {
 ```
 
 - `CREATE TABLE` → insert into catalog; if `PARTITION OF`, record parent relationship
+- `CREATE TABLE x (LIKE y ...)` → `x` gets the columns of `y` with their types and nullability, ahead of the columns the statement writes itself, and their defaults only with `INCLUDING DEFAULTS`. With `INCLUDING INDEXES` (or `INCLUDING ALL`) it also gets a PRIMARY KEY or UNIQUE constraint for each one `y` has and a copy of every other index of `y`, each under the name PostgreSQL generates for an unnamed one on `x`, whatever the source's is named (`verify/tests/naming/like_including_indexes.sql`). Foreign keys are never copied. Not modelled: CHECK constraints (`INCLUDING CONSTRAINTS`), EXCLUDE constraints, the INCLUDE columns of a copied constraint, and the position of the `LIKE` among the statement's own columns. A source the catalog does not have contributes nothing
 - `CREATE TEMPORARY TABLE` → insert under the schema `pg_temp` (§3.2), where its indexes are registered too, so a temporary relation and a permanent one of the same name are separate entries and neither takes the other's name. At the end of the unit every table in `pg_temp` is removed with its indexes: PostgreSQL drops a temporary table at the end of its session, or of its transaction with `ON COMMIT DROP` (PostgreSQL documentation, `CREATE TABLE`; not measured in `verify/`), and replay takes each unit to run in a session of its own. `catalog_after` of a linted unit still has the unit's temporary tables; `catalog_before` of the next unit does not. An unlogged table is a permanent relation and stays
 - `DROP TABLE` → remove from catalog entirely; dropping a partitioned parent recursively removes its partitions, with or without CASCADE, as PostgreSQL does
 - `DROP SCHEMA ... CASCADE` → remove every table in the schema; without CASCADE → no change, as PostgreSQL rejects dropping a non-empty schema
@@ -724,29 +731,32 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM301 — `INSERT INTO` existing table in migration
 
 - **Severity**: INFO
-- **Triggers**: `INSERT INTO` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that inserts rows into a table that exists in `catalog_before` (not created in the same set of changed files): `INSERT INTO`, also as a data-modifying statement in the `WITH` clause of another statement, `MERGE` with a `WHEN ... THEN INSERT` action, and `COPY ... FROM`.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `INSERT INTO existing table '{table}' in a migration. Ensure this is intentional seed data and that row volume is bounded.`
+  - `COPY ... TO`, and `MERGE` without an `INSERT` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Ensure this is intentional seed data and that row volume is bounded.`, where `{statement}` is `INSERT INTO`, `MERGE with an INSERT action on` or `COPY ... FROM into`.
 
 #### PGM302 — `UPDATE` on existing table in migration
 
 - **Severity**: MINOR
-- **Triggers**: `UPDATE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that updates rows of a table that exists in `catalog_before` (not created in the same set of changed files): `UPDATE`, also as a data-modifying statement in the `WITH` clause of another statement, and `MERGE` with a `WHEN ... THEN UPDATE` action.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `UPDATE on existing table '{table}' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution.`
+  - `MERGE` has no `UPDATE` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution.`, where `{statement}` is `UPDATE on` or `MERGE with an UPDATE action on`.
 
 #### PGM303 — `DELETE FROM` existing table in migration
 
 - **Severity**: MINOR
-- **Triggers**: `DELETE FROM` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that deletes rows of a table that exists in `catalog_before` (not created in the same set of changed files): `DELETE FROM`, also as a data-modifying statement in the `WITH` clause of another statement, and `MERGE` with a `WHEN ... THEN DELETE` action.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `DELETE FROM existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`
+  - `MERGE` has no `DELETE` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`, where `{statement}` is `DELETE FROM` or `MERGE with a DELETE action on`.
 
 #### PGM402 — Missing `IF NOT EXISTS` on `CREATE TABLE` / `CREATE INDEX`
 
@@ -764,9 +774,9 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: MINOR
 - **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
-- **Triggers**: `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in `catalog_before` at that point in the migration history.
+- **Triggers**: `CREATE TABLE IF NOT EXISTS` targeting a table that exists just before the statement: in the schema the earlier migrations leave, as the earlier statements of the same file change it. A table the file itself created earlier counts.
 - **Does not fire when**:
-  - The table does not already exist in the catalog (the statement genuinely creates it).
+  - The table does not exist at that point (the statement genuinely creates it). That includes a table an earlier statement of the file dropped or renamed away.
   - `IF NOT EXISTS` is absent (a duplicate `CREATE TABLE` without the guard would fail at runtime, which is a different problem).
 - **Message**: `CREATE TABLE IF NOT EXISTS '{table}' is a no-op — the table already exists in the migration history. The definition in this statement is silently ignored by PostgreSQL. If the column definitions differ from the actual table state, this migration is misleading.`
 
@@ -819,6 +829,9 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: MAJOR
 - **Triggers**: `CREATE TABLE` (non-temporary) with no `PRIMARY KEY` constraint, checked after the full file/changeset is processed (to allow `ALTER TABLE ... ADD PRIMARY KEY` later in the same file). An `ADD PRIMARY KEY USING INDEX` of another table's index adds no key, as PostgreSQL rejects it and PGM027 reports it; one of an index the catalog does not have counts.
+- **Does not fire when**:
+  - The table is created with `LIKE source INCLUDING INDEXES` or `INCLUDING ALL` and `source` has a primary key, which is copied (§3.3). A plain `LIKE source` copies none and is reported.
+  - The table is created with `LIKE source INCLUDING INDEXES` or `INCLUDING ALL` and the catalog does not have `source`, before or after the unit: whether there is a primary key to copy is unknown.
 - **Message**: `Table '{table}' has no primary key.`
 
 #### PGM503 — `UNIQUE NOT NULL` used instead of `PRIMARY KEY`
@@ -841,7 +854,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM505 — `RENAME COLUMN` on existing table
 
 - **Severity**: INFO
-- **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on a table that exists in `catalog_before`.
+- **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on a table that exists in `catalog_before`. Each rename gets its own finding, also several on one table in one file.
 - **Does not fire when**:
   - The table does not exist in `catalog_before`
 - **Message**: `Renaming column '{old_name}' to '{new_name}' on table '{table}'. Ensure all application queries, views, and functions referencing the old column name are updated.`
@@ -867,7 +880,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: INFO
 - **Triggers**: `CREATE INDEX` in the changed file where, after applying the migration (`catalog_after`), a non-unique index on a table is a column prefix of another index on the same table. Fires in three directions:
-  1. The new index is an exact duplicate of an existing index (same columns, same access method).
+  1. The new index is an exact duplicate of an existing index (same columns, same access method, same `INCLUDE` columns in any order).
   2. The new index is redundant (its columns are a prefix of an existing index).
   3. The new index makes an existing non-unique index redundant (existing index's columns are a prefix of the new one).
 - **Does not fire when**:
@@ -875,6 +888,10 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - Either index is a partial index (has a WHERE clause) — partial indexes serve different query patterns.
   - Either index has expression entries — expression indexes are not directly comparable by column name.
   - The indexes use different access methods (e.g., btree vs GIN) — different access methods serve fundamentally different query types.
+  - A compared key column differs in sort order (`DESC`, `NULLS FIRST`, `NULLS LAST`), operator class or collation, as written. For a prefix only the shorter index's columns are compared. An order written out in full equals the default it spells (`ASC NULLS LAST`, `DESC NULLS FIRST`). An index that is the exact mirror of another (`(a DESC)` against `(a)`) is not reported either, though PostgreSQL can scan one backward in place of the other.
+  - Two indexes on the same key columns have different `INCLUDE` columns.
+  - The shorter index has an `INCLUDE` column that the longer index has neither as a key column nor in its own `INCLUDE`.
+  - **Known limitation**: the INCLUDE columns of the index behind a PRIMARY KEY or UNIQUE constraint are not recorded (#360), so such an index is compared as one without them. An operator class or collation that is written but is the default one counts as different.
   - At that point in the migration history, a relation in the table's schema already has the new index's name: an index on any table, a table, or an index-backed constraint. PostgreSQL creates no index, rejecting the statement (PGM027 reports it) or, with `IF NOT EXISTS`, skipping it with a notice, and the catalog replay creates none either. A generated name is never taken: it gets a collision suffix instead (§3.3).
   - More than one index on the table has the new index's name after the unit, so which one the statement created is unknown. The name was free just before the statement, so this takes a later statement of the unit that adds a constraint of that name to the table, which PostgreSQL rejects and the catalog replay still applies.
 - **Message (exact duplicate)**: `Index '{new_idx}' on '{table}' ({cols}) is an exact duplicate of index '{existing_idx}'.`
@@ -950,7 +967,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 #### PGM105 — Column uses `serial`/`bigserial` instead of identity column
 
 - **Severity**: INFO
-- **Triggers**: Column with `DefaultExpr::FunctionCall { name: "nextval", .. }` on an `int4`, `int8`, or `int2` typed column. (pg_query expands `serial`→`int4 + nextval()`, `bigserial`→`int8 + nextval()`.)
+- **Triggers**: Column with `DefaultExpr::FunctionCall { name: "nextval", .. }` on an `int4`, `int8`, or `int2` typed column. (pg_query expands `serial`→`int4 + nextval()`, `bigserial`→`int8 + nextval()`.) The aliases `serial4`, `serial8` and `serial2` count as `serial`, `bigserial` and `smallserial`.
 - **Interaction with PGM006**: Both PGM105 and PGM006 fire on `nextval()` defaults. This is intentional — PGM006 warns about the volatile default aspect, PGM105 recommends the identity column alternative.
 - **Message**: `Column '{col}' on '{table}' uses a sequence default (serial/bigserial). Prefer GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY for new tables (PostgreSQL 10+). Identity columns have better ownership semantics and are the SQL standard approach.`
 
@@ -963,11 +980,11 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 #### PGM107 — Primary key column uses `integer` or `smallint` instead of `bigint`
 
 - **Severity**: MAJOR
-- **Triggers**: A primary key column with `TypeName.name` in `("int4", "int2")` — i.e., `integer`, `smallint`, or their aliases. Detected in `CREATE TABLE` (inline PK or table-level `PRIMARY KEY` constraint), whose own column definitions give the types, and `ALTER TABLE ... ADD PRIMARY KEY`, which reads the types from the table as it stands just before the statement (`catalog_before` with the earlier statements of the unit replayed on top), so a column added or retyped earlier in the unit counts with its new type. For `ADD PRIMARY KEY USING INDEX`, resolves PK columns from the referenced index as it stands then too.
+- **Triggers**: A primary key column with `TypeName.name` in `("int4", "int2")` — i.e., `integer`, `smallint`, or their aliases. Detected in `CREATE TABLE` (inline PK or table-level `PRIMARY KEY` constraint), whose own column definitions give the types, and `ALTER TABLE ... ADD PRIMARY KEY`, which reads the types from the table as it stands just before the statement (`catalog_before` with the earlier statements of the unit replayed on top), so a column added or retyped earlier in the unit counts with its new type. A column the statement itself adds (`ADD COLUMN id int, ADD PRIMARY KEY (id)`, `ADD COLUMN id int PRIMARY KEY`) or retypes (`ALTER COLUMN ... TYPE`) counts with the type the statement gives it. `serial`, `serial4`, `smallserial` and `serial2` columns are `int4` and `int2` columns. For `ADD PRIMARY KEY USING INDEX`, resolves PK columns from the referenced index as it stands then too.
 - **Does not fire when**:
   - The PK column type is `int8` / `bigint`
   - The column is not part of a primary key
-  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement
+  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement, unless the statement itself adds the column
   - `ALTER TABLE ... ADD PRIMARY KEY (cols)` after an earlier statement of the unit changed the columns to `bigint`
   - `ADD PRIMARY KEY USING INDEX` names an index that is missing just before the statement, or, while PGM027 is enabled, one that belongs to another table (PostgreSQL rejects the statement; PGM027 reports it). While PGM027 is disabled, the rule reads the columns of another table's index as the table's own.
 - **Message**: `Primary key column '{col}' on '{table}' uses {type}. Consider using bigint to avoid exhausting the integer range on high-write tables.`

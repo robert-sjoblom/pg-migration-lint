@@ -72,7 +72,11 @@ The IR is generic over its relation-name type `N`, and so are `CreateTable`, `Al
 
 `TransactionControl` is `Begin` (`BEGIN`, `START TRANSACTION`), `Commit` (`COMMIT`, `END`) or `Rollback` (`ROLLBACK`, `ABORT`). `... AND CHAIN` becomes two nodes, the end then `Begin`. Savepoints, `ROLLBACK TO` and two-phase commit stay `Ignored`. Replay treats it as a no-op.
 
-`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field.
+`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field. Its `like_clauses` hold each `LIKE source [INCLUDING ...]` element (`LikeClause { source, including_defaults, including_indexes }`).
+
+One statement can give several row-changing nodes that share its span: a data-modifying statement in a `WITH` clause gives its own node before the main statement's, `MERGE` gives one node per kind of action (`InsertInto { source: InsertSource::Merge }`, `UpdateTable`/`DeleteFrom` with `in_merge`), and `COPY ... FROM` gives `InsertInto { source: InsertSource::CopyFrom }`.
+
+`CreateIndex.key_options` and `IndexState.key_options` hold the sort order, operator class and collation of each key (`IndexKeyOptions`), by position; empty means every key has the defaults. Read them with `IndexState::key_options_at(position)`.
 
 Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
@@ -120,7 +124,8 @@ Key methods on `TableState`:
 The catalog tracks:
 - Table creation/deletion
 - Column additions/modifications/deletions (including type changes)
-- Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
+- `CREATE TABLE x (LIKE y ...)`: `x` gets `y`'s columns, and with `INCLUDING INDEXES` or `INCLUDING ALL` its indexes and PRIMARY KEY and UNIQUE constraints under generated names
+- Index creation/deletion (with column order preserved), with each key's sort order, operator class and collation, and the `INCLUDE` columns of a `CREATE INDEX`. A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too

@@ -8,10 +8,10 @@ use crate::catalog::generated_names::MAX_IDENTIFIER_BYTES;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, IndexKeyOptions, InsertInto,
+    InsertSource, IrNode, LikeClause, Located, PartitionBy, PartitionStrategy, QualifiedName,
+    Reindex, ReindexObjectKind, ReindexTarget, SourceSpan, TableConstraint, TablePersistence,
+    TransactionControl, TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -157,9 +157,21 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
         NodeEnum::DropStmt(drop) => convert_drop_stmt(drop, raw_sql),
         NodeEnum::RenameStmt(rename) => vec![convert_rename_stmt(rename, raw_sql)],
         NodeEnum::TruncateStmt(trunc) => convert_truncate_stmt(trunc),
-        NodeEnum::InsertStmt(insert) => vec![convert_insert_stmt(insert)],
-        NodeEnum::UpdateStmt(update) => vec![convert_update_stmt(update)],
-        NodeEnum::DeleteStmt(delete) => vec![convert_delete_stmt(delete)],
+        NodeEnum::InsertStmt(_)
+        | NodeEnum::UpdateStmt(_)
+        | NodeEnum::DeleteStmt(_)
+        | NodeEnum::MergeStmt(_)
+        | NodeEnum::CopyStmt(_)
+        | NodeEnum::SelectStmt(_) => {
+            let row_changes = row_change_nodes(node);
+            if row_changes.is_empty() {
+                vec![IrNode::Ignored {
+                    raw_sql: raw_sql.to_string(),
+                }]
+            } else {
+                row_changes
+            }
+        }
         NodeEnum::ClusterStmt(cluster) => vec![convert_cluster_stmt(cluster)],
         NodeEnum::VacuumStmt(vacuum) => convert_vacuum_stmt(vacuum),
         NodeEnum::ReindexStmt(reindex) => vec![convert_reindex_stmt(reindex)],
@@ -233,6 +245,7 @@ fn convert_create_table(
     let mut columns = Vec::new();
     let mut constraints = Vec::new();
     let mut not_null_columns = Vec::new();
+    let mut like_clauses = Vec::new();
 
     for elt in &create.table_elts {
         let node = match elt.node.as_ref() {
@@ -253,6 +266,7 @@ fn convert_create_table(
                     constraints.push(tc);
                 }
             }
+            NodeEnum::TableLikeClause(like) => like_clauses.push(convert_like_clause(like)),
             _ => {}
         }
     }
@@ -331,7 +345,22 @@ fn convert_create_table(
         if_not_exists: create.if_not_exists,
         partition_by,
         partition_of,
+        like_clauses,
     })
+}
+
+/// Convert a `LIKE source [INCLUDING ...]` element. `options` is PostgreSQL's
+/// `CREATE_TABLE_LIKE_*` bitmask, with every bit set for `INCLUDING ALL`
+/// (`spike_table_like_clause_option_bits` in `tests/pg_query_spike.rs`).
+fn convert_like_clause(like: &pg_query::protobuf::TableLikeClause) -> LikeClause<QualifiedName> {
+    const CREATE_TABLE_LIKE_DEFAULTS: u32 = 1 << 3;
+    const CREATE_TABLE_LIKE_INDEXES: u32 = 1 << 6;
+
+    LikeClause {
+        source: relation_to_qualified_name(like.relation.as_ref()),
+        including_defaults: like.options & CREATE_TABLE_LIKE_DEFAULTS != 0,
+        including_indexes: like.options & CREATE_TABLE_LIKE_INDEXES != 0,
+    }
 }
 
 /// Convert a constraint name to `Option<String>`, treating empty strings as `None`.
@@ -476,7 +505,8 @@ fn mark_not_enforced(constraint: &mut TableConstraint<QualifiedName>) {
 /// Extract a canonical `TypeName` from a pg_query `TypeName` node.
 ///
 /// Returns `(TypeName, is_serial)` where `is_serial` is true if the original
-/// type was `smallserial`, `serial`, or `bigserial` (which pg_query does NOT expand).
+/// type was `smallserial`, `serial`, `bigserial` or one of their aliases
+/// `serial2`, `serial4`, `serial8` (which pg_query does NOT expand).
 ///
 /// Canonical name extraction: use the LAST element of `TypeName.names[]`.
 /// This normalizes all PostgreSQL type aliases automatically.
@@ -498,14 +528,15 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         .unwrap_or_else(|| UNKNOWN_TYPE.to_string())
         .to_lowercase();
 
-    // Check for serial types (NOT expanded by pg_query)
-    let is_serial = matches!(canonical.as_str(), "smallserial" | "serial" | "bigserial");
-    let mapped_name = match canonical.as_str() {
-        "smallserial" => "int2".to_string(),
-        "serial" => "int4".to_string(),
-        "bigserial" => "int8".to_string(),
-        other => other.to_string(),
+    // pg_query does not expand the serial types.
+    let serial_base_type = match canonical.as_str() {
+        "smallserial" | "serial2" => Some("int2"),
+        "serial" | "serial4" => Some("int4"),
+        "bigserial" | "serial8" => Some("int8"),
+        _ => None,
     };
+    let is_serial = serial_base_type.is_some();
+    let mapped_name = serial_base_type.map_or(canonical, str::to_string);
 
     // Extract type modifiers from typmods[]
     let modifiers = extract_type_modifiers(&tn.typmods);
@@ -1025,6 +1056,43 @@ fn index_elem_to_column(elem: &pg_query::protobuf::IndexElem) -> Option<IndexCol
     })
 }
 
+/// The sort order, operator class and collation an index element is written
+/// with. A collation written inside a parenthesized column, as in
+/// `((a COLLATE "C"))`, counts like one written after it.
+fn index_elem_key_options(elem: &pg_query::protobuf::IndexElem) -> IndexKeyOptions {
+    use pg_query::protobuf::{SortByDir, SortByNulls};
+
+    let descending = elem.ordering() == SortByDir::SortbyDesc;
+    let nulls_first = match elem.nulls_ordering() {
+        SortByNulls::SortbyNullsFirst => true,
+        SortByNulls::SortbyNullsLast => false,
+        _ => descending,
+    };
+    let collation_in_expression = || match elem.expr.as_deref()?.node.as_ref()? {
+        NodeEnum::CollateClause(collate) => dotted_name(&collate.collname),
+        _ => None,
+    };
+    IndexKeyOptions {
+        descending,
+        nulls_first,
+        operator_class: dotted_name(&elem.opclass),
+        collation: dotted_name(&elem.collation).or_else(collation_in_expression),
+    }
+}
+
+/// A possibly qualified name from its list of `String` nodes, joined with
+/// dots. `None` for an empty list.
+fn dotted_name(parts: &[pg_query::protobuf::Node]) -> Option<String> {
+    let parts: Vec<&str> = parts
+        .iter()
+        .filter_map(|part| match part.node.as_ref() {
+            Some(NodeEnum::String(s)) => Some(s.sval.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("."))
+}
+
 /// The column an index or partition key expression element consists of, when
 /// it is nothing but an unqualified column, as in `((a))`, `(((a)))` or
 /// `((a COLLATE "C"))`.
@@ -1159,14 +1227,22 @@ fn convert_create_index(idx: &pg_query::protobuf::IndexStmt) -> IrNode<Qualified
         Some(idx.idxname.clone())
     };
 
-    let columns: Vec<IndexColumn> = idx
+    let (columns, mut key_options): (Vec<IndexColumn>, Vec<IndexKeyOptions>) = idx
         .index_params
         .iter()
         .filter_map(|p| match p.node.as_ref() {
-            Some(NodeEnum::IndexElem(elem)) => index_elem_to_column(elem),
+            Some(NodeEnum::IndexElem(elem)) => {
+                Some((index_elem_to_column(elem)?, index_elem_key_options(elem)))
+            }
             _ => None,
         })
-        .collect();
+        .unzip();
+    if key_options
+        .iter()
+        .all(|options| *options == IndexKeyOptions::DEFAULT)
+    {
+        key_options.clear();
+    }
 
     let include_columns: Vec<String> = idx
         .index_including_params
@@ -1195,6 +1271,7 @@ fn convert_create_index(idx: &pg_query::protobuf::IndexStmt) -> IrNode<Qualified
         index_name,
         table_name,
         columns,
+        key_options,
         include_columns,
         unique: idx.unique,
         concurrent: idx.concurrent,
@@ -1300,22 +1377,115 @@ fn convert_truncate_stmt(trunc: &pg_query::protobuf::TruncateStmt) -> Vec<IrNode
         .collect()
 }
 
-/// Convert an `InsertStmt` to `IrNode::InsertInto`.
-fn convert_insert_stmt(insert: &pg_query::protobuf::InsertStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(insert.relation.as_ref());
-    IrNode::InsertInto(InsertInto { table_name })
+/// The row-changing IR nodes of a statement: one per table it inserts into,
+/// updates or deletes from, in the order written. Empty for a statement that
+/// changes no rows (`SELECT`, `COPY ... TO`).
+///
+/// - The data-modifying statements of a `WITH` clause come first, each as the
+///   node it would be on its own. PostgreSQL allows them only in the
+///   statement's top-level `WITH`, which for `INSERT ... WITH ... SELECT` is
+///   the one written on the `SELECT`.
+/// - `MERGE` gives one node per kind of action among its `WHEN` clauses, all
+///   on the target table.
+/// - `COPY table FROM` inserts rows, so it gives an `InsertInto`.
+fn row_change_nodes(node: &NodeEnum) -> Vec<IrNode<QualifiedName>> {
+    let mut nodes = Vec::new();
+    match node {
+        NodeEnum::SelectStmt(select) => {
+            nodes.extend(with_clause_row_changes(select.with_clause.as_ref()));
+        }
+        NodeEnum::InsertStmt(insert) => {
+            nodes.extend(with_clause_row_changes(insert.with_clause.as_ref()));
+            if let Some(NodeEnum::SelectStmt(select)) =
+                insert.select_stmt.as_deref().and_then(|n| n.node.as_ref())
+            {
+                nodes.extend(with_clause_row_changes(select.with_clause.as_ref()));
+            }
+            nodes.push(IrNode::InsertInto(InsertInto {
+                table_name: relation_to_qualified_name(insert.relation.as_ref()),
+                source: InsertSource::Insert,
+            }));
+        }
+        NodeEnum::UpdateStmt(update) => {
+            nodes.extend(with_clause_row_changes(update.with_clause.as_ref()));
+            nodes.push(IrNode::UpdateTable(UpdateTable {
+                table_name: relation_to_qualified_name(update.relation.as_ref()),
+                in_merge: false,
+            }));
+        }
+        NodeEnum::DeleteStmt(delete) => {
+            nodes.extend(with_clause_row_changes(delete.with_clause.as_ref()));
+            nodes.push(IrNode::DeleteFrom(DeleteFrom {
+                table_name: relation_to_qualified_name(delete.relation.as_ref()),
+                in_merge: false,
+            }));
+        }
+        NodeEnum::MergeStmt(merge) => {
+            nodes.extend(with_clause_row_changes(merge.with_clause.as_ref()));
+            nodes.extend(merge_action_nodes(merge));
+        }
+        NodeEnum::CopyStmt(copy) if copy.is_from => {
+            if let Some(relation) = copy.relation.as_ref() {
+                nodes.push(IrNode::InsertInto(InsertInto {
+                    table_name: relation_to_qualified_name(Some(relation)),
+                    source: InsertSource::CopyFrom,
+                }));
+            }
+        }
+        _ => {}
+    }
+    nodes
 }
 
-/// Convert an `UpdateStmt` to `IrNode::UpdateTable`.
-fn convert_update_stmt(update: &pg_query::protobuf::UpdateStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(update.relation.as_ref());
-    IrNode::UpdateTable(UpdateTable { table_name })
+/// The row-changing nodes of the data-modifying statements in a `WITH` clause.
+fn with_clause_row_changes(
+    with_clause: Option<&pg_query::protobuf::WithClause>,
+) -> Vec<IrNode<QualifiedName>> {
+    with_clause
+        .into_iter()
+        .flat_map(|with| &with.ctes)
+        .filter_map(|cte| match cte.node.as_ref()? {
+            NodeEnum::CommonTableExpr(cte) => cte.ctequery.as_deref()?.node.as_ref(),
+            _ => None,
+        })
+        .flat_map(row_change_nodes)
+        .collect()
 }
 
-/// Convert a `DeleteStmt` to `IrNode::DeleteFrom`.
-fn convert_delete_stmt(delete: &pg_query::protobuf::DeleteStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(delete.relation.as_ref());
-    IrNode::DeleteFrom(DeleteFrom { table_name })
+/// One node per kind of action among the `WHEN` clauses of a `MERGE`, in the
+/// order each kind first appears. `DO NOTHING` gives none.
+fn merge_action_nodes(merge: &pg_query::protobuf::MergeStmt) -> Vec<IrNode<QualifiedName>> {
+    use pg_query::protobuf::CmdType;
+
+    let target = || relation_to_qualified_name(merge.relation.as_ref());
+    let mut seen = Vec::new();
+    let mut nodes = Vec::new();
+    for clause in &merge.merge_when_clauses {
+        let Some(NodeEnum::MergeWhenClause(clause)) = clause.node.as_ref() else {
+            continue;
+        };
+        let command = clause.command_type();
+        if seen.contains(&command) {
+            continue;
+        }
+        seen.push(command);
+        match command {
+            CmdType::CmdInsert => nodes.push(IrNode::InsertInto(InsertInto {
+                table_name: target(),
+                source: InsertSource::Merge,
+            })),
+            CmdType::CmdUpdate => nodes.push(IrNode::UpdateTable(UpdateTable {
+                table_name: target(),
+                in_merge: true,
+            })),
+            CmdType::CmdDelete => nodes.push(IrNode::DeleteFrom(DeleteFrom {
+                table_name: target(),
+                in_merge: true,
+            })),
+            _ => {}
+        }
+    }
+    nodes
 }
 
 fn convert_cluster_stmt(cluster: &pg_query::protobuf::ClusterStmt) -> IrNode<QualifiedName> {

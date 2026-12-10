@@ -1574,6 +1574,105 @@ fn test_parse_delete() {
     }
 }
 
+fn row_changes(sql: &str) -> Vec<String> {
+    parse_sql(sql)
+        .into_iter()
+        .map(|located| match located.node {
+            IrNode::InsertInto(ii) => format!("insert {} {:?}", ii.table_name.name, ii.source),
+            IrNode::UpdateTable(ut) if ut.in_merge => {
+                format!("merge-update {}", ut.table_name.name)
+            }
+            IrNode::UpdateTable(ut) => format!("update {}", ut.table_name.name),
+            IrNode::DeleteFrom(df) if df.in_merge => format!("merge-delete {}", df.table_name.name),
+            IrNode::DeleteFrom(df) => format!("delete {}", df.table_name.name),
+            IrNode::Ignored { .. } => "ignored".to_string(),
+            other => panic!("unexpected node: {other:?}"),
+        })
+        .collect()
+}
+
+#[rstest]
+#[case::merge_with_every_action(
+    "MERGE INTO orders o USING staged s ON o.id = s.id
+       WHEN MATCHED AND s.gone THEN DELETE
+       WHEN MATCHED THEN UPDATE SET status = s.status
+       WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
+    &["merge-delete orders", "merge-update orders", "insert orders Merge"]
+)]
+#[case::merge_repeating_an_action(
+    "MERGE INTO orders o USING staged s ON o.id = s.id
+       WHEN MATCHED AND s.a THEN UPDATE SET status = 'a'
+       WHEN MATCHED THEN UPDATE SET status = 'b';",
+    &["merge-update orders"]
+)]
+#[case::merge_that_does_nothing(
+    "MERGE INTO orders o USING staged s ON o.id = s.id WHEN MATCHED THEN DO NOTHING;",
+    &["ignored"]
+)]
+#[case::copy_from_file("COPY orders (id) FROM '/data/orders.csv';", &["insert orders CopyFrom"])]
+#[case::copy_from_stdin("COPY orders FROM STDIN;", &["insert orders CopyFrom"])]
+#[case::copy_to("COPY orders TO '/data/orders.csv';", &["ignored"])]
+#[case::copy_query_to("COPY (SELECT 1) TO STDOUT;", &["ignored"])]
+#[case::delete_in_with_of_insert(
+    "WITH gone AS (DELETE FROM orders RETURNING id) INSERT INTO archive SELECT id FROM gone;",
+    &["delete orders", "insert archive Insert"]
+)]
+#[case::delete_in_with_written_on_the_select_of_insert(
+    "INSERT INTO archive WITH gone AS (DELETE FROM orders RETURNING id) SELECT id FROM gone;",
+    &["delete orders", "insert archive Insert"]
+)]
+#[case::update_in_with_of_select(
+    "WITH changed AS (UPDATE orders SET status = 'y' RETURNING id) SELECT count(*) FROM changed;",
+    &["update orders"]
+)]
+#[case::insert_in_with_of_update(
+    "WITH logged AS (INSERT INTO audit (note) VALUES ('x') RETURNING id)
+     UPDATE orders SET audit_id = logged.id FROM logged;",
+    &["insert audit Insert", "update orders"]
+)]
+#[case::two_data_modifying_ctes_of_delete(
+    "WITH a AS (UPDATE orders SET status = 'y' RETURNING id),
+          b AS (INSERT INTO audit (note) VALUES ('x'))
+     DELETE FROM staged USING a WHERE staged.id = a.id;",
+    &["update orders", "insert audit Insert", "delete staged"]
+)]
+#[case::select_only_with("WITH recent AS (SELECT 1) SELECT * FROM recent;", &["ignored"])]
+#[case::plain_select("SELECT 1;", &["ignored"])]
+fn row_changing_statements_give_one_node_per_changed_table_and_action(
+    #[case] sql: &str,
+    #[case] expected: &[&str],
+) {
+    assert_eq!(row_changes(sql), expected);
+}
+
+#[test]
+fn row_change_nodes_of_one_statement_share_its_span() {
+    let nodes = parse_sql(
+        "SELECT 1;
+         WITH gone AS (DELETE FROM orders RETURNING id)
+         INSERT INTO archive SELECT id FROM gone;",
+    );
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[1].span, nodes[2].span);
+    assert_eq!(nodes[1].span.start_line, 2);
+}
+
+#[rstest]
+#[case::serial2("serial2", "int2")]
+#[case::serial4("serial4", "int4")]
+#[case::serial8("serial8", "int8")]
+fn serial_aliases_are_serial_columns_of_their_integer_type(
+    #[case] written: &str,
+    #[case] type_name: &str,
+) {
+    let nodes = parse_sql(&format!("CREATE TABLE t (id {written});"));
+    let IrNode::CreateTable(ct) = &nodes[0].node else {
+        panic!("expected CreateTable, got {:?}", nodes[0].node);
+    };
+    assert_eq!(ct.columns[0].type_name.name, type_name);
+    assert!(ct.columns[0].is_serial);
+}
+
 #[test]
 fn test_parse_alter_table_enable_trigger_as_other() {
     // ALTER TABLE with an unrecognized subtype produces AlterTable with Other actions, not Ignored

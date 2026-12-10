@@ -1013,7 +1013,7 @@ CREATE TABLE orders (id bigint PRIMARY KEY, total numeric(12,2) NOT NULL);
 
 **Severity**: Info
 
-Detects columns declared as `serial`, `bigserial`, or `smallserial`. Since PostgreSQL 10, identity columns (`GENERATED ALWAYS AS IDENTITY`) provide the same auto-incrementing behavior with tighter ownership, better permission handling, and SQL standard compliance.
+Detects columns declared as `serial`, `bigserial`, or `smallserial`, or as their aliases `serial4`, `serial8` and `serial2`. Since PostgreSQL 10, identity columns (`GENERATED ALWAYS AS IDENTITY`) provide the same auto-incrementing behavior with tighter ownership, better permission handling, and SQL standard compliance.
 
 **Example** (flagged):
 ```sql
@@ -1238,7 +1238,7 @@ DROP SCHEMA myschema CASCADE;
 
 **Severity**: Info
 
-Detects `INSERT INTO` targeting a table that already exists in the database (not created in the same migration file). While seed data and lookup table population are valid use cases, they deserve review because large inserts can cause lock contention, WAL pressure, and timeouts.
+Detects `INSERT INTO` targeting a table that already exists in the database (not created in the same migration file). `COPY ... FROM`, a `MERGE` with an `INSERT` action and an `INSERT` inside a `WITH` clause are reported the same way. While seed data and lookup table population are valid use cases, they deserve review because large inserts can cause lock contention, WAL pressure, and timeouts.
 
 **Example** (flagged):
 ```sql
@@ -1254,7 +1254,7 @@ Not flagged when inserting into a table created in the same migration file.
 
 **Severity**: Minor
 
-Detects `UPDATE` targeting a table that already exists in the database. On large tables, updates hold row locks for the full statement duration, generate WAL (spiking replication lag), and may time out under migration tool limits.
+Detects `UPDATE` targeting a table that already exists in the database. A `MERGE` with an `UPDATE` action and an `UPDATE` inside a `WITH` clause are reported the same way. On large tables, updates hold row locks for the full statement duration, generate WAL (spiking replication lag), and may time out under migration tool limits.
 
 **Example** (flagged):
 ```sql
@@ -1273,7 +1273,7 @@ UPDATE orders SET status = 'pending' WHERE status IS NULL;
 
 **Severity**: Minor
 
-Detects `DELETE FROM` targeting a table that already exists in the database. On large tables, deletes hold row locks, generate WAL, fire `ON DELETE` triggers, and produce dead tuples until autovacuum runs.
+Detects `DELETE FROM` targeting a table that already exists in the database. A `MERGE` with a `DELETE` action and a `DELETE` inside a `WITH` clause are reported the same way. On large tables, deletes hold row locks, generate WAL, fire `ON DELETE` triggers, and produce dead tuples until autovacuum runs.
 
 **Example** (flagged):
 ```sql
@@ -1354,7 +1354,7 @@ See also [PGM401](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm40
 
 **Severity**: Minor · **Opt-in** (off by default)
 
-Detects `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in the migration history. `IF NOT EXISTS` makes the statement a silent no-op — if the column definitions differ from the actual table state, the migration author may believe the table has the shape described in this statement, when in reality PostgreSQL ignores it entirely.
+Detects `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in the migration history. `IF NOT EXISTS` makes the statement a silent no-op — if the column definitions differ from the actual table state, the migration author may believe the table has the shape described in this statement, when in reality PostgreSQL ignores it entirely. The table counts as existing when it exists just before the statement: a table that an earlier statement of the same file dropped is created again and is not reported, and one the file itself created earlier is.
 
 This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM403"]`.
 
@@ -1474,7 +1474,7 @@ CREATE TABLE events (
 );
 ```
 
-Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 does not fire for the same table.
+Temporary tables are excluded. A table created with `LIKE source INCLUDING INDEXES` or `INCLUDING ALL` gets a copy of the source's primary key and is not reported when the source has one, or when the source is not in the migration history; a plain `LIKE source` copies no key. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 does not fire for the same table.
 
 ---
 
@@ -1534,7 +1534,7 @@ Does not fire when a replacement table with the old name is created in the same 
 
 **Severity**: Info
 
-Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table. A column rename silently invalidates all queries, views, and application code referencing the old name.
+Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table, once per renamed column. A column rename silently invalidates all queries, views, and application code referencing the old name.
 
 **Example** (bad):
 ```sql
@@ -1620,6 +1620,8 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 - Either index is partial (has a WHERE clause).
 - Either index has expression entries.
 - The indexes use different access methods (btree vs GIN vs ...).
+- A compared column differs in sort order (`DESC`, `NULLS FIRST`, `NULLS LAST`), operator class (`text_pattern_ops`) or collation. Such indexes serve different queries.
+- The indexes have the same key columns and different `INCLUDE` columns, or the shorter index has an `INCLUDE` column the longer one does not hold.
 - The new index's name is already taken by a relation in the table's schema, an index or a table alike. PostgreSQL creates nothing: it skips a `CREATE INDEX IF NOT EXISTS` with a notice and rejects any other, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports. An unnamed index never has a taken name: when its generated name (`{table}_{columns}_idx`) is taken, PostgreSQL adds a numeric suffix (`orders_customer_id_idx1`), and the finding uses that name.
 - A later statement of the file adds a constraint of the new index's name to the table, so the linter cannot tell which of the two indexes the statement created. PostgreSQL rejects that later statement.
 

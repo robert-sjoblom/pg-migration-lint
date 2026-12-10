@@ -138,6 +138,21 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
         parent_table: parent_key.clone(),
     };
 
+    for like in &ct.like_clauses {
+        if let Some(source) = catalog.get_table(like.source.relation()) {
+            table.columns.extend(source.columns.iter().map(|column| {
+                ColumnState {
+                    has_default: column.has_default && like.including_defaults,
+                    default_expr: column
+                        .default_expr
+                        .clone()
+                        .filter(|_| like.including_defaults),
+                    ..column.clone()
+                }
+            }));
+        }
+    }
+
     // For PARTITION OF, inherit columns from the parent table if it exists.
     if let Some(ref pk) = parent_key
         && let Some(parent) = catalog.get_table(pk)
@@ -168,7 +183,71 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
     }
 
     catalog.insert_table(table);
+    for like in ct.like_clauses.iter().filter(|like| like.including_indexes) {
+        copy_indexes_of_like_source(catalog, &ct.name, like.source.relation());
+    }
     warning
+}
+
+/// Give `table` a copy of each index of `source`, as `LIKE source INCLUDING
+/// INDEXES` does: an unnamed PRIMARY KEY or UNIQUE constraint for an index
+/// that backs one, and an unnamed index for any other. PostgreSQL generates
+/// a name for each as for one written without a name
+/// (`verify/tests/naming/like_including_indexes.sql`), so they are replayed
+/// as the statements that would create them.
+fn copy_indexes_of_like_source(catalog: &mut Catalog, table: &ResolvedName, source: &RelationName) {
+    let Some(source) = catalog.get_table(source) else {
+        return;
+    };
+    let copied_constraints: Vec<AlterTableAction> = source
+        .constraints
+        .iter()
+        .filter_map(|constraint| match constraint {
+            ConstraintState::PrimaryKey { columns, .. } => Some(TableConstraint::PrimaryKey {
+                name: None,
+                columns: columns.clone(),
+                include_columns: Vec::new(),
+                using_index: None,
+            }),
+            ConstraintState::Unique { columns, .. } => Some(TableConstraint::Unique {
+                name: None,
+                columns: columns.clone(),
+                include_columns: Vec::new(),
+                using_index: None,
+            }),
+            _ => None,
+        })
+        .map(AlterTableAction::add_constraint)
+        .collect();
+    let copied_indexes: Vec<CreateIndex> = source
+        .indexes
+        .iter()
+        .filter(|index| source.constraint_backed_by(&index.name).is_none())
+        .map(|index| CreateIndex {
+            index_name: None,
+            table_name: table.clone(),
+            columns: index.entries.clone(),
+            key_options: index.key_options.clone(),
+            include_columns: index.include_columns.clone(),
+            unique: index.unique,
+            concurrent: false,
+            if_not_exists: false,
+            where_clause: index.where_clause.clone(),
+            only: false,
+            access_method: index.access_method.clone(),
+        })
+        .collect();
+
+    apply_alter_table(
+        catalog,
+        &AlterTable {
+            name: table.clone(),
+            actions: copied_constraints,
+        },
+    );
+    for index in &copied_indexes {
+        let _warning = apply_create_index(catalog, index);
+    }
 }
 
 /// Handle ALTER TABLE: apply each action to the existing table.
@@ -395,6 +474,8 @@ fn apply_create_index(catalog: &mut Catalog, ci: &CreateIndex) -> Option<String>
     table.indexes.push(IndexState {
         name: index_name.clone(),
         entries,
+        key_options: ci.key_options.clone(),
+        include_columns: ci.include_columns.clone(),
         unique: ci.unique,
         where_clause: ci.where_clause.clone(),
         only: ci.only,
@@ -768,6 +849,11 @@ fn apply_rename_column(
     // in the codebase matches on expression text content).
     for idx in &mut table.indexes {
         rename_in_index_columns(&mut idx.entries, old_name, new_name);
+        for included in &mut idx.include_columns {
+            if included == old_name {
+                *included = new_name.to_string();
+            }
+        }
     }
 
     // Update constraints that reference the old column name.
@@ -984,6 +1070,8 @@ fn attach_backing_index(
                 .iter()
                 .map(|c| IndexColumn::Column(c.clone()))
                 .collect(),
+            key_options: Vec::new(),
+            include_columns: Vec::new(),
             unique: true,
             where_clause: None,
             only: false,

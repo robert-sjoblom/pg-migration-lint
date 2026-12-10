@@ -146,6 +146,23 @@ pub struct CreateTable<N = ResolvedName> {
     pub partition_by: Option<PartitionBy>,
     /// Parent table for `CREATE TABLE child PARTITION OF parent ...`.
     pub partition_of: Option<N>,
+    /// The `LIKE source [INCLUDING ...]` clauses, in written order.
+    pub like_clauses: Vec<LikeClause<N>>,
+}
+
+/// A `LIKE source_table [like_option ...]` element of `CREATE TABLE`. The
+/// new table always gets the source's columns with their types and NOT NULL
+/// markers; the options say what else is copied. `INCLUDING ALL` sets both
+/// flags. The other options (comments, CHECK constraints, storage and so on)
+/// are not tracked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LikeClause<N = ResolvedName> {
+    pub source: N,
+    /// `INCLUDING DEFAULTS`: column defaults are copied.
+    pub including_defaults: bool,
+    /// `INCLUDING INDEXES`: indexes are copied, and with them the PRIMARY
+    /// KEY and UNIQUE constraints.
+    pub including_indexes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -293,6 +310,9 @@ pub struct CreateIndex<N = ResolvedName> {
     pub index_name: Option<String>,
     pub table_name: N,
     pub columns: Vec<IndexColumn>,
+    /// The options of each key in `columns`, by position. Empty when every
+    /// key has the defaults.
+    pub key_options: Vec<IndexKeyOptions>,
     /// Non-key columns from `INCLUDE (...)`, in written order.
     pub include_columns: Vec<String>,
     pub unique: bool,
@@ -334,19 +354,41 @@ pub struct TruncateTable<N = ResolvedName> {
     pub cascade: bool,
 }
 
+/// Rows inserted into `table_name`. One statement can give several
+/// row-changing nodes: a `MERGE` gives one per kind of action it has, and a
+/// data-modifying statement in a `WITH` clause gives its own, before the
+/// node of the statement it is written in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertInto<N = ResolvedName> {
     pub table_name: N,
+    pub source: InsertSource,
 }
 
+/// The statement that inserts the rows of an [`InsertInto`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertSource {
+    /// `INSERT INTO`, on its own or in a `WITH` clause.
+    Insert,
+    /// A `WHEN ... THEN INSERT` action of a `MERGE`.
+    Merge,
+    /// `COPY ... FROM`.
+    CopyFrom,
+}
+
+/// Rows of `table_name` updated, by `UPDATE` or, with `in_merge`, by a
+/// `WHEN ... THEN UPDATE` action of a `MERGE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateTable<N = ResolvedName> {
     pub table_name: N,
+    pub in_merge: bool,
 }
 
+/// Rows of `table_name` deleted, by `DELETE` or, with `in_merge`, by a
+/// `WHEN ... THEN DELETE` action of a `MERGE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteFrom<N = ResolvedName> {
     pub table_name: N,
+    pub in_merge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -565,6 +607,38 @@ pub enum TableConstraint<N = ResolvedName> {
     },
 }
 
+/// What an index key is written with besides its column or expression. The
+/// default is a key written with none of it: ascending, NULLs last, the
+/// type's default operator class and the column's collation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IndexKeyOptions {
+    /// `DESC`.
+    pub descending: bool,
+    /// Where NULLs sort, as written or as the direction implies: first for
+    /// `DESC`, last for `ASC`.
+    pub nulls_first: bool,
+    /// The operator class as written, such as `text_pattern_ops`.
+    pub operator_class: Option<String>,
+    /// The `COLLATE` collation as written.
+    pub collation: Option<String>,
+}
+
+impl IndexKeyOptions {
+    /// The options of a key written with none.
+    pub const DEFAULT: Self = Self {
+        descending: false,
+        nulls_first: false,
+        operator_class: None,
+        collation: None,
+    };
+
+    /// The options of the key at `position` in `key_options`, a list that
+    /// is empty or shorter than the keys when the rest have the defaults.
+    pub fn at(key_options: &[Self], position: usize) -> &Self {
+        key_options.get(position).unwrap_or(&Self::DEFAULT)
+    }
+}
+
 /// An element in an index's column list.
 ///
 /// Most indexes reference plain column names, but expression indexes
@@ -718,6 +792,7 @@ impl CreateTable<QualifiedName> {
             if_not_exists: false,
             partition_by: None,
             partition_of: None,
+            like_clauses: vec![],
         }
     }
 
@@ -760,6 +835,7 @@ impl CreateIndex<QualifiedName> {
             index_name: index_name.into(),
             table_name,
             columns: vec![],
+            key_options: vec![],
             include_columns: vec![],
             unique: false,
             concurrent: false,
@@ -892,7 +968,10 @@ impl TruncateTable<QualifiedName> {
 impl InsertInto<QualifiedName> {
     /// Minimal INSERT INTO.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            source: InsertSource::Insert,
+        }
     }
 }
 
@@ -900,7 +979,10 @@ impl InsertInto<QualifiedName> {
 impl UpdateTable<QualifiedName> {
     /// Minimal UPDATE.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            in_merge: false,
+        }
     }
 }
 
@@ -908,7 +990,10 @@ impl UpdateTable<QualifiedName> {
 impl DeleteFrom<QualifiedName> {
     /// Minimal DELETE FROM.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            in_merge: false,
+        }
     }
 }
 

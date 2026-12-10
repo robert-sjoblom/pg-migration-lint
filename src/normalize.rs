@@ -179,6 +179,7 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of,
+                like_clauses,
             }) => IrNode::CreateTable(CreateTable {
                 name: self.created_table(name, persistence),
                 columns,
@@ -190,6 +191,14 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of: partition_of.map(|parent| self.table(parent)),
+                like_clauses: like_clauses
+                    .into_iter()
+                    .map(|like| LikeClause {
+                        source: self.table(like.source),
+                        including_defaults: like.including_defaults,
+                        including_indexes: like.including_indexes,
+                    })
+                    .collect(),
             }),
             IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
                 name: self.table(name),
@@ -202,6 +211,7 @@ impl<'a> SessionNames<'a> {
                 index_name,
                 table_name,
                 columns,
+                key_options,
                 include_columns,
                 unique,
                 concurrent,
@@ -222,6 +232,7 @@ impl<'a> SessionNames<'a> {
                     index_name,
                     table_name,
                     columns,
+                    key_options,
                     include_columns,
                     unique,
                     concurrent,
@@ -266,14 +277,25 @@ impl<'a> SessionNames<'a> {
                     cascade,
                 })
             }
-            IrNode::InsertInto(InsertInto { table_name }) => IrNode::InsertInto(InsertInto {
+            IrNode::InsertInto(InsertInto { table_name, source }) => {
+                IrNode::InsertInto(InsertInto {
+                    table_name: self.table(table_name),
+                    source,
+                })
+            }
+            IrNode::UpdateTable(UpdateTable {
+                table_name,
+                in_merge,
+            }) => IrNode::UpdateTable(UpdateTable {
                 table_name: self.table(table_name),
+                in_merge,
             }),
-            IrNode::UpdateTable(UpdateTable { table_name }) => IrNode::UpdateTable(UpdateTable {
+            IrNode::DeleteFrom(DeleteFrom {
+                table_name,
+                in_merge,
+            }) => IrNode::DeleteFrom(DeleteFrom {
                 table_name: self.table(table_name),
-            }),
-            IrNode::DeleteFrom(DeleteFrom { table_name }) => IrNode::DeleteFrom(DeleteFrom {
-                table_name: self.table(table_name),
+                in_merge,
             }),
             IrNode::Cluster(Cluster { table, index }) => IrNode::Cluster(Cluster {
                 table: self.table(table),

@@ -417,6 +417,7 @@ mod tests {
                     table_name: QualifiedName::unqualified("authors"),
                     columns: vec![IndexColumn::Column("name".to_string())],
                     include_columns: vec![],
+                    key_options: vec![],
                     unique: false,
                     concurrent: true,
                     if_not_exists: false,
@@ -457,9 +458,7 @@ mod tests {
         let stmts = vec![
             located_at(alter_set_not_null("authors", "name"), 1),
             located_at(
-                IrNode::InsertInto(InsertInto {
-                    table_name: QualifiedName::unqualified("authors"),
-                }),
+                InsertInto::test(QualifiedName::unqualified("authors")).into(),
                 3,
             ),
             located_at(alter_set_not_null("authors", "email"), 5),
