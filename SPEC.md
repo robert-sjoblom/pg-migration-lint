@@ -138,7 +138,7 @@ IR node types (non-exhaustive):
 |---|---|
 | `CreateTable { name, columns, constraints, persistence, partition_by, partition_of }` | `CreateStmt` |
 | `AlterTable { name, only, actions[] }` | `AlterTableStmt` (objtype = ObjectTable); `only` is `ALTER TABLE ONLY` |
-| `CreateIndex { index_name, table_name, columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
+| `CreateIndex { index_name, table_name, columns, key_options, include_columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
 | `DropIndex { index_name, concurrent, if_exists }` | `DropStmt(OBJECT_INDEX)` |
 | `DropTable { name, if_exists, cascade }` | `DropStmt(OBJECT_TABLE)` |
 | `DropSchema { schema_name, cascade, if_exists }` | `DropStmt(OBJECT_SCHEMA)` |
@@ -155,6 +155,8 @@ IR node types (non-exhaustive):
 | `DeleteFrom { table_name }` | `DeleteStmt` |
 | `TruncateTable { table_name, cascade }` | `TruncateStmt` |
 | `TransactionControl(Begin \| Commit \| Rollback)` | `TransactionStmt` (BEGIN/START, COMMIT/END, ROLLBACK/ABORT) |
+
+`CreateIndex.key_options` holds, per key in `columns`, `IndexKeyOptions { descending, nulls_first, operator_class, collation }`, with `nulls_first` filled in from the direction when the statement does not say (`DESC` sorts NULLs first); it is empty when every key has the defaults.
 
 `AlterTableAction` variants: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition`, `DisableTrigger`, `Other`.
 
@@ -209,6 +211,8 @@ TableState {
 IndexState {
     name: String,
     entries: Vec<IndexColumn>,       // Column(name) or Expression { text, referenced_columns }
+    key_options: Vec<IndexKeyOptions>,  // per entry: sort order, operator class, collation; empty = all default
+    include_columns: Vec<String>,    // INCLUDE columns of a CREATE INDEX; not recorded for a constraint's index (#360)
     unique: bool,
     where_clause: Option<String>,    // partial index WHERE clause
     only: bool,                      // CREATE INDEX ON ONLY (parent stub, not recursive)
@@ -769,19 +773,28 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: INFO
 - **Triggers**: `CREATE INDEX` in the changed file where, after applying the migration (`catalog_after`), a non-unique index on a table is a column prefix of another index on the same table. Fires in three directions:
-  1. The new index is an exact duplicate of an existing index (same columns, same access method).
+  1. The new index is an exact duplicate of an existing index (same columns, same access method, same `INCLUDE` columns in any order).
   2. The new index is redundant (its columns are a prefix of an existing index).
   3. The new index makes an existing non-unique index redundant (existing index's columns are a prefix of the new one).
+
+  Two indexes on the same key columns whose `INCLUDE` columns differ are judged like a prefix: the one whose `INCLUDE` columns the other all has is the redundant one (`(email)` against `(email) INCLUDE (state)`, `(email) INCLUDE (state)` against `(email) INCLUDE (state, created_at)`), in either creation order, unless it is UNIQUE.
 - **Does not fire when**:
   - The shorter (potentially redundant) index is a UNIQUE index — it enforces a constraint that the longer index does not.
   - Either index is a partial index (has a WHERE clause) — partial indexes serve different query patterns.
   - Either index has expression entries — expression indexes are not directly comparable by column name.
   - The indexes use different access methods (e.g., btree vs GIN) — different access methods serve fundamentally different query types.
+  - A compared key column differs in sort order (`DESC`, `NULLS FIRST`, `NULLS LAST`), operator class or collation, as written. For a prefix only the shorter index's columns are compared. An order written out in full equals the default it spells (`ASC NULLS LAST`, `DESC NULLS FIRST`). An index that is the exact mirror of another (`(a DESC)` against `(a)`) is not reported either, though PostgreSQL can scan one backward in place of the other.
+  - Two indexes on the same key columns each have an `INCLUDE` column the other lacks (`INCLUDE (state)` against `INCLUDE (created_at)`).
+  - The shorter index has an `INCLUDE` column that the longer index has neither as a key column nor in its own `INCLUDE`.
   - At that point in the migration history, a relation in the table's schema already has the new index's name: an index on any table, a table, or an index-backed constraint. PostgreSQL creates no index, rejecting the statement or, with `IF NOT EXISTS`, skipping it with a notice, and the catalog replay creates none either. A generated name is never taken: it gets a collision suffix instead (§3.3).
   - More than one index on the table has the new index's name after the unit, so which one the statement created is unknown. The name was free just before the statement, so this takes a later statement of the unit that adds a constraint of that name to the table, which PostgreSQL rejects and the catalog replay still applies.
+  - An operator class or collation is written on one index and left out on the other, also when the written one is the default.
+  - **Known limitation**: the INCLUDE columns of the index behind a PRIMARY KEY or UNIQUE constraint are not recorded (#360), so such an index is compared as one without them.
 - **Message (exact duplicate)**: `Index '{new_idx}' on '{table}' ({cols}) is an exact duplicate of index '{existing_idx}'.`
 - **Message (new is prefix)**: `Index '{shorter_idx}' on '{table}' ({shorter_cols}) is redundant — index '{longer_idx}' ({longer_cols}) covers the same prefix.`
 - **Message (new makes existing redundant)**: `Index '{new_idx}' on '{table}' ({new_cols}) makes existing index '{existing_idx}' ({existing_cols}) redundant — the new index covers the same prefix.`
+- **Message (same keys, new has fewer INCLUDE columns)**: `Index '{new_idx}' on '{table}' ({cols}) is redundant — index '{existing_idx}' ({cols}) INCLUDE ({existing_include}) covers the same columns.`
+- **Message (same keys, new has more INCLUDE columns)**: `Index '{new_idx}' on '{table}' ({cols}) INCLUDE ({new_include}) makes existing index '{existing_idx}' ({cols}) redundant — the new index covers the same columns.` In both, an index with `INCLUDE` columns is written with its `INCLUDE (...)` clause and one without them as its key columns alone.
 
 #### PGM509 — Mixed-case identifier or reserved word requires double-quoting
 
@@ -1229,3 +1242,4 @@ pg-migration-lint/
 | 1.45    | 2026-12-12 | Removed PGM027 (statement fails against the schema from earlier migrations) (3.0, breaking). On real migration histories (690 SQL files, 2,528 Liquibase changesets) it produced no finding, true or false, while it carried a module of its own and skip hooks in nine other rules. Those rules no longer skip a statement PostgreSQL rejects: PGM002, PGM003 and PGM401 report a `DROP INDEX` of a constraint's index, PGM402 a `CREATE INDEX` onto a taken name, PGM504 a rename onto a taken name and PGM501 a `DROP INDEX` that names a covering index together with a constraint's index, each as it would a statement PostgreSQL accepts; PGM016, PGM017 and PGM107 judge a `USING INDEX` of another table's index as if it were the altered table's own. This is what they did while PGM027 was disabled. Replay is unchanged and now specified in §3.3: such a statement changes nothing, and a `CREATE INDEX` onto a taken name still prints its warning on stderr (a finding for it is tracked in #537). The three `verify/tests/other/pgm027_*.sql` files lose the prefix. The ID is listed with the removed rules in §4.1. |
 | 1.46    | 2026-12-13 | PGM007 reports `ALTER COLUMN ... TYPE ... USING <expression>` as CRITICAL whatever the two types are (3.0, breaking). The `USING` expression was never read, so a pair on the safe-cast allowlist (`varchar(10)` to `text USING upper(code)`) got no finding and `timestamp` to `timestamptz` with an expression got INFO, although PostgreSQL rewrites the table. The message of such a finding has the words `with a USING expression`. `USING` that is just the column, alone, in parentheses, qualified by the altered table's name or cast to the new type, is treated as no `USING` and judged by the types as before (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`). |
 | 1.47    | 2026-12-13 | PGM016 and PGM017 on a partitioned table (#452). PostgreSQL rejects `ADD CONSTRAINT ... USING INDEX` and `CREATE INDEX CONCURRENTLY` there, so the plain-table advice did not work. When the altered table is partitioned, the message gives the per-partition path (`ALTER TABLE ONLY parent ADD ...`, then per partition `CREATE UNIQUE INDEX CONCURRENTLY`, `ADD ... USING INDEX` and `ALTER INDEX ... ATTACH PARTITION`), `USING INDEX` is reported as not supported, and `ALTER TABLE ONLY` without `USING INDEX` is not reported. Nothing changes for a table that is not partitioned. `AlterTable` gets `only` (§3.2). Measured on PostgreSQL 14 to 19 in `verify/tests/partitions/pgm016_pgm017_partitioned_table.sql`. |
+| 1.48    | 2026-12-13 | PGM508 compares each key's sort order, operator class and collation, and the `INCLUDE` columns (#403). It compared column names only, so `(created_at)` against `(created_at DESC NULLS LAST)`, `(email)` against `(email text_pattern_ops)` or `(email COLLATE "C")`, and `(email) INCLUDE (state)` against `(email) INCLUDE (created_at)` were reported as duplicates. Now two indexes are exact duplicates only with the same options on every key and the same `INCLUDE` columns in any order, and a shorter index is redundant only when its keys have the options of the keys they are compared with and the longer index holds each of its `INCLUDE` columns, as a key or in its own `INCLUDE`. Two indexes on the same keys where one has all the `INCLUDE` columns of the other and more (`(email)` against `(email) INCLUDE (state)`) are still reported, with a message that says which one is redundant instead of calling them exact duplicates, and not when the redundant one is UNIQUE. An order written out in full equals the default it spells; an exact mirror (`(a DESC)` against `(a)`) and a written operator class or collation that is the default one count as different. The change adds no finding: it removes some and rewords those. IR and catalog: `CreateIndex.key_options` and `IndexState.key_options` (`IndexKeyOptions { descending, nulls_first, operator_class, collation }` per key, empty when every key has the defaults), and `IndexState.include_columns` for a `CREATE INDEX`, which `RENAME COLUMN` renames; the `INCLUDE` columns of the index behind a PRIMARY KEY or UNIQUE constraint are still not recorded (#360). |

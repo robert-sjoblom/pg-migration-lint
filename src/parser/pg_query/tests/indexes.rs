@@ -3,7 +3,7 @@ use rstest::rstest;
 use crate::{
     IrNode,
     parser::{
-        IndexColumn, QualifiedName,
+        IndexColumn, IndexKeyOptions, QualifiedName,
         ir::{CreateIndex, ReindexObjectKind, ReindexTarget},
         pg_query::parse_sql,
     },
@@ -635,4 +635,58 @@ fn test_create_index_include_columns() {
 fn test_create_index_without_include_has_no_include_columns() {
     let ci = parsed_create_index("CREATE INDEX ON i_single (a);");
     assert!(ci.include_columns.is_empty());
+}
+
+#[rstest]
+#[case::no_options("(a, b)")]
+#[case::ascending("(a ASC)")]
+#[case::nulls_last("(a NULLS LAST)")]
+#[case::ascending_nulls_last("(a ASC NULLS LAST, b)")]
+fn test_key_options_are_empty_when_every_key_has_the_defaults(#[case] keys: &str) {
+    let ci = parsed_create_index(&format!("CREATE INDEX ON t {keys};"));
+    assert!(ci.key_options.is_empty(), "got {:?}", ci.key_options);
+}
+
+#[rstest]
+#[case::descending("(a DESC)")]
+#[case::descending_nulls_first("(a DESC NULLS FIRST)")]
+fn test_descending_key_sorts_nulls_first_whether_written_or_not(#[case] keys: &str) {
+    let ci = parsed_create_index(&format!("CREATE INDEX ON t {keys};"));
+    assert_eq!(
+        ci.key_options,
+        [IndexKeyOptions {
+            descending: true,
+            nulls_first: true,
+            ..IndexKeyOptions::DEFAULT
+        }]
+    );
+}
+
+#[test]
+fn test_schema_qualified_operator_class_keeps_its_schema() {
+    let ci = parsed_create_index("CREATE INDEX ON t (a pg_catalog.text_pattern_ops);");
+    assert_eq!(
+        ci.key_options,
+        [IndexKeyOptions {
+            operator_class: Some("pg_catalog.text_pattern_ops".to_string()),
+            ..IndexKeyOptions::DEFAULT
+        }]
+    );
+}
+
+#[test]
+fn test_key_options_align_with_keys_by_position_when_only_a_later_key_has_one() {
+    let ci = parsed_create_index("CREATE INDEX ON t (a, b DESC, c);");
+    assert_eq!(
+        ci.key_options,
+        [
+            IndexKeyOptions::DEFAULT,
+            IndexKeyOptions {
+                descending: true,
+                nulls_first: true,
+                ..IndexKeyOptions::DEFAULT
+            },
+            IndexKeyOptions::DEFAULT,
+        ]
+    );
 }
