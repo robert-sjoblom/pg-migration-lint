@@ -24,10 +24,13 @@ use std::path::PathBuf;
 /// within a package, so a feature is the only lever available. The binary's
 /// own `cargo build`/`cargo install` are unaffected: the feature is in
 /// `default`.
+mod changed_file_matching;
 #[cfg(feature = "github-review")]
 mod github;
+#[cfg(feature = "github-review")]
 mod paths;
 
+use changed_file_matching::ChangedFiles;
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
@@ -246,13 +249,9 @@ fn run(args: Args) -> Result<bool> {
     // An empty set in selective mode means "lint nothing, but still write reports"
     // so that CI consumers (e.g. SonarQube) always find the expected report file.
     let selective_mode = args.changed_files.is_some() || args.changed_files_from.is_some();
-    let changed_files_arg: Option<&[PathBuf]> = if selective_mode {
-        Some(&changed_files)
-    } else {
-        None
-    };
+    let changed_files = selective_mode.then(|| ChangedFiles::from_command_line(&changed_files));
 
-    let mut all_findings = lint_history(history, &config, changed_files_arg);
+    let mut all_findings = lint_history(history, &config, changed_files.as_ref());
     strip_output_prefix(&mut all_findings, &config);
 
     let formats: Vec<String> = if let Some(ref fmt) = args.format {
@@ -285,7 +284,8 @@ fn run(args: Args) -> Result<bool> {
 
 /// Drives the single-pass replay+lint loop over `history`'s units: resolves
 /// their names against the default schema, replays every unit into the
-/// catalog, lints only units in `changed_files` (or every unit when
+/// catalog, lints only units whose file `changed_files` names, as the same
+/// file and never by a shared path ending (or every unit when
 /// `changed_files` is `None`), applies suppression comments and per-unit
 /// dedup, groups repeated findings per file (`config.output.group_threshold`,
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
@@ -308,32 +308,13 @@ fn run(args: Args) -> Result<bool> {
 fn lint_history(
     history: MigrationHistory,
     config: &Config,
-    changed_files: Option<&[PathBuf]>,
+    changed_files: Option<&ChangedFiles>,
 ) -> Vec<Finding> {
     let MigrationHistory {
         units,
         unpaired_downs,
     } = history;
     let units = normalize::resolve_units(units, &config.migrations.default_schema);
-
-    // Build changed files set for O(1) lookup. Canonicalize paths where
-    // possible for reliable matching, and strip any leading `./` -- a
-    // canonicalization failure (the common case for `github-review`, whose
-    // changed-files list is repo-root-relative while the process's CWD may
-    // be a `working-directory`-selected subdirectory) leaves the raw path
-    // in place, and a raw path can itself be `./`-prefixed. Without this,
-    // `Path`'s `Eq`/`ends_with` (both used below) treat that leading `./`
-    // as a real, significant component and silently refuse to match an
-    // otherwise-identical path -- see `paths::without_curdir_components`.
-    let changed_files_set: HashSet<PathBuf> = changed_files
-        .unwrap_or(&[])
-        .iter()
-        .map(|p| {
-            paths::without_curdir_components(
-                &std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()),
-            )
-        })
-        .collect();
 
     let lint_all = changed_files.is_none();
 
@@ -349,30 +330,8 @@ fn lint_history(
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
 
     for unit in &units {
-        // Determine if this unit is in the changed set.
-        // Try canonicalized comparison first, then fall back to direct and ends_with matching.
-        let is_changed = if lint_all {
-            true
-        } else {
-            // Normalize both the canonicalized and raw forms of
-            // `unit.source_file` the same way `changed_files_set` was built
-            // above -- a leading `./` (e.g. from the default bare-filename
-            // config lookup) must never be the reason a real match is
-            // missed, in either the exact-match or suffix-match branches.
-            let canonical = paths::without_curdir_components(
-                &std::fs::canonicalize(&unit.source_file)
-                    .unwrap_or_else(|_| unit.source_file.clone()),
-            );
-            let raw = paths::without_curdir_components(&unit.source_file);
-            changed_files_set.contains(&canonical)
-                || changed_files_set.contains(&raw)
-                || changed_files_set.iter().any(|cf| {
-                    // Only allow suffix matching when the shorter path includes a directory
-                    // component, to prevent bare filenames from matching across directories.
-                    (cf.ends_with(&raw) && raw.components().count() > 1)
-                        || (raw.ends_with(cf) && cf.components().count() > 1)
-                })
-        };
+        let is_changed =
+            changed_files.is_none_or(|changed_files| changed_files.names(&unit.source_file));
 
         if is_changed {
             *changed_units_per_file
@@ -1185,24 +1144,8 @@ mod config_path_hunk_routing_tests {
         );
     }
 
-    /// Regression test for the confirmed live bug: `github-review`'s
-    /// changed-files list is repo-root-relative (GitHub's own `filename`
-    /// spelling), while a `working-directory` that `cd`s into a
-    /// subdirectory of the repo combined with the default bare-filename
-    /// config lookup makes `unit.source_file` come out `./`-prefixed
-    /// (`Config::resolve_paths` falling back to `config_dir =
-    /// Path::new(".")`). Before the fix, `lint_history`'s `is_changed`
-    /// check compared these two shapes directly: the exact-match checks
-    /// never agreed (one side canonicalizes to an absolute path that
-    /// doesn't exist under the other's base; the raw forms differ by the
-    /// `backend/` prefix), and the suffix `ends_with` fallback -- meant to
-    /// handle exactly this kind of base mismatch -- silently failed too,
-    /// because `Path::ends_with` treats a leading `./` as a real
-    /// `Component::CurDir` that never lines up with `backend`. The result
-    /// was `is_changed == false` for every unit, so `lint_history` reported
-    /// zero findings despite the file genuinely being changed.
     #[test]
-    fn changed_files_matching_survives_leading_dot_slash_after_working_directory_cd() {
+    fn a_repository_relative_changed_file_matches_a_dot_slash_unit_path_in_a_working_directory() {
         let repo = tempfile::tempdir().expect("tempdir");
         let project = repo.path().join("backend");
         std::fs::create_dir_all(&project).expect("project dir should be creatable");
@@ -1226,13 +1169,10 @@ mod config_path_hunk_routing_tests {
                 .collect::<Vec<_>>()
         );
 
-        // What `github-review` passes as its changed-files list: GitHub's
-        // own repo-root-relative spelling, which includes the
-        // `working-directory` segment (`backend/`) the process's CWD is
-        // already inside of -- so it neither canonicalizes (the joined
-        // path doesn't exist under the CWD) nor exact- or suffix-matches
-        // `unit.source_file` without stripping the leading `./` first.
-        let changed_files = vec![PathBuf::from(format!("backend/{GITHUB_FILENAME}"))];
+        let changed_files = ChangedFiles::resolved_against(
+            &[PathBuf::from(format!("backend/{GITHUB_FILENAME}"))],
+            &[repo.path().to_path_buf()],
+        );
 
         let findings = lint_history(history, &config, Some(&changed_files));
 

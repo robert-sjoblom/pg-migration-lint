@@ -184,11 +184,15 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // changed files instead of a `--changed-files` CLI value.
     let config = crate::load_config(&resolved.config)?;
     let history = crate::load_migrations(&config)?;
-    let mut all_findings = crate::lint_history(history, &config, Some(&changed_files));
+    let paths = filter::PathNormalizer::from_env();
+    let changed_in_repository = crate::changed_file_matching::ChangedFiles::resolved_against(
+        &changed_files,
+        &[paths.repo_root().to_path_buf()],
+    );
+    let mut all_findings = crate::lint_history(history, &config, Some(&changed_in_repository));
 
     // Must route findings against `hunks` before `crate::strip_output_prefix`
     // runs below -- `hunks`' keys are never stripped.
-    let paths = filter::PathNormalizer::from_env();
     let (inline, summary) = filter::split_findings(&all_findings, &hunks, &paths);
     let severity_counts = filter::count_by_severity(&all_findings);
     let rule_ids = filter::unique_rule_ids(&all_findings);

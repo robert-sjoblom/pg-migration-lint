@@ -1,11 +1,7 @@
-//! Path-normalization helper shared by every changed-file/path-matching
-//! comparison in the binary: `main.rs`'s `lint_history` (matching
-//! `unit.source_file` against a `--changed-files`/`--changed-files-from`
-//! list, or the `github-review` subcommand's PR changed-files list) and
-//! `github::filter::PathNormalizer` (routing findings against GitHub's
-//! `hunks` map).
+//! Path-normalization helper of `github::filter::PathNormalizer`, which
+//! routes findings against GitHub's `hunks` map.
 //!
-//! All of these compare two spellings of what should be the same path, and
+//! It compares two spellings of what should be the same path, and
 //! one side is frequently `./`-prefixed: the default bare-filename config
 //! lookup (`Config::resolve_paths` falling back to `Path::new(".")` as
 //! `config_dir`) produces `unit.source_file`s like `./migrations/foo.sql`.

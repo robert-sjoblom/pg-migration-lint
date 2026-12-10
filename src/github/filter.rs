@@ -110,6 +110,11 @@ impl PathNormalizer {
         }
     }
 
+    /// The directory GitHub's API paths are relative to.
+    pub fn repo_root(&self) -> &Path {
+        &self.repo_root
+    }
+
     /// Normalizes a [`Finding`]'s own `file` path: strips any `./` prefix
     /// and resolves a relative path against the working directory.
     pub fn normalize_finding_path(&self, path: &Path) -> PathBuf {

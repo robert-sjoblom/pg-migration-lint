@@ -1364,25 +1364,14 @@ fn test_multiple_format_outputs() {
 }
 
 // ===========================================================================
-// Changed-file path matching tests (exercise suffix matching in main.rs)
+// Changed-file path matching tests
 // ===========================================================================
 
 #[test]
-fn test_changed_files_relative_path_suffix_matching() {
-    // Exercise the suffix-matching fallback in changed-file detection (main.rs lines 155-159).
-    //
-    // The config points to an absolute path for the migrations directory, so the
-    // migration unit's source_file is absolute. We pass a RELATIVE path via
-    // --changed-files that does NOT exist on disk (so canonicalize fails) but IS
-    // a component-wise suffix of the absolute source_file path.
-    //
-    // This kills mutants:
-    //   - `||` -> `&&` on the second disjunction
-    //   - `>` -> `==` or `<` on cf.components().count() > 1
+fn a_changed_path_that_only_ends_like_a_migration_path_matches_nothing() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
-
     let config_path = write_temp_config(
         tmp.path(),
         &migrations_dir.to_string_lossy(),
@@ -1390,56 +1379,139 @@ fn test_changed_files_relative_path_suffix_matching() {
         &["text"],
         "info",
     );
-
-    // Use a relative path that is a suffix of the absolute source_file path.
-    // "repos/all-rules/migrations/V002__violations.sql" does NOT exist on disk
-    // (no "repos/" directory in the repo root), so canonicalize will fail.
-    // The path has 4 components (> 1), enabling the suffix match.
-    let relative_changed = "repos/all-rules/migrations/V002__violations.sql";
-
-    // Verify our assumption: the relative path does not exist on disk
-    assert!(
-        !std::path::Path::new(relative_changed).exists(),
-        "Relative path should NOT exist on disk for this test to be valid"
-    );
+    let path_ending = "repos/all-rules/migrations/V002__violations.sql";
+    assert!(!Path::new(path_ending).exists());
 
     let output = run_lint(&[
         "--config",
         &config_path.to_string_lossy(),
         "--changed-files",
-        relative_changed,
+        path_ending,
         "--format",
         "text",
     ]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stdout.contains("PGM"), "stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(0));
+}
 
-    // The suffix match should find V002__violations.sql, which contains PGM001
-    // (CREATE INDEX without CONCURRENTLY on existing table).
-    assert!(
-        stdout.contains("PGM001"),
-        "Suffix-matched file should produce PGM001 finding. stdout: {}\nstderr: {}",
-        stdout,
-        stderr
+const MONOREPO_INDEX_MIGRATION: &str = "db/migrations/V002__index.sql";
+
+fn monorepo_with_services_a_and_b() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    for (service, index_column) in [("a", "placed_at"), ("b", "shipped_at")] {
+        let migrations = repo
+            .path()
+            .join("services")
+            .join(service)
+            .join("db/migrations");
+        std::fs::create_dir_all(&migrations).expect("mkdir");
+        std::fs::write(
+            migrations.join("V001__orders.sql"),
+            "CREATE TABLE orders (id bigint PRIMARY KEY, placed_at timestamptz, shipped_at timestamptz);\n",
+        )
+        .expect("write");
+        std::fs::write(
+            repo.path()
+                .join("services")
+                .join(service)
+                .join(MONOREPO_INDEX_MIGRATION),
+            format!("CREATE INDEX idx_orders_{index_column} ON orders ({index_column});\n"),
+        )
+        .expect("write");
+    }
+    repo
+}
+
+enum RepositoryRootHint {
+    DotGitDirectory,
+    GithubWorkspace,
+    Unknown,
+}
+
+fn stdout_of_linting_service_a(changed_file: &str, root_hint: RepositoryRootHint) -> String {
+    let repo = monorepo_with_services_a_and_b();
+    let mut command = Command::new(binary_path());
+    command
+        .current_dir(repo.path().join("services/a"))
+        .env_remove("GITHUB_WORKSPACE")
+        .args(["--format", "text", "--changed-files", changed_file]);
+    match root_hint {
+        RepositoryRootHint::DotGitDirectory => {
+            std::fs::create_dir(repo.path().join(".git")).expect("mkdir");
+        }
+        RepositoryRootHint::GithubWorkspace => {
+            command.env("GITHUB_WORKSPACE", repo.path());
+        }
+        RepositoryRootHint::Unknown => {}
+    }
+
+    let output = command
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+#[test]
+fn another_services_changed_file_of_the_same_name_is_not_linted() {
+    for root_hint in [
+        RepositoryRootHint::DotGitDirectory,
+        RepositoryRootHint::GithubWorkspace,
+        RepositoryRootHint::Unknown,
+    ] {
+        let stdout = stdout_of_linting_service_a(
+            &format!("services/b/{MONOREPO_INDEX_MIGRATION}"),
+            root_hint,
+        );
+
+        assert!(!stdout.contains("PGM"), "stdout: {stdout}");
+    }
+}
+
+#[test]
+fn a_changed_file_relative_to_the_git_repository_root_is_linted() {
+    let stdout = stdout_of_linting_service_a(
+        &format!("services/a/{MONOREPO_INDEX_MIGRATION}"),
+        RepositoryRootHint::DotGitDirectory,
     );
 
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Should exit 1 when suffix-matched file has findings above threshold. stderr: {}",
-        stderr
+    assert!(stdout.contains("PGM001"), "stdout: {stdout}");
+}
+
+#[test]
+fn a_changed_file_relative_to_the_github_workspace_is_linted() {
+    let stdout = stdout_of_linting_service_a(
+        &format!("services/a/{MONOREPO_INDEX_MIGRATION}"),
+        RepositoryRootHint::GithubWorkspace,
     );
+
+    assert!(stdout.contains("PGM001"), "stdout: {stdout}");
+}
+
+#[test]
+fn a_changed_file_relative_to_the_working_directory_is_linted() {
+    let stdout = stdout_of_linting_service_a(
+        MONOREPO_INDEX_MIGRATION,
+        RepositoryRootHint::DotGitDirectory,
+    );
+
+    assert!(stdout.contains("PGM001"), "stdout: {stdout}");
+}
+
+#[test]
+fn a_repository_relative_changed_file_is_not_linted_when_the_root_is_unknown() {
+    let stdout = stdout_of_linting_service_a(
+        &format!("services/a/{MONOREPO_INDEX_MIGRATION}"),
+        RepositoryRootHint::Unknown,
+    );
+
+    assert!(!stdout.contains("PGM"), "stdout: {stdout}");
 }
 
 #[test]
 fn test_changed_files_bare_filename_does_not_match() {
-    // Verify that a bare filename (single path component) does NOT trigger
-    // the suffix matching fallback. The guard `cf.components().count() > 1`
-    // on line 159 of main.rs should prevent bare filenames from matching
-    // across directories.
-    //
-    // This kills the `> 1` -> `>= 1` mutant
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -1452,10 +1524,6 @@ fn test_changed_files_bare_filename_does_not_match() {
         "info",
     );
 
-    // Pass ONLY a bare filename with no directory components.
-    // "V002__violations.sql" has 1 component, so components().count() > 1 is false,
-    // and the suffix match should NOT fire even though the absolute source_file
-    // ends with this filename.
     let bare_filename = "V002__violations.sql";
 
     let output = run_lint(&[

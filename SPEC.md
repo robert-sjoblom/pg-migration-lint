@@ -247,6 +247,13 @@ pg-migration-lint --changed-files-from changed.txt
 
 If `--changed-files` is omitted, all migration files are linted (useful for full-repo scans / first adoption).
 
+A changed file and a migration match only when they are the same file; a path that merely ends like a migration's path does not match. Each entry is resolved to one absolute path, with symlinks, `.` and `..` resolved, and compared with the migration file's path resolved the same way:
+
+- An absolute entry is taken as it is.
+- A relative entry of `--changed-files` / `--changed-files-from` names a file in the working directory. When no such file exists there, it names a file in the repository root, which is `$GITHUB_WORKSPACE` when set and otherwise the nearest directory above the working directory that holds `.git` (the tool looks for the entry, it does not run `git`). This covers `git diff --name-only`, which prints root-relative paths also when run in a subdirectory.
+- `github-review` resolves the pull request's paths against the repository root only (`$GITHUB_WORKSPACE`, or the working directory when unset), so the Action's `working-directory` lints the files of that directory and no file of the same name elsewhere.
+- An entry that names no existing file (a deleted file, a typo, a bare filename) matches no migration file.
+
 Base ref for diff is the caller's responsibility (CI script runs `git diff --name-only origin/main...HEAD`).
 
 ---
