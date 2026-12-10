@@ -51,36 +51,75 @@ fn test_parse_ignored_statements(#[case] sql: &str) {
 }
 
 #[test]
-fn test_byte_offset_to_line_first_line() {
-    assert_eq!(byte_offset_to_line("hello\nworld", 0), 1);
-    assert_eq!(byte_offset_to_line("hello\nworld", 3), 1);
+fn test_line_at_first_line() {
+    assert_eq!(LineIndex::new("hello\nworld").line_at(0), 1);
+    assert_eq!(LineIndex::new("hello\nworld").line_at(3), 1);
 }
 
 #[test]
-fn test_byte_offset_to_line_second_line() {
-    assert_eq!(byte_offset_to_line("hello\nworld", 6), 2);
-    assert_eq!(byte_offset_to_line("hello\nworld", 10), 2);
+fn test_line_at_second_line() {
+    assert_eq!(LineIndex::new("hello\nworld").line_at(6), 2);
+    assert_eq!(LineIndex::new("hello\nworld").line_at(10), 2);
 }
 
 #[test]
-fn test_byte_offset_to_line_at_newline() {
+fn test_line_at_a_newline() {
     // Offset at the newline character itself: still line 1
-    assert_eq!(byte_offset_to_line("hello\nworld", 5), 1);
+    assert_eq!(LineIndex::new("hello\nworld").line_at(5), 1);
 }
 
 #[test]
-fn test_byte_offset_to_line_multi_line() {
+fn test_line_at_multi_line() {
     let source = "line1\nline2\nline3\nline4";
-    assert_eq!(byte_offset_to_line(source, 0), 1);
-    assert_eq!(byte_offset_to_line(source, 6), 2);
-    assert_eq!(byte_offset_to_line(source, 12), 3);
-    assert_eq!(byte_offset_to_line(source, 18), 4);
+    assert_eq!(LineIndex::new(source).line_at(0), 1);
+    assert_eq!(LineIndex::new(source).line_at(6), 2);
+    assert_eq!(LineIndex::new(source).line_at(12), 3);
+    assert_eq!(LineIndex::new(source).line_at(18), 4);
 }
 
 #[test]
-fn test_byte_offset_to_line_beyond_end() {
+fn test_line_at_beyond_end() {
     // Should clamp to source length
-    assert_eq!(byte_offset_to_line("hello", 999), 1);
+    assert_eq!(LineIndex::new("hello").line_at(999), 1);
+}
+
+#[test]
+fn test_line_at_counts_crlf_and_empty_lines_once_each() {
+    let source = "a\r\n\r\n\nb";
+    assert_eq!(LineIndex::new(source).line_at(0), 1);
+    assert_eq!(LineIndex::new(source).line_at(2), 1);
+    assert_eq!(LineIndex::new(source).line_at(3), 2);
+    assert_eq!(LineIndex::new(source).line_at(5), 3);
+    assert_eq!(LineIndex::new(source).line_at(6), 4);
+}
+
+#[test]
+fn test_line_at_inside_a_multibyte_character() {
+    let source = "é\né";
+    assert_eq!(LineIndex::new(source).line_at(1), 1);
+    assert_eq!(LineIndex::new(source).line_at(4), 2);
+}
+
+#[test]
+fn test_line_at_in_an_empty_source() {
+    assert_eq!(LineIndex::new("").line_at(0), 1);
+}
+
+#[test]
+fn every_statement_of_a_long_file_gets_its_own_line() {
+    let source: String = (0..2000)
+        .map(|row| format!("INSERT INTO seed (id) VALUES ({row});\n"))
+        .collect();
+
+    let nodes = parse_sql(&source);
+
+    assert_eq!(nodes.len(), 2000);
+    for (index, node) in nodes.iter().enumerate() {
+        assert_eq!(
+            (node.span.start_line, node.span.end_line),
+            (index + 1, index + 1)
+        );
+    }
 }
 
 #[test]

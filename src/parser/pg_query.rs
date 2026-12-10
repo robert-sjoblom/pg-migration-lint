@@ -51,6 +51,7 @@ pub fn parse_sql(source: &str) -> Vec<Located<IrNode<QualifiedName>>> {
     };
 
     let mut nodes = Vec::new();
+    let line_index = LineIndex::new(source);
 
     for raw_stmt in &result.protobuf.stmts {
         let start_offset = raw_stmt.stmt_location as usize;
@@ -65,8 +66,8 @@ pub fn parse_sql(source: &str) -> Vec<Located<IrNode<QualifiedName>>> {
         // line of the actual keyword, which is what next-statement suppression
         // directives compare against.
         let token_start = skip_whitespace_and_line_comments(source, start_offset);
-        let start_line = byte_offset_to_line(source, token_start);
-        let end_line = byte_offset_to_line(source, end_offset.saturating_sub(1).max(start_offset));
+        let start_line = line_index.line_at(token_start);
+        let end_line = line_index.line_at(end_offset.saturating_sub(1).max(start_offset));
 
         let raw_sql = source
             .get(start_offset..end_offset)
@@ -124,18 +125,33 @@ fn skip_whitespace_and_line_comments(source: &str, mut pos: usize) -> usize {
     }
 }
 
-/// Convert a byte offset into a 1-based line number.
-///
-/// Counts the newline bytes before `offset` and adds 1. `offset` need not be
-/// a char boundary: the last byte of a statement can be inside a multibyte
-/// character.
-fn byte_offset_to_line(source: &str, offset: usize) -> usize {
-    let clamped = offset.min(source.len());
-    source.as_bytes()[..clamped]
-        .iter()
-        .filter(|&&byte| byte == b'\n')
-        .count()
-        + 1
+/// Where the newlines of a source are, for turning byte offsets into line
+/// numbers without rescanning the source for every statement.
+struct LineIndex {
+    newline_offsets: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(source: &str) -> Self {
+        Self {
+            newline_offsets: source
+                .bytes()
+                .enumerate()
+                .filter(|(_, byte)| *byte == b'\n')
+                .map(|(offset, _)| offset)
+                .collect(),
+        }
+    }
+
+    /// The 1-based line number of the byte at `offset`: one more than the
+    /// number of newlines before it. `offset` need not be a char boundary
+    /// (the last byte of a statement can be inside a multibyte character),
+    /// and one past the end of the source is on the last line.
+    fn line_at(&self, offset: usize) -> usize {
+        self.newline_offsets
+            .partition_point(|newline| *newline < offset)
+            + 1
+    }
 }
 
 /// Convert a pg_query `NodeEnum` into one or more IR nodes.
