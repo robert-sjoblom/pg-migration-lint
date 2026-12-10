@@ -93,6 +93,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Check {
                 name: Some("orders_status_check".to_string()),
@@ -119,6 +120,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Check {
                 name: Some("orders_status_check".to_string()),
@@ -145,6 +147,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["orders"]);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Check {
                 name: Some("orders_status_check".to_string()),
@@ -165,6 +168,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Check {
                 name: Some("orders_status_check".to_string()),

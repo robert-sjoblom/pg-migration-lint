@@ -78,6 +78,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("events"),
             actions: vec![AlterTableAction::AddColumn(ColumnDef::test(
                 "metadata", "json",

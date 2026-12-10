@@ -172,15 +172,15 @@ fn a_repartition_by_swap_with_plain_create_table_gets_no_lock_finding_though_it_
 }
 
 #[test]
-fn a_primary_key_added_to_a_partitioned_parent_is_advised_to_use_an_index_built_concurrently_though_postgres_rejects_that_on_a_partitioned_table()
- {
+fn a_primary_key_added_to_a_partitioned_parent_is_advised_to_build_it_partition_by_partition() {
     let file_name = "000009_add_loans_primary_key.up.sql";
 
     assert_eq!(reported(file_name), [(RuleId::Pgm016, 2)]);
     let advice = the_one_finding_of(RuleId::Pgm016, file_name).message;
     assert!(
         advice.contains(
-            "Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
+            "USING INDEX is not supported on a partitioned table. \
+             Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent"
         ),
         "Got: {advice}"
     );

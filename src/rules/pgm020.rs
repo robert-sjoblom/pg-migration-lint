@@ -82,6 +82,7 @@ mod tests {
     /// Helper to build an ALTER TABLE ... DISABLE TRIGGER statement.
     fn disable_trigger_stmt(table: &str, scope: TriggerDisableScope) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::DisableTrigger { scope }],
         }))

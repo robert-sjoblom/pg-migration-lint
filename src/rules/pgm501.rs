@@ -613,6 +613,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -641,6 +642,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -695,6 +697,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -763,6 +766,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -796,6 +800,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -833,6 +838,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -908,6 +914,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -942,6 +949,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -980,6 +988,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1025,6 +1034,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("postings"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1063,6 +1073,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1102,6 +1113,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1139,6 +1151,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1182,6 +1195,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1229,6 +1243,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1272,6 +1287,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders_child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
@@ -1314,6 +1330,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders_child"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {
