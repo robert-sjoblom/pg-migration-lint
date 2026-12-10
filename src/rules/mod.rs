@@ -41,6 +41,7 @@ mod rule_doc_examples_tests;
 mod rule_docs_tests;
 mod rule_id;
 mod severity;
+mod tables_after_unit;
 #[cfg(test)]
 mod test_helpers;
 mod transaction_window;

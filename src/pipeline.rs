@@ -76,6 +76,8 @@ impl LintPipeline {
     fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
         replay::apply_statements(&mut self.catalog, unit);
+        let created_after_unit =
+            tables_created_after(unit, &catalog_before, &self.tables_created_in_change);
         self.tables_created_in_change
             .extend(tables_created_by(unit, &catalog_before).cloned());
 
@@ -87,6 +89,9 @@ impl LintPipeline {
             &self.tables_created_in_change,
         );
 
+        if let Some(created_after_unit) = created_after_unit {
+            self.tables_created_in_change = created_after_unit;
+        }
         replay::end_session(&mut self.catalog);
 
         findings
@@ -134,6 +139,55 @@ fn tables_created_by<'a>(
             }
             _ => None,
         })
+}
+
+/// The tables created in the change, under the names they have once `unit`
+/// has run, for the units after it: `created_before`, the tables `unit`
+/// creates ([`tables_created_by`]), and each of them moved to the name a
+/// `RENAME TO` of `unit` gives it. A table swap creates `orders_new` and
+/// renames it to `orders`, and later changed files must still see `orders`
+/// as created in the change. A table from before the change that `unit`
+/// renames onto a name in the set takes that name out of it. `None` when
+/// `unit` renames no table, so nothing moves.
+///
+/// The rules that lint `unit` itself get the names as its statements write
+/// them: they look a statement's table up under the name the statement uses.
+fn tables_created_after(
+    unit: &MigrationUnit,
+    catalog_before: &Catalog,
+    created_before: &HashSet<RelationName>,
+) -> Option<HashSet<RelationName>> {
+    let renames_a_table = unit
+        .statements
+        .iter()
+        .any(|stmt| matches!(stmt.node, IrNode::RenameTable { .. }));
+    if !renames_a_table {
+        return None;
+    }
+
+    let mut created = created_before.clone();
+    replay::map_with_state_before(
+        catalog_before,
+        &unit.statements,
+        |state, stmt| match &stmt.node {
+            IrNode::CreateTable(ct)
+                if !(ct.if_not_exists && catalog_before.has_table(ct.name.relation())) =>
+            {
+                created.insert(ct.name.relation().clone());
+            }
+            IrNode::RenameTable { .. } => {
+                if let Some((old, new)) = replay::applied_table_rename(state, &stmt.node) {
+                    let created_in_change = created.remove(&old);
+                    created.remove(&new);
+                    if created_in_change {
+                        created.insert(new);
+                    }
+                }
+            }
+            _ => {}
+        },
+    );
+    Some(created)
 }
 
 /// Run `rules` on `unit` in a [`LintContext`] built from the given schema
@@ -380,5 +434,110 @@ mod tests {
         );
 
         assert_eq!(pipeline.tables_created_in_change, HashSet::new());
+    }
+
+    const CUSTOMERS_AND_ORDERS: &str = "CREATE TABLE customers (id bigint PRIMARY KEY);
+         CREATE TABLE orders (id bigint PRIMARY KEY,
+             customer_id bigint REFERENCES customers (id));
+         CREATE INDEX orders_customer_id_idx ON orders (customer_id);";
+    const SWAP_ORDERS: &str = "CREATE TABLE orders_new (id bigint PRIMARY KEY,
+             customer_id bigint REFERENCES customers (id));
+         CREATE INDEX orders_new_customer_id_idx ON orders_new (customer_id);
+         ALTER TABLE orders RENAME TO orders_old;
+         ALTER TABLE orders_new RENAME TO orders;";
+    const TABLE_STATE_RULES: &[RuleId] = &[RuleId::Pgm501, RuleId::Pgm502, RuleId::Pgm503];
+
+    fn pipeline_with_customers_and_orders() -> LintPipeline {
+        let mut pipeline = LintPipeline::new();
+        pipeline.replay(&up("V001__base.sql", CUSTOMERS_AND_ORDERS));
+        pipeline
+    }
+
+    #[test]
+    fn a_table_swap_is_judged_as_the_new_table_stands_after_the_renames() {
+        let findings = pipeline_with_customers_and_orders()
+            .lint(&up("V002__swap.sql", SWAP_ORDERS), TABLE_STATE_RULES);
+
+        assert_eq!(rule_ids(&findings), []);
+    }
+
+    #[test]
+    fn a_swapped_in_table_without_key_or_index_is_still_reported() {
+        let findings = pipeline_with_customers_and_orders().lint(
+            &up(
+                "V002__swap.sql",
+                "CREATE TABLE orders_new (id bigint, customer_id bigint REFERENCES customers (id));
+                 ALTER TABLE orders RENAME TO orders_old;
+                 ALTER TABLE orders_new RENAME TO orders;",
+            ),
+            TABLE_STATE_RULES,
+        );
+
+        assert_eq!(rule_ids(&findings), [RuleId::Pgm501, RuleId::Pgm502]);
+    }
+
+    #[test]
+    fn a_key_and_index_added_after_the_rename_count_for_the_created_table() {
+        let findings = pipeline_with_customers_and_orders().lint(
+            &up(
+                "V002__swap.sql",
+                "CREATE TABLE orders_new (id bigint, customer_id bigint REFERENCES customers (id));
+                 ALTER TABLE orders RENAME TO orders_old;
+                 ALTER TABLE orders_new RENAME TO orders;
+                 ALTER TABLE orders ADD PRIMARY KEY (id);
+                 CREATE INDEX orders_customer_idx ON orders (customer_id);",
+            ),
+            TABLE_STATE_RULES,
+        );
+
+        assert_eq!(rule_ids(&findings), []);
+    }
+
+    #[test]
+    fn a_later_changed_file_sees_the_swapped_in_table_as_created_in_the_change() {
+        let mut pipeline = pipeline_with_customers_and_orders();
+        pipeline.lint(&up("V002__swap.sql", SWAP_ORDERS), &[]);
+
+        let on_new_table = pipeline.lint(
+            &up(
+                "V003__index.sql",
+                "CREATE INDEX orders_id_customer_idx ON orders (id, customer_id);",
+            ),
+            &[RuleId::Pgm001],
+        );
+        let on_old_table = pipeline.lint(
+            &up(
+                "V004__index_old.sql",
+                "CREATE INDEX orders_old_id_customer_idx ON orders_old (id, customer_id);",
+            ),
+            &[RuleId::Pgm001],
+        );
+
+        assert_eq!(rule_ids(&on_new_table), []);
+        assert_eq!(rule_ids(&on_old_table), [RuleId::Pgm001]);
+        assert_eq!(
+            pipeline.tables_created_in_change,
+            HashSet::from([test_relation("orders")])
+        );
+    }
+
+    #[test]
+    fn a_name_created_again_after_its_table_was_renamed_stays_created() {
+        let mut pipeline = LintPipeline::new();
+
+        pipeline.lint(
+            &up(
+                "V001__tables.sql",
+                "CREATE TABLE a (id bigint PRIMARY KEY);
+                 ALTER TABLE a RENAME TO b;
+                 CREATE TABLE a (id bigint PRIMARY KEY);",
+            ),
+            &[],
+        );
+
+        assert_eq!(
+            pipeline.tables_created_in_change,
+            HashSet::from([test_relation("a"), test_relation("b")])
+        );
     }
 }
