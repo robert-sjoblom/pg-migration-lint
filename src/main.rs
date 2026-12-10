@@ -618,8 +618,8 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
-            let run_in_tx = config.migrations.run_in_transaction.unwrap_or(true);
-            let loader = SqlLoader::new(run_in_tx);
+            let loader = SqlLoader::from_config(&config.migrations)
+                .context("Invalid [migrations] configuration")?;
             let history = loader
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;
@@ -629,8 +629,8 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
             eprintln!(
                 "pg-migration-lint: unknown strategy '{other}', falling back to filename_lexicographic",
             );
-            let run_in_tx = config.migrations.run_in_transaction.unwrap_or(true);
-            let loader = SqlLoader::new(run_in_tx);
+            let loader = SqlLoader::from_config(&config.migrations)
+                .context("Invalid [migrations] configuration")?;
             let history = loader
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;

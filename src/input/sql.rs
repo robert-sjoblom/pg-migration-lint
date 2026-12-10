@@ -4,6 +4,7 @@
 //! pg_query parser, and returns parser-form `MigrationUnit`s, which
 //! `normalize::resolve_units` prepares for catalog replay and linting.
 
+use crate::config::MigrationsConfig;
 use crate::input::{LoadError, MigrationHistory, MigrationUnit};
 use crate::parser::ir::QualifiedName;
 use crate::parser::pg_query::parse_sql;
@@ -21,12 +22,33 @@ use std::path::{Path, PathBuf};
 /// to directly follow that file instead of keeping its sort position.
 pub struct SqlLoader {
     run_in_transaction: bool,
+    scanned_files: ScannedFiles,
 }
 
 impl SqlLoader {
     /// Create a new `SqlLoader` with the given default `run_in_transaction` value.
+    /// It loads every `.sql` file of a scanned directory.
     pub fn new(run_in_transaction: bool) -> Self {
-        Self { run_in_transaction }
+        Self {
+            run_in_transaction,
+            scanned_files: ScannedFiles::all(),
+        }
+    }
+
+    /// The loader the `[migrations]` section configures: its
+    /// `run_in_transaction` default (true when absent) and its `include`
+    /// and `exclude` patterns.
+    pub fn from_config(migrations: &MigrationsConfig) -> Result<Self, LoadError> {
+        let scanned_files = ScannedFiles::matching(&migrations.include, &migrations.exclude)?;
+        Ok(Self::new(migrations.run_in_transaction.unwrap_or(true))
+            .with_scanned_files(scanned_files))
+    }
+
+    /// Load only the files of a scanned directory that `scanned_files`
+    /// selects (`migrations.include` and `migrations.exclude`).
+    pub fn with_scanned_files(mut self, scanned_files: ScannedFiles) -> Self {
+        self.scanned_files = scanned_files;
+        self
     }
 
     /// Load migrations from the given paths.
@@ -34,6 +56,9 @@ impl SqlLoader {
     /// Each path can be either a directory (in which case all `.sql` files
     /// within it are loaded, sorted lexicographically) or a direct path to
     /// a `.sql` file.
+    ///
+    /// From a directory, only the files that `ScannedFiles` selects are
+    /// loaded. A path that names a file is loaded whatever the patterns say.
     ///
     /// Files that fail to read or parse are reported as errors. The loader
     /// collects all SQL files across all paths, sorts them, moves each down
@@ -47,7 +72,11 @@ impl SqlLoader {
         for path in paths {
             if path.is_dir() {
                 let entries = collect_sql_files(path)?;
-                sql_files.extend(entries);
+                sql_files.extend(
+                    entries
+                        .into_iter()
+                        .filter(|file| self.scanned_files.selects(path, file)),
+                );
             } else if path.is_file() {
                 if is_sql_file(path) {
                     sql_files.push(path.clone());
@@ -113,9 +142,122 @@ impl SqlLoader {
 
 impl Default for SqlLoader {
     fn default() -> Self {
+        Self::new(true)
+    }
+}
+
+/// Which files of a scanned migration directory are loaded: those that
+/// match at least one `migrations.include` pattern and no
+/// `migrations.exclude` pattern.
+///
+/// A pattern is a glob: `*` and `?` match within one path component, `**`
+/// matches any number of directories, `[...]` matches a character set.
+/// Matching is case-sensitive. A pattern without `/` is matched against the
+/// filename, in whatever directory the file is. A pattern with `/` is
+/// matched against the file's path relative to the scanned directory,
+/// written with `/` between components.
+#[derive(Debug, Clone)]
+pub struct ScannedFiles {
+    include: Option<Vec<FilePattern>>,
+    exclude: Vec<FilePattern>,
+}
+
+impl ScannedFiles {
+    /// Every file is selected.
+    pub fn all() -> Self {
         Self {
-            run_in_transaction: true,
+            include: None,
+            exclude: Vec::new(),
         }
+    }
+
+    /// The files selected by the `migrations.include` and
+    /// `migrations.exclude` patterns. A pattern that is not a valid glob is
+    /// a configuration error.
+    pub fn matching(include: &[String], exclude: &[String]) -> Result<Self, LoadError> {
+        Ok(Self {
+            include: Some(FilePattern::parse_all("migrations.include", include)?),
+            exclude: FilePattern::parse_all("migrations.exclude", exclude)?,
+        })
+    }
+
+    fn selects(&self, scanned_directory: &Path, file: &Path) -> bool {
+        let Some(candidate) = Candidate::new(scanned_directory, file) else {
+            return false;
+        };
+        let included = self
+            .include
+            .as_ref()
+            .is_none_or(|patterns| patterns.iter().any(|pattern| pattern.matches(&candidate)));
+        included
+            && !self
+                .exclude
+                .iter()
+                .any(|pattern| pattern.matches(&candidate))
+    }
+}
+
+/// A file of a scanned directory, in the two forms a pattern is matched
+/// against.
+struct Candidate {
+    file_name: String,
+    relative_path: String,
+}
+
+impl Candidate {
+    fn new(scanned_directory: &Path, file: &Path) -> Option<Self> {
+        let file_name = file.file_name()?.to_string_lossy().into_owned();
+        let relative_path = file
+            .strip_prefix(scanned_directory)
+            .unwrap_or(file)
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        Some(Self {
+            file_name,
+            relative_path,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FilePattern {
+    glob: glob::Pattern,
+    matches_relative_path: bool,
+}
+
+impl FilePattern {
+    const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+
+    fn parse_all(config_key: &str, patterns: &[String]) -> Result<Vec<Self>, LoadError> {
+        patterns
+            .iter()
+            .map(|pattern| {
+                let glob = glob::Pattern::new(pattern).map_err(|error| LoadError::Config {
+                    message: format!(
+                        "{config_key}: '{pattern}' is not a valid glob pattern: {error}"
+                    ),
+                })?;
+                Ok(Self {
+                    glob,
+                    matches_relative_path: pattern.contains('/'),
+                })
+            })
+            .collect()
+    }
+
+    fn matches(&self, candidate: &Candidate) -> bool {
+        let text = if self.matches_relative_path {
+            &candidate.relative_path
+        } else {
+            &candidate.file_name
+        };
+        self.glob.matches_with(text, Self::MATCH_OPTIONS)
     }
 }
 
@@ -849,6 +991,152 @@ mod tests {
         let loader = SqlLoader::default();
         let unit = loader.load_file(&file_path).expect("Failed to load file");
         assert!(unit.run_in_transaction);
+    }
+
+    fn selected(include: &[&str], exclude: &[&str], relative_path: &str) -> bool {
+        let to_strings = |patterns: &[&str]| -> Vec<String> {
+            patterns.iter().map(|pattern| pattern.to_string()).collect()
+        };
+        let scanned_files = ScannedFiles::matching(&to_strings(include), &to_strings(exclude))
+            .expect("valid patterns");
+        let scanned_directory = Path::new("db/migrations");
+        scanned_files.selects(scanned_directory, &scanned_directory.join(relative_path))
+    }
+
+    const DEFAULT_INCLUDE: &[&str] = &["*.sql", "*.xml"];
+
+    #[rstest::rstest]
+    #[case::top_level("V001__a.sql")]
+    #[case::in_a_subdirectory("2024/V001__a.sql")]
+    #[case::deeper("2024/q1/V001__a.sql")]
+    fn the_default_include_selects_a_sql_file_in_any_directory(#[case] relative_path: &str) {
+        assert!(selected(DEFAULT_INCLUDE, &[], relative_path));
+    }
+
+    #[rstest::rstest]
+    #[case::top_level_directory("test/V001__a.sql", false)]
+    #[case::nested_directory("2024/test/V001__a.sql", false)]
+    #[case::deep_below("test/fixtures/x/V001__a.sql", false)]
+    #[case::other_directory("2024/V001__a.sql", true)]
+    #[case::directory_with_a_longer_name("tests/V001__a.sql", true)]
+    #[case::file_named_test("test", true)]
+    #[case::no_directory("V001__test.sql", true)]
+    fn the_documented_test_directory_exclude_drops_only_files_under_a_test_directory(
+        #[case] relative_path: &str,
+        #[case] is_selected: bool,
+    ) {
+        assert_eq!(
+            selected(&["*"], &["**/test/**"], relative_path),
+            is_selected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::matching_name("V002__seed.sql", false)]
+    #[case::matching_name_in_a_subdirectory("2024/V002__seed.sql", false)]
+    #[case::other_name("V001__a.sql", true)]
+    #[case::directory_matching_the_pattern("V002/V001__a.sql", true)]
+    fn an_exclude_pattern_without_a_slash_is_matched_against_the_filename(
+        #[case] relative_path: &str,
+        #[case] is_selected: bool,
+    ) {
+        assert_eq!(
+            selected(DEFAULT_INCLUDE, &["V002*"], relative_path),
+            is_selected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::directly_inside("seed/V001__a.sql", false)]
+    #[case::nested_below("seed/2024/V001__a.sql", true)]
+    #[case::elsewhere("2024/seed/V001__a.sql", true)]
+    fn a_pattern_with_a_slash_is_matched_against_the_path_from_the_scanned_directory(
+        #[case] relative_path: &str,
+        #[case] is_selected: bool,
+    ) {
+        assert_eq!(
+            selected(DEFAULT_INCLUDE, &["seed/*.sql"], relative_path),
+            is_selected
+        );
+    }
+
+    #[test]
+    fn excluding_every_subdirectory_keeps_only_the_files_of_the_scanned_directory() {
+        assert!(selected(DEFAULT_INCLUDE, &["*/**"], "V001__a.sql"));
+        assert!(!selected(DEFAULT_INCLUDE, &["*/**"], "2024/V001__a.sql"));
+        assert!(!selected(DEFAULT_INCLUDE, &["*/**"], "2024/q1/V001__a.sql"));
+    }
+
+    #[test]
+    fn a_file_must_match_an_include_pattern() {
+        assert!(selected(&["V*.sql"], &[], "V001__a.sql"));
+        assert!(!selected(&["V*.sql"], &[], "R__view.sql"));
+        assert!(!selected(&[], &[], "V001__a.sql"));
+    }
+
+    #[test]
+    fn exclude_wins_over_include() {
+        assert!(!selected(&["V*.sql"], &["V*.sql"], "V001__a.sql"));
+    }
+
+    #[test]
+    fn patterns_are_case_sensitive() {
+        assert!(!selected(&["v*.sql"], &[], "V001__a.sql"));
+        assert!(selected(DEFAULT_INCLUDE, &["v001*"], "V001__a.sql"));
+    }
+
+    #[test]
+    fn an_invalid_pattern_is_a_configuration_error_that_names_the_key_and_the_pattern() {
+        let error = ScannedFiles::matching(&["*.sql".to_string()], &["a**b".to_string()])
+            .expect_err("an invalid pattern");
+
+        let message = error.to_string();
+        assert!(
+            message.starts_with(
+                "Configuration error: migrations.exclude: 'a**b' is not a valid glob pattern: "
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_loader_skips_excluded_files_and_files_no_include_pattern_matches() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        for file in [
+            "V001__a.sql",
+            "V002__seed.sql",
+            "V003__c.sql",
+            "R__view.sql",
+        ] {
+            fs::write(dir.path().join(file), "SELECT 1;").expect("write");
+        }
+        let scanned_files =
+            ScannedFiles::matching(&["V*.sql".to_string()], &["*seed*".to_string()])
+                .expect("valid patterns");
+
+        let history = SqlLoader::default()
+            .with_scanned_files(scanned_files)
+            .load(&[dir.path().to_path_buf()])
+            .expect("Failed to load migrations");
+
+        let ids: Vec<&str> = history.units.iter().map(|unit| unit.id.as_str()).collect();
+        assert_eq!(ids, ["V001__a.sql", "V003__c.sql"]);
+    }
+
+    #[test]
+    fn the_loader_loads_a_file_named_in_paths_even_when_a_pattern_excludes_it() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let file = dir.path().join("V002__seed.sql");
+        fs::write(&file, "SELECT 1;").expect("write");
+        let scanned_files = ScannedFiles::matching(&["*.sql".to_string()], &["*seed*".to_string()])
+            .expect("valid patterns");
+
+        let history = SqlLoader::default()
+            .with_scanned_files(scanned_files)
+            .load(&[file])
+            .expect("Failed to load migrations");
+
+        assert_eq!(history.units.len(), 1);
     }
 
     #[test]

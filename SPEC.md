@@ -26,6 +26,8 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
+**`migrations.include` and `migrations.exclude`**: when a directory in `migrations.paths` is scanned, a `.sql` file is loaded only if it matches at least one `include` pattern and no `exclude` pattern. A file that is not loaded is neither replayed nor linted. Patterns are globs: `*` and `?` match within one path component, `**` matches any number of directories, `[...]` a character set. Matching is case-sensitive. A pattern without `/` is matched against the filename. A pattern with `/` is matched against the file's path relative to the scanned directory, written with `/`. A path in `migrations.paths` that names a file is loaded whatever the patterns say. A pattern that is not a valid glob is a configuration error (exit 2). The patterns are not used by the `liquibase` strategy, where Liquibase resolves the changelog's own includes.
+
 Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 
 A down migration undoes a migration rather than following it, so it never changes the replayed schema (§3.3): every migration after it is linted against the schema the up migrations build. A changed down migration is linted against the schema right after its up migration: `catalog_before` is the catalog there, and `catalog_after` and `tables_created_in_change` add the down migration's own effect in copies that are dropped once its rules have run. Its findings are capped to INFO (PGM901).
@@ -1053,10 +1055,10 @@ paths = ["db/migrations", "db/changelog.xml"]
 # Ordering strategy: "liquibase" | "filename_lexicographic"
 strategy = "liquibase"
 
-# File patterns to include
+# Glob patterns for the files to load from a scanned directory (see below)
 include = ["*.sql", "*.xml"]
 
-# File patterns to exclude
+# Glob patterns for the files to skip
 exclude = ["**/test/**"]
 
 # Default schema for unqualified table names (default: "public").

@@ -190,11 +190,19 @@ paths = ["db/migrations"]
 # Default: "filename_lexicographic"
 strategy = "filename_lexicographic"
 
-# File patterns to include when scanning migration directories.
+# Glob patterns for the files to load when a directory in `paths` is
+# scanned (filename_lexicographic only). A file is loaded when it matches at
+# least one include pattern and no exclude pattern, and is a .sql file.
+#   *  and ?  match within one path component, ** matches any number of
+#   directories. Matching is case-sensitive.
+#   A pattern without "/" is matched against the filename.
+#   A pattern with "/" is matched against the path relative to the scanned
+#   directory, for example "seed/*.sql".
+# A path in `paths` that names a file is loaded whatever the patterns say.
 # Default: ["*.sql", "*.xml"]
 include = ["*.sql", "*.xml"]
 
-# File patterns to exclude.
+# Glob patterns for the files to skip. Same pattern rules as include.
 # Default: []
 exclude = ["**/test/**"]
 

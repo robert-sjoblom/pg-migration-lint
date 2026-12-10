@@ -259,12 +259,17 @@ const SECTION_MIGRATIONS: &str = "\
     Default: \"filename_lexicographic\"
 
   include = [\"*.sql\", \"*.xml\"]
-    Glob patterns for files to include.
+    Glob patterns for the files to load when a directory in paths is
+    scanned (filename_lexicographic only). A file is loaded when it
+    matches an include pattern and no exclude pattern. A pattern without
+    \"/\" is matched against the filename, one with \"/\" against the path
+    relative to the scanned directory. * and ? stay within one path
+    component, ** matches any number of directories.
     Type: list of strings
     Default: [\"*.sql\", \"*.xml\"]
 
   exclude = []
-    Glob patterns for files to exclude.
+    Glob patterns for the files to skip. Same pattern rules as include.
     Type: list of strings
     Default: []
 
