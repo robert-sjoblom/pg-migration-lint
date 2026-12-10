@@ -309,6 +309,8 @@ ALTER TABLE orders RENAME COLUMN amount_new TO amount;
 
 Detects `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a `DEFAULT` clause on a pre-existing table. This will fail immediately if the table has any rows.
 
+An identity column (`GENERATED ... AS IDENTITY`), a `serial` column and a generated column (`GENERATED ALWAYS AS (...)`) are not reported: PostgreSQL computes a value for every existing row. A `NOT NULL` generated column still fails when its expression is NULL for some row, which the rule cannot know. Adding an identity or a stored generated column to an existing table rewrites the table under an ACCESS EXCLUSIVE lock, and this rule does not report that.
+
 **Example** (bad):
 ```sql
 ALTER TABLE orders ADD COLUMN status text NOT NULL;
@@ -414,6 +416,8 @@ See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 **Severity**: Critical
 
 Detects `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL`, or PostgreSQL 18's `ALTER TABLE ... ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`, on a pre-existing table. This acquires an ACCESS EXCLUSIVE lock and performs a full table scan to verify no existing rows contain NULL. PostgreSQL 12+ skips the scan when a valid CHECK constraint already proves the column holds no NULLs. The rule stays silent only when such a CHECK is exactly `col IS NOT NULL`.
+
+A `SET NOT NULL` on a column that is already NOT NULL changes nothing and scans nothing, so it is not reported. That covers a column written `NOT NULL`, a primary key column, a `serial` or identity column, and a column an earlier statement set NOT NULL.
 
 **Example** (bad):
 ```sql

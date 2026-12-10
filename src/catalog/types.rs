@@ -331,6 +331,15 @@ impl TableState {
         self.columns.iter_mut().find(|c| c.name == name)
     }
 
+    /// True if `column` is one of the columns of this table's primary key.
+    /// PostgreSQL keeps such a column NOT NULL: `DROP NOT NULL` on it fails
+    /// (`verify/tests/other/implicit_not_null.sql`).
+    pub fn primary_key_has_column(&self, column: &str) -> bool {
+        self.constraints.iter().any(|c| {
+            matches!(c, ConstraintState::PrimaryKey { columns, .. } if columns.iter().any(|c| c == column))
+        })
+    }
+
     /// The constraint named `name` on this table, of any kind.
     pub fn get_constraint(&self, name: &str) -> Option<&ConstraintState> {
         self.constraints.iter().find(|c| c.name() == name)

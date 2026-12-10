@@ -8,10 +8,10 @@ use crate::catalog::generated_names::MAX_IDENTIFIER_BYTES;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, GeneratedColumn, IndexColumn, InsertInto, IrNode,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -356,9 +356,13 @@ fn convert_column_def(
     // Extract type name
     let (type_name, is_serial) = extract_type_name(col.type_name.as_ref());
 
-    let mut nullable = true;
+    // PostgreSQL marks a serial column NOT NULL, as it does an identity
+    // column and a primary key column
+    // (`verify/tests/other/implicit_not_null.sql`).
+    let mut nullable = !is_serial;
     let mut default_expr = None;
     let mut is_inline_pk = false;
+    let mut generated = None;
     let mut constraints = Vec::new();
 
     // serial/bigserial implies a nextval() default
@@ -405,6 +409,13 @@ fn convert_column_def(
                     default_expr = Some(convert_default_expr(expr));
                 }
             }
+            pg_query::protobuf::ConstrType::ConstrIdentity => {
+                generated = Some(GeneratedColumn::Identity);
+                nullable = false;
+            }
+            pg_query::protobuf::ConstrType::ConstrGenerated => {
+                generated = Some(GeneratedColumn::Expression);
+            }
             pg_query::protobuf::ConstrType::ConstrPrimary => {
                 is_inline_pk = true;
                 nullable = false;
@@ -450,6 +461,7 @@ fn convert_column_def(
         default_expr,
         is_inline_pk,
         is_serial,
+        generated,
     };
 
     (col_def, constraints)

@@ -762,6 +762,7 @@ mod repeated_findings_tests {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             })
             .collect();
         Located {
@@ -894,6 +895,7 @@ mod strip_prefix_hunk_routing_tests {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             }],
             constraints: vec![],
             persistence: TablePersistence::Permanent,

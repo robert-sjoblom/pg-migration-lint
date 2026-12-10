@@ -470,6 +470,20 @@ pub struct ColumnDef {
     pub is_inline_pk: bool,
     /// True if this column was declared as `serial`, `bigserial`, or `smallserial`.
     pub is_serial: bool,
+    /// How PostgreSQL computes the column's value, when the column is
+    /// declared `GENERATED`. Such a column needs no `DEFAULT` to be filled
+    /// in for the rows a table already has.
+    pub generated: Option<GeneratedColumn>,
+}
+
+/// The `GENERATED` clause of a column definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedColumn {
+    /// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`. The column is
+    /// NOT NULL, written or not.
+    Identity,
+    /// `GENERATED ALWAYS AS (expression) [STORED | VIRTUAL]`.
+    Expression,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -672,7 +686,16 @@ impl ColumnDef {
             default_expr: None,
             is_inline_pk: false,
             is_serial: false,
+            generated: None,
         }
+    }
+
+    pub fn with_generated(mut self, generated: GeneratedColumn) -> Self {
+        self.generated = Some(generated);
+        if generated == GeneratedColumn::Identity {
+            self.nullable = false;
+        }
+        self
     }
 
     pub fn with_nullable(mut self, nullable: bool) -> Self {
@@ -693,6 +716,7 @@ impl ColumnDef {
 
     pub fn with_serial(mut self) -> Self {
         self.is_serial = true;
+        self.nullable = false;
         self.default_expr = Some(DefaultExpr::FunctionCall {
             name: "nextval".to_string(),
             args: vec![],

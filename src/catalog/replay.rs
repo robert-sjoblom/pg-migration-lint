@@ -282,7 +282,9 @@ fn update_table(
 
 /// Apply an ALTER TABLE action that changes the table's columns. Drops,
 /// added constraints, VALIDATE CONSTRAINT and partitions have passes of
-/// their own in [`apply_alter_table`].
+/// their own in [`apply_alter_table`]. `DROP NOT NULL` on a primary key
+/// column changes nothing, as PostgreSQL rejects it
+/// (`verify/tests/other/implicit_not_null.sql`).
 fn apply_column_change(table: &mut TableState, action: &AlterTableAction) {
     match action {
         AlterTableAction::AddColumn(col_def) => {
@@ -303,7 +305,9 @@ fn apply_column_change(table: &mut TableState, action: &AlterTableAction) {
             }
         }
         AlterTableAction::DropNotNull { column_name } => {
-            if let Some(col) = table.get_column_mut(column_name) {
+            if !table.primary_key_has_column(column_name)
+                && let Some(col) = table.get_column_mut(column_name)
+            {
                 col.nullable = true;
             }
         }
@@ -1003,8 +1007,22 @@ fn attach_backing_index(
     index.column_names().map(str::to_string).collect()
 }
 
+/// Mark `columns` of `table` NOT NULL, as PostgreSQL does to the columns of a
+/// primary key however the key is written: in `CREATE TABLE`, by `ADD
+/// PRIMARY KEY`, or over an existing index with `USING INDEX`. Nothing takes
+/// the mark away with the key: after `DROP CONSTRAINT` of the primary key the
+/// columns are still NOT NULL (`verify/tests/other/implicit_not_null.sql`).
+fn mark_not_null(table: &mut TableState, columns: &[String]) {
+    for column in columns {
+        if let Some(col) = table.get_column_mut(column) {
+            col.nullable = false;
+        }
+    }
+}
+
 /// Apply a table constraint, named `name`, to the table state, updating the
-/// constraints list and has_primary_key flag as needed.
+/// constraints list and has_primary_key flag as needed. A primary key also
+/// makes its columns NOT NULL ([`mark_not_null`]).
 fn apply_table_constraint(
     table: &mut TableState,
     constraint: &TableConstraint,
@@ -1025,6 +1043,7 @@ fn apply_table_constraint(
                 using_index.as_deref(),
                 index_registry,
             );
+            mark_not_null(table, &columns);
             table
                 .constraints
                 .push(ConstraintState::PrimaryKey { name, columns });
