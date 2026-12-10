@@ -74,6 +74,10 @@ The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) 
 
 A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.
 
+### GitHub Enterprise Server
+
+The action calls the REST API at `GITHUB_API_URL`, which the runner sets to `https://<your-host>/api/v3` on GitHub Enterprise Server, so no extra input is needed there. Outside Actions, set `GITHUB_API_URL` yourself when you run `pg-migration-lint github-review` against an Enterprise Server; without it the API is `https://api.github.com`. This has not been tested against a real Enterprise Server installation.
+
 ## Uploading SARIF to Code Scanning
 
 This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. Upload it with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
