@@ -7,13 +7,15 @@
 use crate::input::{LoadError, MigrationHistory, MigrationUnit};
 use crate::parser::ir::QualifiedName;
 use crate::parser::pg_query::parse_sql;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Loader for plain SQL migration files.
 ///
-/// Reads `.sql` files from the configured migration directories, sorted
-/// lexicographically by filename. Each file becomes one `MigrationUnit`.
+/// Reads `.sql` files from the configured migration directories, sorted by
+/// filename with runs of digits compared as numbers (`V2` before `V10`).
+/// Each file becomes one `MigrationUnit`.
 ///
 /// Down migrations are detected by filename suffix: the stem (minus `.sql`)
 /// must end with `.down` or `_down`. A down migration undoes its up
@@ -32,8 +34,8 @@ impl SqlLoader {
     /// Load migrations from the given paths.
     ///
     /// Each path can be either a directory (in which case all `.sql` files
-    /// within it are loaded, sorted lexicographically) or a direct path to
-    /// a `.sql` file.
+    /// within it are loaded, sorted by filename in natural order) or a direct
+    /// path to a `.sql` file.
     ///
     /// Files that fail to read or parse are reported as errors. The loader
     /// collects all SQL files across all paths, sorts them, moves each down
@@ -150,14 +152,75 @@ fn is_sql_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Sort lexicographically by filename, whatever the directory, so that the
-/// order is deterministic.
+/// Sort by filename in natural order, whatever the directory, so that the
+/// order is deterministic. The sort is stable: files with the same name keep
+/// the order they were collected in.
 fn sort_by_file_name(files: &mut [PathBuf]) {
     files.sort_by(|a, b| {
         let a_name = a.file_name().unwrap_or_default();
         let b_name = b.file_name().unwrap_or_default();
-        a_name.cmp(b_name)
+        natural_order(a_name.as_encoded_bytes(), b_name.as_encoded_bytes())
     });
+}
+
+/// Compare two filenames byte by byte, except that a run of ASCII digits
+/// compares as the number it writes, so `V2__x.sql` comes before `V10__y.sql`.
+///
+/// Digit runs of equal width compare as they do in a plain byte comparison,
+/// so zero-padded versions and timestamps keep their lexicographic order.
+/// Names that differ only in leading zeros (`V01` and `V1`) fall back to the
+/// byte comparison.
+fn natural_order(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut rest_of_a, mut rest_of_b) = (a, b);
+    loop {
+        match (rest_of_a.first(), rest_of_b.first()) {
+            (Some(byte_of_a), Some(byte_of_b))
+                if byte_of_a.is_ascii_digit() && byte_of_b.is_ascii_digit() =>
+            {
+                let (number_of_a, after_a) = split_leading_digits(rest_of_a);
+                let (number_of_b, after_b) = split_leading_digits(rest_of_b);
+                let by_number = compare_digit_runs(number_of_a, number_of_b);
+                if by_number != Ordering::Equal {
+                    return by_number;
+                }
+                rest_of_a = after_a;
+                rest_of_b = after_b;
+            }
+            (Some(byte_of_a), Some(byte_of_b)) => {
+                if byte_of_a != byte_of_b {
+                    return byte_of_a.cmp(byte_of_b);
+                }
+                rest_of_a = &rest_of_a[1..];
+                rest_of_b = &rest_of_b[1..];
+            }
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
+fn split_leading_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let digit_count = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    bytes.split_at(digit_count)
+}
+
+/// Compare two runs of ASCII digits as numbers of any length.
+fn compare_digit_runs(a: &[u8], b: &[u8]) -> Ordering {
+    let significant_a = without_leading_zeros(a);
+    let significant_b = without_leading_zeros(b);
+    significant_a
+        .len()
+        .cmp(&significant_b.len())
+        .then_with(|| significant_a.cmp(significant_b))
+}
+
+fn without_leading_zeros(digits: &[u8]) -> &[u8] {
+    let zero_count = digits.iter().take_while(|digit| **digit == b'0').count();
+    &digits[zero_count..]
 }
 
 /// Detect down migration by checking that the filename (minus `.sql` extension)
@@ -424,6 +487,105 @@ mod tests {
             .collect();
         unpaired.sort();
         unpaired
+    }
+
+    #[rstest::rstest]
+    #[case::flyway_unpadded("V2__x.sql", "V10__y.sql")]
+    #[case::flyway_unpadded_three_digits("V9__x.sql", "V100__y.sql")]
+    #[case::golang_migrate_unpadded("2_x.up.sql", "10_y.up.sql")]
+    #[case::padded_against_unpadded("V02__x.sql", "V10__y.sql")]
+    #[case::zero_padded("V001__x.sql", "V002__y.sql")]
+    #[case::zero_padded_golang_migrate("000009_x.up.sql", "000010_y.up.sql")]
+    #[case::timestamp("20240131235959_x.sql", "20240201000000_y.sql")]
+    #[case::timestamp_longer_than_u64("99999999999999999998_x.sql", "99999999999999999999_y.sql")]
+    #[case::number_inside_the_name("V001__part2.sql", "V001__part10.sql")]
+    #[case::same_number_then_text("V1__a.sql", "V1__b.sql")]
+    #[case::prefix_is_shorter("V1.sql", "V1.sql.sql")]
+    #[case::down_before_up_of_one_version("000002_x.down.sql", "000002_x.up.sql")]
+    #[case::text_before_digits_compares_as_bytes("V1.1__x.sql", "V1__y.sql")]
+    #[case::leading_zeros_fall_back_to_bytes("V01__x.sql", "V1__x.sql")]
+    fn natural_order_puts_the_first_name_before_the_second(
+        #[case] first: &str,
+        #[case] second: &str,
+    ) {
+        assert_eq!(
+            natural_order(first.as_bytes(), second.as_bytes()),
+            Ordering::Less
+        );
+        assert_eq!(
+            natural_order(second.as_bytes(), first.as_bytes()),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn natural_order_of_a_name_with_itself_is_equal() {
+        assert_eq!(natural_order(b"V10__y.sql", b"V10__y.sql"), Ordering::Equal);
+    }
+
+    #[test]
+    fn equal_width_names_sort_as_they_do_lexicographically() {
+        let mut names = vec![
+            "000001_users.up.sql",
+            "000001_users.down.sql",
+            "000010_items.up.sql",
+            "000002_orders.up.sql",
+            "20240101120000_a.sql",
+            "20231231235959_b.sql",
+            "V001__a.sql",
+            "V010__b.sql",
+            "V002__c.sql",
+        ];
+        let mut lexicographic = names.clone();
+        lexicographic.sort();
+
+        names.sort_by(|a, b| natural_order(a.as_bytes(), b.as_bytes()));
+
+        assert_eq!(names, lexicographic);
+    }
+
+    #[test]
+    fn an_unpadded_down_follows_its_up_in_numeric_order() {
+        assert_eq!(
+            replay_order_of(&[
+                "m/10_items.down.sql",
+                "m/10_items.up.sql",
+                "m/2_orders.down.sql",
+                "m/2_orders.up.sql",
+            ]),
+            paths(&[
+                "m/2_orders.up.sql",
+                "m/2_orders.down.sql",
+                "m/10_items.up.sql",
+                "m/10_items.down.sql",
+            ])
+        );
+    }
+
+    #[test]
+    fn the_loader_replays_unpadded_versions_in_numeric_order() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        for (file, sql) in [
+            ("V10__index_orders.sql", "CREATE INDEX idx ON orders (id);"),
+            ("V2__create_orders.sql", "CREATE TABLE orders (id int);"),
+            ("V1__create_users.sql", "CREATE TABLE users (id int);"),
+        ] {
+            fs::write(dir.path().join(file), sql).expect("write");
+        }
+
+        let history = SqlLoader::default()
+            .load(&[dir.path().to_path_buf()])
+            .expect("Failed to load migrations");
+
+        let ids: Vec<&str> = history.units.iter().map(|unit| unit.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "V1__create_users.sql",
+                "V2__create_orders.sql",
+                "V10__index_orders.sql"
+            ]
+        );
     }
 
     #[test]

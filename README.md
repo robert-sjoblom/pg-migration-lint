@@ -185,7 +185,8 @@ You can also view this reference from the CLI with `--explain-config`:
 paths = ["db/migrations"]
 
 # How to determine migration order.
-#   "filename_lexicographic" - sorted by filename (go-migrate, Flyway convention)
+#   "filename_lexicographic" - sorted by filename (go-migrate, Flyway convention).
+#     A run of digits compares as a number, so V2__x.sql comes before V10__y.sql.
 #   "liquibase" - order derived from Liquibase changelog includes
 # Default: "filename_lexicographic"
 strategy = "filename_lexicographic"
