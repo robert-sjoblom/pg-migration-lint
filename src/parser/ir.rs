@@ -146,6 +146,23 @@ pub struct CreateTable<N = ResolvedName> {
     pub partition_by: Option<PartitionBy>,
     /// Parent table for `CREATE TABLE child PARTITION OF parent ...`.
     pub partition_of: Option<N>,
+    /// The `LIKE source [INCLUDING ...]` clauses, in written order.
+    pub like_clauses: Vec<LikeClause<N>>,
+}
+
+/// A `LIKE source_table [like_option ...]` element of `CREATE TABLE`. The
+/// new table always gets the source's columns with their types and NOT NULL
+/// markers; the options say what else is copied. `INCLUDING ALL` sets both
+/// flags. The other options (comments, CHECK constraints, storage and so on)
+/// are not tracked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LikeClause<N = ResolvedName> {
+    pub source: N,
+    /// `INCLUDING DEFAULTS`: column defaults are copied.
+    pub including_defaults: bool,
+    /// `INCLUDING INDEXES`: indexes are copied, and with them the PRIMARY
+    /// KEY and UNIQUE constraints.
+    pub including_indexes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -718,6 +735,7 @@ impl CreateTable<QualifiedName> {
             if_not_exists: false,
             partition_by: None,
             partition_of: None,
+            like_clauses: vec![],
         }
     }
 

@@ -2106,3 +2106,45 @@ fn spike_pg18_constraint_syntax_shapes() {
         assert_eq!(alter.alter_inheritability, inheritability, "{sql}");
     }
 }
+
+fn table_like_clause_options(like_clause: &str) -> u32 {
+    let sql = format!("CREATE TABLE copy ({like_clause});");
+    let pg_query::NodeEnum::CreateStmt(create) = first_statement_node(&sql) else {
+        panic!("{sql}: not a CreateStmt");
+    };
+    match create.table_elts[0].node.as_ref() {
+        Some(pg_query::NodeEnum::TableLikeClause(like)) => like.options,
+        other => panic!("{sql}: first element is {other:?}"),
+    }
+}
+
+/// `LIKE source` is a `TableLikeClause` among the table elements. Its
+/// `options` is the `CREATE_TABLE_LIKE_*` bitmask of `parsenodes.h`:
+/// DEFAULTS is bit 3 and INDEXES is bit 6, `INCLUDING ALL` sets every bit
+/// and `EXCLUDING` clears its bit again.
+#[test]
+fn spike_table_like_clause_option_bits() {
+    const DEFAULTS: u32 = 1 << 3;
+    const INDEXES: u32 = 1 << 6;
+
+    assert_eq!(table_like_clause_options("LIKE source"), 0);
+    assert_eq!(
+        table_like_clause_options("LIKE source INCLUDING DEFAULTS"),
+        DEFAULTS
+    );
+    assert_eq!(
+        table_like_clause_options("LIKE source INCLUDING INDEXES"),
+        INDEXES
+    );
+    assert_eq!(
+        table_like_clause_options("LIKE source INCLUDING DEFAULTS INCLUDING INDEXES"),
+        DEFAULTS | INDEXES
+    );
+
+    let all = table_like_clause_options("LIKE source INCLUDING ALL");
+    assert_eq!(all & (DEFAULTS | INDEXES), DEFAULTS | INDEXES);
+
+    let all_but_indexes = table_like_clause_options("LIKE source INCLUDING ALL EXCLUDING INDEXES");
+    assert_eq!(all_but_indexes & INDEXES, 0);
+    assert_eq!(all_but_indexes & DEFAULTS, DEFAULTS);
+}

@@ -179,6 +179,7 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of,
+                like_clauses,
             }) => IrNode::CreateTable(CreateTable {
                 name: self.created_table(name, persistence),
                 columns,
@@ -190,6 +191,14 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of: partition_of.map(|parent| self.table(parent)),
+                like_clauses: like_clauses
+                    .into_iter()
+                    .map(|like| LikeClause {
+                        source: self.table(like.source),
+                        including_defaults: like.including_defaults,
+                        including_indexes: like.including_indexes,
+                    })
+                    .collect(),
             }),
             IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
                 name: self.table(name),

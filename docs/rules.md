@@ -1474,7 +1474,7 @@ CREATE TABLE events (
 );
 ```
 
-Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 does not fire for the same table.
+Temporary tables are excluded. A table created with `LIKE source INCLUDING INDEXES` or `INCLUDING ALL` gets a copy of the source's primary key and is not reported when the source has one, or when the source is not in the migration history; a plain `LIKE source` copies no key. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 does not fire for the same table.
 
 ---
 

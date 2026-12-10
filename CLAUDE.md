@@ -72,7 +72,7 @@ The IR is generic over its relation-name type `N`, and so are `CreateTable`, `Al
 
 `TransactionControl` is `Begin` (`BEGIN`, `START TRANSACTION`), `Commit` (`COMMIT`, `END`) or `Rollback` (`ROLLBACK`, `ABORT`). `... AND CHAIN` becomes two nodes, the end then `Begin`. Savepoints, `ROLLBACK TO` and two-phase commit stay `Ignored`. Replay treats it as a no-op.
 
-`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field.
+`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field. Its `like_clauses` hold each `LIKE source [INCLUDING ...]` element (`LikeClause { source, including_defaults, including_indexes }`).
 
 Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
@@ -120,6 +120,7 @@ Key methods on `TableState`:
 The catalog tracks:
 - Table creation/deletion
 - Column additions/modifications/deletions (including type changes)
+- `CREATE TABLE x (LIKE y ...)`: `x` gets `y`'s columns, and with `INCLUDING INDEXES` or `INCLUDING ALL` its indexes and PRIMARY KEY and UNIQUE constraints under generated names
 - Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
