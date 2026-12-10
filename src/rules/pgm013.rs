@@ -46,6 +46,9 @@ fn sets_not_null(node: &IrNode) -> bool {
 /// or from earlier in this one, lets PostgreSQL skip the scan. A CHECK the
 /// statement itself drops does not: PostgreSQL runs every `DROP CONSTRAINT`
 /// of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order.
+/// On a column that is NOT NULL already the statement changes nothing and
+/// scans nothing (`verify/tests/other/pgm013_set_not_null_on_not_null_column.sql`), so it is not
+/// reported.
 fn statement_findings(
     rule: &impl Rule,
     state: &Catalog,
@@ -73,10 +76,17 @@ fn statement_findings(
                 .any(|check| !dropped_constraints.contains(&check))
         })
     };
+    let already_not_null = |column: &str| {
+        table
+            .and_then(|t| t.get_column(column))
+            .is_some_and(|col| !col.nullable)
+    };
     at.actions
         .iter()
         .filter_map(|action| match action {
-            AlterTableAction::SetNotNull { column_name } if !proven_not_null(column_name) => {
+            AlterTableAction::SetNotNull { column_name }
+                if !already_not_null(column_name) && !proven_not_null(column_name) =>
+            {
                 Some(rule.make_finding(
                     format!(
                         "SET NOT NULL on column '{col}' of existing table '{table}' \
@@ -229,6 +239,50 @@ mod tests {
         let after = catalog_from_sql(&format!("{history}\n{change}"));
         lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: run_in_transaction);
         RuleId::Pgm013.check(&normalized(parse_sql(change)), &ctx)
+    }
+
+    #[rstest]
+    #[case::written_not_null("CREATE TABLE t (id bigint PRIMARY KEY, v text NOT NULL);", "v")]
+    #[case::inline_primary_key("CREATE TABLE t (id bigint PRIMARY KEY, v text);", "id")]
+    #[case::set_not_null_in_an_earlier_unit(
+        "CREATE TABLE t (id bigint, v text); ALTER TABLE t ALTER COLUMN v SET NOT NULL;",
+        "v"
+    )]
+    fn test_set_not_null_on_a_column_that_is_already_not_null_no_finding(
+        #[case] history: &str,
+        #[case] column: &str,
+    ) {
+        let change = format!("ALTER TABLE t ALTER COLUMN {column} SET NOT NULL;");
+
+        let findings = findings_for_change(history, &change, true);
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_not_null_repeated_in_the_unit_fires_once() {
+        let findings = findings_for_change(
+            ORDERS,
+            &format!("{SET_STATUS_NOT_NULL}\n{SET_STATUS_NOT_NULL}"),
+            true,
+        );
+
+        let lines: Vec<usize> = findings.iter().map(|f| f.start_line).collect();
+        assert_eq!(lines, [1], "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_not_null_after_drop_not_null_earlier_in_the_unit_fires() {
+        let findings = findings_for_change(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text NOT NULL);",
+            &format!(
+                "ALTER TABLE orders ALTER COLUMN status DROP NOT NULL;\n{SET_STATUS_NOT_NULL}"
+            ),
+            true,
+        );
+
+        let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(messages, [STATUS_SET_NOT_NULL_MESSAGE]);
     }
 
     #[rstest]
