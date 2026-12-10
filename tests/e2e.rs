@@ -1193,6 +1193,34 @@ fn migrations_section_without_paths_lints_the_default_migrations_dir() {
 }
 
 #[test]
+fn unknown_rule_in_a_suppress_file_comment_is_reported_as_a_suppress_file_comment() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__create_orders.sql"),
+        "-- pgm-lint:suppress-file PGM9999\nCREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown rule 'PGM9999' in suppress-file comment, ignoring"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("config file"), "stderr: {stderr}");
+}
+
+#[test]
 fn test_changed_files_from_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
