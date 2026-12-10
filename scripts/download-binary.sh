@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # download-binary.sh — download the pg-migration-lint release binary that
-# matches this composite action's own pinned ref, extract it, and add its
-# directory to PATH so later composite-action steps can call
-# `pg-migration-lint` directly.
+# the action's `version` input names or, without it, the one that matches
+# this composite action's own pinned ref, extract it, and add its directory
+# to PATH so later composite-action steps can call `pg-migration-lint`
+# directly.
 #
 # Required environment:
 #   ACTION_REPOSITORY  owner/repo hosting *this action* (NOT the consumer
@@ -48,6 +49,16 @@
 #                      runner, set them by hand.
 #
 # Optional environment:
+#   BINARY_VERSION            The action's `version` input: the release whose
+#                             binary to install, written `vX.Y.Z` or `X.Y.Z`.
+#                             It replaces ACTION_REF as the source of the
+#                             release tag and is treated like an exact
+#                             release tag ref: that release and no other.
+#                             Anything of another shape is an error before
+#                             any `gh` call. Empty or unset means "derive the
+#                             release from ACTION_REF". action.yml forwards
+#                             it through the step's `env:` block, never by
+#                             interpolating it into the `run:` script.
 #   RUNNER_TEMP               Preferred scratch directory. Falls back to
 #                             `mktemp -d` when unset (e.g. under manual
 #                             testing outside a real runner).
@@ -62,7 +73,8 @@
 # release without it is an error.
 # A major-version ref such as `v2`, and a ref that is no release tag at all,
 # only resolve to a release that has both assets, so the unverified install
-# applies only to an exact release tag older than v2.16.0.
+# applies only to an exact release tag older than v2.16.0, named by the ref
+# or by BINARY_VERSION.
 
 set -euo pipefail
 
@@ -71,6 +83,7 @@ readonly ASSET_RUNNER_OS='Linux'
 readonly ASSET_RUNNER_ARCH='X64'
 readonly BINARY_NAME='pg-migration-lint'
 readonly RELEASE_TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+$'
+readonly BINARY_VERSION_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+$'
 # v2.16.0 is the first release of robert-sjoblom/pg-migration-lint that
 # published a .sha256 asset; v2.15.0 and everything older has none.
 readonly FIRST_RELEASE_WITH_CHECKSUM='v2.16.0'
@@ -106,6 +119,18 @@ newest_verifiable_release() {
   { grep -E "$tag_regex" <<<"$release_tags" || true; } | sort -V | tail -n 1
 }
 
+# %q keeps a value with newlines on one line, so it cannot start a line with
+# a `::` workflow command in the job log.
+release_tag_for_version() {
+  local version="$1"
+
+  if [[ ! "$version" =~ $BINARY_VERSION_REGEX ]]; then
+    printf "ERROR: the 'version' input of the %s action must be a release version such as v2.16.2 or 2.16.2, but it is %q. Leave it out to derive the release from the ref the action is pinned to.\n" "$BINARY_NAME" "$version" >&2
+    return 1
+  fi
+  printf 'v%s\n' "${version#v}"
+}
+
 # Resolve the release tag to download from the ref the action was pinned to:
 #   - a major-version tag such as `v2` (moved to each v2.x.y release by
 #     .github/workflows/release-please.yml): the newest published v2.x.y
@@ -116,7 +141,8 @@ newest_verifiable_release() {
 #     exist or cannot be read;
 #   - anything else, such as `@main` or a commit SHA: the newest published
 #     release of any major that ships the binary and its .sha256, with a
-#     notice naming it.
+#     notice naming it and the `version` input. A commit SHA names no
+#     release, so only that input can choose one for it.
 resolve_tag() {
   local repo="$1" ref="$2" tag
 
@@ -146,7 +172,7 @@ resolve_tag() {
     echo "ERROR: ${repo} has no published release with both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets (drafts and prereleases do not count), so there is nothing to install for the ref '${ref}'." >&2
     return 1
   fi
-  echo "::notice::${BINARY_NAME}: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, ${tag}, is installed. Pin the action to a release tag to choose the version." >&2
+  echo "::notice::${BINARY_NAME}: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, ${tag}, is installed. To choose the release, set the action's 'version' input (for example 'version: ${tag}') or pin the action to a release tag." >&2
   printf '%s\n' "$tag"
 }
 
@@ -156,7 +182,13 @@ is_at_least() {
   [[ "$(printf '%s\n' "$version" "$minimum" | sort -V | head -n 1)" == "$minimum" ]]
 }
 
-tag="$(resolve_tag "$ACTION_REPOSITORY" "$ACTION_REF")"
+if [[ -n "${BINARY_VERSION:-}" ]]; then
+  tag="$(release_tag_for_version "$BINARY_VERSION")"
+  readonly CHOOSE_ANOTHER_RELEASE="set the action's 'version' input to a release that has the asset"
+else
+  tag="$(resolve_tag "$ACTION_REPOSITORY" "$ACTION_REF")"
+  readonly CHOOSE_ANOTHER_RELEASE="pin the action to a release that has the asset"
+fi
 
 # 2>&1 so a failure message can quote what gh said. On success a stray
 # stderr line is harmless: asset names are only ever matched as whole lines.
@@ -170,7 +202,7 @@ release_has_asset() {
 }
 
 if ! release_has_asset "$ASSET_PATTERN"; then
-  echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise pin the action to a release that has the asset." >&2
+  echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
   exit 1
 fi
 
