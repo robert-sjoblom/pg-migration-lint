@@ -355,6 +355,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Severity**: CRITICAL
 - **Triggers**: `ALTER TABLE ... ALTER COLUMN ... TYPE ...` where the table exists in the catalog (not created in the same set of changed files).
 - **Note**: Most type changes require a full table rewrite and `ACCESS EXCLUSIVE` lock for the duration. Binary-coercible casts do NOT rewrite. The rule maintains a hardcoded allowlist of safe casts:
+  - any type → the same type with the same modifiers, under any of its names (`bigint` → `int8`), which changes nothing (`verify/tests/rewrites/pgm007_same_type_no_rewrite.sql`)
   - `varchar(n)` → `varchar(m)` where `m > n` (or unbounded `varchar`/`text`)
   - `varchar(n)` → `text`
   - `numeric(p,s)` → `numeric(p2,s)` where `p2 > p` (same scale)

@@ -92,6 +92,7 @@ pub enum CastSafety {
 /// cast, an INFO-level conditional cast, or an unsafe rewrite.
 ///
 /// Safe casts (no finding):
+/// - any type -> the same type with the same modifiers
 /// - `varchar(N)` -> `varchar(M)` where M > N
 /// - `varchar(N)` -> `text` (text has no modifiers)
 /// - `numeric(P,S)` -> `numeric(P2,S)` where P2 > P and same scale
@@ -104,6 +105,12 @@ pub enum CastSafety {
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
     let old_name = old.name.to_lowercase();
     let new_name = new.name.to_lowercase();
+
+    // A change to the type the column already has rewrites nothing
+    // (`verify/tests/rewrites/pgm007_same_type_no_rewrite.sql`).
+    if old_name == new_name && old.modifiers == new.modifiers {
+        return CastSafety::Safe;
+    }
 
     // varchar/character varying widening or varchar -> text
     if is_varchar_type(&old_name) {
@@ -217,8 +224,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::{CatalogBuilder, rel};
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
     use rstest::rstest;
 
     #[rstest]
@@ -258,6 +266,14 @@ mod tests {
     #[case::varbit_to_bit_unsafe("varbit", &[16], "bit", &[8], CastSafety::Unsafe)]
     #[case::varbit_widening_safe("varbit", &[8], "varbit", &[16], CastSafety::Safe)]
     #[case::bit_varying_widening_safe("bit varying", &[8], "bit varying", &[16], CastSafety::Safe)]
+    #[case::bigint_to_bigint_safe("int8", &[], "int8", &[], CastSafety::Safe)]
+    #[case::text_to_text_safe("text", &[], "text", &[], CastSafety::Safe)]
+    #[case::bit_same_length_safe("bit", &[8], "bit", &[8], CastSafety::Safe)]
+    #[case::bpchar_same_length_safe("bpchar", &[5], "bpchar", &[5], CastSafety::Safe)]
+    #[case::timestamp_same_precision_safe("timestamp", &[3], "timestamp", &[3], CastSafety::Safe)]
+    #[case::timestamp_other_precision_unsafe("timestamp", &[3], "timestamp", &[6], CastSafety::Unsafe)]
+    #[case::timestamptz_to_timestamptz_safe("timestamptz", &[], "timestamptz", &[], CastSafety::Safe)]
+    #[case::bpchar_other_length_unsafe("bpchar", &[5], "bpchar", &[10], CastSafety::Unsafe)]
     #[case::varbit_narrowing_unsafe("varbit", &[16], "varbit", &[8], CastSafety::Unsafe)]
     #[case::varbit_to_text_unsafe("varbit", &[8], "text", &[], CastSafety::Unsafe)]
     #[case::text_to_varbit_unsafe("text", &[], "varbit", &[16], CastSafety::Unsafe)]
@@ -271,6 +287,46 @@ mod tests {
         let old = TypeName::with_modifiers(old_name, old_mods.to_vec());
         let new = TypeName::with_modifiers(new_name, new_mods.to_vec());
         assert_eq!(is_safe_cast(&old, &new), expected);
+    }
+
+    #[rstest]
+    #[case::written_the_same("amount bigint", "amount TYPE bigint")]
+    #[case::written_under_another_name("amount bigint", "amount TYPE int8")]
+    #[case::integer_aliases("amount int", "amount TYPE integer")]
+    #[case::same_length("amount varchar(10)", "amount TYPE character varying(10)")]
+    #[case::same_precision_and_scale("amount numeric(10,2)", "amount TYPE decimal(10,2)")]
+    #[case::text("amount text", "amount TYPE text")]
+    fn change_to_the_type_the_column_already_has_is_not_reported(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+    ) {
+        let before = catalog_from_sql(&format!(
+            "CREATE TABLE orders (id bigint, {existing_column});"
+        ));
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(&format!(
+            "ALTER TABLE orders ALTER COLUMN {alter_column};"
+        )));
+
+        let findings = RuleId::Pgm007.check(&stmts, &ctx);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn change_to_the_same_base_type_with_another_modifier_is_still_reported() {
+        let before = catalog_from_sql("CREATE TABLE orders (id bigint, seen timestamp(3));");
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE orders ALTER COLUMN seen TYPE timestamp(6);",
+        ));
+
+        let findings = RuleId::Pgm007.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
     }
 
     #[rstest]

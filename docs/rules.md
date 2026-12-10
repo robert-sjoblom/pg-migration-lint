@@ -279,6 +279,7 @@ Does not fire on `CREATE TABLE` (no existing rows to rewrite).
 Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most type changes require a full table rewrite under an ACCESS EXCLUSIVE lock.
 
 **Safe casts** (no finding):
+- any type → the same type with the same modifiers (`bigint` → `bigint`, `varchar(10)` → `varchar(10)`), which changes nothing
 - `varchar(N)` → `varchar(M)` where M > N
 - `varchar(N)` → `text`
 - `numeric(P,S)` → `numeric(P2,S)` where P2 > P and same scale
