@@ -180,6 +180,17 @@ If no config file is found at the default path, the tool uses built-in defaults 
 
 Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` that contains a directory) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
 
+A section or key the tool does not know, such as `disable` for `disabled`, is an error: the tool exits 2 and names the config file, the key, its line, its section and the keys that section accepts. A key written in the wrong section gets a pointer to the section that has it.
+
+```console
+$ pg-migration-lint --config ci/pg-migration-lint.toml
+Error: Failed to load configuration from ci/pg-migration-lint.toml: Invalid configuration:
+line 6: unknown key 'disable' in [rules]. Valid keys: disabled, enabled
+line 9: unknown section [bogus]. Valid sections: [migrations], [liquibase], [output], [cli], [rules]
+```
+
+Every error in the config file starts with `Failed to load configuration from` and the path of the file, also when the file is the default `pg-migration-lint.toml`.
+
 You can also view this reference from the CLI with `--explain-config`:
 
 ```bash

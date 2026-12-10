@@ -317,11 +317,13 @@ fn an_unreadable_config_file_is_reported_once() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected_start = format!(
+        "Error: Failed to load configuration from {}: IO error reading config file: ",
+        tmp.path().display()
+    );
     let error_line = stderr
         .lines()
-        .find(|line| {
-            line.starts_with("Error: Failed to load configuration: IO error reading config file: ")
-        })
+        .find(|line| line.starts_with(&expected_start))
         .unwrap_or_else(|| panic!("no config error. stderr: {stderr}"));
     let cause = error_line
         .rsplit(": ")
@@ -340,6 +342,13 @@ fn a_toml_syntax_error_is_reported_once_with_no_empty_line_after_it() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.starts_with(&format!(
+            "Error: Failed to load configuration from {}: TOML parse error",
+            config_path.display()
+        )),
+        "stderr: {stderr}"
+    );
     assert_eq!(stderr.matches("TOML parse error").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("unclosed table").count(), 1, "{stderr}");
     assert!(
@@ -750,6 +759,76 @@ fn rename_onto_a_taken_name_is_reported_by_pgm504_once_config_disables_pgm027() 
     assert_eq!(
         rules_reported_for_a_rename_onto_a_taken_name("\n[rules]\ndisabled = [\"PGM027\"]\n"),
         ["PGM504"]
+    );
+}
+
+#[test]
+fn unknown_config_key_exits_2_and_names_the_key_and_its_section() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        "[cli]\nfail_on = \"none\"\n\n[rules]\ndisable = [\"PGM101\"]\n",
+    )
+    .expect("write config");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("line 5: unknown key 'disable' in [rules]. Valid keys: disabled, enabled"),
+        "stderr: {stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn unknown_config_keys_and_sections_are_all_reported_with_the_config_file_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("typo.toml");
+    std::fs::write(
+        &config_path,
+        "[rules]\ndisable = [\"PGM101\"]\n\n[output]\nfail_on = \"major\"\n\n[[bogus]]\nkey = 1\n",
+    )
+    .expect("write config");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "Error: Failed to load configuration from {}: Invalid configuration:\n\
+             line 2: unknown key 'disable' in [rules]. Valid keys: disabled, enabled\n\
+             line 5: unknown key 'fail_on' in [output]. Valid keys: formats, dir, strip_prefix, \
+             group_threshold. 'fail_on' is a key of [cli]\n\
+             line 7: unknown section [[bogus]]. Valid sections: [migrations], [liquibase], \
+             [output], [cli], [rules]\n",
+            config_path.display()
+        )
+    );
+}
+
+#[test]
+fn a_config_error_in_the_default_config_file_names_that_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        tmp.path().join("pg-migration-lint.toml"),
+        "[cli]\nfail_on = \"sometimes\"\n",
+    )
+    .expect("write config");
+
+    let output = run_lint_in(tmp.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.starts_with(
+            "Error: Failed to load configuration from pg-migration-lint.toml: \
+             Invalid configuration: "
+        ),
+        "stderr: {stderr}"
     );
 }
 
