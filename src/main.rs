@@ -24,6 +24,7 @@ use std::path::PathBuf;
 /// within a package, so a feature is the only lever available. The binary's
 /// own `cargo build`/`cargo install` are unaffected: the feature is in
 /// `default`.
+mod changed_files;
 #[cfg(feature = "github-review")]
 mod github;
 mod paths;
@@ -289,7 +290,9 @@ fn run(args: Args) -> Result<bool> {
 /// `changed_files` is `None`), applies suppression comments and per-unit
 /// dedup, groups repeated findings per file (`config.output.group_threshold`,
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
-/// that look suspiciously large.
+/// that look suspiciously large. A changed file that matched no unit and
+/// looks like a migration gets a warning on stderr
+/// ([`changed_files::unmatched_changed_file_warnings`]).
 ///
 /// The units are taken in `history`'s order, in which the loader has put each
 /// down unit right after its up unit, so a linted down unit sees the schema
@@ -325,14 +328,13 @@ fn lint_history(
     // `Path`'s `Eq`/`ends_with` (both used below) treat that leading `./`
     // as a real, significant component and silently refuse to match an
     // otherwise-identical path -- see `paths::without_curdir_components`.
+    let comparable_changed_file = |p: &PathBuf| {
+        paths::without_curdir_components(&std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+    };
     let changed_files_set: HashSet<PathBuf> = changed_files
         .unwrap_or(&[])
         .iter()
-        .map(|p| {
-            paths::without_curdir_components(
-                &std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()),
-            )
-        })
+        .map(comparable_changed_file)
         .collect();
 
     let lint_all = changed_files.is_none();
@@ -347,6 +349,7 @@ fn lint_history(
 
     let mut all_findings: Vec<Finding> = Vec::new();
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
+    let mut matched_changed_files: HashSet<&PathBuf> = HashSet::new();
 
     for unit in &units {
         // Determine if this unit is in the changed set.
@@ -364,14 +367,19 @@ fn lint_history(
                     .unwrap_or_else(|_| unit.source_file.clone()),
             );
             let raw = paths::without_curdir_components(&unit.source_file);
-            changed_files_set.contains(&canonical)
-                || changed_files_set.contains(&raw)
-                || changed_files_set.iter().any(|cf| {
-                    // Only allow suffix matching when the shorter path includes a directory
-                    // component, to prevent bare filenames from matching across directories.
-                    (cf.ends_with(&raw) && raw.components().count() > 1)
+            let matching_changed_files: Vec<&PathBuf> = changed_files_set
+                .iter()
+                .filter(|cf| {
+                    **cf == canonical
+                        || **cf == raw
+                        // Only allow suffix matching when the shorter path includes a directory
+                        // component, to prevent bare filenames from matching across directories.
+                        || (cf.ends_with(&raw) && raw.components().count() > 1)
                         || (raw.ends_with(cf) && cf.components().count() > 1)
                 })
+                .collect();
+            matched_changed_files.extend(&matching_changed_files);
+            !matching_changed_files.is_empty()
         };
 
         if is_changed {
@@ -418,6 +426,21 @@ fn lint_history(
             // Not a changed file -- just replay to build catalog
             pipeline.replay(unit);
         }
+    }
+
+    let unmatched_changed_files: Vec<&std::path::Path> = changed_files
+        .unwrap_or(&[])
+        .iter()
+        .filter(|p| !matched_changed_files.contains(&comparable_changed_file(p)))
+        .map(PathBuf::as_path)
+        .collect();
+    for warning in changed_files::unmatched_changed_file_warnings(
+        &unmatched_changed_files,
+        units.iter().map(|unit| unit.source_file.as_path()),
+        &config.migrations.paths,
+        &changed_files::changed_file_base_dirs(),
+    ) {
+        eprintln!("{warning}");
     }
 
     // Warn when a single file contributes many changesets (likely a single-file changelog)

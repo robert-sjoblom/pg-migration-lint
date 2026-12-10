@@ -247,6 +247,13 @@ pg-migration-lint --changed-files-from changed.txt
 
 If `--changed-files` is omitted, all migration files are linted (useful for full-repo scans / first adoption).
 
+A changed file that matches no loaded migration is not linted. The tool prints a warning on stderr for such an entry when it looks like a migration that should have been linted, and stays silent otherwise, because the list may hold every file of a pull request (the GitHub Action passes them all). An entry is warned about when its extension is that of a loaded migration file (compared without letter case) and either
+
+- no such file exists, in the working directory or in the repository root (`$GITHUB_WORKSPACE`, or else the nearest directory above the working directory that holds `.git`): a typo, a bare filename, the wrong letter case, or a file the change deleted; or
+- the file exists inside a configured `migrations.paths` entry (for an entry that is a file, such as a Liquibase changelog, inside its directory) but was not loaded as a migration.
+
+A file without a migration's extension, and a file that exists outside the migrations paths (another service's migration in a monorepo), gets no warning. The exit code is not affected. `github-review` does not pass the files a pull request removes.
+
 Base ref for diff is the caller's responsibility (CI script runs `git diff --name-only origin/main...HEAD`).
 
 ---

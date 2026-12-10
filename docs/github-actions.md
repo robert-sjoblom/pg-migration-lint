@@ -157,7 +157,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          git -c core.quotePath=false diff --name-only "origin/$BASE_REF...HEAD" -- 'db/migrations/*.sql' > "$RUNNER_TEMP/changed-migrations.txt"
+          git -c core.quotePath=false diff --name-only --diff-filter=d "origin/$BASE_REF...HEAD" -- 'db/migrations/*.sql' > "$RUNNER_TEMP/changed-migrations.txt"
           if [ -s "$RUNNER_TEMP/changed-migrations.txt" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
@@ -195,7 +195,7 @@ jobs:
 
 - **`permissions:`** -- `security-events: write` is required to upload SARIF to Code Scanning, and `upload-sarif` needs `actions: read` in a private repository. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed for `actions/checkout` to read a private repository.
 
-- **List changed migration files** -- Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
+- **List changed migration files** -- Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. `--diff-filter=d` leaves out deleted files: there is nothing to lint in them, and the linter warns about a changed migration file it cannot find. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
 
 - **No workflow expressions inside `run:`** -- File names come from the pull request, and a `${{ }}` expression is pasted into the script before the shell runs it, so a file named with `$(...)` would run as a command. That is why the base branch reaches the script through `env:` and the file list through `--changed-files-from`.
 

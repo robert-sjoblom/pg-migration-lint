@@ -2027,6 +2027,49 @@ fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String
     stderr
 }
 
+fn unmatched_changed_file_warnings(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.contains("was not linted"))
+        .collect()
+}
+
+#[test]
+fn a_misspelled_changed_file_is_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&["000001_create_usres.up.sql"]));
+
+    let warnings = unmatched_changed_file_warnings(&stderr);
+    assert_eq!(warnings.len(), 1, "stderr: {stderr}");
+    assert!(
+        warnings[0].starts_with("Warning: changed file '")
+            && warnings[0].contains("000001_create_usres.up.sql' was not linted: no such file."),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn changed_files_that_all_match_a_migration_are_not_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&[
+        "000001_create_users.up.sql",
+        "000002_index_users_email.down.sql",
+    ]));
+
+    assert!(
+        unmatched_changed_file_warnings(&stderr).is_empty(),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_changed_file_that_is_no_migration_is_not_warned_about() {
+    let stderr = stderr_of_linting_paired_downs(Some(&["README.md", "../../../../../Cargo.toml"]));
+
+    assert!(
+        unmatched_changed_file_warnings(&stderr).is_empty(),
+        "stderr: {stderr}"
+    );
+}
+
 const UNPAIRED_DOWN_WARNING: &str = "is treated as a down migration, but no up migration";
 
 fn unpaired_down_warnings(stderr: &str) -> Vec<&str> {

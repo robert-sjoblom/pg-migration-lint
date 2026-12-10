@@ -108,6 +108,27 @@ mod entry_computation_tests {
     }
 
     #[test]
+    fn a_removed_file_is_not_a_changed_file_to_lint() {
+        let removed = diff_entry(serde_json::json!({
+            "filename": "migrations/004-dropped.sql",
+            "status": "removed",
+            "additions": 0,
+            "deletions": 3,
+            "changes": 3,
+            "contents_url": "https://api.github.com/repos/o/r/contents/migrations/004-dropped.sql",
+            "patch": "@@ -1,3 +0,0 @@\n-a\n-b\n-c"
+        }));
+
+        let (changed_files, hunks) = changed_files_and_hunks_from_entries(&[removed]);
+
+        assert!(changed_files.is_empty(), "{changed_files:?}");
+        assert_eq!(
+            hunks.get(std::path::Path::new("migrations/004-dropped.sql")),
+            Some(&vec![])
+        );
+    }
+
+    #[test]
     fn changed_files_lists_every_entry_by_filename_in_order() {
         let (changed_files, _hunks) = changed_files_and_hunks_from_entries(&entries_fixture());
         assert_eq!(
