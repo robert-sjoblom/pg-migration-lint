@@ -4,7 +4,7 @@
 //! pg_query parser, and returns parser-form `MigrationUnit`s, which
 //! `normalize::resolve_units` prepares for catalog replay and linting.
 
-use crate::input::{LoadError, MigrationHistory, MigrationUnit};
+use crate::input::{LoadError, MigrationHistory, MigrationUnit, without_byte_order_mark};
 use crate::parser::ir::QualifiedName;
 use crate::parser::pg_query::parse_sql;
 use std::collections::{HashMap, HashSet};
@@ -85,13 +85,14 @@ impl SqlLoader {
     ///
     /// The file is read entirely into memory, parsed into IR nodes, and
     /// wrapped in a `MigrationUnit` with metadata derived from the filename.
+    /// A UTF-8 byte order mark at the start of the file is skipped.
     pub fn load_file(&self, path: &Path) -> Result<MigrationUnit<QualifiedName>, LoadError> {
         let source = std::fs::read_to_string(path).map_err(|e| LoadError::Io {
             path: path.to_path_buf(),
             source: e,
         })?;
 
-        let statements = parse_sql(&source);
+        let statements = parse_sql(without_byte_order_mark(&source));
 
         let filename = path
             .file_name()
@@ -328,6 +329,34 @@ mod tests {
         assert!(unit.run_in_transaction);
         assert!(!unit.is_down);
         assert!(!unit.statements.is_empty());
+    }
+
+    #[test]
+    fn a_file_with_a_byte_order_mark_parses_with_its_line_numbers() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let file_path = dir.path().join("V001__create_users.sql");
+        fs::write(
+            &file_path,
+            "\u{feff}-- users\nCREATE TABLE users (id integer PRIMARY KEY);\nCREATE INDEX idx ON users (id);\n",
+        )
+        .expect("Failed to write test file");
+
+        let unit = SqlLoader::default()
+            .load_file(&file_path)
+            .expect("Failed to load file");
+
+        let lines: Vec<(bool, usize)> = unit
+            .statements
+            .iter()
+            .map(|statement| {
+                let is_unparseable = matches!(
+                    statement.node,
+                    crate::parser::ir::IrNode::Unparseable { .. }
+                );
+                (is_unparseable, statement.span.start_line)
+            })
+            .collect();
+        assert_eq!(lines, [(false, 2), (false, 3)]);
     }
 
     #[test]

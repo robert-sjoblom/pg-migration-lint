@@ -6,6 +6,7 @@
 //! - XML: `<!-- pgm-lint:suppress PGM001 -->` - suppress next statement
 //! - XML: `<!-- pgm-lint:suppress-file PGM001,PGM501 -->` - suppress entire file
 
+use crate::input::without_byte_order_mark;
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -118,10 +119,11 @@ fn is_comment_line(trimmed: &str) -> bool {
 ///
 /// Supports both SQL-style (`-- pgm-lint:...`) and XML-style
 /// (`<!-- pgm-lint:... -->`) single-line comments. Must be called before
-/// IR parsing (operates on raw text).
+/// IR parsing (operates on raw text). A UTF-8 byte order mark at the start
+/// of the text is skipped, so a directive on the first line is read.
 pub fn parse_suppressions(source: &str) -> Suppressions {
     let mut suppressions = Suppressions::default();
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = without_byte_order_mark(source).lines().collect();
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -174,6 +176,25 @@ mod tests {
     use crate::rules::RuleId;
 
     use super::*;
+
+    #[test]
+    fn a_file_directive_on_the_first_line_after_a_byte_order_mark_is_read() {
+        let source = "\u{feff}-- pgm-lint:suppress-file PGM502\nCREATE TABLE foo (id int);\n";
+
+        let suppressions = parse_suppressions(source);
+
+        assert!(suppressions.is_suppressed(RuleId::Pgm502, 2));
+    }
+
+    #[test]
+    fn a_statement_directive_on_the_first_line_after_a_byte_order_mark_is_read() {
+        let source = "\u{feff}-- pgm-lint:suppress PGM502\nCREATE TABLE foo (id int);\n";
+
+        let suppressions = parse_suppressions(source);
+
+        assert!(suppressions.is_suppressed(RuleId::Pgm502, 2));
+        assert!(!suppressions.is_suppressed(RuleId::Pgm502, 3));
+    }
 
     #[test]
     fn test_file_level_suppression() {
