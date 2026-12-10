@@ -764,9 +764,9 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: MINOR
 - **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
-- **Triggers**: `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in `catalog_before` at that point in the migration history.
+- **Triggers**: `CREATE TABLE IF NOT EXISTS` targeting a table that exists just before the statement: in the schema the earlier migrations leave, as the earlier statements of the same file change it. A table the file itself created earlier counts.
 - **Does not fire when**:
-  - The table does not already exist in the catalog (the statement genuinely creates it).
+  - The table does not exist at that point (the statement genuinely creates it). That includes a table an earlier statement of the file dropped or renamed away.
   - `IF NOT EXISTS` is absent (a duplicate `CREATE TABLE` without the guard would fail at runtime, which is a different problem).
 - **Message**: `CREATE TABLE IF NOT EXISTS '{table}' is a no-op — the table already exists in the migration history. The definition in this statement is silently ignored by PostgreSQL. If the column definitions differ from the actual table state, this migration is misleading.`
 

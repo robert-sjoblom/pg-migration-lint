@@ -1358,7 +1358,7 @@ See also [PGM401](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm40
 
 **Severity**: Minor · **Opt-in** (off by default)
 
-Detects `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in the migration history. `IF NOT EXISTS` makes the statement a silent no-op — if the column definitions differ from the actual table state, the migration author may believe the table has the shape described in this statement, when in reality PostgreSQL ignores it entirely.
+Detects `CREATE TABLE IF NOT EXISTS` targeting a table that already exists in the migration history. `IF NOT EXISTS` makes the statement a silent no-op — if the column definitions differ from the actual table state, the migration author may believe the table has the shape described in this statement, when in reality PostgreSQL ignores it entirely. The table counts as existing when it exists just before the statement: a table that an earlier statement of the same file dropped is created again and is not reported, and one the file itself created earlier is.
 
 This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM403"]`.
 
