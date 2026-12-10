@@ -6,12 +6,17 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+/// Why a config file could not be loaded.
+///
+/// A variant that wraps another error returns it from `source()` and leaves
+/// it out of its own message, so printing the whole chain (as `main` does
+/// with `{:#}`) shows each cause once.
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("IO error reading config file: {0}")]
+    #[error("IO error reading config file")]
     Io(#[from] std::io::Error),
 
-    #[error("TOML parse error: {0}")]
+    #[error(transparent)]
     Parse(#[from] toml::de::Error),
 
     #[error("Invalid configuration: {0}")]
@@ -823,6 +828,15 @@ mod tests {
             parse_and_validate(toml),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn a_toml_syntax_error_is_printed_once_in_the_error_chain() {
+        let error = parse_and_validate("[migrations").unwrap_err();
+
+        let chain = format!("{:#}", anyhow::Error::new(error));
+        assert_eq!(chain.matches("TOML parse error").count(), 1, "{chain}");
+        assert_eq!(chain.matches("unclosed table").count(), 1, "{chain}");
     }
 
     #[test]
