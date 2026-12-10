@@ -35,7 +35,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM301-PGM303, PGM401-PGM403, PGM501-PGM509)
 6. **Output** (`src/output/`): Emits SARIF, SonarQube JSON, or text
 
-Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations.
+Between rules and output, `lint_history` in `src/lint.rs` (the library; `src/main.rs`, `github-review` and the fixture tests in `tests/` all call it) applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations.
 
 ### Intermediate Representation (IR)
 
@@ -229,7 +229,7 @@ pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit);
 
 `MigrationUnit` defaults to `MigrationUnit<ResolvedName>`, so replay only accepts units that have been through `resolve_units`. `apply` is `apply_statements` followed by `end_session`, which removes the unit's temporary tables.
 
-`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Only up units change them:
+`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `lint_history` (`src/lint.rs`) feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Only up units change them:
 ```rust
 impl LintPipeline {
     fn replay(&mut self, unit: &MigrationUnit) {
@@ -302,7 +302,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation
 - `paired-downs/` - Down pairing: go-migrate `.down.sql` files that sort before their `.up.sql` and are linted right after it, and `000003_scale_down.sql`, a forward migration named like a down, which has no up and gets the stderr warning when linted
-- `partition-lock-hazard/` - PGM024 and PGM026: a repartition of 5 partitioned parents in one transaction (PGM024: one finding per parent; PGM026: one finding naming all five), the safe DETACH CONCURRENTLY then DROP, and two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (neither rule fires)
+- `partition-lock-hazard/` - PGM024 and PGM026: a repartition of 5 partitioned parents in one transaction (PGM024: one finding per parent, which the default `group_threshold` reports as one group of five; PGM026: one finding naming all five), the safe DETACH CONCURRENTLY then DROP, and two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (neither rule fires)
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
 - `schema-qualified/` - Schema-qualified names and cross-schema references
 - `suppressed/` - All violations suppressed, expect 0 findings

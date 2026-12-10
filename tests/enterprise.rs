@@ -1,11 +1,9 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use pg_migration_lint::{
-    Finding, LintPipeline, RuleId, input::sql::SqlLoader, normalize, suppress::parse_suppressions,
-};
+use pg_migration_lint::{Finding, input::sql::SqlLoader};
 use rstest::rstest;
 
-use crate::common::{format_findings, lint_fixture, lint_fixture_rules};
+use crate::common::{changed_files_for, format_findings, lint_fixture, lint_fixture_rules};
 
 mod common;
 
@@ -151,40 +149,14 @@ fn test_enterprise_changed_files_reduces_fk_noise() {
 /// review what each migration triggers and catch regressions.
 #[test]
 fn test_enterprise_sliding_window() {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/repos/enterprise/migrations");
-
-    let loader = SqlLoader::default();
-    let history = loader
-        .load(std::slice::from_ref(&base))
-        .expect("Failed to load enterprise fixture");
-
-    let units = normalize::resolve_units(history.units, "public");
-
-    let all_rules: Vec<RuleId> = RuleId::lint_rules().collect();
+    let mut filenames = vec!["V001__create_base_tables.sql".to_string()];
+    filenames.extend(changed_files_for("enterprise"));
 
     // Collect (filename, findings) for each step
     let mut steps: Vec<(String, Vec<Finding>)> = Vec::new();
 
-    for (i, unit) in units.iter().enumerate() {
-        // Fresh pipeline per unit: replay all prior units, then lint the current one.
-        let mut pipeline = LintPipeline::new();
-        for prior in &units[..i] {
-            pipeline.replay(prior);
-        }
-        let mut unit_findings = pipeline.lint(unit, &all_rules);
-
-        let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-        let suppressions = parse_suppressions(&source);
-        unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
-
-        let filename = unit
-            .source_file
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
+    for (i, filename) in filenames.iter().enumerate() {
+        let mut unit_findings = lint_fixture("enterprise", std::slice::from_ref(filename));
 
         // Sort findings deterministically within each step
         unit_findings.sort_by(|a, b| {
@@ -199,7 +171,8 @@ fn test_enterprise_sliding_window() {
         ));
     }
 
-    // Build a structured snapshot: map of step name -> list of (rule_id, message)
+    // Build a structured snapshot: map of step name -> list of (rule_id, message),
+    // one entry per reported location, so a grouped finding lists every statement.
     // Using a lightweight representation to keep the snapshot readable.
     let snapshot: Vec<_> = steps
         .iter()
@@ -207,12 +180,14 @@ fn test_enterprise_sliding_window() {
         .map(|(step_name, findings)| {
             let entries: Vec<_> = findings
                 .iter()
-                .map(|f| {
-                    serde_json::json!({
-                        "rule": f.rule_id,
-                        "severity": format!("{:?}", f.severity),
-                        "line": f.start_line,
-                        "message": f.message,
+                .flat_map(|f| {
+                    f.locations().map(move |location| {
+                        serde_json::json!({
+                            "rule": f.rule_id,
+                            "severity": format!("{:?}", f.severity),
+                            "line": location.start_line,
+                            "message": location.message,
+                        })
                     })
                 })
                 .collect();

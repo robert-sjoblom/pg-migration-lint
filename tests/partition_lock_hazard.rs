@@ -6,28 +6,30 @@ mod common;
 /// x4, PGM502 x2, PGM508 x2) and not one mentioned locks, the parent, or
 /// blocking.
 #[test]
-fn test_repartition_reports_one_pgm024_finding_per_parent() {
+fn test_repartition_reports_one_pgm024_location_per_parent_in_one_group() {
     let findings = common::lint_fixture_rules(
         "partition-lock-hazard",
         &["V002__repartition.sql"],
         &["PGM024"],
     );
 
-    assert_eq!(
-        findings.len(),
-        5,
-        "20 DROP TABLEs + 5 CREATE TABLE ... PARTITION OF statements across 5 distinct parents should dedup to exactly 5 findings, one per parent. Got:\n  {}",
-        common::format_findings(&findings)
-    );
-
-    for finding in &findings {
-        assert_eq!(
-            finding.severity,
-            pg_migration_lint::Severity::Critical,
-            "PGM024 must stay Critical to keep the default fail_on=\"critical\" gate red. Got:\n  {}",
+    let [group] = findings.as_slice() else {
+        panic!(
+            "the default group_threshold of 5 reports the 5 per-parent findings as one. Got:\n  {}",
             common::format_findings(&findings)
         );
-    }
+    };
+    assert_eq!(
+        group.locations().count(),
+        5,
+        "20 DROP TABLEs + 5 CREATE TABLE ... PARTITION OF statements across 5 distinct parents should dedup to exactly 5 locations, one per parent. Got:\n  {:?}",
+        group.locations().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        group.severity,
+        pg_migration_lint::Severity::Critical,
+        "PGM024 must stay Critical to keep the default fail_on=\"critical\" gate red"
+    );
 }
 
 #[test]
