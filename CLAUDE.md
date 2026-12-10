@@ -313,7 +313,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - All public functions require doc comments
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
-- Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
+- Down migrations (`.down.sql` / `_down.sql` suffix, in any letter case) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
 - Error paths: config errors exit 2. A file with a statement that fails to parse is skipped without a warning, neither linted nor replayed, and does not change the exit code (known limitation, issue #352)
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 

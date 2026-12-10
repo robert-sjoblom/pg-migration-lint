@@ -26,13 +26,13 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
-Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
+Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`, in any ASCII letter case (`X.DOWN.sql`, `X_Down.SQL`). Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 
 A down migration undoes a migration rather than following it, so it never changes the replayed schema (§3.3): every migration after it is linted against the schema the up migrations build. A changed down migration is linted against the schema right after its up migration: `catalog_before` is the catalog there, and `catalog_after` and `tables_created_in_change` add the down migration's own effect in copies that are dropped once its rules have run. Its findings are capped to INFO (PGM901).
 
 The up migration of a down migration is found by filename, in the same directory only. For `X.down.sql` it is `X.up.sql`, or else `X.sql`; for `X_down.sql` it is `X_up.sql`, or else `X.sql`. The loader moves each down migration to directly follow its up migration in the order the files are replayed and linted in, wherever its filename sorts (a go-migrate `000001_create_users.down.sql` sorts before `000001_create_users.up.sql`), so linting only a changed down file still replays the history through its up migration first. No other file changes place.
 
-- Names are compared as written (case-sensitive, like the `down` marker); the `.sql` extension matches in any case.
+- The `down` and `up` markers and the `.sql` extension match in any ASCII letter case, so `X.DOWN.sql` pairs with `X.up.sql`, `X.UP.sql` or `X.sql`. The rest of the name is compared as written (case-sensitive): `x.down.sql` does not pair with `X.up.sql`.
 - A file that is itself a down migration is never an up migration: `X_down_down.sql` does not pair with `X_down.sql`.
 - Two down migrations of one up migration (`X.down.sql` and `X_down.sql` next to `X.sql`) both follow it, in filename order, and each is linted against the schema right after it.
 - A marker pairs only with the same separator: `X.down.sql` does not pair with `X_up.sql`, nor `X_down.sql` with `X.up.sql`.

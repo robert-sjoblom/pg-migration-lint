@@ -1678,7 +1678,7 @@ A down migration never changes the schema that later migrations are linted again
 
 A down migration with no up migration is linted against the schema at its place in the filename order, and linting it prints a warning to stderr.
 
-Detection is by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Examples:
+Detection is by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`, in any letter case. Examples:
 - `000001_create_users.down.sql` — detected (go-migrate convention)
 - `V001__create_users_down.sql` — detected (underscore convention)
 - `downtown_orders.sql` — **not** detected (contains "down" but not as a suffix)
