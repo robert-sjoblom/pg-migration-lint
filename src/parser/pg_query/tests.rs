@@ -2435,6 +2435,30 @@ fn test_parse_alter_column_set_default_string_literal() {
     }
 }
 
+#[rstest]
+#[case::brackets("varchar(20)[]")]
+#[case::two_dimensions("varchar(20)[][]")]
+#[case::sized_dimension("varchar(20)[3]")]
+#[case::array_keyword("varchar(20) ARRAY")]
+fn array_column_type_keeps_its_element_type_and_is_marked_as_an_array(#[case] written_type: &str) {
+    let nodes = parse_sql(&format!(
+        "CREATE TABLE t (tags {written_type}, name varchar(20));"
+    ));
+    let IrNode::CreateTable(ct) = &nodes[0].node else {
+        panic!("Expected CreateTable, got: {:?}", nodes[0].node);
+    };
+
+    assert_eq!(
+        ct.columns[0].type_name,
+        TypeName::with_modifiers("varchar", vec![20]).array()
+    );
+    assert_eq!(ct.columns[0].type_name.to_string(), "varchar(20)[]");
+    assert_eq!(
+        ct.columns[1].type_name,
+        TypeName::with_modifiers("varchar", vec![20])
+    );
+}
+
 #[test]
 fn test_parse_alter_column_set_default_typecast() {
     let sql = "ALTER TABLE t ALTER COLUMN created_at SET DEFAULT '2024-01-01'::timestamptz;";

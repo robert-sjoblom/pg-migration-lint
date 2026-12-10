@@ -510,10 +510,15 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
     // Extract type modifiers from typmods[]
     let modifiers = extract_type_modifiers(&tn.typmods);
 
-    let type_name = if modifiers.is_empty() {
+    let element_type = if modifiers.is_empty() {
         TypeName::simple(mapped_name)
     } else {
         TypeName::with_modifiers(mapped_name, modifiers)
+    };
+    let type_name = if tn.array_bounds.is_empty() {
+        element_type
+    } else {
+        element_type.array()
     };
 
     (type_name, is_serial)
