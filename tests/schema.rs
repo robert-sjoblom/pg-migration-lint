@@ -235,3 +235,114 @@ fn test_multi_schema_custom_default_schema() {
     let findings = normalize_findings(findings, "multi-schema");
     insta::assert_yaml_snapshot!(findings);
 }
+
+const PGM001_PGM027_PGM501: &[&str] = &["PGM001", "PGM027", "PGM501"];
+
+fn default_schema_fixture_findings(default_schema: &str) -> Vec<(String, String, usize, String)> {
+    let changed = changed_files_for("default-schema");
+    lint_fixture_inner(
+        "default-schema",
+        &changed,
+        default_schema,
+        PGM001_PGM027_PGM501,
+        &[],
+        APPLY_SUPPRESSIONS,
+    )
+    .into_iter()
+    .map(|finding| {
+        let file_name = finding
+            .file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (
+            finding.rule_id.as_str().to_string(),
+            file_name,
+            finding.start_line,
+            finding.message,
+        )
+    })
+    .collect()
+}
+
+fn finding(
+    rule: &str,
+    file_name: &str,
+    line: usize,
+    message: &str,
+) -> (String, String, usize, String) {
+    (
+        rule.to_string(),
+        file_name.to_string(),
+        line,
+        message.to_string(),
+    )
+}
+
+#[test]
+fn with_default_schema_public_a_bare_name_and_its_app_qualified_form_are_different_tables() {
+    assert_eq!(
+        default_schema_fixture_findings("public"),
+        [
+            finding(
+                "PGM501",
+                "V003__fk_between_bare_and_qualified.sql",
+                3,
+                "Foreign key on 'orders(customer_id)' has no covering index. Queries joining \
+                 or filtering on these columns, and referential integrity checks, cause \
+                 sequential scans on the referencing table."
+            ),
+            finding(
+                "PGM001",
+                "V004__index_name_taken_in_default_schema.sql",
+                4,
+                "CREATE INDEX on existing table 'app.invoices' should use CONCURRENTLY to \
+                 avoid holding a SHARE lock that blocks writes."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn with_default_schema_app_a_bare_name_and_its_app_qualified_form_are_the_same_table() {
+    assert_eq!(
+        default_schema_fixture_findings("app"),
+        [
+            finding(
+                "PGM001",
+                "V002__bare_and_qualified_names.sql",
+                4,
+                "CREATE INDEX on existing table 'invoices' should use CONCURRENTLY to avoid \
+                 holding a SHARE lock that blocks writes."
+            ),
+            finding(
+                "PGM001",
+                "V002__bare_and_qualified_names.sql",
+                5,
+                "CREATE INDEX on existing table 'app.customers' should use CONCURRENTLY to \
+                 avoid holding a SHARE lock that blocks writes."
+            ),
+            finding(
+                "PGM001",
+                "V002__qualified_name_of_bare_table.sql",
+                3,
+                "CREATE INDEX on existing table 'app.orders' should use CONCURRENTLY to avoid \
+                 holding a SHARE lock that blocks writes."
+            ),
+            finding(
+                "PGM001",
+                "V004__index_name_taken_in_default_schema.sql",
+                4,
+                "CREATE INDEX on existing table 'app.invoices' should use CONCURRENTLY to \
+                 avoid holding a SHARE lock that blocks writes."
+            ),
+            finding(
+                "PGM027",
+                "V004__index_name_taken_in_default_schema.sql",
+                4,
+                "CREATE INDEX 'idx_customers_name' on table 'app.invoices' fails: index \
+                 'idx_customers_name' on table 'customers' already has that name."
+            ),
+        ]
+    );
+}

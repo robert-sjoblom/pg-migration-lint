@@ -420,6 +420,64 @@ fn test_text_output_to_stdout() {
     );
 }
 
+fn stdout_of_linting_default_schema_fixture(migrations_section_extra: &str) -> String {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = fixture_path("default-schema").join("migrations");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\n{migrations_section_extra}\n\
+             [output]\nformats = [\"text\"]\ndir = \"{}\"\n",
+            migrations_dir.to_string_lossy(),
+            tmp.path().join("output").to_string_lossy(),
+        ),
+    )
+    .expect("write config");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &comma_join(&changed_migration_files("default-schema")),
+    ]);
+
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+const INDEX_NAME_TAKEN_IN_SCHEMA_APP: &str = "CREATE INDEX 'idx_customers_name' on table \
+     'app.invoices' fails: index 'idx_customers_name' on table 'customers' already has that name.";
+const FK_ON_ORDERS_NOT_COVERED: &str =
+    "Foreign key on 'orders(customer_id)' has no covering index.";
+
+#[test]
+fn without_default_schema_in_config_bare_names_are_not_in_schema_app() {
+    let stdout = stdout_of_linting_default_schema_fixture("");
+
+    assert!(
+        stdout.contains(FK_ON_ORDERS_NOT_COVERED),
+        "the index on app.orders must not cover the foreign key on orders. stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains(INDEX_NAME_TAKEN_IN_SCHEMA_APP),
+        "an index of customers must not take a name in schema app. stdout: {stdout}"
+    );
+}
+
+#[test]
+fn default_schema_in_config_puts_bare_names_in_that_schema() {
+    let stdout = stdout_of_linting_default_schema_fixture("default_schema = \"app\"");
+
+    assert!(
+        !stdout.contains(FK_ON_ORDERS_NOT_COVERED),
+        "the index on app.orders must cover the foreign key on orders. stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains(INDEX_NAME_TAKEN_IN_SCHEMA_APP),
+        "an index of customers must take its name in schema app. stdout: {stdout}"
+    );
+}
+
 #[test]
 fn test_idempotency_rules_disabled_by_default() {
     let tmp = tempfile::tempdir().expect("tempdir");
