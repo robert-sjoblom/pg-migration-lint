@@ -577,8 +577,11 @@ pub struct IndexState {
     pub unique: bool,
     /// Deparsed WHERE clause for partial indexes (e.g. `"active = true"`).
     pub where_clause: Option<String>,
-    /// `CREATE INDEX ON ONLY parent_table` — index exists only on the parent,
-    /// not propagated to partitions. Flipped to `false` by `ALTER INDEX ATTACH PARTITION`.
+    /// `CREATE INDEX ON ONLY parent_table` on a partitioned table: the index
+    /// exists only on the parent, not propagated to partitions. Flipped to
+    /// `false` by `ALTER INDEX ATTACH PARTITION`. Never set for an index of a
+    /// table that is not partitioned, where `ONLY` changes nothing
+    /// (`verify/tests/partitions/pgm001_index_only_plain_table.sql`).
     pub only: bool,
     /// Index access method: `"btree"` (default), `"gin"`, `"gist"`, `"hash"`, `"brin"`.
     pub access_method: String,

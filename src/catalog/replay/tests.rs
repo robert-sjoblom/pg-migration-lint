@@ -2639,6 +2639,30 @@ fn test_alter_index_attach_partition_flips_only() {
 }
 
 #[test]
+fn on_only_index_on_a_plain_table_is_an_ordinary_index_that_covers_a_foreign_key() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE customers (id bigint PRIMARY KEY);
+         CREATE TABLE orders (id bigint, customer_id bigint REFERENCES customers (id));",
+        "CREATE INDEX idx_orders_customer ON ONLY orders (customer_id);",
+    ]);
+
+    let orders = catalog.table("orders");
+    assert!(!orders.indexes[0].only);
+    assert!(orders.has_indexed_fk_column(&["customer_id".to_string()]));
+}
+
+#[test]
+fn on_only_index_on_a_partition_is_an_ordinary_index() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE events (id bigint) PARTITION BY RANGE (id);
+         CREATE TABLE events_1 PARTITION OF events FOR VALUES FROM (0) TO (100);",
+        "CREATE INDEX idx_events_1_id ON ONLY events_1 (id);",
+    ]);
+
+    assert!(!catalog.table("events_1").indexes[0].only);
+}
+
+#[test]
 fn test_alter_index_attach_partition_missing_index_is_noop() {
     let mut catalog = Catalog::new();
 

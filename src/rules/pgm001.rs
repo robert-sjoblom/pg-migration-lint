@@ -27,17 +27,19 @@ pub(super) fn check(
             // Only flag if table exists in catalog_before (pre-existing)
             // AND was not created in the current set of changed files.
             if ctx.is_existing_table(table_key) {
-                // ON ONLY creates an invalid parent-only index without locking children.
-                // This is the safe first step of the partition index pattern.
-                if ci.only {
-                    continue;
-                }
-
                 let is_partitioned = ctx
                     .catalog_before
                     .get_table(table_key)
                     .map(|t| t.is_partitioned)
                     .unwrap_or(false);
+
+                // On a partitioned parent, ON ONLY creates an invalid index on
+                // the parent alone: the first step of the partition index
+                // pattern. On any other table ONLY changes nothing
+                // (`verify/tests/partitions/pgm001_index_only_plain_table.sql`).
+                if ci.only && is_partitioned {
+                    continue;
+                }
 
                 if is_partitioned {
                     findings.push(rule.make_finding(
@@ -74,8 +76,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, normalized};
 
     #[test]
     fn test_existing_table_no_concurrent_fires() {
@@ -197,9 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn test_non_partitioned_only_is_suppressed() {
-        // ON ONLY on a non-partitioned table is suppressed regardless —
-        // it signals the partition-safe indexing pattern and is harmless.
+    fn on_only_on_a_plain_table_is_reported_like_a_plain_create_index() {
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "integer", false).pk(&["id"]);
@@ -208,17 +209,39 @@ mod tests {
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
-        let stmts = vec![located(IrNode::CreateIndex(
-            CreateIndex::test(
-                Some("idx_orders_status".to_string()),
-                QualifiedName::unqualified("orders"),
-            )
-            .with_columns(vec![IndexColumn::Column("status".to_string())])
-            .with_only(true),
-        ))];
+        let stmts = normalized(parse_sql(
+            "CREATE INDEX idx_orders_status ON ONLY orders (status);",
+        ));
 
         let findings = RuleId::Pgm001.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(
+            findings[0].message,
+            "CREATE INDEX on existing table 'orders' should use CONCURRENTLY \
+             to avoid holding a SHARE lock that blocks writes."
+        );
+    }
+
+    #[test]
+    fn on_only_on_a_partition_is_reported_like_a_plain_create_index() {
+        let before = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "integer", false)
+                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
+            })
+            .table("orders_2024", |t| {
+                t.column("id", "integer", false).partition_of("orders");
+            })
+            .build();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(
+            "CREATE INDEX idx_orders_2024_id ON ONLY orders_2024 (id);",
+        ));
+
+        let findings = RuleId::Pgm001.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
     }
 
     #[test]

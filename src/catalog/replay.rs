@@ -391,13 +391,14 @@ fn apply_create_index(catalog: &mut Catalog, ci: &CreateIndex) -> Option<String>
     let table = catalog.get_table_mut(table_key)?;
 
     let entries: Vec<IndexColumn> = ci.columns.to_vec();
+    let parent_only = ci.only && table.is_partitioned;
 
     table.indexes.push(IndexState {
         name: index_name.clone(),
         entries,
         unique: ci.unique,
         where_clause: ci.where_clause.clone(),
-        only: ci.only,
+        only: parent_only,
         access_method: ci.access_method.clone(),
     });
 

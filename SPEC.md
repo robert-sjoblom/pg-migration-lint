@@ -213,7 +213,7 @@ IndexState {
     entries: Vec<IndexColumn>,       // Column(name) or Expression { text, referenced_columns }
     unique: bool,
     where_clause: Option<String>,    // partial index WHERE clause
-    only: bool,                      // CREATE INDEX ON ONLY (parent stub, not recursive)
+    only: bool,                      // CREATE INDEX ON ONLY on a partitioned table (parent stub, not recursive)
     access_method: String,           // "btree" (default), "gin", "gist", "hash", "brin"
 }
 ```
@@ -224,7 +224,7 @@ IndexState {
 - `DROP SCHEMA ... CASCADE` → remove every table in the schema; without CASCADE → no change, as PostgreSQL rejects dropping a non-empty schema
 - `ALTER TABLE` → mutate existing entry; `ATTACH PARTITION` / `DETACH PARTITION` update parent-child tracking
 - `ALTER TABLE ... DROP COLUMN` → remove the column, every index whose columns or expressions reference it, and every constraint that involves it. An index, EXCLUDE or partition key expression element records the distinct columns it references, in order of first appearance, wherever they appear in it (under COLLATE, in subscripts, `ARRAY[...]`, IN lists, BETWEEN bounds, IS TRUE, named arguments, ROW, IS JSON or field selections), and `RENAME COLUMN` renames them there. A partial index whose WHERE clause references the dropped column is kept, though PostgreSQL drops it (#319, measured in `verify/tests/other/drop_column_expression_index.sql`)
-- `CREATE INDEX` → add to table's index list (preserving `only` flag); a `CREATE INDEX` whose name a relation in the table's schema already has (an index on any table, a table, or an index-backed constraint) → no change, as PostgreSQL rejects it (42P07, with or without `CONCURRENTLY`) or, with `IF NOT EXISTS`, skips it (`verify/tests/other/pgm027_create_index_onto_taken_name.sql`)
+- `CREATE INDEX` → add to table's index list (`only` is set for `ON ONLY` on a partitioned table, and not on any other table, where `ONLY` changes nothing); a `CREATE INDEX` whose name a relation in the table's schema already has (an index on any table, a table, or an index-backed constraint) → no change, as PostgreSQL rejects it (42P07, with or without `CONCURRENTLY`) or, with `IF NOT EXISTS`, skips it (`verify/tests/other/pgm027_create_index_onto_taken_name.sql`)
 - `DROP INDEX` → remove the index from its table; `DROP INDEX` of the index behind a PRIMARY KEY, UNIQUE or EXCLUDE constraint → no change, as PostgreSQL rejects it (2BP01)
 - `ALTER INDEX ATTACH PARTITION` → flip parent index's `only` from `true` to `false`
 - Unparseable statements → if their table hint names a known table, mark that table `incomplete = true`; otherwise skip silently. The hint is a best-effort guess for SQL that failed to parse: the name after the first `ALTER TABLE`, or failing that the first `CREATE TABLE`, in the raw text, read as PostgreSQL reads a name, so it resolves to the key a parsed statement on that name gets. A dot splits the name only outside double quotes, `""` inside quotes is one `"`, quoted parts keep their case, unquoted parts are lowercased in ASCII only, each part is cut to 63 bytes, and a three-part name drops its database. An empty part, an unterminated quote, an unquoted part that cannot start an identifier, or more than three parts gives no hint, nor does a Unicode-escaped `U&"..."` name, which is not decoded
@@ -274,6 +274,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Severity**: CRITICAL
 - **Triggers**: `CREATE INDEX` on a table that exists in the catalog AND is not created in the same set of changed files.
 - **Logic**: If the target table appears in a `CREATE TABLE` within the changed files, the index is on a new table → no finding. Otherwise, `CONCURRENTLY` is required.
+- **`ON ONLY`**: no finding for `CREATE INDEX ... ON ONLY` on a partitioned table, the first step of the partition index pattern. On a table that is not partitioned, `ONLY` changes nothing and the statement is reported like any other (`verify/tests/partitions/pgm001_index_only_plain_table.sql`).
 - **Other rules**: fires on a `CREATE INDEX` onto a taken name that PGM027 reports. PGM027's fix, a free name, still needs `CONCURRENTLY`.
 - **Message**: `CREATE INDEX on existing table '{table}' should use CONCURRENTLY to avoid holding an exclusive lock.`
 
