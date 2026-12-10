@@ -76,8 +76,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
 
     fn rule_id() -> RuleId {
         RuleId::Pgm202
@@ -188,5 +189,48 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    fn message_for_cascade_drop(history: &str, drop: &str) -> String {
+        let before = catalog_from_sql(history);
+        let after = Catalog::new();
+        lint_ctx!(ctx, &before, &after, "migrations/003.sql");
+
+        let findings = rule_id().check(&normalized(parse_sql(drop)), &ctx);
+
+        let [finding] = findings.as_slice() else {
+            panic!("expected one finding, got {findings:?}");
+        };
+        finding.message.clone()
+    }
+
+    const CUSTOMERS_AND_ORDERS: &str = "CREATE TABLE customers (id int PRIMARY KEY);
+         CREATE TABLE orders (id int PRIMARY KEY, customer_id int REFERENCES customers (id));";
+
+    #[test]
+    fn names_the_dependents_of_a_table_renamed_in_an_earlier_migration() {
+        let message = message_for_cascade_drop(
+            &format!("{CUSTOMERS_AND_ORDERS} ALTER TABLE customers RENAME TO clients;"),
+            "DROP TABLE clients CASCADE;",
+        );
+
+        assert!(
+            message.ends_with("Known FK dependencies from: orders."),
+            "got {message}"
+        );
+    }
+
+    #[test]
+    fn does_not_name_a_table_whose_foreign_key_an_earlier_cascade_drop_removed() {
+        let message = message_for_cascade_drop(
+            &format!(
+                "{CUSTOMERS_AND_ORDERS}
+                 DROP TABLE customers CASCADE;
+                 CREATE TABLE customers (id int PRIMARY KEY);"
+            ),
+            "DROP TABLE customers CASCADE;",
+        );
+
+        assert!(!message.contains("orders"), "got {message}");
     }
 }

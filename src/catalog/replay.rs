@@ -633,14 +633,24 @@ fn apply_alter_index_attach(catalog: &mut Catalog, parent_index: &RelationName) 
     }
 }
 
-/// Handle DROP TABLE: remove the table from the catalog entirely.
+/// Handle DROP TABLE: remove the table from the catalog entirely, and with
+/// it the foreign keys other tables have on it.
 ///
 /// Dropping a partitioned parent always removes its partition subtree
 /// (depth-first), regardless of CASCADE: partitions aren't independent
 /// dependent objects the way a view or FK is, they're structurally part of
 /// the parent, so PostgreSQL drops them whether or not CASCADE is given.
-/// CASCADE still governs other dependent objects (views, FK constraints)
-/// that this catalog does not track.
+///
+/// With CASCADE, PostgreSQL removes the foreign keys that reference a
+/// dropped table and keeps the referencing tables. Without it, PostgreSQL
+/// rejects the statement (2BP01) while a table the statement does not drop
+/// references one it does
+/// (`verify/tests/fk/referenced_table_renamed_or_dropped.sql`). Replay does
+/// not model that rejection: `DROP TABLE a, b` arrives as one node per
+/// table, so one node cannot tell whether its statement drops the
+/// referencing table too. It removes the foreign keys either way, since a
+/// key never references a table that is gone. CASCADE also governs
+/// dependent objects this catalog does not track, such as views.
 fn apply_drop_table(catalog: &mut Catalog, dt: &DropTable) {
     let table_key = dt.name.relation();
 
@@ -649,21 +659,27 @@ fn apply_drop_table(catalog: &mut Catalog, dt: &DropTable) {
     // accidentally sweeping up unrelated tables whose `parent_table` happens
     // to equal that same string (see e.g. a child created via
     // `PARTITION OF unknown_parent` before `unknown_parent` was ever created).
+    let mut dropped = Vec::new();
     if catalog.has_table(table_key) {
-        let children_to_remove = collect_partition_subtree(catalog, table_key);
-        for child_key in children_to_remove {
-            catalog.remove_table(&child_key);
+        dropped = collect_partition_subtree(catalog, table_key);
+        for child_key in &dropped {
+            catalog.remove_table(child_key);
         }
     }
 
-    catalog.remove_table(table_key);
+    if catalog.remove_table(table_key).is_some() {
+        dropped.push(table_key.clone());
+    }
+    catalog.remove_foreign_keys_referencing(&dropped);
 }
 
 /// Handle DROP SCHEMA: remove all tables in the schema from the catalog.
 ///
-/// With CASCADE, all tables in that schema are removed. Without CASCADE,
-/// PostgreSQL would error at runtime if the schema is non-empty, so we treat
-/// it as a no-op.
+/// With CASCADE, all tables in that schema are removed, and with them the
+/// foreign keys tables in other schemas have on them
+/// (`verify/tests/fk/referenced_table_renamed_or_dropped.sql`). Without
+/// CASCADE, PostgreSQL would error at runtime if the schema is non-empty, so
+/// we treat it as a no-op.
 fn apply_drop_schema(catalog: &mut Catalog, ds: &DropSchema) {
     if !ds.cascade {
         return;
@@ -675,9 +691,10 @@ fn apply_drop_schema(catalog: &mut Catalog, ds: &DropSchema) {
         .map(|t| t.name.clone())
         .collect();
 
-    for key in keys_to_remove {
-        catalog.remove_table(&key);
+    for key in &keys_to_remove {
+        catalog.remove_table(key);
     }
+    catalog.remove_foreign_keys_referencing(&keys_to_remove);
 }
 
 /// Collect all partition children recursively (depth-first), for removal when
@@ -710,6 +727,9 @@ fn collect_partition_subtree(catalog: &Catalog, root_key: &RelationName) -> Vec<
 /// - If the renamed table is a partition child: `parent_table` is preserved
 ///   automatically (carried over on the `TableState`).
 ///
+/// Foreign keys that reference the table, its own included, follow it to the
+/// new name ([`Catalog::retarget_foreign_keys`]).
+///
 /// A rename Postgres rejects because the new name is taken
 /// ([`Catalog::table_rename_clash`]) is skipped.
 fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str) {
@@ -734,6 +754,7 @@ fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str
         table.name = new_key.clone();
         table.display_name = new_name.to_string();
         catalog.insert_table(table);
+        catalog.retarget_foreign_keys(old_key, &new_key);
     }
 }
 
