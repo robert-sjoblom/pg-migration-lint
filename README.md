@@ -199,6 +199,7 @@ paths = ["db/migrations"]
 #   "filename_lexicographic" - sorted by filename (go-migrate, Flyway convention).
 #     A run of digits compares as a number, so V2__x.sql comes before V10__y.sql.
 #   "liquibase" - order derived from Liquibase changelog includes
+# Any other value is a config error (exit 2).
 # Default: "filename_lexicographic"
 strategy = "filename_lexicographic"
 
@@ -251,6 +252,7 @@ binary_path = "/usr/local/bin/liquibase"
 #   "auto" - tries bridge -> update-sql in order
 #   "bridge" - bridge JAR only
 #   "update-sql" - liquibase update-sql only
+# Any other value is a config error (exit 2), whatever [migrations] strategy is.
 # Default: "auto"
 strategy = "auto"
 
@@ -402,7 +404,7 @@ COMMANDS:
   help                             Print help for the tool or for a subcommand
 ```
 
-`--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse. Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
+`--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse or is invalid (for example an unknown `strategy`). Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
 
 With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liquibase` binary and a configured `properties_file` can be found. It exits 2 when:
 

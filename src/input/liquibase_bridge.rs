@@ -6,7 +6,7 @@
 //! The bridge jar is a small Java program that embeds Liquibase and produces
 //! JSON with exact changeset-to-SQL-to-line mapping.
 
-use crate::config::LiquibaseConfig;
+use crate::config::{LIQUIBASE_STRATEGIES, LiquibaseConfig, unknown_value_message};
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::liquibase_updatesql::LIQUIBASE_NOT_STARTED;
@@ -155,7 +155,7 @@ pub fn load_liquibase(
         "update-sql" => load_with_updatesql(config, paths),
         "auto" => load_auto(config, paths),
         other => Err(LoadError::Config {
-            message: format!("Unknown liquibase strategy: '{}'", other),
+            message: unknown_value_message("liquibase.strategy", other, &LIQUIBASE_STRATEGIES),
         }),
     }
 }
@@ -409,17 +409,33 @@ mod tests {
             strategy: "invalid-strategy".to_string(),
         };
 
-        let result = load_liquibase(&config, &[]);
-        assert!(result.is_err());
-        match result {
-            Err(LoadError::Config { message }) => {
+        let error = load_liquibase(&config, &[]).expect_err("an unknown strategy should not load");
+
+        assert_eq!(
+            error.to_string(),
+            "Configuration error: unknown liquibase.strategy 'invalid-strategy'. \
+             Valid values: auto, bridge, update-sql"
+        );
+    }
+
+    #[test]
+    fn every_listed_liquibase_strategy_reaches_a_loader() {
+        for strategy in LIQUIBASE_STRATEGIES {
+            let config = LiquibaseConfig {
+                bridge_jar_path: None,
+                binary_path: None,
+                properties_file: None,
+                strategy: strategy.to_string(),
+            };
+
+            if let Err(error) = load_liquibase(&config, &[]) {
+                let unknown_strategy =
+                    unknown_value_message("liquibase.strategy", strategy, &LIQUIBASE_STRATEGIES);
                 assert!(
-                    message.contains("Unknown liquibase strategy"),
-                    "Expected config error, got: {}",
-                    message
+                    !error.to_string().contains(&unknown_strategy),
+                    "{strategy}: {error}"
                 );
             }
-            other => panic!("Expected Config error, got: {:?}", other),
         }
     }
 

@@ -242,6 +242,56 @@ fn test_exit_2_bad_config_nonexistent() {
     );
 }
 
+fn assert_strategy_config_exits_2(strategy_settings: &str, extra_args: &[&str], expected: &str) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    let migrations = fixture_path("all-rules").join("migrations");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\n{strategy_settings}",
+            migrations.display()
+        ),
+    )
+    .expect("write config");
+    let config_arg = config_path.to_string_lossy().to_string();
+    let mut args = vec!["--config", config_arg.as_str(), "--format", "text"];
+    args.extend(extra_args);
+
+    let output = run_lint(&args);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains(expected), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[rstest::rstest]
+#[case::lint(&[])]
+#[case::validate_config(&["--validate-config"])]
+#[case::list_rules(&["--list-rules"])]
+fn unknown_migrations_strategy_exits_2_and_lists_the_valid_ones(#[case] extra_args: &[&str]) {
+    assert_strategy_config_exits_2(
+        "strategy = \"flyway\"\n",
+        extra_args,
+        "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase",
+    );
+}
+
+#[rstest::rstest]
+#[case::lint(&[])]
+#[case::validate_config(&["--validate-config"])]
+#[case::list_rules(&["--list-rules"])]
+fn unknown_liquibase_strategy_exits_2_when_the_migrations_strategy_is_not_liquibase(
+    #[case] extra_args: &[&str],
+) {
+    assert_strategy_config_exits_2(
+        "strategy = \"filename_lexicographic\"\n[liquibase]\nstrategy = \"brige\"\n",
+        extra_args,
+        "unknown liquibase.strategy 'brige'. Valid values: auto, bridge, update-sql",
+    );
+}
+
 #[test]
 fn test_exit_2_invalid_config_content() {
     // Create a file with invalid TOML content
