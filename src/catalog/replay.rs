@@ -802,8 +802,17 @@ fn apply_rename_column(
                     }
                 }
             }
-            ConstraintState::Check { expression, .. } => {
+            ConstraintState::Check {
+                expression,
+                referenced_columns,
+                ..
+            } => {
                 *expression = replace_column_in_expression(expression, old_name, new_name);
+                for col in referenced_columns.iter_mut() {
+                    if *col == old_name {
+                        *col = new_name.to_string();
+                    }
+                }
             }
             ConstraintState::Exclude { elements, .. } => {
                 rename_in_index_columns(elements, old_name, new_name);
@@ -1063,12 +1072,14 @@ fn apply_table_constraint(
         }
         TableConstraint::Check {
             expression,
+            referenced_columns,
             not_valid,
             ..
         } => {
             table.constraints.push(ConstraintState::Check {
                 name,
                 expression: expression.clone(),
+                referenced_columns: referenced_columns.clone(),
                 not_valid: *not_valid,
             });
         }

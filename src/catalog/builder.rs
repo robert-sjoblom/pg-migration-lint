@@ -508,16 +508,15 @@ impl TableBuilder {
         expression: &str,
         not_valid: bool,
     ) -> &mut Self {
+        let referenced_columns = extract_column_refs_from_expr_text(expression);
         let name = name.map_or_else(
-            || {
-                let referenced_columns = extract_column_refs_from_expr_text(expression);
-                GeneratedName::check(self.bare_table_name(), &referenced_columns).unsuffixed()
-            },
+            || GeneratedName::check(self.bare_table_name(), &referenced_columns).unsuffixed(),
             str::to_string,
         );
         self.state.constraints.push(ConstraintState::Check {
             name,
             expression: expression.to_string(),
+            referenced_columns,
             not_valid,
         });
         self

@@ -347,7 +347,10 @@ impl TableState {
     }
 
     /// Drop column `name` together with every index and constraint that
-    /// references it, as `ALTER TABLE ... DROP COLUMN` does.
+    /// references it, as `ALTER TABLE ... DROP COLUMN` does. A CHECK
+    /// constraint goes when its parsed expression references the column, not
+    /// when its text only spells the name, as in a string literal
+    /// (`verify/tests/other/drop_column_check_constraint.sql`).
     ///
     /// Two cases differ from PostgreSQL (both measured in
     /// `verify/tests/other/drop_column_expression_index.sql`):
@@ -369,9 +372,9 @@ impl TableState {
             ConstraintState::PrimaryKey { columns, .. }
             | ConstraintState::ForeignKey { columns, .. }
             | ConstraintState::Unique { columns, .. } => !columns.iter().any(|c| c == name),
-            ConstraintState::Check { expression, .. } => {
-                !expression_mentions_column(expression, name)
-            }
+            ConstraintState::Check {
+                referenced_columns, ..
+            } => !referenced_columns.iter().any(|c| c == name),
             ConstraintState::Exclude { elements, .. } => {
                 !elements.iter().any(|e| e.references_column(name))
             }
@@ -485,7 +488,7 @@ impl TableState {
     pub fn has_check_referencing_columns(&self, columns: &[String]) -> bool {
         self.constraints.iter().any(|c| {
             if let ConstraintState::Check {
-                expression,
+                referenced_columns,
                 not_valid,
                 ..
             } = c
@@ -496,9 +499,7 @@ impl TableState {
                 if *not_valid {
                     return false;
                 }
-                columns
-                    .iter()
-                    .all(|col| expression_mentions_column(expression, col))
+                columns.iter().all(|col| referenced_columns.contains(col))
             } else {
                 false
             }
@@ -519,20 +520,11 @@ impl TableState {
                 name,
                 expression,
                 not_valid: false,
+                ..
             } if is_not_null_test_of(expression, column) => Some(name.as_str()),
             _ => None,
         })
     }
-}
-
-/// Check if an expression text contains a column name as an identifier.
-///
-/// Splits on non-identifier characters and checks for an exact token match.
-/// This avoids false positives like `ts` matching `timestamp`.
-fn expression_mentions_column(expression: &str, column: &str) -> bool {
-    expression
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|token| token == column)
 }
 
 /// True if `expression`, a CHECK expression as the parser deparses it, is
@@ -662,6 +654,10 @@ pub enum ConstraintState {
     Check {
         name: String,
         expression: String,
+        /// The distinct columns the expression references, from its parsed
+        /// tree. A string literal, function or type of a column's name is
+        /// not a reference to the column.
+        referenced_columns: Vec<String>,
         not_valid: bool,
     },
     Exclude {
@@ -710,9 +706,9 @@ impl ConstraintState {
             ConstraintState::PrimaryKey { columns, .. }
             | ConstraintState::ForeignKey { columns, .. }
             | ConstraintState::Unique { columns, .. } => columns.iter().any(|c| c == col),
-            ConstraintState::Check { expression, .. } => {
-                expression_mentions_column(expression, col)
-            }
+            ConstraintState::Check {
+                referenced_columns, ..
+            } => referenced_columns.iter().any(|c| c == col),
             ConstraintState::Exclude { elements, .. } => {
                 elements.iter().any(|e| e.references_column(col))
             }
@@ -781,21 +777,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::simple("(ts >= '2024-01-01')", "ts", true)]
-    #[case::cast("ts::date >= '2024-01-01'", "ts", true)]
-    #[case::no_match("(amount > 0)", "ts", false)]
-    #[case::substring_no_false_positive("(id_type = 'foo')", "id", false)]
-    #[case::empty_expression("", "ts", false)]
-    #[case::function_call("date_trunc('month', ts)", "ts", true)]
-    fn test_expression_mentions_column(
-        #[case] expr: &str,
-        #[case] col: &str,
-        #[case] expected: bool,
-    ) {
-        assert_eq!(expression_mentions_column(expr, col), expected);
-    }
-
-    #[rstest]
     #[case::bare("status IS NOT NULL", "status", true)]
     #[case::quoted("\"Status\" IS NOT NULL", "Status", true)]
     #[case::quoted_with_a_doubled_quote("\"say \"\"hi\"\"\" IS NOT NULL", "say \"hi\"", true)]
@@ -848,6 +829,7 @@ mod tests {
         let constraint = ConstraintState::Check {
             name: "chk_positive".to_string(),
             expression: "(amount > 0)".to_string(),
+            referenced_columns: vec!["amount".to_string()],
             not_valid: false,
         };
         assert_eq!(

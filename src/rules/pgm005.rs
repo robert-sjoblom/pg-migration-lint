@@ -502,4 +502,22 @@ mod tests {
 
         assert!(findings.is_empty(), "{key}: {findings:?}");
     }
+
+    #[rstest]
+    #[case::string_literal("kind <> 'created_at'")]
+    #[case::function_name("created_at(kind) IS NOT NULL")]
+    #[case::type_name("kind::created_at IS NOT NULL")]
+    fn test_fires_when_a_check_only_spells_the_partition_key_name(#[case] check: &str) {
+        let before = catalog_from_sql(&format!(
+            "CREATE TABLE events (kind text, created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE events_2025 (kind text, created_at timestamptz,
+                 CONSTRAINT events_2025_kind_check CHECK ({check}));"
+        ));
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let findings = rule_id().check(&[attach_stmt("events", "events_2025")], &ctx);
+
+        assert_eq!(findings.len(), 1, "{check}: {findings:?}");
+    }
 }
