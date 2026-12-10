@@ -121,6 +121,8 @@ pub struct OutputConfig {
     pub dir: PathBuf,
 
     /// Optional prefix to strip from finding file paths before emitting reports.
+    /// It is matched by whole path components against the report path, which
+    /// is relative to the working directory and has no leading `./`.
     /// Useful when running from a project root but SonarQube expects module-relative paths.
     /// Example: `strip_prefix = "impl/"` turns `impl/src/main/...` into `src/main/...`.
     #[serde(default)]
@@ -321,6 +323,8 @@ const SECTION_OUTPUT: &str = "\
 
   strip_prefix = \"impl/\"
     Optional prefix to strip from finding file paths before emitting reports.
+    Report paths are relative to the working directory, without a leading
+    \"./\"; the prefix is matched against that path by whole components.
     Useful when running from a project root but the report consumer (e.g.
     SonarQube) expects module-relative paths.
     Type: string (optional)

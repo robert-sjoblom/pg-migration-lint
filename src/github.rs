@@ -42,6 +42,10 @@ pub struct ResolvedGithubReviewArgs {
     /// GitHub token used to call the REST API, via
     /// `Octocrab::builder().personal_token(...)` in [`run`].
     pub github_token: String,
+    /// Base URL of the GitHub REST API when it is not github.com's:
+    /// `https://<host>/api/v3` on GitHub Enterprise Server. `None` means
+    /// `https://api.github.com`.
+    pub api_base_url: Option<String>,
     /// Path to configuration file, passed through unchanged (see
     /// `main.rs`'s `load_config` for resolution semantics).
     pub config: Option<std::path::PathBuf>,
@@ -58,6 +62,7 @@ impl std::fmt::Debug for ResolvedGithubReviewArgs {
             .field("pr", &self.pr)
             .field("repo", &self.repo)
             .field("github_token", &"<redacted>")
+            .field("api_base_url", &self.api_base_url)
             .field("config", &self.config)
             .field("fail_on", &self.fail_on)
             .finish()
@@ -71,6 +76,8 @@ impl ResolvedGithubReviewArgs {
     ///   file at `$GITHUB_EVENT_PATH`.
     /// - `--repo` falls back to `$GITHUB_REPOSITORY`.
     /// - `--github-token` falls back to `$GITHUB_TOKEN`, then `$GH_TOKEN`.
+    /// - The API base URL is `$GITHUB_API_URL`, which the Actions runner
+    ///   sets, also on GitHub Enterprise Server.
     ///
     /// # Errors
     ///
@@ -91,6 +98,7 @@ impl ResolvedGithubReviewArgs {
             pr,
             repo,
             github_token,
+            api_base_url: resolve_api_base_url(std::env::var("GITHUB_API_URL").ok()),
             config: args.config.clone(),
             fail_on: args.fail_on.clone(),
         })
@@ -147,6 +155,34 @@ fn resolve_token(
         .context("--github-token not given and neither $GITHUB_TOKEN nor $GH_TOKEN is set")
 }
 
+/// The API base URL to give the client: `github_api_url_env`
+/// (`$GITHUB_API_URL`) without surrounding whitespace or trailing slashes,
+/// or `None`, meaning the client's default `https://api.github.com`, when
+/// the variable is absent or empty.
+fn resolve_api_base_url(github_api_url_env: Option<String>) -> Option<String> {
+    github_api_url_env
+        .map(|url| url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+}
+
+/// Builds the GitHub API client that authenticates with `github_token`
+/// against `api_base_url`, or against github.com when it is `None`.
+fn build_api_client(
+    github_token: String,
+    api_base_url: Option<&str>,
+) -> anyhow::Result<octocrab::Octocrab> {
+    let builder = octocrab::Octocrab::builder().personal_token(github_token);
+    let builder = match api_base_url {
+        Some(url) => builder.base_uri(url).with_context(|| {
+            format!("GITHUB_API_URL '{url}' is not a valid GitHub API base URL")
+        })?,
+        None => builder,
+    };
+    builder
+        .build()
+        .context("Failed to build the GitHub API client")
+}
+
 /// Runs the `github-review` workflow for a single pull request: fetches
 /// its changed files, lints them, and posts findings back as PR comments.
 ///
@@ -164,10 +200,10 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let resolved = ResolvedGithubReviewArgs::resolve(args)?;
     let (owner, repo) = split_owner_repo(&resolved.repo)?;
 
-    let octocrab = octocrab::Octocrab::builder()
-        .personal_token(resolved.github_token.clone())
-        .build()
-        .context("Failed to build the GitHub API client")?;
+    let octocrab = build_api_client(
+        resolved.github_token.clone(),
+        resolved.api_base_url.as_deref(),
+    )?;
 
     let (changed_files, hunks) =
         files::fetch_changed_files_and_hunks(&octocrab, owner, repo, resolved.pr).await?;
@@ -186,7 +222,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let history = crate::load_migrations(&config)?;
     let mut all_findings = crate::lint_history(history, &config, Some(&changed_files));
 
-    // Must route findings against `hunks` before `crate::strip_output_prefix`
+    // Must route findings against `hunks` before `crate::normalize_report_paths`
     // runs below -- `hunks`' keys are never stripped.
     let paths = filter::PathNormalizer::from_env();
     let (inline, summary) = filter::split_findings(&all_findings, &hunks, &paths);
@@ -197,7 +233,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // feature, but lets consumers wire this into GitHub Code Scanning).
     // `strip_prefix` is applied now, for report display, since routing is
     // already decided.
-    crate::strip_output_prefix(&mut all_findings, &config);
+    crate::normalize_report_paths(&mut all_findings, &config);
     SarifReporter::new()
         .emit(&all_findings, &config.output.dir)
         .context("Failed to write SARIF report")?;
@@ -668,6 +704,40 @@ mod tests {
     }
 
     #[test]
+    fn api_base_url_is_github_api_url() {
+        assert_eq!(
+            resolve_api_base_url(Some("https://ghes.example.com/api/v3".to_string())),
+            Some("https://ghes.example.com/api/v3".to_string())
+        );
+    }
+
+    #[test]
+    fn api_base_url_drops_trailing_slashes_and_whitespace() {
+        assert_eq!(
+            resolve_api_base_url(Some(" https://ghes.example.com/api/v3/ \n".to_string())),
+            Some("https://ghes.example.com/api/v3".to_string())
+        );
+    }
+
+    #[test]
+    fn api_base_url_is_the_client_default_when_the_variable_is_absent_or_empty() {
+        assert_eq!(resolve_api_base_url(None), None);
+        assert_eq!(resolve_api_base_url(Some(String::new())), None);
+        assert_eq!(resolve_api_base_url(Some("  ".to_string())), None);
+    }
+
+    #[test]
+    fn an_invalid_api_base_url_is_an_error_that_names_the_variable() {
+        let error = build_api_client("token".to_string(), Some("https://bad host/api"))
+            .expect_err("a URL with a space is invalid");
+
+        assert!(
+            format!("{error:#}").contains("GITHUB_API_URL 'https://bad host/api'"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn resolve_token_prefers_explicit_value() {
         let result = resolve_token(
             Some("explicit-token".to_string()),
@@ -705,6 +775,7 @@ mod tests {
             pr: 1,
             repo: "owner/repo".to_string(),
             github_token: "super-secret-token".to_string(),
+            api_base_url: None,
             config: None,
             fail_on: None,
         };
@@ -1022,6 +1093,33 @@ mod tests {
                 .expect("mock server URI should be a valid base_uri")
                 .build()
                 .expect("failed to build a test Octocrab client")
+        }
+
+        #[tokio::test]
+        async fn requests_keep_the_path_of_an_enterprise_server_api_base_url() {
+            let mock_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v3/repos/o/r/pulls/1"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    "Bearer enterprise-token",
+                ))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"number": 1})),
+                )
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+            let api_base_url = resolve_api_base_url(Some(format!("{}/api/v3/", mock_server.uri())));
+
+            let client = build_api_client("enterprise-token".to_string(), api_base_url.as_deref())
+                .expect("client");
+            let pull_request: serde_json::Value = client
+                .get("/repos/o/r/pulls/1", None::<&()>)
+                .await
+                .expect("request against the enterprise base URL");
+
+            assert_eq!(pull_request["number"], 1);
         }
 
         async fn mount_empty_comment_listings(mock_server: &MockServer) {

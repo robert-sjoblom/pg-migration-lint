@@ -37,7 +37,7 @@ use pg_migration_lint::output::{
 };
 use pg_migration_lint::rules::{Rule, RuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
-use pg_migration_lint::suppress::parse_suppressions;
+use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
 use pg_migration_lint::{Config, Finding, LintPipeline, Severity};
 
 /// Default config file name used when --config is not explicitly provided.
@@ -253,7 +253,7 @@ fn run(args: Args) -> Result<bool> {
     };
 
     let mut all_findings = lint_history(history, &config, changed_files_arg);
-    strip_output_prefix(&mut all_findings, &config);
+    normalize_report_paths(&mut all_findings, &config);
 
     let formats: Vec<String> = if let Some(ref fmt) = args.format {
         vec![fmt.clone()]
@@ -298,7 +298,7 @@ fn run(args: Args) -> Result<bool> {
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
-/// See [`strip_output_prefix`] for why that step lives at each caller's
+/// See [`normalize_report_paths`] for why that step lives at each caller's
 /// report-writing site instead of here.
 ///
 /// Shared between the flat CLI mode (above) and the `github-review`
@@ -410,7 +410,10 @@ fn lint_history(
                 }
             }
 
-            unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
+            let suppression_scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
+            unit_findings.retain(|f| {
+                !suppressions.is_suppressed_in(f.rule_id, f.start_line, &suppression_scope)
+            });
             dedup_findings(&mut unit_findings);
 
             all_findings.append(&mut unit_findings);
@@ -440,24 +443,25 @@ fn lint_history(
     group_repeated_findings(all_findings, config.output.group_threshold)
 }
 
-/// Strips `config.output.strip_prefix` (if configured) from every finding's
-/// `file`, in place.
+/// Rewrites every finding's `file` to the path the reports name it by
+/// ([`paths::report_path`]): relative to the working directory, without a
+/// leading `./`, and with `config.output.strip_prefix` (if configured)
+/// removed.
 ///
-/// This is purely a report-display concern -- useful when running from a
-/// project root but a consumer (e.g. SonarQube) expects module-relative
-/// paths -- so it must only run at the point reports are actually written
-/// (the flat CLI mode's report-emission step, and `github::run`'s optional
-/// SARIF write), never before. `github::run` in particular must call this
-/// only after matching findings against its `hunks` map and posting PR
-/// comments: both need the raw, unstripped path GitHub's own API uses.
-fn strip_output_prefix(findings: &mut [Finding], config: &Config) {
-    let Some(ref prefix) = config.output.strip_prefix else {
-        return;
-    };
+/// This is purely a report-display concern, so it must only run at the
+/// point reports are actually written (the flat CLI mode's report-emission
+/// step, and `github::run`'s optional SARIF write), never before.
+/// `github::run` in particular must call this only after matching findings
+/// against its `hunks` map and posting PR comments: both need the path as
+/// `lint_history` returned it.
+fn normalize_report_paths(findings: &mut [Finding], config: &Config) {
+    let working_dir = std::env::current_dir().ok();
     for finding in findings {
-        if let Ok(stripped) = finding.file.strip_prefix(prefix) {
-            finding.file = stripped.to_path_buf();
-        }
+        finding.file = paths::report_path(
+            &finding.file,
+            working_dir.as_deref(),
+            config.output.strip_prefix.as_deref(),
+        );
     }
 }
 
@@ -859,13 +863,81 @@ mod repeated_findings_tests {
     }
 }
 
+#[cfg(test)]
+mod liquibase_suppression_tests {
+    use super::*;
+    use pg_migration_lint::input::liquibase_bridge::{parse_bridge_json, resolve_source_paths};
+
+    const CHANGELOG: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <!-- pgm-lint:suppress PGM502 -->
+    <changeSet id="1" author="dev"><sqlFile path="three_tables.sql"/></changeSet>
+    <!-- pgm-lint:suppress PGM101 -->
+    <changeSet id="2" author="dev"><sqlFile path="two_tables.sql"/></changeSet>
+</databaseChangeLog>
+"#;
+
+    const BRIDGE_OUTPUT: &str = r#"[
+        {
+            "changeset_id": "1",
+            "sql": "CREATE TABLE a1 (at timestamp);\nCREATE TABLE a2 (at timestamp);\nCREATE TABLE a3 (at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 4
+        },
+        {
+            "changeset_id": "2",
+            "sql": "CREATE TABLE b1 (at timestamp);\nCREATE TABLE b2 (at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 6
+        }
+    ]"#;
+
+    fn lines_reported(findings: &[Finding], rule: RuleId) -> Vec<usize> {
+        let mut lines: Vec<usize> = findings
+            .iter()
+            .filter(|finding| finding.rule_id == rule)
+            .map(|finding| finding.start_line)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn a_suppress_comment_covers_its_whole_changeset_and_no_other() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("changelog.xml"), CHANGELOG).expect("write changelog");
+        let mut raw_units = parse_bridge_json(BRIDGE_OUTPUT).expect("bridge json");
+        resolve_source_paths(&mut raw_units, dir.path());
+        let history = MigrationHistory {
+            units: raw_units
+                .into_iter()
+                .map(|raw| raw.into_migration_unit())
+                .collect(),
+            unpaired_downs: HashSet::new(),
+        };
+
+        let findings = lint_history(history, &Config::default(), None);
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm502),
+            vec![6, 7],
+            "PGM502 is suppressed for changeset 1 only: {findings:?}"
+        );
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm101),
+            vec![4, 5, 6],
+            "PGM101 is suppressed for changeset 2 only: {findings:?}"
+        );
+    }
+}
+
 /// Regression coverage for the strip_prefix/hunk-routing bug caught in
 /// Task 4's review: `lint_history` must never apply
 /// `config.output.strip_prefix` itself, because `github::run` needs the
 /// same raw, GitHub-comparable path every finding started with to look it
 /// up in Task 3's `hunks` map (keyed by GitHub's own repo-root-relative
 /// `filename`s, never stripped). Stripping only happens afterward, at each
-/// caller's report-writing site (see [`strip_output_prefix`]).
+/// caller's report-writing site (see [`normalize_report_paths`]).
 #[cfg(all(test, feature = "github-review"))]
 mod strip_prefix_hunk_routing_tests {
     use super::*;
@@ -974,12 +1046,12 @@ mod strip_prefix_hunk_routing_tests {
             "the PGM101 finding specifically must be among the inline entries"
         );
 
-        strip_output_prefix(&mut all_findings, &config);
+        normalize_report_paths(&mut all_findings, &config);
         assert!(
             all_findings
                 .iter()
                 .all(|f| f.file == Path::new("migrations/001-create-events.sql")),
-            "strip_output_prefix should still strip for report-writing purposes: {all_findings:?}"
+            "normalize_report_paths should still strip for report-writing purposes: {all_findings:?}"
         );
     }
 }

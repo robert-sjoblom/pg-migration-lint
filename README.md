@@ -254,6 +254,8 @@ formats = ["sarif", "sonarqube"]
 dir = "build/reports/migration-lint"
 
 # Optional prefix to strip from finding file paths before emitting reports.
+# Report paths are relative to the working directory and have no leading "./";
+# the prefix is matched against that path, by whole path components.
 # Useful when running from a project root but SonarQube expects module-relative paths.
 # Example: strip_prefix = "impl/" turns "impl/src/main/..." into "src/main/..."
 # Default: none
@@ -346,6 +348,8 @@ The same directives work inside XML comments:
 ```xml
 <!-- pgm-lint:suppress-file PGM001,PGM501 -->
 ```
+
+In an XML changelog, `pgm-lint:suppress` covers the whole changeset: put the comment directly above the `<changeSet>` line, or anywhere inside the changeset, and it suppresses the listed rules for every statement the changeset generates. It cannot pick one statement of a changeset, because findings are numbered by the generated SQL, not by XML lines. This needs the bridge JAR, which reports where each changeset starts. With the `update-sql` strategy use `pgm-lint:suppress-file`.
 
 Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments spanning multiple lines are not parsed for directives.
 

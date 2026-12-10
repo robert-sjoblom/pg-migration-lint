@@ -35,7 +35,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM301-PGM303, PGM401-PGM403, PGM501-PGM509)
 6. **Output** (`src/output/`): Emits SARIF, SonarQube JSON, or text
 
-Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations.
+Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations. A next-statement suppression covers one statement in a SQL file and the whole changeset in a Liquibase XML changelog (`SuppressionScope` in `src/suppress.rs`). Before the reports are written, `normalize_report_paths` (`src/main.rs`, `paths::report_path`) makes every finding's path relative to the working directory, without `./`, and applies `output.strip_prefix`; the SARIF reporter percent-encodes it into `artifactLocation.uri`.
 
 ### Intermediate Representation (IR)
 
@@ -313,7 +313,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - All public functions require doc comments
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
-- Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
+- Down migrations (`.down.sql` / `_down.sql` suffix, in any letter case) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
 - Error paths: config errors exit 2. A file with a statement that fails to parse is skipped without a warning, neither linted nor replayed, and does not change the exit code (known limitation, issue #352)
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 

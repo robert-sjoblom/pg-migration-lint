@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// lexicographically by filename. Each file becomes one `MigrationUnit`.
 ///
 /// Down migrations are detected by filename suffix: the stem (minus `.sql`)
-/// must end with `.down` or `_down`. A down migration undoes its up
+/// must end with `.down` or `_down`, in any ASCII case. A down migration undoes its up
 /// migration, the file of the same directory and name stem, so it is moved
 /// to directly follow that file instead of keeping its sort position.
 pub struct SqlLoader {
@@ -161,9 +161,10 @@ fn sort_by_file_name(files: &mut [PathBuf]) {
 }
 
 /// Detect down migration by checking that the filename (minus `.sql` extension)
-/// ends with `.down` or `_down`.
+/// ends with `.down` or `_down`, in any ASCII case.
 ///
-/// Matches: `000001_create_users.down.sql`, `V001__drop_table_down.sql`
+/// Matches: `000001_create_users.down.sql`, `V001__drop_table_down.sql`,
+/// `V001__DROP_TABLE.DOWN.SQL`
 /// Does not match: `downtown_orders.sql`, `V001_shutdown.sql`
 fn is_down_migration(filename: &str) -> bool {
     DownName::parse(filename).is_some()
@@ -184,8 +185,8 @@ impl<'a> DownName<'a> {
             Some((stem, extension)) if extension.eq_ignore_ascii_case("sql") => stem,
             _ => filename,
         };
-        ['.', '_'].into_iter().find_map(|separator| {
-            let stem = marked_stem.strip_suffix("down")?.strip_suffix(separator)?;
+        MARKER_SEPARATORS.into_iter().find_map(|separator| {
+            let stem = strip_marker(marked_stem, separator, "down")?;
             Some(Self { stem, separator })
         })
     }
@@ -193,13 +194,41 @@ impl<'a> DownName<'a> {
     /// The filenames, minus the `.sql` extension, that the up migration of
     /// this down migration can have, the preferred one first: the stem with
     /// an `up` marker written like the `down` one (`X.up` for `X.down`, `X_up`
-    /// for `X_down`), then the stem alone (`X`).
+    /// for `X_down`), then the stem alone (`X`). Each is spelled as
+    /// `up_pairing_name` spells the up migration's own name.
     fn up_names(&self) -> [String; 2] {
         [
             format!("{}{}up", self.stem, self.separator),
-            self.stem.to_string(),
+            up_pairing_name(self.stem),
         ]
     }
+}
+
+/// The characters that can start a `down` or `up` marker.
+const MARKER_SEPARATORS: [char; 2] = ['.', '_'];
+
+/// `stem` without a trailing `separator` and `marker`, the marker in any
+/// ASCII case: `strip_marker("V1.DOWN", '.', "down")` is `Some("V1")`.
+fn strip_marker<'a>(stem: &'a str, separator: char, marker: &str) -> Option<&'a str> {
+    let marker_start = stem.len().checked_sub(marker.len())?;
+    let written_marker = stem.get(marker_start..)?;
+    if !written_marker.eq_ignore_ascii_case(marker) {
+        return None;
+    }
+    stem.get(..marker_start)?.strip_suffix(separator)
+}
+
+/// The name an up migration is paired by: its filename minus the `.sql`
+/// extension, with a trailing `.up` or `_up` marker in lowercase, so that
+/// `X.UP.sql` and `X.up.sql` both pair with `X.down.sql` and `X.DOWN.sql`.
+/// The rest of the name is kept as written.
+fn up_pairing_name(stem: &str) -> String {
+    MARKER_SEPARATORS
+        .into_iter()
+        .find_map(|separator| {
+            strip_marker(stem, separator, "up").map(|rest| format!("{rest}{separator}up"))
+        })
+        .unwrap_or_else(|| stem.to_string())
 }
 
 /// The order `SqlLoader::load` loads files in, and the down migrations in it
@@ -214,8 +243,8 @@ struct ReplayOrder {
 ///
 /// The up migration of a down migration is the file in the same directory
 /// that is not itself a down migration and is named by `DownName::up_names`.
-/// Names are compared as written, so the pairing is as case-sensitive as the
-/// detection of the `down` marker; the `.sql` extension matches in any case.
+/// The `down` and `up` markers and the `.sql` extension match in any ASCII
+/// case; the rest of the name is compared as written.
 /// Several down migrations of one up migration follow it in their sorted
 /// order. A down migration without an up migration keeps its place and is
 /// returned in `unpaired_downs`, and so does every other file.
@@ -235,7 +264,7 @@ fn order_downs_after_their_ups(sorted_files: Vec<PathBuf>) -> ReplayOrder {
             continue;
         }
         if let Some(name) = file.file_stem() {
-            ups.entry((file.parent(), name.to_string_lossy().into_owned()))
+            ups.entry((file.parent(), up_pairing_name(&name.to_string_lossy())))
                 .or_insert(index);
         }
     }
@@ -348,9 +377,16 @@ mod tests {
             assert!(is_down_migration(&format!("V001__drop.down.{ext}")));
             assert!(is_down_migration(&format!("V001__drop_down.{ext}")));
             assert!(!is_down_migration(&format!("V001__create_users.{ext}")));
-            assert!(!is_down_migration(&format!("V001__drop.DOWN.{ext}")));
-            assert!(!is_down_migration(&format!("V001__drop_DOWN.{ext}")));
         }
+    }
+
+    #[test]
+    fn test_is_down_migration_marker_in_any_case() {
+        assert!(is_down_migration("V001__drop.DOWN.sql"));
+        assert!(is_down_migration("V001__drop_DOWN.sql"));
+        assert!(is_down_migration("V001__drop.Down.SQL"));
+        assert!(!is_down_migration("V001__SHUTDOWN.sql"));
+        assert!(!is_down_migration("DOWN.sql"));
     }
 
     #[test]
@@ -431,6 +467,52 @@ mod tests {
         assert_eq!(
             replay_order_of(&["m/000001_users.down.sql", "m/000001_users.up.sql"]),
             paths(&["m/000001_users.up.sql", "m/000001_users.down.sql"])
+        );
+    }
+
+    #[test]
+    fn an_uppercase_dot_down_follows_its_uppercase_dot_up() {
+        assert_eq!(
+            replay_order_of(&["m/000001_users.DOWN.sql", "m/000001_users.UP.sql"]),
+            paths(&["m/000001_users.UP.sql", "m/000001_users.DOWN.sql"])
+        );
+    }
+
+    #[test]
+    fn down_and_up_markers_pair_across_cases() {
+        assert_eq!(
+            replay_order_of(&[
+                "m/000001_users.DOWN.sql",
+                "m/000001_users.up.sql",
+                "m/V002__orders_down.sql",
+                "m/V002__orders_UP.SQL",
+            ]),
+            paths(&[
+                "m/000001_users.up.sql",
+                "m/000001_users.DOWN.sql",
+                "m/V002__orders_UP.SQL",
+                "m/V002__orders_down.sql",
+            ])
+        );
+    }
+
+    #[test]
+    fn an_uppercase_down_follows_the_up_named_by_its_bare_stem() {
+        assert_eq!(
+            replay_order_of(&["m/V001__users.DOWN.sql", "m/V001__users.sql"]),
+            paths(&["m/V001__users.sql", "m/V001__users.DOWN.sql"])
+        );
+        assert_eq!(
+            unpaired_downs_of(&["m/V001__users.DOWN.sql", "m/V001__users.sql"]),
+            paths(&[])
+        );
+    }
+
+    #[test]
+    fn the_name_before_the_marker_pairs_as_written() {
+        assert_eq!(
+            unpaired_downs_of(&["m/V001__USERS.down.sql", "m/V001__users.up.sql"]),
+            paths(&["m/V001__USERS.down.sql"])
         );
     }
 

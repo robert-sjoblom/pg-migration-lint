@@ -8,6 +8,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
     str::FromStr,
 };
 
@@ -49,6 +50,84 @@ impl Suppressions {
         }
 
         false
+    }
+
+    /// Check if a rule is suppressed for a finding at `finding_line` of a
+    /// unit with the given `scope`.
+    ///
+    /// In a [`SuppressionScope::Changeset`] the finding's own line is not
+    /// looked at: a next-statement directive that targets any line of the
+    /// changeset covers every finding of the changeset.
+    pub fn is_suppressed_in(
+        &self,
+        rule_id: RuleId,
+        finding_line: usize,
+        scope: &SuppressionScope,
+    ) -> bool {
+        match scope {
+            SuppressionScope::Statement => self.is_suppressed(rule_id, finding_line),
+            SuppressionScope::Changeset(lines) => {
+                self.file_level.contains(&rule_id)
+                    || self.line_level.iter().any(|(target_line, rules)| {
+                        lines.contains(target_line) && rules.contains(&rule_id)
+                    })
+            }
+        }
+    }
+}
+
+/// What a next-statement suppression directive covers in one migration unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuppressionScope {
+    /// The statement on the line the directive targets. A finding's line is
+    /// a line of the source file, as in a plain SQL migration.
+    Statement,
+    /// Every finding of the Liquibase XML changeset on these lines of the
+    /// source file. The lines of such a unit's findings count the SQL
+    /// statements Liquibase generated, not lines of the XML, so they cannot
+    /// be matched against the line a directive targets.
+    Changeset(RangeInclusive<usize>),
+}
+
+impl SuppressionScope {
+    /// The scope for a unit of `source` whose first line is `unit_first_line`
+    /// (1-based, `MigrationUnit::source_line_offset`).
+    ///
+    /// It is [`SuppressionScope::Changeset`] when that line opens a Liquibase
+    /// XML `<changeSet>` element: from that line through the line that closes
+    /// the element, or to the line before the next `<changeSet>` when no
+    /// closing tag comes first. Anything else is
+    /// [`SuppressionScope::Statement`]: a plain SQL file, or a Liquibase unit
+    /// whose changeset line is not known.
+    pub fn of_unit(source: &str, unit_first_line: usize) -> Self {
+        const CHANGESET_OPEN: &str = "<changeSet";
+        const CHANGESET_CLOSE: &str = "</changeSet>";
+
+        let Some(lines_before_unit) = unit_first_line.checked_sub(1) else {
+            return Self::Statement;
+        };
+        let mut lines = source.lines().enumerate().skip(lines_before_unit);
+        let Some((_, opening_line)) = lines.next() else {
+            return Self::Statement;
+        };
+        if !opening_line.contains(CHANGESET_OPEN) {
+            return Self::Statement;
+        }
+        if opening_line.contains(CHANGESET_CLOSE) {
+            return Self::Changeset(unit_first_line..=unit_first_line);
+        }
+
+        let mut last_line = unit_first_line;
+        for (index, line) in lines {
+            if line.contains(CHANGESET_OPEN) {
+                break;
+            }
+            last_line = index + 1;
+            if line.contains(CHANGESET_CLOSE) {
+                break;
+            }
+        }
+        Self::Changeset(unit_first_line..=last_line)
     }
 }
 
@@ -489,5 +568,136 @@ ALTER TABLE foo ADD COLUMN baz int;
         );
         assert!(s2.is_suppressed(RuleId::Pgm001, 4));
         assert!(!s2.is_suppressed(RuleId::Pgm001, 3));
+    }
+    const TWO_CHANGESETS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <!-- pgm-lint:suppress PGM001 -->
+    <changeSet id="1" author="dev">
+        <createIndex indexName="idx_a" tableName="orders"><column name="a"/></createIndex>
+        <!-- pgm-lint:suppress PGM502 -->
+        <createTable tableName="audit"><column name="event" type="text"/></createTable>
+    </changeSet>
+
+    <changeSet id="2" author="dev">
+        <createIndex indexName="idx_c" tableName="orders"><column name="c"/></createIndex>
+    </changeSet>
+    <changeSet id="3" author="dev"><sql>CREATE INDEX idx_d ON orders (d);</sql></changeSet>
+    <changeSet id="4" author="dev" runInTransaction="false"/>
+</databaseChangeLog>"#;
+
+    #[test]
+    fn a_changeset_scope_runs_from_the_opening_line_through_the_closing_line() {
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 4),
+            SuppressionScope::Changeset(4..=8)
+        );
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 10),
+            SuppressionScope::Changeset(10..=12)
+        );
+    }
+
+    #[test]
+    fn a_changeset_on_one_line_is_its_own_scope() {
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 13),
+            SuppressionScope::Changeset(13..=13)
+        );
+    }
+
+    #[test]
+    fn a_changeset_without_a_closing_tag_ends_before_the_next_changeset() {
+        let source = "<changeSet id=\"1\" author=\"dev\"\n  runInTransaction=\"false\"/>\n<changeSet id=\"2\" author=\"dev\">\n</changeSet>";
+        assert_eq!(
+            SuppressionScope::of_unit(source, 1),
+            SuppressionScope::Changeset(1..=2)
+        );
+    }
+
+    #[test]
+    fn a_unit_that_does_not_start_on_a_changeset_line_has_statement_scope() {
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 1),
+            SuppressionScope::Statement
+        );
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 5),
+            SuppressionScope::Statement
+        );
+        assert_eq!(
+            SuppressionScope::of_unit("CREATE TABLE t (id int);\n", 1),
+            SuppressionScope::Statement
+        );
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 0),
+            SuppressionScope::Statement
+        );
+        assert_eq!(
+            SuppressionScope::of_unit(TWO_CHANGESETS, 99),
+            SuppressionScope::Statement
+        );
+    }
+
+    #[test]
+    fn a_comment_above_a_changeset_covers_every_generated_line_of_it() {
+        let suppressions = parse_suppressions(TWO_CHANGESETS);
+        let first_changeset = SuppressionScope::of_unit(TWO_CHANGESETS, 4);
+
+        for generated_line in [4, 5, 6, 40] {
+            assert!(
+                suppressions.is_suppressed_in(RuleId::Pgm001, generated_line, &first_changeset),
+                "line {generated_line}"
+            );
+        }
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm002, 4, &first_changeset));
+    }
+
+    #[test]
+    fn a_comment_inside_a_changeset_covers_the_changeset() {
+        let suppressions = parse_suppressions(TWO_CHANGESETS);
+        let first_changeset = SuppressionScope::of_unit(TWO_CHANGESETS, 4);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm502, 4, &first_changeset));
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm502, 5, &first_changeset));
+    }
+
+    #[test]
+    fn a_comment_for_one_changeset_does_not_cover_another() {
+        let suppressions = parse_suppressions(TWO_CHANGESETS);
+        let second_changeset = SuppressionScope::of_unit(TWO_CHANGESETS, 10);
+
+        for generated_line in [4, 7, 10, 11] {
+            assert!(
+                !suppressions.is_suppressed_in(RuleId::Pgm001, generated_line, &second_changeset),
+                "line {generated_line}"
+            );
+            assert!(
+                !suppressions.is_suppressed_in(RuleId::Pgm502, generated_line, &second_changeset),
+                "line {generated_line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_level_comment_covers_every_changeset() {
+        let source = format!("<!-- pgm-lint:suppress-file PGM003 -->\n{TWO_CHANGESETS}");
+        let suppressions = parse_suppressions(&source);
+
+        assert!(suppressions.is_suppressed_in(
+            RuleId::Pgm003,
+            11,
+            &SuppressionScope::of_unit(&source, 11)
+        ));
+    }
+
+    #[test]
+    fn statement_scope_matches_the_finding_line_only() {
+        let source =
+            "-- pgm-lint:suppress PGM001\nCREATE INDEX a ON t (a);\nCREATE INDEX b ON t (b);\n";
+        let suppressions = parse_suppressions(source);
+        let scope = SuppressionScope::of_unit(source, 1);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 2, &scope));
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm001, 3, &scope));
     }
 }

@@ -53,6 +53,14 @@ The changed file names come from the pull request, so the linter reads them from
 
 When using the config file, the `--format` flag is not needed -- the tool reads formats from `[output].formats` in the config.
 
+## Severity
+
+The Generic Issue Import format carries severity on the rule, not on the issue, so every issue is imported at its rule's default severity and impact. A finding that pg-migration-lint reports at a lower severity is not lowered in SonarQube. This affects findings in down migrations, which the text and SARIF output cap to INFO, and the statements that PGM006, PGM007 and PGM020 report below their default severity. To keep down migrations out of SonarQube, leave them out of the changed file list or exclude them with `sonar.exclusions`.
+
+## File paths
+
+`filePath` is relative to the directory the linter runs in and has no leading `./`. Run the linter from the directory SonarQube uses as the project base directory, or set `strip_prefix` under `[output]` to remove a leading directory (`strip_prefix = "impl/"` turns `impl/db/V001.sql` into `db/V001.sql`).
+
 ## Repeated findings
 
 When one rule fires at least `group_threshold` times in one file (default 5, set under `[output]`), the findings are imported as one issue. The lowest-line finding is the primary location and the others are secondary locations, each with its own message. The issue's effort is the rule's effort times the number of findings in the group. Set `group_threshold = 0` to import one issue per finding.

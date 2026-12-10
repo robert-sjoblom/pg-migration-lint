@@ -26,13 +26,13 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
-Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
+Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`, in any ASCII letter case (`X.DOWN.sql`, `X_Down.SQL`). Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 
 A down migration undoes a migration rather than following it, so it never changes the replayed schema (§3.3): every migration after it is linted against the schema the up migrations build. A changed down migration is linted against the schema right after its up migration: `catalog_before` is the catalog there, and `catalog_after` and `tables_created_in_change` add the down migration's own effect in copies that are dropped once its rules have run. Its findings are capped to INFO (PGM901).
 
 The up migration of a down migration is found by filename, in the same directory only. For `X.down.sql` it is `X.up.sql`, or else `X.sql`; for `X_down.sql` it is `X_up.sql`, or else `X.sql`. The loader moves each down migration to directly follow its up migration in the order the files are replayed and linted in, wherever its filename sorts (a go-migrate `000001_create_users.down.sql` sorts before `000001_create_users.up.sql`), so linting only a changed down file still replays the history through its up migration first. No other file changes place.
 
-- Names are compared as written (case-sensitive, like the `down` marker); the `.sql` extension matches in any case.
+- The `down` and `up` markers and the `.sql` extension match in any ASCII letter case, so `X.DOWN.sql` pairs with `X.up.sql`, `X.UP.sql` or `X.sql`. The rest of the name is compared as written (case-sensitive): `x.down.sql` does not pair with `X.up.sql`.
 - A file that is itself a down migration is never an up migration: `X_down_down.sql` does not pair with `X_down.sql`.
 - Two down migrations of one up migration (`X.down.sql` and `X_down.sql` next to `X.sql`) both follow it, in filename order, and each is linted against the schema right after it.
 - A marker pairs only with the same separator: `X.down.sql` does not pair with `X_up.sql`, nor `X_down.sql` with `X.up.sql`.
@@ -1029,6 +1029,8 @@ A directive is a whole-line `--` comment (or a single-line `<!-- ... -->` commen
 
 Multiple rules in one comment: `-- pgm-lint:suppress PGM001,PGM501`
 
+In a Liquibase XML changelog the scope of `pgm-lint:suppress` is the changeset, not one statement. A changeset's findings are numbered from its `<changeSet>` line by the SQL statements Liquibase generates, which are not lines of the XML, so a directive cannot pick one of them. A directive whose next non-comment line is the `<changeSet>` line, or any line of the changeset through its `</changeSet>` line, covers every finding of that changeset and none of another changeset. This needs the changeset's line, which only the bridge strategy reports: with `update-sql`, use `pgm-lint:suppress-file`.
+
 Suppressions apply before grouping (§7.4). A next-statement suppression removes that one statement from its group and from the count that decides whether the rule's findings are grouped; a file-level suppression removes the whole group.
 
 Suppressions apply after every rule has run, so suppressing one rule's findings never changes what another rule reports. In particular, the rules that leave a statement PostgreSQL rejects to PGM027 still skip it when PGM027's finding is suppressed; only disabling PGM027 in the configuration stops them skipping it (see PGM027).
@@ -1159,9 +1161,13 @@ SonarQube 10.3+ format: rule metadata (`cleanCodeAttribute`, `type`, `impacts`) 
 
 An ungrouped finding has no `secondaryLocations`.
 
+The format has no severity per issue: `severity`, `type` and `impacts` exist only on a `rules` entry, and an issue names its rule. Every issue is therefore imported at its rule's default severity and impact. A finding that the tool reports at another severity keeps that severity in the text and SARIF output and for `--fail-on`, but not in SonarQube: a down migration finding capped to INFO (PGM901), and the statements PGM006, PGM007 and PGM020 report below their default.
+
 ### 7.2 SARIF
 
 Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v4`. This produces inline PR annotations with no API integration needed.
+
+`artifactLocation.uri` is the finding's report path (§7.5) as a URI reference: forward slashes, and every character RFC 3986 does not allow in a path segment percent-encoded as UTF-8 (`db/my migrations/003 no#pk.sql` becomes `db/my%20migrations/003%20no%23pk.sql`). A path that is still absolute, a file outside the working directory, becomes a `file:///` URI.
 
 A grouped finding (§7.4) is one result. Its `locations` hold one location per finding, lowest line first, and each location carries that finding's own `message`. GitHub Code Scanning shows only the first location, so the result message is the first finding's message followed by the other lines (§7.4), for example `Also at lines 2, 3.` GitHub rejects an upload in which one result has more than 1,000 locations, so a group of more than 1,000 findings becomes one result per 1,000 findings, each built the same way.
 
@@ -1196,6 +1202,16 @@ When one rule fires many times in one file (for example 192 `DROP TABLE` stateme
 - **Counting**: a group is one finding everywhere findings are counted: the `pg-migration-lint: N finding(s)` summary, the `github-review` severity table and `findings-count` output. `--fail-on` compares each finding's severity with the threshold, and a group keeps the severity of its members, so grouping never changes the exit code.
 - **Reporters**: SARIF (§7.2), SonarQube (§7.1) and text (§7.3) as described above. `github-review` posts one inline comment for the group, anchored at its lowest-line location that lies in the pull request's diff. The comment shows that location's message and names the other lines, earlier ones included, in a second paragraph. In a modified file the group's lowest line can be old code outside the diff while a later member is new, so only a group with no location in the diff is listed in the summary comment ("outside this pull request's diff"), with the other lines named after its message.
 - **Single-file changelogs**: Code Scanning and SonarQube track an alert or issue by its primary location. When one file keeps growing (a single-file Liquibase changelog, or a long-lived file edited in place), a new violation of a rule that already has a group in that file joins the existing group instead of showing up as a new alert or issue. Such layouts may want `group_threshold = 0`.
+
+### 7.5 Report paths
+
+Every reporter names a finding's file by the same path, worked out once before the reports are written:
+
+1. `./` components are dropped, so the default config lookup (paths resolved against `.`) gives `db/migrations/V001.sql`, not `./db/migrations/V001.sql`.
+2. An absolute path under the working directory becomes relative to it, so `--config /abs/repo/pg-migration-lint.toml` gives the same paths as `--config pg-migration-lint.toml` run from `/abs/repo`. A file outside the working directory keeps its absolute path, and a relative path is never resolved (`../shared/V001.sql` stays).
+3. `[output] strip_prefix`, when set, is removed from the front of that path. It matches whole path components (`db` matches `db/x.sql`, not `database/x.sql`), with or without a trailing `/` or a leading `./`. An absolute `strip_prefix` is matched against the absolute path from before step 2. A path that does not start with it is left alone.
+
+Changed-file matching (`--changed-files`) and `github-review` comment placement use the path before step 3.
 
 ---
 

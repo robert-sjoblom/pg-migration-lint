@@ -153,32 +153,64 @@ pub fn load_liquibase(
     }
 }
 
-/// Try bridge -> update-sql in order.
+/// Try bridge -> update-sql in order. When neither succeeds, the error
+/// carries the reason each one failed, or says that it was not configured.
 fn load_auto(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
-    // Try bridge first
-    if config.bridge_jar_path.is_some() {
-        match load_with_bridge(config, paths) {
+    let bridge_failure =
+        match attempt_if_configured(&config.bridge_jar_path, || load_with_bridge(config, paths)) {
             Ok(units) => return Ok(units),
-            Err(_) => { /* fall through to next strategy */ }
+            Err(failure) => failure,
+        };
+    let updatesql_failure =
+        match attempt_if_configured(&config.binary_path, || load_with_updatesql(config, paths)) {
+            Ok(units) => return Ok(units),
+            Err(failure) => failure,
+        };
+
+    Err(auto_strategy_error(&bridge_failure, &updatesql_failure))
+}
+
+/// Why one loader of the `auto` strategy produced nothing.
+#[derive(Debug)]
+enum LoaderFailure {
+    /// The setting the loader needs is absent, so it was not tried.
+    NotConfigured,
+    /// The loader was tried and failed.
+    Failed(LoadError),
+}
+
+impl LoaderFailure {
+    fn describe(&self, setting: &str) -> String {
+        match self {
+            Self::NotConfigured => format!("not tried, {setting} is not configured"),
+            Self::Failed(error) => error.to_string(),
         }
     }
+}
 
-    // Try update-sql
-    if config.binary_path.is_some() {
-        match load_with_updatesql(config, paths) {
-            Ok(units) => return Ok(units),
-            Err(_) => { /* fall through to error */ }
-        }
+fn attempt_if_configured<T>(
+    setting: &Option<T>,
+    load: impl FnOnce() -> Result<Vec<RawMigrationUnit>, LoadError>,
+) -> Result<Vec<RawMigrationUnit>, LoaderFailure> {
+    if setting.is_none() {
+        return Err(LoaderFailure::NotConfigured);
     }
+    load().map_err(LoaderFailure::Failed)
+}
 
-    Err(LoadError::Config {
-        message: "Liquibase strategy 'auto' failed: neither bridge JAR nor update-sql succeeded. \
-                  Ensure a JRE is available and either bridge_jar_path or binary_path is configured."
-            .to_string(),
-    })
+fn auto_strategy_error(bridge: &LoaderFailure, updatesql: &LoaderFailure) -> LoadError {
+    LoadError::Config {
+        message: format!(
+            "Liquibase strategy 'auto' failed: neither the bridge JAR nor update-sql succeeded.\n  \
+             bridge: {}\n  update-sql: {}\n\
+             Ensure a JRE is available and either bridge_jar_path or binary_path is configured.",
+            bridge.describe("bridge_jar_path"),
+            updatesql.describe("binary_path"),
+        ),
+    }
 }
 
 /// Load using the bridge JAR strategy.
@@ -435,5 +467,66 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert!(units[0].sql.contains("CREATE TABLE a"));
         assert!(units[0].sql.contains("CREATE TABLE b"));
+    }
+    fn auto_config(bridge_jar: Option<&str>, binary: Option<&str>) -> LiquibaseConfig {
+        LiquibaseConfig {
+            bridge_jar_path: bridge_jar.map(PathBuf::from),
+            binary_path: binary.map(PathBuf::from),
+            properties_file: None,
+            strategy: "auto".to_string(),
+        }
+    }
+
+    fn auto_failure_message(config: &LiquibaseConfig) -> String {
+        let changelog = [PathBuf::from("changelog/master.xml")];
+        match load_liquibase(config, &changelog) {
+            Err(error) => error.to_string(),
+            Ok(units) => panic!("expected the auto strategy to fail, got {units:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_reports_why_both_loaders_failed() {
+        let message = auto_failure_message(&auto_config(
+            Some("no-such-dir/liquibase-bridge.jar"),
+            Some("no-such-dir/liquibase"),
+        ));
+
+        assert!(
+            message.contains("bridge: Liquibase bridge failed: Bridge JAR not found at: no-such-dir/liquibase-bridge.jar"),
+            "{message}"
+        );
+        assert!(
+            message.contains("update-sql: Liquibase bridge failed: Failed to execute liquibase at 'no-such-dir/liquibase'"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn auto_says_which_loader_was_not_configured() {
+        let message = auto_failure_message(&auto_config(None, Some("no-such-dir/liquibase")));
+
+        assert!(
+            message.contains("bridge: not tried, bridge_jar_path is not configured"),
+            "{message}"
+        );
+        assert!(
+            message.contains("update-sql: Liquibase bridge failed: Failed to execute liquibase"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn auto_with_nothing_configured_names_both_settings() {
+        let message = auto_failure_message(&auto_config(None, None));
+
+        assert!(
+            message.contains("bridge: not tried, bridge_jar_path is not configured"),
+            "{message}"
+        );
+        assert!(
+            message.contains("update-sql: not tried, binary_path is not configured"),
+            "{message}"
+        );
     }
 }

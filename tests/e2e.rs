@@ -1793,6 +1793,121 @@ fail_on = "info"
     }
 }
 
+fn write_repo_with_an_awkwardly_named_migration(root: &Path, strip_prefix_line: &str) {
+    let migrations = root.join("db").join("my migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("001 no#pk.sql"),
+        "CREATE TABLE nopk (a int);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        root.join("pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [\"db/my migrations\"]\n\n[output]\nformats = [\"sarif\", \"sonarqube\"]\ndir = \"out\"\n{strip_prefix_line}\n"
+        ),
+    )
+    .expect("write config");
+}
+
+fn sarif_uris(root: &Path) -> Vec<String> {
+    let content = std::fs::read_to_string(root.join("out/findings.sarif")).expect("read sarif");
+    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse sarif");
+    parsed["runs"][0]["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|result| {
+            result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .expect("uri")
+                .to_string()
+        })
+        .collect()
+}
+
+fn sonarqube_file_paths(root: &Path) -> Vec<String> {
+    let content = std::fs::read_to_string(root.join("out/findings.json")).expect("read json");
+    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse json");
+    parsed["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .map(|issue| {
+            issue["primaryLocation"]["filePath"]
+                .as_str()
+                .expect("filePath")
+                .to_string()
+        })
+        .collect()
+}
+
+fn run_lint_in(root: &Path, args: &[&str]) -> Output {
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[test]
+fn default_config_lookup_reports_paths_without_a_leading_dot_slash() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_repo_with_an_awkwardly_named_migration(tmp.path(), "");
+
+    let output = run_lint_in(tmp.path(), &["--fail-on", "none"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        sonarqube_file_paths(tmp.path()),
+        ["db/my migrations/001 no#pk.sql"]
+    );
+    assert_eq!(
+        sarif_uris(tmp.path()),
+        ["db/my%20migrations/001%20no%23pk.sql"]
+    );
+}
+
+#[test]
+fn strip_prefix_applies_with_the_default_config_lookup() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_repo_with_an_awkwardly_named_migration(tmp.path(), "strip_prefix = \"db/\"");
+
+    let output = run_lint_in(tmp.path(), &["--fail-on", "none"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        sonarqube_file_paths(tmp.path()),
+        ["my migrations/001 no#pk.sql"]
+    );
+    assert_eq!(
+        sarif_uris(tmp.path()),
+        ["my%20migrations/001%20no%23pk.sql"]
+    );
+}
+
+#[test]
+fn an_absolute_config_path_reports_paths_relative_to_the_working_directory() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_repo_with_an_awkwardly_named_migration(tmp.path(), "");
+    let config = tmp.path().join("pg-migration-lint.toml");
+
+    let output = run_lint_in(
+        tmp.path(),
+        &["--config", &config.to_string_lossy(), "--fail-on", "none"],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        sonarqube_file_paths(tmp.path()),
+        ["db/my migrations/001 no#pk.sql"]
+    );
+    assert_eq!(
+        sarif_uris(tmp.path()),
+        ["db/my%20migrations/001%20no%23pk.sql"]
+    );
+}
+
 // ===========================================================================
 // Config path resolution: config in a different directory
 // ===========================================================================
