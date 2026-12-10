@@ -161,6 +161,32 @@ fn test_parse_smallserial_type() {
     }
 }
 
+#[rstest]
+#[case::serial("serial")]
+#[case::bigserial("bigserial")]
+#[case::smallserial("smallserial")]
+fn serial_column_is_not_null(#[case] serial_type: &str) {
+    let nodes = parse_sql(&format!("CREATE TABLE t (id {serial_type}, v text);"));
+
+    let IrNode::CreateTable(ct) = &nodes[0].node else {
+        panic!("Expected CreateTable, got: {:?}", nodes[0].node);
+    };
+    let nullable: Vec<bool> = ct.columns.iter().map(|col| col.nullable).collect();
+    assert_eq!(nullable, [false, true]);
+}
+
+#[test]
+fn identity_column_is_recorded_as_generated() {
+    let nodes = parse_sql("CREATE TABLE t (id bigint GENERATED ALWAYS AS IDENTITY, v text);");
+
+    let IrNode::CreateTable(ct) = &nodes[0].node else {
+        panic!("Expected CreateTable, got: {:?}", nodes[0].node);
+    };
+    let generated: Vec<Option<GeneratedColumn>> =
+        ct.columns.iter().map(|col| col.generated).collect();
+    assert_eq!(generated, [Some(GeneratedColumn::Identity), None]);
+}
+
 #[test]
 fn test_parse_varchar_with_modifier() {
     let sql = "CREATE TABLE t (name varchar(100));";
