@@ -78,7 +78,7 @@ Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
 - `ResolvedName` (`src/names.rs`) - a resolved name: `relation()` is its catalog key, `name()` the bare name, `display_name()` the name for messages (bare when the schema came from `default_schema`, `schema.name` when the SQL wrote one)
 - `RelationName { schema, name }` (`src/names.rs`) - the catalog key; the schema is never optional, and there is no `Display` impl, so a key can't leak `public.` into messages
-- `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial }`
+- `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial, generated }` - `generated` is `Some(GeneratedColumn::Identity)` or `Some(GeneratedColumn::Expression)` for a `GENERATED` column
 - `TypeName { name, modifiers }` - e.g., `varchar(100)` has modifiers `[100]`
 - `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }`, `Other`
 - `TableConstraint` - enum: `PrimaryKey`, `ForeignKey`, `Unique`, `Check`, `Exclude`

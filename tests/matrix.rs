@@ -81,6 +81,7 @@ fn test_matrix_add_column_not_null_with_volatile_default() {
             }),
             is_inline_pk: false,
             is_serial: false,
+            generated: None,
         })],
     }))];
 
@@ -109,6 +110,7 @@ fn test_matrix_add_column_not_null_without_default() {
             default_expr: None,
             is_inline_pk: false,
             is_serial: false,
+            generated: None,
         })],
     }))];
 
@@ -207,6 +209,7 @@ fn test_matrix_create_table_no_pk_with_fk_no_index() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
             ColumnDef {
                 name: "customer_id".to_string(),
@@ -215,6 +218,7 @@ fn test_matrix_create_table_no_pk_with_fk_no_index() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
         ],
         constraints: vec![TableConstraint::ForeignKey {
@@ -259,6 +263,7 @@ fn test_matrix_create_table_no_pk_but_unique_not_null() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
             ColumnDef {
                 name: "name".to_string(),
@@ -267,6 +272,7 @@ fn test_matrix_create_table_no_pk_but_unique_not_null() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
         ],
         constraints: vec![TableConstraint::Unique {
@@ -483,6 +489,7 @@ fn test_matrix_create_table_with_bad_types() {
                 }),
                 is_inline_pk: true,
                 is_serial: true,
+                generated: None,
             },
             // PGM101: timestamp without time zone
             ColumnDef {
@@ -492,6 +499,7 @@ fn test_matrix_create_table_with_bad_types() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
             // PGM103: char(10)
             ColumnDef {
@@ -501,6 +509,7 @@ fn test_matrix_create_table_with_bad_types() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
             // PGM104: money
             ColumnDef {
@@ -510,6 +519,7 @@ fn test_matrix_create_table_with_bad_types() {
                 default_expr: None,
                 is_inline_pk: false,
                 is_serial: false,
+                generated: None,
             },
         ],
         constraints: vec![],
