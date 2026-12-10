@@ -3,9 +3,11 @@
 //! These tests exercise the full pipeline including CLI argument parsing, config loading,
 //! output file generation, and exit codes.
 
+use pg_migration_lint::config::OutputFormat;
 use pg_migration_lint::rules::RuleId;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use strum::VariantArray;
 
 /// Locate the compiled binary built by `cargo test`.
 fn binary_path() -> PathBuf {
@@ -472,16 +474,10 @@ fn test_sarif_output_file_created() {
     );
 }
 
-fn assert_exits_2_saying_sonarqube_was_removed(output: &Output) {
+fn assert_exits_2_with_stderr(output: &Output, expected_stderr: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(
-        stderr.contains(
-            "Invalid configuration: the output format 'sonarqube' was removed in 3.0. \
-             Remaining formats: sarif, text"
-        ),
-        "stderr: {stderr}"
-    );
+    assert_eq!(stderr, expected_stderr);
 }
 
 #[test]
@@ -499,12 +495,21 @@ fn a_config_asking_for_the_removed_sonarqube_format_is_a_config_error() {
 
     let output = run_lint(&["--config", &config_path.to_string_lossy()]);
 
-    assert_exits_2_saying_sonarqube_was_removed(&output);
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: Failed to load configuration from {}: Invalid configuration: \
+             the output format 'sonarqube' in output.formats was removed in 3.0. \
+             Remaining formats: sarif, text\n",
+            config_path.display()
+        ),
+    );
     assert!(!output_dir.exists(), "no report is written");
 }
 
 #[test]
-fn the_format_flag_asking_for_the_removed_sonarqube_format_is_a_config_error() {
+fn the_format_flag_asking_for_the_removed_sonarqube_format_exits_2_without_calling_it_configuration()
+ {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -523,8 +528,197 @@ fn the_format_flag_asking_for_the_removed_sonarqube_format_is_a_config_error() {
         "sonarqube",
     ]);
 
-    assert_exits_2_saying_sonarqube_was_removed(&output);
+    assert_exits_2_with_stderr(
+        &output,
+        "Error: the output format 'sonarqube' for --format was removed in 3.0. \
+         Remaining formats: sarif, text\n",
+    );
     assert!(!output_dir.exists(), "no report is written");
+}
+
+fn lint_fixture_with_formats(
+    tmp: &Path,
+    fixture: &str,
+    config_formats: &[&str],
+    extra_args: &[&str],
+) -> Output {
+    let config_path = write_temp_config(
+        tmp,
+        &fixture_path(fixture).join("migrations").to_string_lossy(),
+        &tmp.join("output").to_string_lossy(),
+        config_formats,
+        "none",
+    );
+    let config_arg = config_path.to_string_lossy().to_string();
+    let mut args = vec!["--config", config_arg.as_str()];
+    args.extend(extra_args);
+    run_lint(&args)
+}
+
+fn lint_clean_fixture_with_formats(
+    tmp: &Path,
+    config_formats: &[&str],
+    format_arg: Option<&str>,
+) -> Output {
+    match format_arg {
+        Some(format_arg) => {
+            lint_fixture_with_formats(tmp, "clean", config_formats, &["--format", format_arg])
+        }
+        None => lint_fixture_with_formats(tmp, "clean", config_formats, &[]),
+    }
+}
+
+#[test]
+fn format_argument_in_upper_case_writes_that_report() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_clean_fixture_with_formats(tmp.path(), &["text"], Some("SARIF"));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        tmp.path().join("output/findings.sarif").exists(),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn config_formats_in_upper_case_write_those_reports() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_fixture_with_formats(tmp.path(), "all-rules", &["SARIF", "Text"], &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(tmp.path().join("output/findings.sarif").exists());
+    assert!(stdout.contains("V001__baseline.sql"), "stdout: {stdout}");
+}
+
+#[rstest::rstest]
+#[case::unknown_name("junit")]
+#[case::misspelled("sarfi")]
+#[case::empty("")]
+fn unknown_format_argument_exits_2_before_linting(#[case] format_arg: &str) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_clean_fixture_with_formats(tmp.path(), &["sarif"], Some(format_arg));
+
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: unknown output format '{format_arg}' for --format. \
+             Valid values: sarif, text\n"
+        ),
+    );
+    assert!(!tmp.path().join("output").exists());
+}
+
+#[rstest::rstest]
+#[case::two_formats("text,sarif")]
+#[case::trailing_comma("sarif,")]
+fn comma_list_as_format_argument_exits_2_saying_where_several_formats_go(#[case] format_arg: &str) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_clean_fixture_with_formats(tmp.path(), &["sarif"], Some(format_arg));
+
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: unknown output format '{format_arg}' for --format. \
+             Valid values: sarif, text. --format takes one format; to write several reports, \
+             list them under [output] formats in the config file\n"
+        ),
+    );
+    assert!(!tmp.path().join("output").exists());
+}
+
+#[rstest::rstest]
+#[case::unknown_name(
+    "junit",
+    "Error: unknown output format 'junit' for --format. Valid values: sarif, text\n"
+)]
+#[case::removed_format(
+    "sonarqube",
+    "Error: the output format 'sonarqube' for --format was removed in 3.0. \
+     Remaining formats: sarif, text\n"
+)]
+fn validate_config_rejects_an_unknown_format_argument(
+    #[case] format_arg: &str,
+    #[case] expected_stderr: &str,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_fixture_with_formats(
+        tmp.path(),
+        "clean",
+        &["sarif"],
+        &["--validate-config", "--format", format_arg],
+    );
+
+    assert_exits_2_with_stderr(&output, expected_stderr);
+}
+
+#[test]
+fn list_rules_rejects_a_config_file_with_an_unknown_format() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output =
+        lint_fixture_with_formats(tmp.path(), "clean", &["sarif", "junit"], &["--list-rules"]);
+
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: Failed to load configuration from {}: Invalid configuration: \
+             unknown output format 'junit' in output.formats. Valid values: sarif, text\n",
+            tmp.path().join("pg-migration-lint.toml").display()
+        ),
+    );
+}
+
+fn paragraph_starting_with<'a>(text: &'a str, start: &str) -> &'a str {
+    text.split("\n\n")
+        .find(|paragraph| paragraph.trim_start().starts_with(start))
+        .unwrap_or_else(|| panic!("no paragraph starts with {start:?} in:\n{text}"))
+}
+
+#[test]
+fn every_output_format_is_named_in_the_format_help_and_the_output_config_reference() {
+    let help = run_lint(&["--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    let format_help = paragraph_starting_with(&help, "--format");
+    let reference = run_lint(&["--explain-config", "output"]);
+    let reference = String::from_utf8_lossy(&reference.stdout);
+    let formats_values = paragraph_starting_with(&reference, "formats =")
+        .lines()
+        .find(|line| line.trim_start().starts_with("Values:"))
+        .expect("the formats entry lists its values");
+
+    for format in OutputFormat::VARIANTS {
+        let name = format.name();
+        assert!(format_help.contains(name), "{name} in: {format_help}");
+        assert!(
+            formats_values.contains(&format!("\"{name}\"")),
+            "{name} in: {formats_values}"
+        );
+    }
+}
+
+#[test]
+fn unknown_format_in_the_config_file_exits_2_before_linting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_clean_fixture_with_formats(tmp.path(), &["sarif", "junit"], None);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr
+            .contains("unknown output format 'junit' in output.formats. Valid values: sarif, text"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("finding(s)"), "stderr: {stderr}");
+    assert!(!tmp.path().join("output").exists());
 }
 
 #[test]

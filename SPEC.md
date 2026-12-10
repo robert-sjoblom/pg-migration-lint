@@ -1048,7 +1048,9 @@ enabled = []
 # severity = "MAJOR"
 
 [output]
-# Formats to produce: "sarif", "text"
+# Formats to produce: "sarif", "text", in any letter case.
+# Any other name is a config error (exit 2), as is any other --format value.
+# --format takes one format.
 formats = ["sarif", "text"]
 
 # Output directory
@@ -1069,7 +1071,9 @@ fail_on = "critical"
 
 ## 7. Output Formats
 
-The formats are `sarif` and `text`. The `sonarqube` format was removed in 3.0: `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) whose message says so and names the remaining formats.
+The formats are `sarif` and `text`, read in any letter case. Any other name in `output.formats` or as `--format` is an error (exit 2) before anything is linted, and its message names the valid formats. The name in `output.formats` is a config error, so every command that loads the config file rejects it; `--format` takes one format, so a comma-separated list is an unknown name too. The `sonarqube` format was removed in 3.0, and the message for that name says so and names the remaining formats. Both messages say where the name was written, `in output.formats` or `for --format`, and the one for a `--format` value with a comma in it adds that several formats go in the config file.
+
+`--format` is checked by lint runs and by `--validate-config`. `--list-rules`, `--explain` and `--explain-config` ignore the flag, whatever its value. Names are matched in any letter case but are not trimmed, so `" sarif"` is an unknown name.
 
 ### 7.1 SARIF
 
@@ -1132,7 +1136,8 @@ OPTIONS:
   --config <path>              Config file (default: ./pg-migration-lint.toml)
   --changed-files <list>       Comma-separated list of changed files
   --changed-files-from <path>  File containing changed file paths (one per line)
-  --format <fmt>               Override output format (sarif|text)
+  --format <fmt>               Override output format with one of
+                               sarif|text (in any letter case)
   --fail-on <severity>         Override exit code threshold
   --explain <rule>             Print rule explanation and exit
 
@@ -1271,3 +1276,4 @@ pg-migration-lint/
 | 1.38    | 2026-12-12 | PGM108 (column uses `varchar(n)` instead of `text`) is opt-in (3.0, breaking): it runs only when listed in `rules.enabled`. A length limit is often a deliberate constraint, and `varchar(255)` is how a string column is usually written in Liquibase; on real histories it was the largest style rule (594 findings) and 17 of 17 sampled were noise. Its triggers, severity and message are unchanged. |
 | 1.39    | 2026-12-12 | An unknown `[migrations] strategy` is a config error (exit 2) that names the valid values (3.0, breaking). It printed a note and loaded the paths as plain SQL files. An unknown `[liquibase] strategy` is the same error when the config is loaded, whatever `[migrations] strategy` is; it was an error only when the Liquibase loader ran. Names are matched exactly. |
 | 1.40    | 2026-12-12 | A section or key the config file format does not have is a config error (exit 2) (3.0, breaking); it was read as if the key were not there. The message names every unknown section and key with its line and its section, in file order, and lists what is valid there (§6). `migrations.include` and `migrations.exclude` stay valid keys. Every error from loading the config file now names the file: `Failed to load configuration from {path}: ...`. |
+| 1.41    | 2026-12-12 | An unknown output format is an error (3.0, breaking). A name other than `sarif` or `text` in `output.formats` is a config error (exit 2), and so is one given as `--format` (exit 2, before any migration is read); the message names the valid formats. Before, the tool warned, wrote no report for that name and exited as if it had. Format names are read in any letter case, so `--format SARIF` now writes the SARIF report. `--format` takes one format, and a comma-separated list is an unknown name. `sonarqube` keeps its own message saying the format was removed in 3.0. |

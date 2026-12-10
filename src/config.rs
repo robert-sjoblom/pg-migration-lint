@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use strum::VariantArray;
+use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// Why a config file could not be loaded.
@@ -38,22 +40,83 @@ fn below_header_when_several(messages: &[String]) -> String {
         .collect()
 }
 
-/// The output formats `output.formats` and `--format` accept.
-pub const OUTPUT_FORMATS: [&str; 2] = ["sarif", "text"];
+/// A report format, as named by `--format` and `[output] formats`.
+///
+/// The variants are the only list of formats: the names the tool accepts and
+/// the reporters `main` selects both come from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum OutputFormat {
+    /// SARIF 2.1.0, for GitHub Code Scanning.
+    Sarif,
+    /// Human-readable text on stdout.
+    Text,
+}
 
 const REMOVED_SONARQUBE_FORMAT: &str = "sonarqube";
 
-/// Rejects an output format that was removed, naming the ones that remain.
-///
-/// A format that never existed is not rejected here: `main` warns and skips it.
-pub fn reject_removed_output_format(format: &str) -> Result<(), ConfigError> {
-    if format.eq_ignore_ascii_case(REMOVED_SONARQUBE_FORMAT) {
-        return Err(ConfigError::Validation(format!(
-            "the output format '{format}' was removed in 3.0. Remaining formats: {}",
-            OUTPUT_FORMATS.join(", ")
-        )));
+impl OutputFormat {
+    /// Reads a format name, ignoring ASCII case. Whitespace and separators
+    /// are not trimmed, so `"text,sarif"` is no format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UnknownOutputFormat`] for any other name, telling a format
+    /// that was removed from one that never existed.
+    pub fn parse(name: &str) -> Result<Self, UnknownOutputFormat> {
+        if let Some(format) = Self::VARIANTS
+            .iter()
+            .find(|format| name.eq_ignore_ascii_case(format.name()))
+        {
+            return Ok(*format);
+        }
+        if name.eq_ignore_ascii_case(REMOVED_SONARQUBE_FORMAT) {
+            return Err(UnknownOutputFormat::Removed(name.to_string()));
+        }
+        Err(UnknownOutputFormat::NeverExisted(name.to_string()))
     }
-    Ok(())
+
+    /// The lower-case name of the format.
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+
+    /// The names of all formats, comma-separated, for messages.
+    pub fn valid_names() -> String {
+        Self::VARIANTS
+            .iter()
+            .map(|format| format.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// A name that [`OutputFormat::parse`] does not accept, as it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnknownOutputFormat {
+    /// A format an earlier version had.
+    Removed(String),
+    /// A name no version had.
+    NeverExisted(String),
+}
+
+impl UnknownOutputFormat {
+    /// The error message, naming the valid formats. `written` says where the
+    /// name stands, such as `in output.formats` or `for --format`.
+    pub fn message(&self, written: &str) -> String {
+        let valid = OutputFormat::valid_names();
+        match self {
+            Self::Removed(name) => {
+                format!(
+                    "the output format '{name}' {written} was removed in 3.0. \
+                     Remaining formats: {valid}"
+                )
+            }
+            Self::NeverExisted(name) => {
+                format!("unknown output format '{name}' {written}. Valid values: {valid}")
+            }
+        }
+    }
 }
 
 /// Main configuration structure
@@ -176,6 +239,25 @@ pub struct OutputConfig {
     /// severity and file; 0 turns grouping off.
     #[serde(default = "default_group_threshold")]
     pub group_threshold: usize,
+}
+
+impl OutputConfig {
+    /// The report formats that `formats` names, in the order written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Validation`] naming the first entry that is not
+    /// a format.
+    pub fn report_formats(&self) -> Result<Vec<OutputFormat>, ConfigError> {
+        self.formats
+            .iter()
+            .map(|name| {
+                OutputFormat::parse(name).map_err(|unknown| {
+                    ConfigError::Validation(unknown.message("in output.formats"))
+                })
+            })
+            .collect()
+    }
 }
 
 impl Default for OutputConfig {
@@ -590,7 +672,8 @@ const SECTION_OUTPUT: &str = "\
 [output]
 
   formats = [\"sarif\"]
-    Output report formats to generate.
+    Output report formats to generate. Names are read in any letter case.
+    An unknown name is a config error.
     Type: list of strings
     Values: \"sarif\", \"text\"
     Default: [\"sarif\"]
@@ -777,9 +860,7 @@ impl Config {
             )));
         }
 
-        for format in &self.output.formats {
-            reject_removed_output_format(format)?;
-        }
+        self.output.report_formats()?;
 
         Self::require_one_of(
             "migrations.strategy",
@@ -1135,6 +1216,55 @@ mod tests {
         assert_eq!(format!("{config:?}"), format!("{:?}", Config::default()));
     }
 
+    #[rstest::rstest]
+    #[case("sarif", OutputFormat::Sarif)]
+    #[case("SARIF", OutputFormat::Sarif)]
+    #[case("Text", OutputFormat::Text)]
+    fn output_format_names_are_read_in_any_letter_case(
+        #[case] name: &str,
+        #[case] expected: OutputFormat,
+    ) {
+        assert_eq!(OutputFormat::parse(name), Ok(expected));
+    }
+
+    #[test]
+    fn every_listed_output_format_name_parses_to_the_format_with_that_name() {
+        for name in OutputFormat::valid_names().split(", ") {
+            assert_eq!(OutputFormat::parse(name).map(OutputFormat::name), Ok(name));
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::comma_list("text,sarif")]
+    #[case::padded(" sarif")]
+    #[case::empty("")]
+    #[case::unknown("junit")]
+    fn other_output_format_names_are_no_format(#[case] name: &str) {
+        assert_eq!(
+            OutputFormat::parse(name),
+            Err(UnknownOutputFormat::NeverExisted(name.to_string()))
+        );
+    }
+
+    #[test]
+    fn config_output_formats_are_accepted_in_any_letter_case() {
+        let config = parse_and_validate("[output]\nformats = [\"SARIF\", \"text\"]").unwrap();
+        assert_eq!(
+            config.output.report_formats().unwrap(),
+            [OutputFormat::Sarif, OutputFormat::Text]
+        );
+    }
+
+    #[test]
+    fn an_unknown_config_output_format_is_a_validation_error_naming_it() {
+        let error = parse_and_validate("[output]\nformats = [\"sarif\", \"junit\"]").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: unknown output format 'junit' in output.formats. \
+             Valid values: sarif, text"
+        );
+    }
+
     #[test]
     fn the_default_config_passes_validation() {
         assert!(Config::default().validate().is_ok());
@@ -1462,8 +1592,8 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "Invalid configuration: the output format 'sonarqube' was removed in 3.0. \
-             Remaining formats: sarif, text"
+            "Invalid configuration: the output format 'sonarqube' in output.formats \
+             was removed in 3.0. Remaining formats: sarif, text"
         );
     }
 
@@ -1471,7 +1601,10 @@ mod tests {
     fn the_remaining_output_formats_are_accepted() {
         let config = parse_and_validate("[output]\nformats = [\"sarif\", \"text\"]").unwrap();
 
-        assert_eq!(config.output.formats, OUTPUT_FORMATS);
+        assert_eq!(
+            config.output.report_formats().unwrap(),
+            OutputFormat::VARIANTS
+        );
     }
 
     #[test]

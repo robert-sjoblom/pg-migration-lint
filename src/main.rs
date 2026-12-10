@@ -11,7 +11,7 @@
 //! contains it is skipped without a warning, neither linted nor replayed
 //! (<https://github.com/robert-sjoblom/pg-migration-lint/issues/352>).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 mod github;
 mod paths;
 
-use pg_migration_lint::config::{MIGRATION_STRATEGIES, unknown_value_message};
+use pg_migration_lint::config::{MIGRATION_STRATEGIES, OutputFormat, unknown_value_message};
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
@@ -62,7 +62,9 @@ struct Args {
     #[arg(long)]
     explain: Option<String>,
 
-    /// Override output format (text, sarif)
+    /// Override output format with one of sarif, text (in any letter case).
+    /// Takes one format; list several under [output] formats in the config
+    /// file
     #[arg(long)]
     format: Option<String>,
 
@@ -234,9 +236,7 @@ fn run(args: Args) -> Result<bool> {
     // If --config is explicitly provided and the file doesn't exist, that's a tool error.
     // If using the default path and it doesn't exist, warn and use defaults.
     let config = load_config(&args.config)?;
-    if let Some(format) = &args.format {
-        pg_migration_lint::config::reject_removed_output_format(format)?;
-    }
+    let formats = output_formats(args.format.as_deref(), &config)?;
 
     // Handle --validate-config early exit
     if args.validate_config {
@@ -263,31 +263,47 @@ fn run(args: Args) -> Result<bool> {
     let mut all_findings = lint_history(history, &config, changed_files_arg);
     normalize_report_paths(&mut all_findings, &config);
 
-    let formats: Vec<String> = if let Some(ref fmt) = args.format {
-        vec![fmt.clone()]
-    } else {
-        config.output.formats.clone()
-    };
-
-    for format in &formats {
-        let reporter: Box<dyn Reporter> = match format.as_str() {
-            "text" => Box::new(TextReporter::new(true)),
-            "sarif" => Box::new(SarifReporter::new()),
-            other => {
-                eprintln!("Warning: Unknown output format '{other}', skipping",);
-                continue;
-            }
+    for format in formats {
+        let reporter: Box<dyn Reporter> = match format {
+            OutputFormat::Text => Box::new(TextReporter::new(true)),
+            OutputFormat::Sarif => Box::new(SarifReporter::new()),
         };
 
         reporter
             .emit(&all_findings, &config.output.dir)
-            .context(format!("Failed to write {format} report",))?;
+            .context(format!("Failed to write {} report", format.name()))?;
     }
 
     eprintln!("pg-migration-lint: {} finding(s)", all_findings.len());
 
     let fail_on_str = args.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
     exceeds_fail_on_threshold(&all_findings, fail_on_str)
+}
+
+const FOR_THE_FORMAT_FLAG: &str = "for --format";
+
+/// The report formats of this run: the one `--format` names, or else
+/// `config.output.formats`.
+///
+/// # Errors
+///
+/// Returns an error when `--format` names no format, or one that was
+/// removed. It takes a single name, so a comma-separated list is an unknown
+/// format too, and only its message says where several formats go. The names
+/// in the config are checked by `OutputConfig::report_formats`.
+fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<OutputFormat>> {
+    let Some(name) = format_arg else {
+        return Ok(config.output.report_formats()?);
+    };
+    match OutputFormat::parse(name) {
+        Ok(format) => Ok(vec![format]),
+        Err(unknown) if name.contains(',') => bail!(
+            "{}. --format takes one format; to write several reports, \
+             list them under [output] formats in the config file",
+            unknown.message(FOR_THE_FORMAT_FLAG)
+        ),
+        Err(unknown) => bail!(unknown.message(FOR_THE_FORMAT_FLAG)),
+    }
 }
 
 /// Drives the single-pass replay+lint loop over `history`'s units: resolves
