@@ -545,6 +545,31 @@ fn rename_onto_a_taken_name_is_reported_by_pgm504_once_config_disables_pgm027() 
 }
 
 #[test]
+fn unknown_config_key_exits_2_and_names_the_key_and_its_section() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("all-rules")
+            .join("migrations")
+            .to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+    append_to_config(&config_path, "\n[rules]\ndisable = [\"PGM101\"]\n");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("unknown key 'disable' in [rules]. Valid keys: disabled, enabled"),
+        "stderr: {stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn test_rule_in_both_enabled_and_disabled_rejected() {
     // A rule cannot be listed in both `rules.enabled` and `rules.disabled` --
     // that's a self-contradictory config (there's no config layering here to

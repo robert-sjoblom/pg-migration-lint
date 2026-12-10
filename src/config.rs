@@ -20,6 +20,7 @@ pub enum ConfigError {
 
 /// Main configuration structure
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub migrations: MigrationsConfig,
@@ -38,6 +39,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MigrationsConfig {
     /// Paths to migration directories or changelog files
     #[serde(default = "default_paths")]
@@ -82,6 +84,7 @@ impl Default for MigrationsConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LiquibaseConfig {
     /// Path to liquibase-bridge.jar
     #[serde(default = "default_bridge_jar_path")]
@@ -111,6 +114,7 @@ impl Default for LiquibaseConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputConfig {
     /// Output formats: "sarif", "sonarqube", "text"
     #[serde(default = "default_formats")]
@@ -146,6 +150,7 @@ impl Default for OutputConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CliConfig {
     /// Exit non-zero if findings meet or exceed this severity
     #[serde(default = "default_fail_on")]
@@ -162,6 +167,7 @@ impl Default for CliConfig {
 
 /// Configuration for rule selection.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RulesConfig {
     /// Rule IDs to disable globally (e.g., `["PGM006", "PGM101"]`).
     /// Findings from disabled rules are not emitted.
@@ -239,6 +245,79 @@ fn default_fail_on() -> String {
 
 /// Valid section names for `--explain-config`.
 const VALID_SECTIONS: &[&str] = &["migrations", "liquibase", "output", "cli", "rules"];
+
+/// Every section of the config file with the keys it accepts. The structs
+/// reject unknown fields too (`deny_unknown_fields`); this table is what lets
+/// [`unknown_keys`] say which section a key is in and what that section takes.
+const SECTION_KEYS: &[(&str, &[&str])] = &[
+    (
+        "migrations",
+        &[
+            "paths",
+            "strategy",
+            "include",
+            "exclude",
+            "default_schema",
+            "run_in_transaction",
+        ],
+    ),
+    (
+        "liquibase",
+        &[
+            "bridge_jar_path",
+            "binary_path",
+            "properties_file",
+            "strategy",
+        ],
+    ),
+    (
+        "output",
+        &["formats", "dir", "strip_prefix", "group_threshold"],
+    ),
+    ("cli", &["fail_on"]),
+    ("rules", &["disabled", "enabled"]),
+];
+
+/// One message for each section or key of `document` that the config file
+/// format does not have, each naming the section and what is valid there.
+fn unknown_keys(document: &toml::Table) -> Vec<String> {
+    let valid_sections = || {
+        SECTION_KEYS
+            .iter()
+            .map(|(section, _)| format!("[{section}]"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut unknown = Vec::new();
+    for (section, value) in document {
+        let Some((_, valid_keys)) = SECTION_KEYS.iter().find(|(name, _)| name == section) else {
+            unknown.push(match value {
+                toml::Value::Table(_) => format!(
+                    "unknown section [{section}]. Valid sections: {}",
+                    valid_sections()
+                ),
+                _ => format!(
+                    "unknown key '{section}' outside any section. Every key belongs to one of {}",
+                    valid_sections()
+                ),
+            });
+            continue;
+        };
+        let toml::Value::Table(keys) = value else {
+            continue;
+        };
+        for key in keys
+            .keys()
+            .filter(|key| !valid_keys.contains(&key.as_str()))
+        {
+            unknown.push(format!(
+                "unknown key '{key}' in [{section}]. Valid keys: {}",
+                valid_keys.join(", ")
+            ));
+        }
+    }
+    unknown
+}
 
 const SECTION_MIGRATIONS: &str = "\
 [migrations]
@@ -406,10 +485,14 @@ impl Config {
     /// Relative paths in the config are resolved relative to the config file's
     /// parent directory, so running from any CWD works as long as `--config`
     /// points at the right file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be read, is not valid TOML, has
+    /// a section or key the format does not have, or has an invalid value.
     pub fn from_file(path: &PathBuf) -> Result<Self, ConfigError> {
         let contents = std::fs::read_to_string(path)?;
-        let mut config: Config = toml::from_str(&contents)?;
-        config.validate()?;
+        let mut config = Self::parse(&contents)?;
 
         // Resolve relative paths against the config file's directory.
         // Note: Path::parent() on a bare filename returns Some(""), not None,
@@ -420,6 +503,18 @@ impl Config {
         };
         config.resolve_paths(config_dir);
 
+        Ok(config)
+    }
+
+    /// Reads a config file's text and validates it. Paths stay as written.
+    fn parse(contents: &str) -> Result<Self, ConfigError> {
+        let document: toml::Table = toml::from_str(contents)?;
+        let unknown = unknown_keys(&document);
+        if !unknown.is_empty() {
+            return Err(ConfigError::Validation(unknown.join("\n")));
+        }
+        let config: Config = toml::from_str(contents)?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -502,9 +597,145 @@ mod tests {
 
     /// Helper: parse TOML into Config and run validation.
     fn parse_and_validate(toml_str: &str) -> Result<Config, ConfigError> {
-        let config: Config = toml::from_str(toml_str)?;
-        config.validate()?;
-        Ok(config)
+        Config::parse(toml_str)
+    }
+
+    fn validation_message(toml_str: &str) -> String {
+        match parse_and_validate(toml_str) {
+            Err(ConfigError::Validation(message)) => message,
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_its_section_and_the_valid_keys() {
+        assert_eq!(
+            validation_message("[rules]\ndisable = [\"PGM101\"]\n"),
+            "unknown key 'disable' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn unknown_section_is_rejected_with_the_valid_sections() {
+        assert_eq!(
+            validation_message("[rule]\ndisabled = [\"PGM101\"]\n"),
+            "unknown section [rule]. \
+             Valid sections: [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn key_before_the_first_section_is_rejected() {
+        assert_eq!(
+            validation_message("fail_on = \"major\"\n"),
+            "unknown key 'fail_on' outside any section. Every key belongs to one of \
+             [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn every_unknown_key_in_the_file_is_reported() {
+        let message = validation_message(
+            "[migrations]\npath = [\"db\"]\n[output]\nformat = [\"text\"]\n[cli]\nfailon = \"major\"\n",
+        );
+        assert_eq!(
+            message.lines().collect::<Vec<_>>(),
+            [
+                "unknown key 'failon' in [cli]. Valid keys: fail_on",
+                "unknown key 'path' in [migrations]. Valid keys: paths, strategy, include, \
+                 exclude, default_schema, run_in_transaction",
+                "unknown key 'format' in [output]. Valid keys: formats, dir, strip_prefix, \
+                 group_threshold",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sub_table_of_a_section_is_an_unknown_key_of_that_section() {
+        assert_eq!(
+            validation_message("[rules.severity]\nPGM001 = \"major\"\n"),
+            "unknown key 'severity' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn the_section_key_table_lists_exactly_the_fields_of_the_config_structs() {
+        let every_field_set = Config {
+            migrations: MigrationsConfig {
+                paths: default_paths(),
+                strategy: default_strategy(),
+                include: default_include(),
+                exclude: vec![],
+                default_schema: default_schema(),
+                run_in_transaction: Some(true),
+            },
+            liquibase: LiquibaseConfig {
+                bridge_jar_path: default_bridge_jar_path(),
+                binary_path: default_liquibase_binary_path(),
+                properties_file: Some(PathBuf::from("liquibase.properties")),
+                strategy: default_liquibase_strategy(),
+            },
+            output: OutputConfig {
+                formats: default_formats(),
+                dir: default_output_dir(),
+                strip_prefix: Some("impl/".to_string()),
+                group_threshold: default_group_threshold(),
+            },
+            cli: CliConfig {
+                fail_on: default_fail_on(),
+            },
+            rules: RulesConfig {
+                disabled: vec![],
+                enabled: vec![],
+            },
+        };
+        let serialized = toml::Table::try_from(&every_field_set).unwrap();
+
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let listed_sections = SECTION_KEYS.iter().map(|(section, _)| section.to_string());
+        assert_eq!(
+            sorted(listed_sections.collect()),
+            sorted(serialized.keys().cloned().collect())
+        );
+        for (section, listed_keys) in SECTION_KEYS {
+            let fields = serialized[*section].as_table().unwrap().keys().cloned();
+            assert_eq!(
+                sorted(listed_keys.iter().map(|key| key.to_string()).collect()),
+                sorted(fields.collect()),
+                "[{section}]"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_with_every_key_of_every_section_loads() {
+        let toml = "\
+            [migrations]\n\
+            paths = [\"db\"]\n\
+            strategy = \"liquibase\"\n\
+            include = [\"*.sql\"]\n\
+            exclude = []\n\
+            default_schema = \"app\"\n\
+            run_in_transaction = false\n\
+            [liquibase]\n\
+            bridge_jar_path = \"bridge.jar\"\n\
+            binary_path = \"liquibase\"\n\
+            properties_file = \"liquibase.properties\"\n\
+            strategy = \"bridge\"\n\
+            [output]\n\
+            formats = [\"text\"]\n\
+            dir = \"out\"\n\
+            strip_prefix = \"impl/\"\n\
+            group_threshold = 3\n\
+            [cli]\n\
+            fail_on = \"major\"\n\
+            [rules]\n\
+            disabled = [\"PGM101\"]\n\
+            enabled = [\"PGM401\"]\n";
+        assert!(parse_and_validate(toml).is_ok());
     }
 
     #[test]
