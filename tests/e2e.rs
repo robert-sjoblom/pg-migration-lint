@@ -2027,6 +2027,68 @@ fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String
     stderr
 }
 
+fn linted_files_summaries(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.contains("migration file(s)"))
+        .collect()
+}
+
+#[test]
+fn linting_every_file_says_all_migration_files_were_linted() {
+    let stderr = stderr_of_linting_paired_downs(None);
+
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 5 of 5 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn linting_changed_files_says_how_many_of_the_loaded_files_were_linted() {
+    let stderr = stderr_of_linting_paired_downs(Some(&[
+        "000001_create_users.up.sql",
+        "000002_index_users_email.up.sql",
+    ]));
+
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 2 of 5 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_changed_list_that_names_no_migration_says_no_file_was_linted() {
+    let stderr = stderr_of_linting_paired_downs(Some(&["000009_not_there.sql"]));
+
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 5 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn the_linted_files_summary_is_not_written_to_stdout() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = fixture_path("all-rules").join("migrations");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations_dir.to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM109"), "stdout: {stdout}");
+    assert!(!stdout.contains("migration file(s)"), "stdout: {stdout}");
+}
+
 const UNPAIRED_DOWN_WARNING: &str = "is treated as a down migration, but no up migration";
 
 fn unpaired_down_warnings(stderr: &str) -> Vec<&str> {

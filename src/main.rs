@@ -289,7 +289,7 @@ fn run(args: Args) -> Result<bool> {
 /// `changed_files` is `None`), applies suppression comments and per-unit
 /// dedup, groups repeated findings per file (`config.output.group_threshold`,
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
-/// that look suspiciously large.
+/// that look suspiciously large. Prints [`linted_files_summary`] to stderr.
 ///
 /// The units are taken in `history`'s order, in which the loader has put each
 /// down unit right after its up unit, so a linted down unit sees the schema
@@ -347,6 +347,7 @@ fn lint_history(
 
     let mut all_findings: Vec<Finding> = Vec::new();
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
+    let migration_files: HashSet<&PathBuf> = units.iter().map(|unit| &unit.source_file).collect();
 
     for unit in &units {
         // Determine if this unit is in the changed set.
@@ -437,7 +438,18 @@ fn lint_history(
         }
     }
 
+    eprintln!(
+        "{}",
+        linted_files_summary(changed_units_per_file.len(), migration_files.len())
+    );
+
     group_repeated_findings(all_findings, config.output.group_threshold)
+}
+
+/// The stderr line that says how many of the loaded migration files a run
+/// linted, so a run that linted none is not mistaken for a clean one.
+fn linted_files_summary(linted_files: usize, migration_files: usize) -> String {
+    format!("pg-migration-lint: linted {linted_files} of {migration_files} migration file(s)")
 }
 
 /// Strips `config.output.strip_prefix` (if configured) from every finding's

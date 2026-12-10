@@ -1218,6 +1218,8 @@ EXIT CODES:
   2  Tool error (config error, missing files, I/O error)
 ```
 
+Every lint run, `github-review` included, prints `pg-migration-lint: linted N of M migration file(s)` on stderr before its count of findings. M counts the migration files that were loaded and N those that were linted (with Liquibase, the changelog files that hold a changeset). A run that linted nothing, for example because no changed file named a migration, shows as `linted 0 of M`. Reports and the text output are not affected: they go to files and stdout.
+
 **Known limitation**: a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the exit code is the one the remaining findings give, 0 when there are none ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
 
 ---
