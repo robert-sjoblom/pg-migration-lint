@@ -72,8 +72,15 @@ and this Code of Conduct reinforces encouraged behaviors and norms that can help
 avoid conflicts and minimize harm.
 
 When an incident does occur, it is important to report it promptly. To report a
-possible violation, please open an issue at
-[GitHub Issues](https://github.com/9th/pg-migration-lint/issues).
+possible violation, write to the maintainers privately through the repository's
+[private report form](https://github.com/robert-sjoblom/pg-migration-lint/security/advisories/new).
+GitHub labels the form "Report a vulnerability"; start the title with
+"Code of Conduct" so the report is read as one. Only the maintainers and you can
+see it. Please do not report a violation in a public issue, pull request or
+discussion.
+
+For abusive content or behavior on GitHub itself, you can also use
+[GitHub's own report form](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
 
 Community Moderators take reports of violations seriously and will make every
 effort to respond in a timely manner. They will investigate all reports of code
