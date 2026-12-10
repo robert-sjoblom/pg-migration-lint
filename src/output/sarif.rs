@@ -134,9 +134,48 @@ pub fn sarif_level(severity: &Severity) -> &'static str {
     }
 }
 
-/// Convert a file path to a SARIF-compatible URI with forward slashes.
+/// A file path as a SARIF `artifactLocation.uri`, which must be a valid URI
+/// reference (RFC 3986): forward slashes, and every character that is not
+/// allowed in a path segment percent-encoded as UTF-8, so a space is `%20`
+/// and a `#` does not start a fragment.
+///
+/// A relative path becomes a relative reference, which a consumer resolves
+/// against the repository root. An absolute path, a file outside the working
+/// directory, becomes a `file:` URI.
 fn path_to_uri(path: &std::path::Path) -> String {
-    super::normalize_path(path)
+    let normalized = super::normalize_path(path);
+    let is_absolute = path.is_absolute() || normalized.starts_with('/');
+    let encoded = normalized
+        .split('/')
+        .map(|segment| percent_encode_segment(segment, is_absolute))
+        .collect::<Vec<_>>()
+        .join("/");
+
+    match (is_absolute, encoded.starts_with('/')) {
+        (true, true) => format!("file://{encoded}"),
+        (true, false) => format!("file:///{encoded}"),
+        (false, _) => encoded,
+    }
+}
+
+/// Percent-encodes what RFC 3986 does not allow in a path segment. A colon
+/// is allowed there, but in the first segment of a relative reference it
+/// would read as a scheme, so it is kept only when `keep_colon` is set.
+fn percent_encode_segment(segment: &str, keep_colon: bool) -> String {
+    const ALLOWED_PUNCTUATION: &[u8] = b"-._~!$&'()*+,;=@";
+
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        let allowed = byte.is_ascii_alphanumeric()
+            || ALLOWED_PUNCTUATION.contains(&byte)
+            || (byte == b':' && keep_colon);
+        if allowed {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// The descriptor of every rule that has a finding, in rule ID order.
@@ -311,6 +350,82 @@ mod tests {
         insta::assert_json_snapshot!(parsed, {
             ".runs[0].tool.driver.version" => "[version]",
         });
+    }
+
+    fn uri_of_finding_in(file: &str) -> String {
+        let finding = Finding::new(
+            RuleId::Pgm502,
+            Severity::Major,
+            "Table 'events' has no primary key.".to_string(),
+            Path::new(file),
+            &SourceSpan::at(1, 1),
+        );
+        let parsed = emit_and_parse(&[finding]);
+        parsed["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+            ["uri"]
+            .as_str()
+            .expect("uri")
+            .to_string()
+    }
+
+    #[test]
+    fn uri_of_a_plain_relative_path_is_the_path() {
+        assert_eq!(
+            uri_of_finding_in("db/migrations/V044__create_tables.sql"),
+            "db/migrations/V044__create_tables.sql"
+        );
+    }
+
+    #[test]
+    fn uri_percent_encodes_spaces_and_reserved_characters() {
+        assert_eq!(
+            uri_of_finding_in("db/my migrations/003 no#pk?[1]%.sql"),
+            "db/my%20migrations/003%20no%23pk%3F%5B1%5D%25.sql"
+        );
+    }
+
+    #[test]
+    fn uri_percent_encodes_non_ascii_as_utf8() {
+        assert_eq!(uri_of_finding_in("db/åäö.sql"), "db/%C3%A5%C3%A4%C3%B6.sql");
+    }
+
+    #[test]
+    fn uri_of_a_relative_path_encodes_a_colon() {
+        assert_eq!(uri_of_finding_in("a:b/001.sql"), "a%3Ab/001.sql");
+    }
+
+    #[test]
+    fn uri_uses_forward_slashes() {
+        assert_eq!(
+            uri_of_finding_in("db\\migrations\\001.sql"),
+            "db/migrations/001.sql"
+        );
+    }
+
+    #[test]
+    fn uri_of_an_absolute_path_is_a_file_uri() {
+        assert_eq!(
+            uri_of_finding_in("/srv/shared migrations/001.sql"),
+            "file:///srv/shared%20migrations/001.sql"
+        );
+    }
+
+    #[test]
+    fn uri_of_a_grouped_finding_is_encoded_in_every_location() {
+        let mut finding = grouped_test_finding(3);
+        finding.file = Path::new("db/my migrations/001.sql").to_path_buf();
+        let parsed = emit_and_parse(&[finding]);
+
+        let locations = parsed["runs"][0]["results"][0]["locations"]
+            .as_array()
+            .expect("locations");
+        assert_eq!(locations.len(), 3);
+        for location in locations {
+            assert_eq!(
+                location["physicalLocation"]["artifactLocation"]["uri"],
+                "db/my%20migrations/001.sql"
+            );
+        }
     }
 
     fn no_primary_key_finding(table: &str, severity: Severity) -> Finding {

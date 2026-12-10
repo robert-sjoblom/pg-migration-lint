@@ -1163,6 +1163,8 @@ An ungrouped finding has no `secondaryLocations`.
 
 Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v4`. This produces inline PR annotations with no API integration needed.
 
+`artifactLocation.uri` is the finding's report path (§7.5) as a URI reference: forward slashes, and every character RFC 3986 does not allow in a path segment percent-encoded as UTF-8 (`db/my migrations/003 no#pk.sql` becomes `db/my%20migrations/003%20no%23pk.sql`). A path that is still absolute, a file outside the working directory, becomes a `file:///` URI.
+
 A grouped finding (§7.4) is one result. Its `locations` hold one location per finding, lowest line first, and each location carries that finding's own `message`. GitHub Code Scanning shows only the first location, so the result message is the first finding's message followed by the other lines (§7.4), for example `Also at lines 2, 3.` GitHub rejects an upload in which one result has more than 1,000 locations, so a group of more than 1,000 findings becomes one result per 1,000 findings, each built the same way.
 
 ### 7.3 Text
@@ -1196,6 +1198,16 @@ When one rule fires many times in one file (for example 192 `DROP TABLE` stateme
 - **Counting**: a group is one finding everywhere findings are counted: the `pg-migration-lint: N finding(s)` summary, the `github-review` severity table and `findings-count` output. `--fail-on` compares each finding's severity with the threshold, and a group keeps the severity of its members, so grouping never changes the exit code.
 - **Reporters**: SARIF (§7.2), SonarQube (§7.1) and text (§7.3) as described above. `github-review` posts one inline comment for the group, anchored at its lowest-line location that lies in the pull request's diff. The comment shows that location's message and names the other lines, earlier ones included, in a second paragraph. In a modified file the group's lowest line can be old code outside the diff while a later member is new, so only a group with no location in the diff is listed in the summary comment ("outside this pull request's diff"), with the other lines named after its message.
 - **Single-file changelogs**: Code Scanning and SonarQube track an alert or issue by its primary location. When one file keeps growing (a single-file Liquibase changelog, or a long-lived file edited in place), a new violation of a rule that already has a group in that file joins the existing group instead of showing up as a new alert or issue. Such layouts may want `group_threshold = 0`.
+
+### 7.5 Report paths
+
+Every reporter names a finding's file by the same path, worked out once before the reports are written:
+
+1. `./` components are dropped, so the default config lookup (paths resolved against `.`) gives `db/migrations/V001.sql`, not `./db/migrations/V001.sql`.
+2. An absolute path under the working directory becomes relative to it, so `--config /abs/repo/pg-migration-lint.toml` gives the same paths as `--config pg-migration-lint.toml` run from `/abs/repo`. A file outside the working directory keeps its absolute path, and a relative path is never resolved (`../shared/V001.sql` stays).
+3. `[output] strip_prefix`, when set, is removed from the front of that path. It matches whole path components (`db` matches `db/x.sql`, not `database/x.sql`), with or without a trailing `/` or a leading `./`. An absolute `strip_prefix` is matched against the absolute path from before step 2. A path that does not start with it is left alone.
+
+Changed-file matching (`--changed-files`) and `github-review` comment placement use the path before step 3.
 
 ---
 

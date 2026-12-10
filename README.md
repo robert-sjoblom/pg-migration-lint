@@ -254,6 +254,8 @@ formats = ["sarif", "sonarqube"]
 dir = "build/reports/migration-lint"
 
 # Optional prefix to strip from finding file paths before emitting reports.
+# Report paths are relative to the working directory and have no leading "./";
+# the prefix is matched against that path, by whole path components.
 # Useful when running from a project root but SonarQube expects module-relative paths.
 # Example: strip_prefix = "impl/" turns "impl/src/main/..." into "src/main/..."
 # Default: none
