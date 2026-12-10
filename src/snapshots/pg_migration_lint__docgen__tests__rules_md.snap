@@ -288,6 +288,8 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 - `numeric(P,S)` → `numeric(P2,S)` where P2 > P and same scale
 - `varbit(N)` → `varbit(M)` where M > N
 
+A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, also for a safe cast and for a change to the same type, and is always reported. `USING` that is just the column, alone or cast to the new type (`USING code`, `USING code::text`), converts as no `USING` does and is judged by the types.
+
 **Info cast**: `timestamp` → `timestamptz` (safe in PG 9.2+ when timezone=UTC; verify your timezone config)
 
 **Example** (bad):

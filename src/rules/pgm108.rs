@@ -127,6 +127,7 @@ mod tests {
                     modifiers: vec![200],
                 },
                 old_type: None,
+                using: None,
             }],
         }))];
 

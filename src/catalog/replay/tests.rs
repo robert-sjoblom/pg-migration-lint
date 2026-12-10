@@ -303,6 +303,7 @@ fn test_column_type_change() {
                 column_name: "x".to_string(),
                 new_type: simple_type("bigint"),
                 old_type: Some(simple_type("integer")),
+                using: None,
             }],
         }
         .into(),

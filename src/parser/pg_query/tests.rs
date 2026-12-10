@@ -431,11 +431,13 @@ fn test_parse_alter_table_alter_column_type() {
                     column_name,
                     new_type,
                     old_type,
+                    using,
                 } => {
                     assert_eq!(column_name, "status");
                     assert_eq!(new_type.name, "varchar");
                     assert_eq!(new_type.modifiers, vec![100]);
                     assert!(old_type.is_none());
+                    assert!(using.is_none());
                 }
                 other => panic!("Expected AlterColumnType, got: {:?}", other),
             }
@@ -2433,6 +2435,53 @@ fn test_parse_alter_column_set_default_string_literal() {
         }
         other => panic!("Expected AlterTable, got: {:?}", other),
     }
+}
+
+fn using_of_alter_column_type(sql: &str) -> Option<String> {
+    match parse_sql(sql).remove(0).node {
+        IrNode::AlterTable(at) => match at.actions.into_iter().next() {
+            Some(AlterTableAction::AlterColumnType { using, .. }) => using,
+            other => panic!("Expected AlterColumnType, got: {other:?}"),
+        },
+        other => panic!("Expected AlterTable, got: {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::function_call("TYPE text USING upper(code)", "upper(code)")]
+#[case::operator("TYPE text USING code || 'x'", "code || 'x'")]
+#[case::cast_to_another_type("TYPE text USING code::int", "code::int")]
+#[case::cast_to_the_new_type_with_another_length(
+    "TYPE varchar(20) USING code::varchar(5)",
+    "code::varchar(5)"
+)]
+#[case::another_column("TYPE text USING other", "other")]
+#[case::cast_of_an_expression_to_the_new_type(
+    "TYPE text USING upper(code)::text",
+    "upper(code)::text"
+)]
+fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[case] using: &str) {
+    assert_eq!(
+        using_of_alter_column_type(&format!("ALTER TABLE t ALTER COLUMN code {alter_column};"))
+            .as_deref(),
+        Some(using)
+    );
+}
+
+#[rstest]
+#[case::no_using("TYPE text")]
+#[case::the_column("TYPE text USING code")]
+#[case::the_column_in_parentheses("TYPE text USING (code)")]
+#[case::the_column_cast_to_the_new_type("TYPE text USING code::text")]
+#[case::the_column_cast_with_the_new_length("TYPE varchar(20) USING CAST(code AS varchar(20))")]
+#[case::the_column_cast_under_another_type_name(
+    "TYPE varchar(20) USING code::character varying(20)"
+)]
+fn using_that_is_just_the_column_is_dropped(#[case] alter_column: &str) {
+    assert_eq!(
+        using_of_alter_column_type(&format!("ALTER TABLE t ALTER COLUMN code {alter_column};")),
+        None
+    );
 }
 
 #[test]

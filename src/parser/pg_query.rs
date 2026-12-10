@@ -599,6 +599,25 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
     }
 }
 
+/// True when the `USING` expression `expr` of `ALTER COLUMN column TYPE
+/// new_type` is just the column: `column`, `(column)`, or either cast to
+/// `new_type`. PostgreSQL converts the column the same way without `USING`.
+fn is_plain_conversion_of(
+    expr: &pg_query::protobuf::Node,
+    column: &str,
+    new_type: &TypeName,
+) -> bool {
+    let is_the_column =
+        |node: &pg_query::protobuf::Node| parenthesized_column(node).as_deref() == Some(column);
+    match expr.node.as_ref() {
+        Some(NodeEnum::TypeCast(cast)) => {
+            cast.arg.as_deref().is_some_and(is_the_column)
+                && extract_type_name(cast.type_name.as_ref()).0 == *new_type
+        }
+        _ => is_the_column(expr),
+    }
+}
+
 /// Convert a pg_query `AlterTableStmt` to `IrNode::AlterTable`.
 fn convert_alter_table(
     alter: &pg_query::protobuf::AlterTableStmt,
@@ -676,21 +695,28 @@ fn convert_alter_table_cmd(
             }
         }
         pg_query::protobuf::AlterTableType::AtAlterColumnType => {
-            // The new type is in cmd.def as a ColumnDef with the type_name
-            let new_type = cmd
+            // The new type and the USING expression are in cmd.def, a ColumnDef.
+            let column_def = cmd
                 .def
                 .as_ref()
                 .and_then(|d| d.node.as_ref())
                 .and_then(|n| match n {
-                    NodeEnum::ColumnDef(col) => Some(extract_type_name(col.type_name.as_ref()).0),
+                    NodeEnum::ColumnDef(col) => Some(col),
                     _ => None,
-                })
+                });
+            let new_type = column_def
+                .map(|col| extract_type_name(col.type_name.as_ref()).0)
                 .unwrap_or_else(|| TypeName::simple(UNKNOWN_TYPE));
+            let using = column_def
+                .and_then(|col| col.raw_default.as_deref())
+                .filter(|expr| !is_plain_conversion_of(expr, &cmd.name, &new_type))
+                .map(deparse_node);
 
             vec![AlterTableAction::AlterColumnType {
                 column_name: cmd.name.clone(),
                 new_type,
                 old_type: None, // Must be filled in from catalog during linting
+                using,
             }]
         }
         pg_query::protobuf::AlterTableType::AtSetNotNull => {
