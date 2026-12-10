@@ -595,6 +595,90 @@ fn test_rule_in_both_enabled_and_disabled_rejected() {
 // CLI behavior tests
 // ===========================================================================
 
+fn validate_config_with_migrations_paths(tmp: &Path, paths_toml: &str) -> Output {
+    let config_path = tmp.join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!("[migrations]\npaths = {paths_toml}\n"),
+    )
+    .expect("write config");
+    run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--validate-config",
+    ])
+}
+
+#[test]
+fn validate_config_passes_when_every_migrations_path_exists() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("migrations")).expect("create migrations dir");
+
+    let output = validate_config_with_migrations_paths(tmp.path(), r#"["migrations"]"#);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("migrations path: found ("),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
+}
+
+#[test]
+fn validate_config_exits_2_and_names_each_missing_migrations_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("migrations")).expect("create migrations dir");
+
+    let output = validate_config_with_migrations_paths(
+        tmp.path(),
+        r#"["migrations", "no-such-dir", "also-missing"]"#,
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stdout: {stdout}");
+    assert!(!stdout.contains("Validation passed."), "stdout: {stdout}");
+    for missing in ["no-such-dir", "also-missing"] {
+        let expected = format!(
+            "Error: migrations path not found: {}",
+            tmp.path().join(missing).display()
+        );
+        assert!(
+            stderr.lines().any(|line| line == expected),
+            "stderr: {stderr}"
+        );
+    }
+    assert!(
+        stderr.contains("configuration validation failed with 2 error(s)"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_config_checks_the_changelog_path_of_the_liquibase_strategy() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n",
+    )
+    .expect("write config");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--validate-config",
+    ]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Error: migrations path not found: "),
+        "stderr: {stderr}"
+    );
+}
+
 #[test]
 fn test_version_flag() {
     let output = run_lint(&["--version"]);
