@@ -113,6 +113,8 @@ DROP INDEX CONCURRENTLY idx_orders_status;
 
 `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
+The index is looked up in the schema as the migration's earlier statements leave it, so a `DROP INDEX` of an index renamed earlier in the same file (`ALTER INDEX ... RENAME TO`) is reported, and one that names an index the file already dropped is not.
+
 While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint, alone or with other indexes. PostgreSQL rejects the whole statement and drops nothing, and PGM027 reports it.
 
 ---

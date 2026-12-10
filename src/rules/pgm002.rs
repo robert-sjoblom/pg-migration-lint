@@ -1,5 +1,7 @@
 #![doc = include_str!("docs/pgm002.md")]
 
+use crate::catalog::Catalog;
+use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::rejected_statements::RejectedStatements;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -15,81 +17,80 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
     let rejected = RejectedStatements::new(ctx, statements);
 
-    for stmt in statements {
-        if let IrNode::DropIndex(ref di) = stmt.node {
-            if di.concurrent {
-                continue;
-            }
+    map_with_state_before_if_needed(
+        ctx.catalog_before,
+        statements,
+        |node| matches!(node, IrNode::DropIndex(_)),
+        |state, stmt| statement_finding(&rule, state, stmt, ctx, &rejected),
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+}
 
-            // Look up which table owns this index via the catalog's reverse index.
-            let index_key = di.index_name.relation();
-            let Some(table_name) = ctx.catalog_before.table_for_index(index_key) else {
-                continue;
-            };
-
-            // Skip tables created in the current change set.
-            if ctx.tables_created_in_change.contains(table_name) {
-                continue;
-            }
-
-            let table = ctx.catalog_before.get_table(table_name);
-            let display_name = table
-                .map(|t| t.display_name.as_str())
-                .unwrap_or(table_name.name.as_str());
-            let is_partitioned = table.map(|t| t.is_partitioned).unwrap_or(false);
-            let idx_is_only = ctx
-                .catalog_before
-                .get_index(index_key)
-                .map(|idx| idx.only)
-                .unwrap_or(false);
-
-            if is_partitioned && idx_is_only {
-                // Case A: ON ONLY stub on partitioned parent — safe to drop without
-                // CONCURRENTLY; it only affects the invalid parent stub.
-                continue;
-            }
-
-            // Postgres rejects a DROP INDEX naming a constraint's index and
-            // drops nothing; while PGM027 is enabled, it reports the failure.
-            if rejected.contains(&stmt.span) {
-                continue;
-            }
-
-            if is_partitioned {
-                // Case B: Recursive/attached index on partitioned parent.
-                // PostgreSQL does NOT support DROP INDEX CONCURRENTLY on partitioned
-                // parent indexes. Emit a partition-specific warning.
-                findings.push(rule.make_finding(
-                    format!(
-                        "DROP INDEX '{}' on partitioned table '{}' will lock all \
-                            partitions. CONCURRENTLY is not supported for partitioned \
-                            parent indexes.",
-                        di.index_name.display_name(),
-                        display_name,
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            } else {
-                // Case C: Non-partitioned table — standard CONCURRENTLY advice.
-                findings.push(rule.make_finding(
-                    format!(
-                        "DROP INDEX '{}' on existing table '{}' should use CONCURRENTLY \
-                            to avoid holding an exclusive lock.",
-                        di.index_name.display_name(),
-                        display_name,
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            }
-        }
+/// The finding for `stmt`, where `state` is the catalog just before it, so
+/// the index is found under a name the unit's earlier statements gave it and
+/// not found once they dropped it.
+fn statement_finding(
+    rule: &impl Rule,
+    state: &Catalog,
+    stmt: &Located<IrNode>,
+    ctx: &LintContext<'_>,
+    rejected: &RejectedStatements<'_>,
+) -> Option<Finding> {
+    let IrNode::DropIndex(di) = &stmt.node else {
+        return None;
+    };
+    if di.concurrent {
+        return None;
     }
 
-    findings
+    let index_key = di.index_name.relation();
+    let table_name = state.table_for_index(index_key)?;
+    if ctx.tables_created_in_change.contains(table_name) {
+        return None;
+    }
+
+    let table = state.get_table(table_name);
+    let display_name = table
+        .map(|t| t.display_name.as_str())
+        .unwrap_or(table_name.name.as_str());
+    let is_partitioned = table.map(|t| t.is_partitioned).unwrap_or(false);
+    let is_parent_only_stub = state.get_index(index_key).is_some_and(|idx| idx.only);
+
+    // Dropping the invalid ON ONLY stub of a partitioned parent touches no
+    // partition.
+    if is_partitioned && is_parent_only_stub {
+        return None;
+    }
+
+    // Postgres rejects a DROP INDEX naming a constraint's index and
+    // drops nothing; while PGM027 is enabled, it reports the failure.
+    if rejected.contains(&stmt.span) {
+        return None;
+    }
+
+    let message = if is_partitioned {
+        // PostgreSQL does not support DROP INDEX CONCURRENTLY on the index
+        // of a partitioned parent.
+        format!(
+            "DROP INDEX '{}' on partitioned table '{}' will lock all \
+             partitions. CONCURRENTLY is not supported for partitioned \
+             parent indexes.",
+            di.index_name.display_name(),
+            display_name,
+        )
+    } else {
+        format!(
+            "DROP INDEX '{}' on existing table '{}' should use CONCURRENTLY \
+             to avoid holding an exclusive lock.",
+            di.index_name.display_name(),
+            display_name,
+        )
+    };
+    Some(rule.make_finding(message, ctx.file, &stmt.span))
 }
 
 #[cfg(test)]
@@ -123,6 +124,94 @@ mod tests {
         assert_eq!(
             findings[0].message,
             "DROP INDEX 'analytics.idx_customer' on existing table 'analytics.orders' \
+             should use CONCURRENTLY to avoid holding an exclusive lock."
+        );
+    }
+
+    fn orders_with_idx_orders_status() -> crate::catalog::Catalog {
+        catalog_from_sql(
+            "CREATE TABLE orders (id int, status text);
+             CREATE INDEX idx_orders_status ON orders (status);",
+        )
+    }
+
+    fn pgm002_lines(before: &crate::catalog::Catalog, sql: &str) -> Vec<usize> {
+        let after = before.clone();
+        lint_ctx!(ctx, before, &after, "migrations/003.sql");
+        RuleId::Pgm002
+            .check(&normalized(parse_sql(sql)), &ctx)
+            .iter()
+            .map(|finding| finding.start_line)
+            .collect()
+    }
+
+    #[test]
+    fn drop_of_an_index_renamed_earlier_in_the_unit_is_reported() {
+        let before = orders_with_idx_orders_status();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/003.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER INDEX idx_orders_status RENAME TO idx_orders_status_old;
+             DROP INDEX idx_orders_status_old;",
+        ));
+
+        let findings = RuleId::Pgm002.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].start_line, 2);
+        assert_eq!(
+            findings[0].message,
+            "DROP INDEX 'idx_orders_status_old' on existing table 'orders' \
+             should use CONCURRENTLY to avoid holding an exclusive lock."
+        );
+    }
+
+    #[test]
+    fn drop_under_the_name_the_unit_renamed_away_is_not_reported() {
+        let lines = pgm002_lines(
+            &orders_with_idx_orders_status(),
+            "ALTER INDEX idx_orders_status RENAME TO idx_orders_status_old;
+             DROP INDEX IF EXISTS idx_orders_status;",
+        );
+        assert!(lines.is_empty(), "got {lines:?}");
+    }
+
+    #[test]
+    fn second_drop_of_the_same_index_is_not_reported() {
+        let lines = pgm002_lines(
+            &orders_with_idx_orders_status(),
+            "DROP INDEX idx_orders_status;
+             DROP INDEX IF EXISTS idx_orders_status;",
+        );
+        assert_eq!(lines, [1]);
+    }
+
+    #[test]
+    fn drop_of_an_index_the_unit_created_on_an_existing_table_is_reported() {
+        let lines = pgm002_lines(
+            &orders_with_idx_orders_status(),
+            "CREATE INDEX CONCURRENTLY idx_orders_id ON orders (id);
+             DROP INDEX idx_orders_id;",
+        );
+        assert_eq!(lines, [2]);
+    }
+
+    #[test]
+    fn drop_of_an_index_on_a_table_renamed_earlier_in_the_unit_names_the_new_table() {
+        let before = orders_with_idx_orders_status();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/003.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE orders RENAME TO purchases;
+             DROP INDEX idx_orders_status;",
+        ));
+
+        let findings = RuleId::Pgm002.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(
+            findings[0].message,
+            "DROP INDEX 'idx_orders_status' on existing table 'purchases' \
              should use CONCURRENTLY to avoid holding an exclusive lock."
         );
     }

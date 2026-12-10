@@ -281,6 +281,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: CRITICAL
 - **Triggers**: `DROP INDEX` without `CONCURRENTLY`, where the index belongs to an existing table (same logic as PGM001).
+- **Index lookup**: the index and its table are looked up in the schema just before the statement, with the unit's earlier statements applied. An index renamed earlier in the unit is found under its new name, and an index the unit already dropped is not found.
 - **Message (non-partitioned)**: `DROP INDEX '{index}' on existing table '{table}' should use CONCURRENTLY to avoid holding an exclusive lock.`
 - **Message (partitioned parent)**: `DROP INDEX '{index}' on partitioned table '{table}' will lock all partitions. CONCURRENTLY is not supported for partitioned parent indexes.`
 - **Partition behavior**:
