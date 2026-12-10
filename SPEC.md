@@ -172,7 +172,7 @@ The constraint's name is not kept, as for a column's `CONSTRAINT name NOT NULL` 
 
 **Other PostgreSQL 18 syntax**: a virtual generated column (`GENERATED ALWAYS AS (expr)`, with or without `VIRTUAL`) is a plain column, as a stored one is. A PRIMARY KEY or UNIQUE with `WITHOUT OVERLAPS` keeps all its columns, and its index is recorded as btree, though PostgreSQL builds a GiST index. A FOREIGN KEY with `PERIOD` keeps all its columns. `NOT ENFORCED` on a CHECK or FOREIGN KEY reads as `NOT VALID`, written as a table constraint or on a column (where it qualifies the last constraint before it, skipping attributes such as `DEFERRABLE`), so PGM014 and PGM015 do not fire on it. `ALTER CONSTRAINT ... [NOT] ENFORCED` and `ALTER CONSTRAINT ... [NO] INHERIT` are `Other`.
 
-**`serial`/`bigserial` expansion**: Postgres's parser expands `serial` into `integer` + `CREATE SEQUENCE` + `DEFAULT nextval(...)`. The IR sees the expanded form. This means PGM006 may fire on `nextval()` as an unknown function call (INFO level). This is technically correct but noisy for a well-known idiom. The v1 approach: add `nextval` to the known volatile function list with a tailored message: `Column '{col}' uses a sequence default (serial/bigserial). This is standard — suppress this finding if intentional.`
+**`serial`/`bigserial` expansion**: Postgres's parser expands `serial` into `integer` + `CREATE SEQUENCE` + `DEFAULT nextval(...)`. The IR sees the expanded form: the column's integer type, `is_serial`, and a `nextval` function-call default. `nextval` is volatile, so PGM006 reports an `ADD COLUMN ... serial` on an existing table, with a message of its own for the sequence default (see PGM006).
 
 `ColumnDef` carries: `name`, `type_name`, `nullable`, `default_expr`, `is_inline_pk`, `is_serial`.
 
@@ -275,7 +275,8 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `CREATE INDEX` on a table that exists in the catalog AND is not created in the same set of changed files.
 - **Logic**: If the target table appears in a `CREATE TABLE` within the changed files, the index is on a new table → no finding. Otherwise, `CONCURRENTLY` is required.
 - **Other rules**: fires on a `CREATE INDEX` onto a taken name that PGM027 reports. PGM027's fix, a free name, still needs `CONCURRENTLY`.
-- **Message**: `CREATE INDEX on existing table '{table}' should use CONCURRENTLY to avoid holding an exclusive lock.`
+- **Message (non-partitioned)**: `CREATE INDEX on existing table '{table}' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes.`
+- **Message (partitioned parent)**: `CREATE INDEX on partitioned table '{table}' will lock all partitions. Use CREATE INDEX ON ONLY, then CREATE INDEX CONCURRENTLY on each partition, then ALTER INDEX ... ATTACH PARTITION.`
 
 #### PGM002 — Missing `CONCURRENTLY` on `DROP INDEX`
 
@@ -343,26 +344,34 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 #### PGM006 — Volatile default on column
 
-- **Severity**: MINOR for known volatile functions (`now()`, `current_timestamp`, `random()`, `gen_random_uuid()`, `uuid_generate_v4()`, `clock_timestamp()`, `timeofday()`, `txid_current()`, `nextval()`). INFO for any other function call used as a default.
-- **Triggers**: `ADD COLUMN ... DEFAULT fn()` or inline in `CREATE TABLE`.
-- **Note**: On Postgres 11+, non-volatile defaults on `ADD COLUMN` don't rewrite the table. Volatile defaults always evaluate per-row at write time, which is typically intentional — but worth flagging because developers sometimes use `now()` expecting a fixed value.
-- **Message (known volatile)**: `Column '{col}' on '{table}' uses volatile default '{fn}()'. Unlike non-volatile defaults, this forces a full table rewrite under an ACCESS EXCLUSIVE lock — every existing row must be physically updated with a computed value. For large tables, this causes extended downtime. Consider adding the column without a default, then backfilling with batched UPDATEs.`
-- **Message (nextval/serial)**: `Column '{col}' on '{table}' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite.`
-- **Message (unknown function)**: `Column '{col}' on '{table}' uses function '{fn}()' as default. If this function is volatile (the default for user-defined functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead of a cheap catalog-only change. Verify the function's volatility classification.`
+- **Severity**: MINOR for `ADD COLUMN` with a default that calls a function known to be volatile (`random()`, `gen_random_uuid()`, `uuid_generate_v4()`, `clock_timestamp()`, `timeofday()`, `txid_current()`, `nextval()` and the other functions `pg_proc` marks volatile). INFO for `ADD COLUMN` with a default that calls a function the rule does not know, and for every `SET DEFAULT` finding.
+- **Triggers**: `ALTER TABLE ... ADD COLUMN ... DEFAULT fn(...)` or `ALTER TABLE ... ALTER COLUMN ... SET DEFAULT fn(...)`, where the default is a function call and the function is volatile or unknown, on a table that is not created in the same set of changed files. Volatility comes from a table generated from PostgreSQL's `pg_proc` (`src/rules/fn_volatility.rs`, `verify/tests/rewrites/pgm006_fn_volatility.sql`); a function that is not in it, such as a user-defined or extension function, is unknown.
+- **Does not fire when**:
+  - The default is inline in `CREATE TABLE`: a new table has no rows to rewrite
+  - The table is created in the same set of changed files
+  - The function is stable or immutable. `now()` is stable, not volatile: PostgreSQL evaluates it once and stores the value, without a rewrite
+  - The default is not a function call: a literal, or an expression such as `CURRENT_TIMESTAMP`, a cast or an operator
+- **Note**: On PostgreSQL 11+, `ADD COLUMN` with a non-volatile default does not rewrite the table. A volatile default is evaluated for every existing row, which rewrites the table under an ACCESS EXCLUSIVE lock (`verify/tests/rewrites/pgm006_volatile_default_rewrite.sql`). `SET DEFAULT` never rewrites the table: it only changes the default of future inserts, and the finding says that existing rows are not backfilled.
+- **Message (ADD COLUMN, known volatile)**: `Column '{col}' on '{table}' uses '{fn}()' as default (known volatile). Unlike non-volatile defaults, this forces a full table rewrite under an ACCESS EXCLUSIVE lock — every existing row must be physically updated with a computed value. For large tables, this causes extended downtime. Consider adding the column without a default, then backfilling with batched UPDATEs.`
+- **Message (ADD COLUMN, nextval/serial)**: `Column '{col}' on '{table}' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite.`
+- **Message (ADD COLUMN, unknown function)**: `Column '{col}' on '{table}' uses function '{fn}()' as default. If this function is volatile (the default for user-defined functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead of a cheap catalog-only change. Verify the function's volatility classification.`
+- **Message (SET DEFAULT, known volatile)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' (known volatile). Note: SET DEFAULT only affects future INSERTs ...` (goes on to say that existing rows are not backfilled, and to use a batched UPDATE to populate them)
+- **Message (SET DEFAULT, nextval)**: `SET DEFAULT 'nextval()' on column '{col}' of '{table}' (serial/bigserial). This is standard usage ...` (goes on to say that existing rows are not backfilled)
+- **Message (SET DEFAULT, unknown function)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' uses a function default. If this function is volatile, note that SET DEFAULT only affects future INSERTs ...` (goes on to say that existing rows are not backfilled)
 
 #### PGM007 — `ALTER COLUMN TYPE` on existing table causes table rewrite
 
 - **Severity**: CRITICAL
 - **Triggers**: `ALTER TABLE ... ALTER COLUMN ... TYPE ...` where the table exists in the catalog (not created in the same set of changed files).
 - **Note**: Most type changes require a full table rewrite and `ACCESS EXCLUSIVE` lock for the duration. Binary-coercible casts do NOT rewrite. The rule maintains a hardcoded allowlist of safe casts:
-  - `varchar(n)` → `varchar(m)` where `m > n` (or unbounded `varchar`/`text`)
+  - `varchar(n)` → `varchar(m)` where `m >= n`, or unbounded `varchar`
   - `varchar(n)` → `text`
-  - `numeric(p,s)` → `numeric(p2,s)` where `p2 > p` (same scale)
-  - `bit(n)` → `bit(m)` where `m > n`
-  - `varbit(n)` → `varbit(m)` where `m > n`
-  - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
-- Safe casts produce no finding. All other type changes fire as CRITICAL.
-- **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
+  - `numeric(p,s)` → `numeric(p2,s)` where `p2 >= p` (same scale), or unconstrained `numeric`
+  - `varbit(n)` → `varbit(m)` where `m >= n`, or unbounded `varbit`
+- Safe casts produce no finding. All other type changes fire as CRITICAL, with one exception:
+  - `timestamp` → `timestamptz` is reported as INFO instead of CRITICAL, with the same message. PostgreSQL skips the rewrite when the session `TimeZone` is `UTC` and rewrites the table otherwise (measured on PostgreSQL 14 to 19 in `verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`; the PostgreSQL 12 release notes list the change, and versions before 14 are not measured). The linter cannot see the session time zone.
+- `bit(n)` → `bit(m)` is not a safe cast: `bit(n)` is fixed-width, and PostgreSQL rejects the change without a `USING` clause (`verify/tests/rewrites/pgm007_alter_column_type_rewrite.sql`, which also measures the casts above).
+- **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.` `{old_type}` is `unknown` when the catalog does not have the column.
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table
 
@@ -525,7 +534,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
   - Table doesn't exist in `catalog_before`
-- **Message**: `CLUSTER on table '{table}' [USING '{index}'] rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration.`
+- **Message**: `CLUSTER on table '{table}' rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration.` With `USING`, ` USING '{index}'` follows the table name.
 
 #### PGM019 — `ADD EXCLUDE` constraint on existing table
 
@@ -543,18 +552,21 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `ALTER TABLE ... DISABLE TRIGGER` (named trigger, `ALL`, or `USER`) on any table.
 - **IR**: `AlterTableAction::DisableTrigger { scope: TriggerDisableScope }` where `TriggerDisableScope` is `Named(String)`, `All`, or `User`.
 - **pg_query**: `AT_DisableTrig`, `AT_DisableTrigAll`, `AT_DisableTrigUser`.
-- **Message**: Varies by trigger scope — includes scope label (ALL, USER, or trigger name) and scope-specific detail about what guarantees are lost.
+- **Message (named trigger)**: `DISABLE TRIGGER '{trigger}' on table '{table}' suppresses the named trigger. If this trigger enforces business logic and is not re-enabled in the same migration, those guarantees are lost.`
+- **Message (`ALL`)**: `DISABLE TRIGGER ALL on table '{table}' suppresses all triggers including foreign key enforcement. If this is not re-enabled in the same migration, referential integrity guarantees are lost.`
+- **Message (`USER`)**: `DISABLE TRIGGER USER on table '{table}' suppresses user-defined triggers (FK enforcement triggers are not affected). If this is not re-enabled in the same migration, business logic guarantees are lost.`
 
 #### PGM021 — `VACUUM FULL` on existing table
 
 - **Severity**: CRITICAL
-- **Triggers**: `VACUUM FULL` targeting a table that exists in `catalog_before`.
+- **Triggers**: `VACUUM FULL` targeting a table that exists in `catalog_before`, or `VACUUM FULL` without a table list, which targets every table in the database.
 - **Does not fire when**:
   - `VACUUM` without `FULL` (regular vacuum does not block reads)
   - Table doesn't exist in `catalog_before`
   - Table is new (in `tables_created_in_change`)
 - **IR**: `IrNode::VacuumFull(VacuumFull { table: Option<ResolvedName> })`.
-- **Message**: `VACUUM FULL on existing table '{table}' rewrites the entire table under an ACCESS EXCLUSIVE lock. Use pg_repack or pg_squeeze for online compaction.`
+- **Message (named table)**: `VACUUM FULL on table '{table}' rewrites the entire table under ACCESS EXCLUSIVE lock, blocking all reads and writes. Use pg_repack or pg_squeeze for online compaction.`
+- **Message (no table list)**: `VACUUM FULL without a table list targets every table in the database, each rewritten under ACCESS EXCLUSIVE lock. Use pg_repack or pg_squeeze for online compaction.`
 
 #### PGM022 — Missing `CONCURRENTLY` on `REINDEX`
 
@@ -689,7 +701,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - Table is new (in `tables_created_in_change`)
   - Table doesn't exist in `catalog_before`
   - `DROP TABLE` without `CASCADE` (handled by PGM201)
-- **Message (no known FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop all dependent objects (views, foreign keys, triggers). Review dependencies before proceeding.`
+- **Message (no known FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop dependent objects. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected.`
 - **Message (with FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop dependent objects. Known FK dependencies from: {dep_tables}.`
 
 #### PGM203 — `TRUNCATE TABLE` on existing table
@@ -836,7 +848,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The table does not exist in `catalog_before`
   - A replacement table with the old name is created in the same migration unit
   - PGM027 is enabled and the new name is taken (`Catalog::table_rename_clash`, judged against the state just before the statement as PGM027 judges it). PostgreSQL rejects the rename, so nothing breaks; PGM027 reports it.
-- **Message**: `Renaming table '{old_name}' to '{new_name}'. Ensure all application queries, views, and functions referencing the old name are updated.`
+- **Message**: `Renaming existing table '{old_name}' to '{new_name}' will break all queries, views, and functions referencing the old name.`
 
 #### PGM505 — `RENAME COLUMN` on existing table
 
@@ -844,7 +856,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on a table that exists in `catalog_before`.
 - **Does not fire when**:
   - The table does not exist in `catalog_before`
-- **Message**: `Renaming column '{old_name}' to '{new_name}' on table '{table}'. Ensure all application queries, views, and functions referencing the old column name are updated.`
+- **Message**: `Renaming column '{old_name}' to '{new_name}' on existing table '{table}' will break queries referencing the old column name.`
 
 #### PGM506 — `CREATE UNLOGGED TABLE`
 
@@ -852,7 +864,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `CREATE TABLE ... UNLOGGED` for any table.
 - **Does not fire when**:
   - The `UNLOGGED` keyword is absent (permanent or temporary tables).
-- **Message**: `CREATE UNLOGGED TABLE '{table}'. Unlogged tables are truncated on crash recovery and not replicated to standbys. Confirm this is intentional.`
+- **Message**: `CREATE UNLOGGED TABLE '{table}'. Unlogged tables are truncated on crash recovery and are not replicated to standbys.`
 
 #### PGM507 — `DROP NOT NULL` on existing table allows NULL values
 
@@ -939,7 +951,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 
 - **Severity**: MINOR
 - **Triggers**: Column type with `TypeName.name == "bpchar"` (pg_query canonical form for SQL `char`/`character`).
-- **Message**: `Column '{col}' on '{table}' uses 'char({n})'. The char(n) type pads with spaces, wastes storage, and is no faster than text or varchar in PostgreSQL. Use text or varchar instead.`
+- **Message**: `Column '{col}' on '{table}' uses '{type}'. The char(n) type pads with spaces, wastes storage, and is no faster than text or varchar in PostgreSQL. Use text or varchar instead.`, where `{type}` is `char({n})`, or `char` when the type has no length modifier.
 
 #### PGM104 — Column uses the `money` type
 
@@ -1063,6 +1075,12 @@ exclude = ["**/test/**"]
 # Unqualified names resolve to the schema <default_schema> for catalog lookups.
 default_schema = "public"
 
+# Whether plain SQL files run inside a transaction the migration tool opens
+# (default: true when absent). Set to false when the tool runs each file
+# outside a transaction. Liquibase changesets carry their own
+# runInTransaction and ignore this. See PGM003 and PGM026.
+run_in_transaction = true
+
 [liquibase]
 # Path to liquibase-bridge.jar (preferred; enables exact changeset-to-SQL mapping)
 bridge_jar_path = "tools/liquibase-bridge.jar"
@@ -1092,11 +1110,16 @@ enabled = []
 # severity = "MAJOR"
 
 [output]
-# Formats to produce: "sarif", "sonarqube", "text"
+# Formats to produce: "sarif", "sonarqube", "text" (default: ["sarif"])
 formats = ["sarif", "sonarqube"]
 
 # Output directory
 dir = "build/reports/migration-lint"
+
+# Optional prefix to strip from the file path of every finding before the
+# reports are written (default: none). "impl/" turns impl/src/main/... into
+# src/main/..., for a report consumer that expects module-relative paths.
+# strip_prefix = "impl/"
 
 # Group repeated findings (§7.4): once one rule reports at least this many
 # findings at one severity in one file, report them as one finding.
@@ -1202,21 +1225,62 @@ When one rule fires many times in one file (for example 192 `DROP TABLE` stateme
 ## 8. CLI Interface
 
 ```
-pg-migration-lint [OPTIONS]
+pg-migration-lint [OPTIONS] [COMMAND]
 
 OPTIONS:
-  --config <path>              Config file (default: ./pg-migration-lint.toml)
+  -c, --config <path>          Config file (default: ./pg-migration-lint.toml)
   --changed-files <list>       Comma-separated list of changed files
   --changed-files-from <path>  File containing changed file paths (one per line)
   --format <fmt>               Override output format (sarif|sonarqube|text)
   --fail-on <severity>         Override exit code threshold
-  --explain <rule>             Print rule explanation and exit
+  --explain <rule>             Print rule explanation and exit (§4.4)
+  --list-rules [filter]        List rules and exit (§4.5)
+  --explain-config [section]   Print the configuration reference and exit
+  --validate-config            Check the configuration and exit
+  -V, --version                Print version and exit
+  -h, --help                   Print help
+
+COMMANDS:
+  github-review                Lint a pull request's changed files and post the findings on it
 
 EXIT CODES:
   0  No findings at or above threshold
   1  Findings at or above threshold
   2  Tool error (config error, missing files, I/O error)
 ```
+
+`--config` given explicitly must name an existing file (exit 2 otherwise). Without it, a missing `./pg-migration-lint.toml` gives a warning on stderr and the defaults.
+
+`--explain`, `--explain-config` and `--list-rules` scan no files, and the first of them present, in that order, decides what runs.
+
+### 8.1 `--explain-config [section]`
+
+Prints the reference for every configuration key: its type, accepted values and default. With a section name (`migrations`, `liquibase`, `output`, `cli`, `rules`) it prints that section only. Exits 0; an unknown section is a tool error (exit 2). Reads no config file.
+
+### 8.2 `--validate-config`
+
+Loads the configuration (a file that does not parse or validate is exit 2, as in a lint run), prints the migration strategy, and exits without loading migrations. For `strategy = "liquibase"` it also checks the Liquibase tools and prints one line for each:
+
+- `liquibase.bridge_jar_path`: whether the file exists. Missing is an error only when `liquibase.strategy = "bridge"`.
+- `liquibase.binary_path`: a bare name is run with `--version`, a path is checked for existence. Unreachable is an error only when `liquibase.strategy = "update-sql"`.
+- `liquibase.properties_file`, when set: whether the file exists. Missing is an error.
+
+Exits 0 with `Validation passed.` when there is no error, and 2 otherwise. It does not check that `migrations.paths` or `output.dir` exist; for any other strategy it checks nothing beyond loading the file.
+
+### 8.3 `github-review`
+
+```
+pg-migration-lint github-review [OPTIONS]
+
+OPTIONS:
+  --pr <number>           Pull request number (default: .pull_request.number in the file at $GITHUB_EVENT_PATH)
+  --repo <owner/repo>     Repository (default: $GITHUB_REPOSITORY)
+  --github-token <token>  Token for the GitHub REST API (default: $GITHUB_TOKEN, then $GH_TOKEN)
+  -c, --config <path>     Config file, as for the lint run
+  --fail-on <severity>    Override exit code threshold, as for the lint run
+```
+
+The subcommand behind the GitHub Action (`action.yml`), compiled in by the default-on `github-review` Cargo feature. It fetches the pull request's changed files and diff hunks from the GitHub API, lints those files through the same pipeline as a lint run with `--changed-files`, and posts the findings on the pull request: a finding (or group, §7.4) on a line in the diff as an inline review comment, the others in a summary comment. It always writes the SARIF report to `output.dir`, whatever `output.formats` says, and no other format. It appends `exit-code` and `findings-count` to the file at `$GITHUB_OUTPUT`, which must be set. Exit codes are those above. When the token may not post comments, as on a pull request from a fork, the findings go to the job log and to workflow annotations instead, and the exit code is still 0 or 1. The command runs in the working directory; it has no working-directory option.
 
 **Known limitation**: a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the exit code is the one the remaining findings give, 0 when there are none ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
 
@@ -1232,10 +1296,13 @@ EXIT CODES:
 
 ## 10. Distribution
 
-- **Primary**: statically linked Rust binary for `x86_64-unknown-linux-gnu` (musl for static linking).
-- **Secondary**: OCI container image (includes JRE + bridge jar for full Liquibase support out of the box).
-- **Bridge jar**: `liquibase-bridge.jar` published as a separate release artifact. Teams using Liquibase XML download both the binary and the jar.
-- Build via GitHub Actions. Release binaries and jar attached to GitHub releases.
+Each GitHub release carries three assets, built by `.github/workflows/release-please.yml`:
+
+- `pg-migration-lint-x86_64-linux.tar.gz`: the binary for Linux x86_64, statically linked (`x86_64-unknown-linux-musl`). Other platforms build from source.
+- `pg-migration-lint-x86_64-linux.tar.gz.sha256`: its SHA-256 checksum.
+- `liquibase-bridge.jar`: the bridge jar (§2.2). Teams using Liquibase XML download both the binary and the jar, and need a JRE.
+
+The GitHub Action (`action.yml` in the repository root) downloads the release binary and runs `github-review` (§8.3). No container image is published.
 
 ---
 
@@ -1244,62 +1311,66 @@ EXIT CODES:
 ```
 pg-migration-lint/
 ├── Cargo.toml
+├── action.yml               # GitHub Action (composite): downloads the release binary, runs github-review
+├── scripts/                 # Scripts the action runs
 ├── src/
-│   ├── main.rs              # CLI entry point (clap)
-│   ├── config.rs            # TOML config parsing
+│   ├── main.rs              # CLI entry point (clap), lint_history
+│   ├── lib.rs
+│   ├── config.rs            # TOML config parsing, --explain-config text
+│   ├── pipeline.rs          # LintPipeline: single-pass replay and lint
+│   ├── normalize.rs         # Resolves names against default_schema
+│   ├── names.rs             # RelationName, ResolvedName
+│   ├── paths.rs
+│   ├── suppress.rs          # Suppression comment parsing
+│   ├── docgen.rs            # Generates docs/rules.md (docgen feature)
+│   ├── github.rs, github/   # github-review subcommand (github-review feature)
 │   ├── input/
-│   │   ├── mod.rs
-│   │   ├── sql.rs           # Raw SQL file loading
-│   │   ├── liquibase_bridge.rs  # Shell out to bridge jar, parse JSON
+│   │   ├── sql.rs           # Raw SQL file loading, down pairing
+│   │   ├── liquibase_bridge.rs    # Shell out to bridge jar, parse JSON
 │   │   └── liquibase_updatesql.rs # update-sql invocation
 │   ├── parser/
-│   │   ├── mod.rs
 │   │   ├── pg_query.rs      # pg_query bindings → IR
 │   │   └── ir.rs            # IR type definitions
 │   ├── catalog/
-│   │   ├── mod.rs
 │   │   ├── replay.rs        # Migration replay engine
-│   │   └── types.rs         # TableState, IndexState, etc.
+│   │   ├── types.rs         # Catalog, TableState, IndexState, etc.
+│   │   ├── generated_names.rs # Names PostgreSQL generates for constraints and indexes
+│   │   └── builder.rs       # CatalogBuilder for tests
 │   ├── rules/
-│   │   ├── mod.rs           # Rule trait, dispatch
+│   │   ├── mod.rs           # Rule trait
+│   │   ├── rule_id.rs       # RuleId, dispatch_rules!
 │   │   ├── pgm001.rs        # One file per rule
-│   │   ├── pgm002.rs
 │   │   ├── ...
+│   │   ├── *.rs             # Helpers shared by rules (finding.rs, lint_context.rs, transaction_window.rs, ...)
 │   │   └── docs/            # One markdown file per rule: module doc, --explain body, docs/rules.md body
-│   │       ├── pgm001.md
-│   │       └── ...
-│   ├── suppress.rs          # Suppression comment parsing
 │   └── output/
-│       ├── mod.rs
 │       ├── sarif.rs
 │       ├── sonarqube.rs
 │       └── text.rs
 ├── bridge/                   # Java subproject
 │   ├── pom.xml              # Maven build, shaded jar with Liquibase dependency
-│   └── src/main/java/
-│       └── LiquibaseBridge.java  # ~100 LOC: changelog → JSON mapping
-├── docs/
-│   └── pg_query_spike.md    # Phase 0 spike: canonical type names, serial expansion,
-│                            # inline vs table-level constraint AST mapping
+│   └── src/main/java/       # LiquibaseBridge: changelog → JSON mapping
+├── docs/                     # Published documentation site (docs/rules.md is generated)
+├── verify/                   # PostgreSQL behaviour checks against real servers (not part of the analyzer)
 └── tests/
-    ├── fixtures/             # Sample migration files
-    └── integration/          # End-to-end tests
+    ├── *.rs                  # Integration tests; pg_query_spike.rs holds the parser spikes
+    ├── fixtures/repos/       # Fixture migration repositories
+    └── snapshots/
 ```
 
 ---
 
 ## 12. Future Work (Explicitly Deferred)
 
-- **Upgrade SonarQube output to 10.3+ Generic Issue Import format.** The current reporter emits the deprecated pre-10.3 format where each issue carries `engineId`, `ruleId`, `severity`, and `type`. The 10.3+ format moves rule metadata to a top-level `rules` array (with `cleanCodeAttribute`, `type`, `impacts`) and slims issues down to `ruleId` + `primaryLocation`. Upgrading gives proper control over clean-code attributes and software-quality impacts in the SonarQube UI. Requires injecting `RuleInfo` into `SonarQubeReporter` at construction time. See `PLAN_SONARQUBE_UPGRADE.md` for full implementation plan.
 - Make meta-behavior rules (PGM9xx) disablable via `rules.disabled` config, so e.g. ignoring PGM901 skips the down-migration severity cap
 - Severity overrides in config
-- Config parsing unit tests (TOML validation, error paths, default handling)
 - Native SonarQube plugin (Java, Plugin API)
 - Jenkins PR comment integration
 - Multiple independent migration sets (monorepo)
 - Declarative rule DSL for user-authored rules
 - Incremental replay with caching
-- Fuzz testing / property-based testing of parser and catalog replay
+
+Open work is tracked in the repository's GitHub issues.
 
 ---
 
@@ -1338,3 +1409,4 @@ pg-migration-lint/
 | 1.28    | 2026-11-19 | PGM027 also reports `CREATE INDEX idx` without `IF NOT EXISTS` when a relation in the table's schema already has the name `idx` (42P07, measured in `verify/tests/other/pgm027_create_index_onto_taken_name.sql`). Replay leaves such a statement out instead of adding a second index of that name, on the same predicate (`replay::relation_holding_index_name`), as it already did for `IF NOT EXISTS`; `created_index_names` gives `None` for it. PGM402 and PGM508 skip a `CREATE INDEX` PGM027 reports; PGM001 still reports one on an existing table, and PGM003 one with `CONCURRENTLY` inside a transaction. PGM027 skips down migrations, whose replay order (before their up file) is not modelled, and the rules that leave rejected statements to it (`RejectedStatements`) report a down migration's statements as if none were rejected. |
 | 1.29    | 2026-12-07 | PGM024 and PGM026 no longer count a lock on a partitioned parent that the same migration unit drops (`DROP TABLE` of the parent or of a partitioned table above it, or `DROP SCHEMA ... CASCADE` of its schema, anywhere in the unit): tearing down a whole partitioned table, partitions first, reports only PGM201. `partition_parent_lock::ParentLocks::taken_by` applies it for both rules. PGM024 documents that its safe alternatives assume no `DEFAULT` partition, which the linter does not track. |
 | 1.30    | 2026-12-09 | PGM501 documentation only, no behaviour change: the claim that an index holding an FK column in any position avoids the sequential scan was measured on PostgreSQL 14 to 19 (`verify/tests/fk/pgm501_fk_nonleading_index_column.sql`) and is false for a non-leading FK column. Such an index (`(c, b)` for an FK on `b`, `(c, a, b)` for one on `(a, b)`, a bridge table's `PRIMARY KEY (x_id, y_id)` for the FK on `y_id`) leaves a Seq Scan on PostgreSQL 14 to 17, and on 18 and 19 unless the leading column has few distinct values, where the skip scan serves it. The rule still accepts these indexes; the Column matching bullet now claims the avoided scan only for an index that leads with an FK column, and a known limitation records the false negative. |
+| 1.32    | 2026-12-10 | Spec sync with the code, no behaviour change (#428). Message bullets of PGM001, PGM006, PGM018, PGM020, PGM021, PGM103, PGM202, PGM504, PGM505 and PGM506 are the texts the rules print. PGM006: `now()` is stable and not reported, the rule does not fire inside `CREATE TABLE`, and `SET DEFAULT` findings are listed. PGM007: `bit(n)` widening is not a safe cast, and the `timestamp` to `timestamptz` case is measured on PostgreSQL 14 to 19 (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`). §6 lists `run_in_transaction` and `strip_prefix`; §8 lists `--list-rules`, `--explain-config`, `--validate-config` and `github-review`. §10 to §12 describe the current release. |
