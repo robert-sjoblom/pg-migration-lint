@@ -114,7 +114,7 @@ impl UpdateSqlLoader {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("duplicate") && stderr.contains("changeset") {
                 eprintln!(
-                    "warning: liquibase update-sql rejected the changelog due to duplicate \
+                    "Warning: liquibase update-sql rejected the changelog due to duplicate \
                      changeset identifiers. This is a known limitation of update-sql; the \
                      bridge JAR handles duplicate <include> directives correctly. \
                      Consider configuring bridge_jar_path for this project."

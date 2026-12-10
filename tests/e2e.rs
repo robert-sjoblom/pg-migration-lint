@@ -1207,6 +1207,54 @@ fn test_full_pipeline_clean_repo_no_output_content() {
 }
 
 #[test]
+fn every_warning_on_stderr_starts_with_the_same_prefix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__create_orders.sql"),
+        "CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("V002__create_orders_again.sql"),
+        "-- pgm-lint:suppress-file PGM9999\n\
+         -- pgm-lint:suppress PGM8888,PGM901\n\
+         CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.to_lowercase().starts_with("warning"))
+        .collect();
+    for expected in [
+        "unknown rule 'PGM9999'",
+        "unknown rule 'PGM8888'",
+        "meta rule 'PGM901'",
+        "overwrites existing table",
+    ] {
+        assert!(
+            warnings.iter().any(|line| line.contains(expected)),
+            "no warning about {expected}. stderr: {stderr}"
+        );
+    }
+    for warning in warnings {
+        assert!(warning.starts_with("Warning: "), "stderr: {stderr}");
+    }
+}
+
+#[test]
 fn test_stderr_contains_summary() {
     // Verify that stderr always contains the summary line with finding count.
     let tmp = tempfile::tempdir().expect("tempdir");

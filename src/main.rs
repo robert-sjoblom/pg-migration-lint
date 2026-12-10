@@ -403,7 +403,7 @@ fn lint_history(
             for id in suppressions.rule_ids() {
                 if id.is_meta() {
                     eprintln!(
-                        "WARNING: meta rule '{}' in suppression comment in {} (meta rules cannot be suppressed)",
+                        "Warning: meta rule '{}' in suppression comment in {} (meta rules cannot be suppressed)",
                         id,
                         unit.source_file.display()
                     );

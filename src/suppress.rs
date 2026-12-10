@@ -134,7 +134,7 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
                         if let Ok(rule_id) = RuleId::from_str(rule_id) {
                             suppressions.file_level.insert(rule_id);
                         } else {
-                            eprintln!("WARNING: unknown rule '{rule_id}' in config file, ignoring");
+                            eprintln!("Warning: unknown rule '{rule_id}' in config file, ignoring");
                         }
                     }
                 }
@@ -154,7 +154,7 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
                                     rule_set.insert(rule_id);
                                 } else {
                                     eprintln!(
-                                        "WARNING: unknown rule '{rule_id}' in suppression comment, ignoring"
+                                        "Warning: unknown rule '{rule_id}' in suppression comment, ignoring"
                                     );
                                 }
                             }
