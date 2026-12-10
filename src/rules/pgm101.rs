@@ -100,6 +100,7 @@ mod tests {
                 column_name: "created_at".to_string(),
                 new_type: TypeName::simple("timestamp"),
                 old_type: None,
+                using: None,
             }],
         }))];
 
