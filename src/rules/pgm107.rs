@@ -282,6 +282,31 @@ mod tests {
         assert!(messages.is_empty(), "got {messages:?}");
     }
 
+    #[rstest]
+    #[case::serial2("serial2", "smallint")]
+    #[case::serial4("serial4", "integer")]
+    fn test_serial_alias_primary_key_in_create_table_fires(
+        #[case] written_type: &str,
+        #[case] reported_type: &str,
+    ) {
+        let messages = messages_for_change(
+            "",
+            &format!("CREATE TABLE accounts (id {written_type} PRIMARY KEY);"),
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Primary key column 'id' on 'accounts' uses {reported_type}. Consider using bigint to avoid exhausting the integer range on high-write tables."
+            )]
+        );
+    }
+
+    #[test]
+    fn test_serial8_primary_key_is_bigint() {
+        let messages = messages_for_change("", "CREATE TABLE accounts (id serial8 PRIMARY KEY);");
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
     #[test]
     fn test_add_pk_reads_a_column_widened_to_bigint_earlier_in_the_unit_as_bigint() {
         let messages = messages_for_change(
