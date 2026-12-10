@@ -28,6 +28,7 @@ use std::path::PathBuf;
 mod github;
 mod paths;
 
+use pg_migration_lint::config::OutputFormat;
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
@@ -63,7 +64,9 @@ struct Args {
     #[arg(long)]
     explain: Option<String>,
 
-    /// Override output format (text, sarif, sonarqube)
+    /// Override output format with one of text, sarif, sonarqube (in any
+    /// letter case). Takes one format; list several under [output] formats
+    /// in the config file
     #[arg(long)]
     format: Option<String>,
 
@@ -235,6 +238,8 @@ fn run(args: Args) -> Result<bool> {
         return print_config_validation(&config);
     }
 
+    let formats = output_formats(args.format.as_deref(), &config)?;
+
     // Parse changed files
     let changed_files = parse_changed_files(&args)?;
 
@@ -255,32 +260,55 @@ fn run(args: Args) -> Result<bool> {
     let mut all_findings = lint_history(history, &config, changed_files_arg);
     strip_output_prefix(&mut all_findings, &config);
 
-    let formats: Vec<String> = if let Some(ref fmt) = args.format {
-        vec![fmt.clone()]
-    } else {
-        config.output.formats.clone()
-    };
-
-    for format in &formats {
-        let reporter: Box<dyn Reporter> = match format.as_str() {
-            "text" => Box::new(TextReporter::new(true)),
-            "sarif" => Box::new(SarifReporter::new()),
-            "sonarqube" => Box::new(SonarQubeReporter::new(RuleInfo::all())),
-            other => {
-                eprintln!("Warning: Unknown output format '{other}', skipping",);
-                continue;
-            }
+    for format in formats {
+        let reporter: Box<dyn Reporter> = match format {
+            OutputFormat::Text => Box::new(TextReporter::new(true)),
+            OutputFormat::Sarif => Box::new(SarifReporter::new()),
+            OutputFormat::SonarQube => Box::new(SonarQubeReporter::new(RuleInfo::all())),
         };
 
         reporter
             .emit(&all_findings, &config.output.dir)
-            .context(format!("Failed to write {format} report",))?;
+            .context(format!("Failed to write {} report", format.name()))?;
     }
 
     eprintln!("pg-migration-lint: {} finding(s)", all_findings.len());
 
     let fail_on_str = args.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
     exceeds_fail_on_threshold(&all_findings, fail_on_str)
+}
+
+/// The report formats of this run: the one `--format` names, or else
+/// `config.output.formats`.
+///
+/// # Errors
+///
+/// Returns an error when a name is not a known format. `--format` takes a
+/// single name, so a comma-separated list is an unknown format too.
+fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<OutputFormat>> {
+    let valid_values = OutputFormat::NAMES.join(", ");
+    if let Some(name) = format_arg {
+        let format = OutputFormat::parse(name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown output format '{name}' for --format. Valid values: {valid_values}. \
+                 --format takes one format; to write several reports, \
+                 list them under [output] formats in the config file"
+            )
+        })?;
+        return Ok(vec![format]);
+    }
+    config
+        .output
+        .formats
+        .iter()
+        .map(|name| {
+            OutputFormat::parse(name).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown output format '{name}' in output.formats. Valid values: {valid_values}"
+                )
+            })
+        })
+        .collect()
 }
 
 /// Drives the single-pass replay+lint loop over `history`'s units: resolves

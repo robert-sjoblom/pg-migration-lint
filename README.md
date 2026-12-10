@@ -378,6 +378,8 @@ When `--changed-files` is omitted, all migration files are linted.
 
 When `--format` is provided, it overrides the `[output].formats` setting from the config file with a single format. To produce multiple formats in one run, use the config file.
 
+Format names are read in any letter case, on the command line and in the config file. A name that is not a format, which includes a comma-separated list passed to `--format`, is an error: the tool exits 2 before it lints anything.
+
 ## Exit Codes
 
 | Code | Meaning |

@@ -1092,7 +1092,9 @@ enabled = []
 # severity = "MAJOR"
 
 [output]
-# Formats to produce: "sarif", "sonarqube", "text"
+# Formats to produce: "sarif", "sonarqube", "text", in any letter case.
+# An unknown name is a config error (exit 2), as is an unknown --format value.
+# --format takes one format.
 formats = ["sarif", "sonarqube"]
 
 # Output directory
