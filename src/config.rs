@@ -344,6 +344,8 @@ const SECTION_CLI: &str = "\
   fail_on = \"critical\"
     Exit non-zero if any finding meets or exceeds this severity.
     Set to \"none\" to always exit 0.
+    No rule reports at \"blocker\" severity, so \"blocker\" never fails the
+    run either. The tool prints a warning when it is the threshold.
     Type: string
     Values: \"blocker\", \"critical\", \"major\", \"minor\", \"info\", \"none\"
     Default: \"critical\"

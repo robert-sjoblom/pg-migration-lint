@@ -286,6 +286,8 @@ enabled = []
 [cli]
 # Exit non-zero if any finding meets or exceeds this severity.
 # One of: "blocker", "critical", "major", "minor", "info", "none"
+# No rule reports at "blocker" severity, so "blocker" never fails the run
+# (the tool warns when it is the threshold).
 # Default: "critical"
 fail_on = "critical"
 ```
@@ -363,6 +365,8 @@ OPTIONS:
   --format <format>                Override output format: sarif, sonarqube, text
   --fail-on <severity>             Override exit code threshold:
                                    blocker, critical, major, minor, info, none
+                                   (no rule reports at blocker severity, so
+                                   blocker never fails the run)
   --explain <rule>                 Print detailed explanation of a rule and exit
   --explain-config [section]       Print configuration reference and exit.
                                    Omit section to print all; valid sections:

@@ -997,6 +997,68 @@ fn test_changed_files_from_file() {
     );
 }
 
+fn lint_all_rules_fixture_with_fail_on(config_fail_on: &str, cli_fail_on: Option<&str>) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("all-rules")
+            .join("migrations")
+            .to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        config_fail_on,
+    );
+    let config_arg = config_path.to_string_lossy().to_string();
+    let mut args = vec!["--config", config_arg.as_str()];
+    if let Some(cli_fail_on) = cli_fail_on {
+        args.extend(["--fail-on", cli_fail_on]);
+    }
+    run_lint(&args)
+}
+
+const FAIL_ON_BLOCKER_WARNING: &str =
+    "Warning: fail_on is \"blocker\", but no rule reports at BLOCKER severity";
+
+#[rstest::rstest]
+#[case::from_the_config_file("blocker", None)]
+#[case::from_the_command_line("critical", Some("BLOCKER"))]
+fn fail_on_blocker_exits_0_and_warns_that_it_never_fails(
+    #[case] config_fail_on: &str,
+    #[case] cli_fail_on: Option<&str>,
+) {
+    let output = lint_all_rules_fixture_with_fail_on(config_fail_on, cli_fail_on);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        stderr.matches(FAIL_ON_BLOCKER_WARNING).count(),
+        1,
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn fail_on_critical_does_not_warn_about_blocker() {
+    let output = lint_all_rules_fixture_with_fail_on("critical", None);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(!stderr.contains("blocker"), "stderr: {stderr}");
+}
+
+#[rstest::rstest]
+#[case::flat(&["--help"])]
+#[case::github_review(&["github-review", "--help"])]
+fn help_lists_blocker_among_the_fail_on_values(#[case] args: &[&str]) {
+    let output = run_lint(args);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("(blocker, critical, major, minor, info"),
+        "stdout: {stdout}"
+    );
+}
+
 #[test]
 fn test_fail_on_cli_override() {
     // Use --fail-on to override the config file's fail_on setting.

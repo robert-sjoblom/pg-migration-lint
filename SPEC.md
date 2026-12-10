@@ -1105,7 +1105,9 @@ group_threshold = 5
 
 [cli]
 # Exit code threshold: "blocker", "critical", "major", "minor", "info", "none"
-# Tool returns non-zero if any finding meets or exceeds this severity
+# Tool returns non-zero if any finding meets or exceeds this severity.
+# No rule reports at "blocker" severity, so "blocker" never fails the run;
+# the tool prints a warning on stderr when it is the threshold.
 fail_on = "critical"
 ```
 

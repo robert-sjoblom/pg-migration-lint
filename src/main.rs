@@ -76,7 +76,9 @@ struct Args {
     #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "all")]
     list_rules: Option<RuleListFilter>,
 
-    /// Override exit code threshold (critical, major, minor, info, none)
+    /// Override exit code threshold (blocker, critical, major, minor, info,
+    /// none). No rule reports at blocker severity, so blocker never fails
+    /// the run
     #[arg(long)]
     fail_on: Option<String>,
 
@@ -146,7 +148,9 @@ struct GithubReviewArgs {
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Override exit code threshold (critical, major, minor, info, none).
+    /// Override exit code threshold (blocker, critical, major, minor, info,
+    /// none). No rule reports at blocker severity, so blocker never fails
+    /// the run.
     /// Identical semantics to the flat CLI mode's `--fail-on`.
     #[arg(long)]
     fail_on: Option<String>,
@@ -461,6 +465,10 @@ fn strip_output_prefix(findings: &mut [Finding], config: &Config) {
     }
 }
 
+const FAIL_ON_BLOCKER_NEVER_FAILS: &str = "fail_on is \"blocker\", but no rule reports at BLOCKER severity, \
+     so findings never fail this run. Use \"critical\" to fail on the most severe findings, \
+     or \"none\" to say that the run should never fail";
+
 /// Parses `fail_on_str` (`"none"` or a [`Severity`] name) and reports
 /// whether any finding in `findings` meets or exceeds it.
 ///
@@ -469,6 +477,11 @@ fn strip_output_prefix(findings: &mut [Finding], config: &Config) {
 /// subcommand's identical `--fail-on` handling ([`github::run`], which maps
 /// the `bool` to a `0`/`1` process exit code), so the two exit-code
 /// semantics never drift.
+///
+/// `"blocker"` is accepted, but no rule reports at [`Severity::Blocker`] and
+/// nothing raises a finding's severity, so that threshold is never reached.
+/// A warning on stderr says so, because the run then exits 0 whatever it
+/// finds.
 ///
 /// # Errors
 ///
@@ -483,6 +496,9 @@ fn exceeds_fail_on_threshold(findings: &[Finding], fail_on_str: &str) -> Result<
             "Unknown severity '{fail_on_str}' for --fail-on. Valid values: blocker, critical, major, minor, info, none"
         )
     })?;
+    if threshold == Severity::Blocker {
+        eprintln!("Warning: {FAIL_ON_BLOCKER_NEVER_FAILS}");
+    }
     Ok(findings.iter().any(|f| f.severity >= threshold))
 }
 
