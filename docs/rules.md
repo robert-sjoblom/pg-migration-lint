@@ -561,6 +561,32 @@ Then build the unique index and add the primary key in two further migrations, a
 
 The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built, and columns made NOT NULL, earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does.
 
+**Example** (bad, partitioned table):
+```sql
+ALTER TABLE events ADD CONSTRAINT events_pkey PRIMARY KEY (id, at);
+```
+
+On a partitioned table the statement builds an index on every partition, with every partition locked ACCESS EXCLUSIVE, and the fix above does not work: PostgreSQL rejects both `CREATE INDEX CONCURRENTLY` and `ADD CONSTRAINT ... USING INDEX` on a partitioned table. The rule reports `USING INDEX` on a partitioned table for that reason. Build the constraint partition by partition instead:
+
+**Fix** on a partitioned table (three migrations; the second and third once per partition):
+```sql
+-- Migration 1: the constraint on the parent alone (its index starts invalid, nothing is built)
+ALTER TABLE ONLY events ADD CONSTRAINT events_pkey PRIMARY KEY (id, at);
+```
+
+```sql
+-- Migration 2, outside a transaction: build the partition's index (concurrent reads and writes OK)
+CREATE UNIQUE INDEX CONCURRENTLY events_2025_pkey_idx ON events_2025 (id, at);
+```
+
+```sql
+-- Migration 3: turn the index into the partition's constraint and attach it to the parent's
+ALTER TABLE events_2025 ADD CONSTRAINT events_2025_pkey PRIMARY KEY USING INDEX events_2025_pkey_idx;
+ALTER INDEX events_pkey ATTACH PARTITION events_2025_pkey;
+```
+
+The parent's index becomes valid when the last partition is attached. `ALTER TABLE ONLY` on a partitioned table is not reported. The key columns must already be NOT NULL on the parent and on every partition, or PostgreSQL rejects Migration 1.
+
 ---
 
 ### PGM017 — ADD UNIQUE on existing table without USING INDEX
@@ -589,6 +615,32 @@ ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE USING INDEX idx_orders_email;
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does.
+
+**Example** (bad, partitioned table):
+```sql
+ALTER TABLE events ADD CONSTRAINT events_email_key UNIQUE (email, at);
+```
+
+On a partitioned table the statement builds an index on every partition, with every partition locked ACCESS EXCLUSIVE, and the fix above does not work: PostgreSQL rejects both `CREATE INDEX CONCURRENTLY` and `ADD CONSTRAINT ... USING INDEX` on a partitioned table. The rule reports `USING INDEX` on a partitioned table for that reason. Build the constraint partition by partition instead:
+
+**Fix** on a partitioned table (three migrations; the second and third once per partition):
+```sql
+-- Migration 1: the constraint on the parent alone (its index starts invalid, nothing is built)
+ALTER TABLE ONLY events ADD CONSTRAINT events_email_key UNIQUE (email, at);
+```
+
+```sql
+-- Migration 2, outside a transaction: build the partition's index (concurrent reads and writes OK)
+CREATE UNIQUE INDEX CONCURRENTLY events_2025_email_idx ON events_2025 (email, at);
+```
+
+```sql
+-- Migration 3: turn the index into the partition's constraint and attach it to the parent's
+ALTER TABLE events_2025 ADD CONSTRAINT events_2025_email_key UNIQUE USING INDEX events_2025_email_idx;
+ALTER INDEX events_email_key ATTACH PARTITION events_2025_email_key;
+```
+
+The parent's index becomes valid when the last partition is attached. `ALTER TABLE ONLY` on a partitioned table is not reported.
 
 See also [PGM016](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm016).
 

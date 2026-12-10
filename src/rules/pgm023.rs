@@ -210,6 +210,7 @@ mod tests {
 
     fn alter_set_not_null(table: &str, col: &str) -> IrNode<QualifiedName> {
         IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::SetNotNull {
                 column_name: col.to_string(),
@@ -219,6 +220,7 @@ mod tests {
 
     fn alter_attach(table: &str, child: &str) -> IrNode<QualifiedName> {
         IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::AttachPartition {
                 child: QualifiedName::unqualified(child),
@@ -228,6 +230,7 @@ mod tests {
 
     fn alter_detach(table: &str, child: &str) -> IrNode<QualifiedName> {
         IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified(child),
@@ -238,6 +241,7 @@ mod tests {
 
     fn alter_validate(table: &str, constraint: &str) -> IrNode<QualifiedName> {
         IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::ValidateConstraint {
                 constraint_name: constraint.to_string(),
@@ -271,6 +275,7 @@ mod tests {
             located_at(alter_set_not_null("authors", "email"), 3),
             located_at(
                 IrNode::AlterTable(AlterTable {
+                    only: false,
                     name: QualifiedName::unqualified("authors"),
                     actions: vec![AlterTableAction::DropNotNull {
                         column_name: "email".to_string(),
@@ -347,6 +352,7 @@ mod tests {
         let stmts = vec![
             located_at(
                 IrNode::AlterTable(AlterTable {
+                    only: false,
                     name: QualifiedName::qualified("myschema", "authors"),
                     actions: vec![AlterTableAction::SetNotNull {
                         column_name: "name".to_string(),
@@ -356,6 +362,7 @@ mod tests {
             ),
             located_at(
                 IrNode::AlterTable(AlterTable {
+                    only: false,
                     name: QualifiedName::qualified("myschema", "authors"),
                     actions: vec![AlterTableAction::DropNotNull {
                         column_name: "name".to_string(),

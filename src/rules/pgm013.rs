@@ -156,6 +156,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::SetNotNull {
                 column_name: "status".to_string(),
@@ -179,6 +180,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["orders"]);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::SetNotNull {
                 column_name: "status".to_string(),
@@ -196,6 +198,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::SetNotNull {
                 column_name: "status".to_string(),

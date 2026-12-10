@@ -623,7 +623,17 @@ fn convert_alter_table(
         };
     }
 
-    IrNode::AlterTable(AlterTable { name, actions })
+    // `inh = false` means ONLY.
+    let only = alter
+        .relation
+        .as_ref()
+        .is_some_and(|relation| !relation.inh);
+
+    IrNode::AlterTable(AlterTable {
+        name,
+        only,
+        actions,
+    })
 }
 
 /// Convert a single `AlterTableCmd` into one or more `AlterTableAction`s.

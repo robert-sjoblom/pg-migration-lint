@@ -334,6 +334,7 @@ mod tests {
         lint_ctx!(ctx, &before_with_mods, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "name".to_string(),
@@ -358,6 +359,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "name".to_string(),
@@ -385,6 +387,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "nonexistent".to_string(),
@@ -409,6 +412,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "amount".to_string(),
@@ -432,6 +436,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("events"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "created_at".to_string(),
@@ -455,6 +460,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["orders"]);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "amount".to_string(),

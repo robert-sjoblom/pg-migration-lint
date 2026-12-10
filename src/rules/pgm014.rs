@@ -95,6 +95,7 @@ mod tests {
     /// Helper to build an ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY statement.
     fn add_fk_stmt(table: &str, not_valid: bool) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::ForeignKey {

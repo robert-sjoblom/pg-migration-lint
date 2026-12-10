@@ -56,6 +56,7 @@ mod tests {
     /// Helper to build an ALTER TABLE ... ADD CONSTRAINT ... EXCLUDE statement.
     fn add_exclude_stmt(table: &str) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Exclude {
                 name: Some("excl_orders".to_string()),
@@ -152,6 +153,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::qualified("myschema", "orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Exclude {
                 name: Some("excl_orders".to_string()),
@@ -182,6 +184,7 @@ mod tests {
 
         // ALTER TABLE with multiple actions: ADD COLUMN + ADD EXCLUDE
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![
                 AlterTableAction::AddColumn(ColumnDef::test("extra", "text")),

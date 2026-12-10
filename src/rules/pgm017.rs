@@ -42,6 +42,9 @@ fn statement_findings(
     if !ctx.is_existing_table(at.name.relation()) {
         return findings;
     }
+    let is_partitioned = state
+        .get_table(at.name.relation())
+        .is_some_and(|table| table.is_partitioned);
     for action in &at.actions {
         let AlterTableAction::AddConstraint {
             constraint:
@@ -57,6 +60,7 @@ fn statement_findings(
         };
 
         let message = match using_index {
+            _ if is_partitioned => partitioned_table_message(at, columns, using_index.as_deref()),
             Some(idx_name) => using_index_message(
                 at,
                 idx_name,
@@ -75,6 +79,39 @@ fn statement_findings(
         }
     }
     findings
+}
+
+/// The message for `ADD UNIQUE` on the partitioned table `at` alters, where
+/// the plain-table advice does not work: PostgreSQL rejects `ADD CONSTRAINT
+/// ... USING INDEX` and `CREATE INDEX CONCURRENTLY` on a partitioned table.
+/// `None` for `ALTER TABLE ONLY` without `USING INDEX`, the first step of
+/// the path that does work: it creates the constraint on the parent alone,
+/// with an invalid index, and builds nothing
+/// (`verify/tests/partitions/pgm016_pgm017_partitioned_table.sql`).
+fn partitioned_table_message(
+    at: &AlterTable,
+    columns: &[String],
+    using_index: Option<&str>,
+) -> Option<String> {
+    const ONLINE_PATH: &str = "Use ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE on the parent, which \
+         builds nothing. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and \
+         ADD CONSTRAINT ... UNIQUE USING INDEX, and ALTER INDEX ... ATTACH PARTITION \
+         the partition's index to the parent's.";
+    let table = at.name.display_name();
+    match using_index {
+        Some(idx_name) => Some(format!(
+            "ADD UNIQUE USING INDEX '{idx_name}' on partitioned table '{table}': \
+             PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a \
+             partitioned table. {ONLINE_PATH}"
+        )),
+        None if at.only => None,
+        None => Some(format!(
+            "ADD UNIQUE on partitioned table '{table}' on column(s) [{columns}] \
+             builds an index on every partition under ACCESS EXCLUSIVE lock, and \
+             USING INDEX is not supported on a partitioned table. {ONLINE_PATH}",
+            columns = columns.join(", "),
+        )),
+    }
 }
 
 /// The message for `ALTER TABLE at ADD UNIQUE USING INDEX idx_name`, where
@@ -115,6 +152,102 @@ mod tests {
     use crate::rules::RuleId;
     use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
     use rstest::rstest;
+
+    const PARTITIONED_EVENTS: &str = "
+        CREATE TABLE events (id bigint NOT NULL, at date NOT NULL) PARTITION BY RANGE (at);
+        CREATE TABLE events_2025 PARTITION OF events
+            FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');";
+
+    fn messages_on_partitioned_events(change: &str) -> Vec<String> {
+        let before = catalog_from_sql(PARTITIONED_EVENTS);
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        RuleId::Pgm017
+            .check(&normalized(parse_sql(change)), &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect()
+    }
+
+    #[test]
+    fn on_a_partitioned_table_the_advice_is_the_per_partition_path() {
+        let messages = messages_on_partitioned_events(
+            "ALTER TABLE events ADD CONSTRAINT events_key UNIQUE (id, at);",
+        );
+        insta::assert_yaml_snapshot!(messages);
+    }
+
+    #[test]
+    fn on_only_a_partitioned_table_without_using_index_nothing_is_reported() {
+        let messages = messages_on_partitioned_events(
+            "ALTER TABLE ONLY events ADD CONSTRAINT events_key UNIQUE (id, at);",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[rstest]
+    #[case::whole_hierarchy("ALTER TABLE events")]
+    #[case::only_the_parent("ALTER TABLE ONLY events")]
+    fn using_index_on_a_partitioned_table_is_reported_as_unsupported(#[case] alter_table: &str) {
+        let before = catalog_from_sql(&format!(
+            "{PARTITIONED_EVENTS} CREATE UNIQUE INDEX events_uq ON events (id, at);"
+        ));
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(&format!(
+            "{alter_table} ADD CONSTRAINT events_key UNIQUE USING INDEX events_uq;"
+        )));
+
+        let findings = RuleId::Pgm017.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert!(
+            findings[0].message.starts_with(
+                "ADD UNIQUE USING INDEX 'events_uq' on partitioned table 'events': \
+                 PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
+            ),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn the_per_partition_path_is_not_reported() {
+        let before = catalog_from_sql(PARTITIONED_EVENTS);
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE ONLY events ADD CONSTRAINT events_key UNIQUE (id, at);
+             CREATE UNIQUE INDEX CONCURRENTLY events_2025_key_idx ON events_2025 (id, at);
+             ALTER TABLE events_2025 ADD CONSTRAINT events_2025_key
+                 UNIQUE USING INDEX events_2025_key_idx;
+             ALTER INDEX events_key ATTACH PARTITION events_2025_key;",
+        ));
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let findings = RuleId::Pgm017.check(&stmts, &ctx);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn only_on_a_table_that_is_not_partitioned_is_reported_as_without_only() {
+        let before = catalog_from_sql("CREATE TABLE orders (id bigint NOT NULL);");
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE ONLY orders ADD CONSTRAINT orders_key UNIQUE (id);",
+        ));
+
+        let findings = RuleId::Pgm017.check(&stmts, &ctx);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert!(
+            findings[0]
+                .message
+                .starts_with("ADD UNIQUE on existing table 'orders' without USING INDEX"),
+            "got {}",
+            findings[0].message
+        );
+    }
 
     #[test]
     fn test_add_unique_using_index_looks_up_the_index_in_the_tables_schema() {
@@ -192,6 +325,7 @@ mod tests {
 
     fn add_unique_stmt(table: &str, columns: &[&str]) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                 name: Some(format!("uq_{}", columns.join("_"))),
@@ -204,6 +338,7 @@ mod tests {
 
     fn add_unique_using_index_stmt(table: &str, idx_name: &str) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(table),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                 name: Some(format!("uq_{}", idx_name)),

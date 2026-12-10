@@ -181,6 +181,13 @@ const SHOP_WITH_INDEXES: &str = "
     CREATE INDEX idx_orders_created_at ON orders (created_at);
     CREATE INDEX idx_orders_customer ON orders (customer_id);";
 
+const PARTITIONED_EVENTS: &str = "
+    CREATE TABLE events (
+        id bigint NOT NULL, at timestamptz NOT NULL, email text
+    ) PARTITION BY RANGE (at);
+    CREATE TABLE events_2025 PARTITION OF events
+        FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');";
+
 const PARTITIONED: &str = "
     CREATE TABLE measurements (
         id bigint, ts timestamptz NOT NULL, v numeric, PRIMARY KEY (id, ts)
@@ -240,7 +247,27 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
         "**Fix** when the primary key columns are nullable",
         "CREATE TABLE orders (id bigint, status text);",
     ),
+    schema_for_example(
+        RuleId::Pgm016,
+        "**Example** (bad, partitioned table)",
+        PARTITIONED_EVENTS,
+    ),
+    schema_for_example(
+        RuleId::Pgm016,
+        "**Fix** on a partitioned table",
+        PARTITIONED_EVENTS,
+    ),
     schema(RuleId::Pgm017, SHOP),
+    schema_for_example(
+        RuleId::Pgm017,
+        "**Example** (bad, partitioned table)",
+        PARTITIONED_EVENTS,
+    ),
+    schema_for_example(
+        RuleId::Pgm017,
+        "**Fix** on a partitioned table",
+        PARTITIONED_EVENTS,
+    ),
     schema(RuleId::Pgm018, SHOP_WITH_INDEXES),
     schema(
         RuleId::Pgm019,

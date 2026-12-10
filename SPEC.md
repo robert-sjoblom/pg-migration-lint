@@ -138,7 +138,7 @@ IR node types (non-exhaustive):
 | IR Node | Source AST |
 |---|---|
 | `CreateTable { name, columns, constraints, persistence, partition_by, partition_of }` | `CreateStmt` |
-| `AlterTable { name, actions[] }` | `AlterTableStmt` (objtype = ObjectTable) |
+| `AlterTable { name, only, actions[] }` | `AlterTableStmt` (objtype = ObjectTable); `only` is `ALTER TABLE ONLY` |
 | `CreateIndex { index_name, table_name, columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
 | `DropIndex { index_name, concurrent, if_exists }` | `DropStmt(OBJECT_INDEX)` |
 | `DropTable { name, if_exists, cascade }` | `DropStmt(OBJECT_TABLE)` |
@@ -382,6 +382,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: MAJOR
 - **Triggers**: `ALTER TABLE ... ADD PRIMARY KEY` on an existing table that does not use `USING INDEX`, or where the referenced index does not exist, is not UNIQUE, is not btree, or covers nullable columns. The index and its columns are judged as they stand just before the statement, as PGM027 judges them: `catalog_before` with the earlier statements of the unit replayed on top. An index created, dropped or renamed earlier in the unit counts, and so does a column made NOT NULL or nullable there.
+- **Partitioned tables**: PostgreSQL rejects `ADD CONSTRAINT ... USING INDEX` and `CREATE INDEX CONCURRENTLY` on a partitioned table, and `ADD PRIMARY KEY` there builds an index on every partition with every partition locked ACCESS EXCLUSIVE (`verify/tests/partitions/pgm016_pgm017_partitioned_table.sql`). When the altered table is partitioned, the rule fires with a message that gives the per-partition path: `ALTER TABLE ONLY parent ADD PRIMARY KEY` (builds nothing, the parent index starts invalid), then per partition `CREATE UNIQUE INDEX CONCURRENTLY`, `ADD PRIMARY KEY USING INDEX` and `ALTER INDEX parent_index ATTACH PARTITION partition_index`. It fires on `USING INDEX` on a partitioned table too, with or without `ONLY`, since PostgreSQL rejects it. It does not fire on `ALTER TABLE ONLY` without `USING INDEX` on a partitioned table. `ONLY` on a table that is not partitioned changes nothing.
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
   - Table doesn't exist in `catalog_before`
@@ -498,6 +499,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: CRITICAL
 - **Triggers**: `ALTER TABLE ... ADD [CONSTRAINT ...] UNIQUE` on an existing table that does not use `USING INDEX`, or where the referenced index does not exist, is not UNIQUE, or is not btree. Without `USING INDEX` the rule fires even when a unique index or `UNIQUE` constraint on the same columns already exists, since PostgreSQL builds a new index anyway. The index is judged as it stands just before the statement, as PGM027 judges it: `catalog_before` with the earlier statements of the unit replayed on top. An index created, dropped or renamed earlier in the unit counts.
+- **Partitioned tables**: PostgreSQL rejects `ADD CONSTRAINT ... USING INDEX` and `CREATE INDEX CONCURRENTLY` on a partitioned table, and `ADD UNIQUE` there builds an index on every partition with every partition locked ACCESS EXCLUSIVE (`verify/tests/partitions/pgm016_pgm017_partitioned_table.sql`). When the altered table is partitioned, the rule fires with a message that gives the per-partition path: `ALTER TABLE ONLY parent ADD CONSTRAINT ... UNIQUE` (builds nothing, the parent index starts invalid), then per partition `CREATE UNIQUE INDEX CONCURRENTLY`, `ADD CONSTRAINT ... UNIQUE USING INDEX` and `ALTER INDEX parent_index ATTACH PARTITION partition_index`. It fires on `USING INDEX` on a partitioned table too, with or without `ONLY`, since PostgreSQL rejects it. It does not fire on `ALTER TABLE ONLY` without `USING INDEX` on a partitioned table. `ONLY` on a table that is not partitioned changes nothing.
 - **Safe alternative**:
   ```sql
   -- Migration 1, outside a transaction: build the unique index (concurrent reads and writes OK)

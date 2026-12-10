@@ -439,6 +439,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: true);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("measurements"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("measurements_2023"),
@@ -457,6 +458,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: true);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("measurements"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("measurements_2023"),
