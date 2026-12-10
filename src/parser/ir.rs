@@ -334,19 +334,41 @@ pub struct TruncateTable<N = ResolvedName> {
     pub cascade: bool,
 }
 
+/// Rows inserted into `table_name`. One statement can give several
+/// row-changing nodes: a `MERGE` gives one per kind of action it has, and a
+/// data-modifying statement in a `WITH` clause gives its own, before the
+/// node of the statement it is written in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertInto<N = ResolvedName> {
     pub table_name: N,
+    pub source: InsertSource,
 }
 
+/// The statement that inserts the rows of an [`InsertInto`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertSource {
+    /// `INSERT INTO`, on its own or in a `WITH` clause.
+    Insert,
+    /// A `WHEN ... THEN INSERT` action of a `MERGE`.
+    Merge,
+    /// `COPY ... FROM`.
+    CopyFrom,
+}
+
+/// Rows of `table_name` updated, by `UPDATE` or, with `in_merge`, by a
+/// `WHEN ... THEN UPDATE` action of a `MERGE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateTable<N = ResolvedName> {
     pub table_name: N,
+    pub in_merge: bool,
 }
 
+/// Rows of `table_name` deleted, by `DELETE` or, with `in_merge`, by a
+/// `WHEN ... THEN DELETE` action of a `MERGE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteFrom<N = ResolvedName> {
     pub table_name: N,
+    pub in_merge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -892,7 +914,10 @@ impl TruncateTable<QualifiedName> {
 impl InsertInto<QualifiedName> {
     /// Minimal INSERT INTO.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            source: InsertSource::Insert,
+        }
     }
 }
 
@@ -900,7 +925,10 @@ impl InsertInto<QualifiedName> {
 impl UpdateTable<QualifiedName> {
     /// Minimal UPDATE.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            in_merge: false,
+        }
     }
 }
 
@@ -908,7 +936,10 @@ impl UpdateTable<QualifiedName> {
 impl DeleteFrom<QualifiedName> {
     /// Minimal DELETE FROM.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            in_merge: false,
+        }
     }
 }
 

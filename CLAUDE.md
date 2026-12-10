@@ -74,6 +74,8 @@ The IR is generic over its relation-name type `N`, and so are `CreateTable`, `Al
 
 `CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field.
 
+One statement can give several row-changing nodes that share its span: a data-modifying statement in a `WITH` clause gives its own node before the main statement's, `MERGE` gives one node per kind of action (`InsertInto { source: InsertSource::Merge }`, `UpdateTable`/`DeleteFrom` with `in_merge`), and `COPY ... FROM` gives `InsertInto { source: InsertSource::CopyFrom }`.
+
 Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
 - `ResolvedName` (`src/names.rs`) - a resolved name: `relation()` is its catalog key, `name()` the bare name, `display_name()` the name for messages (bare when the schema came from `default_schema`, `schema.name` when the SQL wrote one)

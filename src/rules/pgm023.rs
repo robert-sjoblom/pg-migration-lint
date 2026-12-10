@@ -457,9 +457,7 @@ mod tests {
         let stmts = vec![
             located_at(alter_set_not_null("authors", "name"), 1),
             located_at(
-                IrNode::InsertInto(InsertInto {
-                    table_name: QualifiedName::unqualified("authors"),
-                }),
+                InsertInto::test(QualifiedName::unqualified("authors")).into(),
                 3,
             ),
             located_at(alter_set_not_null("authors", "email"), 5),

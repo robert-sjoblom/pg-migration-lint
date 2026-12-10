@@ -15,19 +15,23 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     existing_table_check::check_existing_table(statements, ctx, rule, |node| {
-        if let IrNode::UpdateTable(ut) = node {
-            Some((
-                &ut.table_name,
-                format!(
-                    "UPDATE on existing table '{}' in a migration. Unbatched updates \
-                     hold row locks for the full statement duration. Verify row volume \
-                     and consider batched execution.",
-                    ut.table_name.display_name()
-                ),
-            ))
+        let IrNode::UpdateTable(ut) = node else {
+            return None;
+        };
+        let statement = if ut.in_merge {
+            "MERGE with an UPDATE action on"
         } else {
-            None
-        }
+            "UPDATE on"
+        };
+        Some((
+            &ut.table_name,
+            format!(
+                "{statement} existing table '{}' in a migration. Unbatched updates \
+                 hold row locks for the full statement duration. Verify row volume \
+                 and consider batched execution.",
+                ut.table_name.display_name()
+            ),
+        ))
     })
 }
 
@@ -119,5 +123,32 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::merge_update_action(
+        "MERGE INTO orders o USING staged s ON o.id = s.id WHEN MATCHED THEN UPDATE SET status = s.status;",
+        &["MERGE with an UPDATE action on existing table 'orders' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution."]
+    )]
+    #[case::merge_without_update_action(
+        "MERGE INTO orders o USING staged s ON o.id = s.id WHEN MATCHED THEN DELETE;",
+        &[]
+    )]
+    #[case::update_in_with_of_select(
+        "WITH changed AS (UPDATE orders SET status = 'y' RETURNING id) SELECT count(*) FROM changed;",
+        &["UPDATE on existing table 'orders' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution."]
+    )]
+    #[case::update_in_with_of_insert(
+        "WITH changed AS (UPDATE orders SET status = 'y' RETURNING id) INSERT INTO staged SELECT id FROM changed;",
+        &["UPDATE on existing table 'orders' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution."]
+    )]
+    fn test_other_statements_that_update_rows(#[case] change: &str, #[case] expected: &[&str]) {
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm302,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
+             CREATE TABLE staged (id bigint PRIMARY KEY, status text);",
+            change,
+        );
+        assert_eq!(messages, expected);
     }
 }

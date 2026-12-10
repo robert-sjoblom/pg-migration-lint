@@ -151,11 +151,13 @@ IR node types (non-exhaustive):
 | `Cluster { table, index }` | `ClusterStmt` |
 | `VacuumFull { table }` | `VacuumStmt` (FULL option) |
 | `Reindex { kind, target, concurrent }` | `ReindexStmt` |
-| `InsertInto { table_name }` | `InsertStmt` |
-| `UpdateTable { table_name }` | `UpdateStmt` |
-| `DeleteFrom { table_name }` | `DeleteStmt` |
+| `InsertInto { table_name, source }` | `InsertStmt`; `MergeStmt` with an `INSERT` action; `CopyStmt` with `FROM` |
+| `UpdateTable { table_name, in_merge }` | `UpdateStmt`; `MergeStmt` with an `UPDATE` action |
+| `DeleteFrom { table_name, in_merge }` | `DeleteStmt`; `MergeStmt` with a `DELETE` action |
 | `TruncateTable { table_name, cascade }` | `TruncateStmt` |
 | `TransactionControl(Begin \| Commit \| Rollback)` | `TransactionStmt` (BEGIN/START, COMMIT/END, ROLLBACK/ABORT) |
+
+One statement can give several row-changing nodes, all with its span. A data-modifying statement in a `WITH` clause (of `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE`) gives the node it would give on its own, before the node of the statement it is written in; a `SELECT` gives no node of its own. Only the statement's top-level `WITH` counts: PostgreSQL rejects a data-modifying `WITH` written on the `SELECT` of an `INSERT` (`verify/tests/other/pgm301_data_modifying_with_and_copy.sql`). `MERGE` gives one node per kind of action among its `WHEN` clauses (`InsertInto` with `source = Merge`, `UpdateTable` and `DeleteFrom` with `in_merge`), in the order each kind first appears, on the target table; `DO NOTHING` gives none. `COPY table FROM` gives `InsertInto` with `source = CopyFrom`; `COPY ... TO` stays `Ignored`.
 
 `AlterTableAction` variants: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition`, `DisableTrigger`, `Other`.
 
@@ -724,29 +726,32 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM301 — `INSERT INTO` existing table in migration
 
 - **Severity**: INFO
-- **Triggers**: `INSERT INTO` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that inserts rows into a table that exists in `catalog_before` (not created in the same set of changed files): `INSERT INTO`, also as a data-modifying statement in the `WITH` clause of another statement, `MERGE` with a `WHEN ... THEN INSERT` action, and `COPY ... FROM`.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `INSERT INTO existing table '{table}' in a migration. Ensure this is intentional seed data and that row volume is bounded.`
+  - `COPY ... TO`, and `MERGE` without an `INSERT` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Ensure this is intentional seed data and that row volume is bounded.`, where `{statement}` is `INSERT INTO`, `MERGE with an INSERT action on` or `COPY ... FROM into`.
 
 #### PGM302 — `UPDATE` on existing table in migration
 
 - **Severity**: MINOR
-- **Triggers**: `UPDATE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that updates rows of a table that exists in `catalog_before` (not created in the same set of changed files): `UPDATE`, also as a data-modifying statement in the `WITH` clause of another statement, and `MERGE` with a `WHEN ... THEN UPDATE` action.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `UPDATE on existing table '{table}' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution.`
+  - `MERGE` has no `UPDATE` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution.`, where `{statement}` is `UPDATE on` or `MERGE with an UPDATE action on`.
 
 #### PGM303 — `DELETE FROM` existing table in migration
 
 - **Severity**: MINOR
-- **Triggers**: `DELETE FROM` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: a statement that deletes rows of a table that exists in `catalog_before` (not created in the same set of changed files): `DELETE FROM`, also as a data-modifying statement in the `WITH` clause of another statement, and `MERGE` with a `WHEN ... THEN DELETE` action.
 - **Does not fire when**:
   - The target table is created in the same set of changed files.
   - The table does not exist in `catalog_before`.
-- **Message**: `DELETE FROM existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`
+  - `MERGE` has no `DELETE` action.
+- **Message**: `{statement} existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`, where `{statement}` is `DELETE FROM` or `MERGE with a DELETE action on`.
 
 #### PGM402 — Missing `IF NOT EXISTS` on `CREATE TABLE` / `CREATE INDEX`
 

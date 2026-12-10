@@ -266,14 +266,25 @@ impl<'a> SessionNames<'a> {
                     cascade,
                 })
             }
-            IrNode::InsertInto(InsertInto { table_name }) => IrNode::InsertInto(InsertInto {
+            IrNode::InsertInto(InsertInto { table_name, source }) => {
+                IrNode::InsertInto(InsertInto {
+                    table_name: self.table(table_name),
+                    source,
+                })
+            }
+            IrNode::UpdateTable(UpdateTable {
+                table_name,
+                in_merge,
+            }) => IrNode::UpdateTable(UpdateTable {
                 table_name: self.table(table_name),
+                in_merge,
             }),
-            IrNode::UpdateTable(UpdateTable { table_name }) => IrNode::UpdateTable(UpdateTable {
+            IrNode::DeleteFrom(DeleteFrom {
+                table_name,
+                in_merge,
+            }) => IrNode::DeleteFrom(DeleteFrom {
                 table_name: self.table(table_name),
-            }),
-            IrNode::DeleteFrom(DeleteFrom { table_name }) => IrNode::DeleteFrom(DeleteFrom {
-                table_name: self.table(table_name),
+                in_merge,
             }),
             IrNode::Cluster(Cluster { table, index }) => IrNode::Cluster(Cluster {
                 table: self.table(table),
