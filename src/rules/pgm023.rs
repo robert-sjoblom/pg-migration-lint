@@ -417,6 +417,7 @@ mod tests {
                     table_name: QualifiedName::unqualified("authors"),
                     columns: vec![IndexColumn::Column("name".to_string())],
                     include_columns: vec![],
+                    key_options: vec![],
                     unique: false,
                     concurrent: true,
                     if_not_exists: false,

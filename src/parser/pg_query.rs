@@ -8,10 +8,10 @@ use crate::catalog::generated_names::MAX_IDENTIFIER_BYTES;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, IndexKeyOptions, InsertInto, IrNode,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -1025,6 +1025,43 @@ fn index_elem_to_column(elem: &pg_query::protobuf::IndexElem) -> Option<IndexCol
     })
 }
 
+/// The sort order, operator class and collation an index element is written
+/// with. A collation written inside a parenthesized column, as in
+/// `((a COLLATE "C"))`, counts like one written after it.
+fn index_elem_key_options(elem: &pg_query::protobuf::IndexElem) -> IndexKeyOptions {
+    use pg_query::protobuf::{SortByDir, SortByNulls};
+
+    let descending = elem.ordering() == SortByDir::SortbyDesc;
+    let nulls_first = match elem.nulls_ordering() {
+        SortByNulls::SortbyNullsFirst => true,
+        SortByNulls::SortbyNullsLast => false,
+        _ => descending,
+    };
+    let collation_in_expression = || match elem.expr.as_deref()?.node.as_ref()? {
+        NodeEnum::CollateClause(collate) => dotted_name(&collate.collname),
+        _ => None,
+    };
+    IndexKeyOptions {
+        descending,
+        nulls_first,
+        operator_class: dotted_name(&elem.opclass),
+        collation: dotted_name(&elem.collation).or_else(collation_in_expression),
+    }
+}
+
+/// A possibly qualified name from its list of `String` nodes, joined with
+/// dots. `None` for an empty list.
+fn dotted_name(parts: &[pg_query::protobuf::Node]) -> Option<String> {
+    let parts: Vec<&str> = parts
+        .iter()
+        .filter_map(|part| match part.node.as_ref() {
+            Some(NodeEnum::String(s)) => Some(s.sval.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("."))
+}
+
 /// The column an index or partition key expression element consists of, when
 /// it is nothing but an unqualified column, as in `((a))`, `(((a)))` or
 /// `((a COLLATE "C"))`.
@@ -1159,14 +1196,22 @@ fn convert_create_index(idx: &pg_query::protobuf::IndexStmt) -> IrNode<Qualified
         Some(idx.idxname.clone())
     };
 
-    let columns: Vec<IndexColumn> = idx
+    let (columns, mut key_options): (Vec<IndexColumn>, Vec<IndexKeyOptions>) = idx
         .index_params
         .iter()
         .filter_map(|p| match p.node.as_ref() {
-            Some(NodeEnum::IndexElem(elem)) => index_elem_to_column(elem),
+            Some(NodeEnum::IndexElem(elem)) => {
+                Some((index_elem_to_column(elem)?, index_elem_key_options(elem)))
+            }
             _ => None,
         })
-        .collect();
+        .unzip();
+    if key_options
+        .iter()
+        .all(|options| *options == IndexKeyOptions::DEFAULT)
+    {
+        key_options.clear();
+    }
 
     let include_columns: Vec<String> = idx
         .index_including_params
@@ -1195,6 +1240,7 @@ fn convert_create_index(idx: &pg_query::protobuf::IndexStmt) -> IrNode<Qualified
         index_name,
         table_name,
         columns,
+        key_options,
         include_columns,
         unique: idx.unique,
         concurrent: idx.concurrent,

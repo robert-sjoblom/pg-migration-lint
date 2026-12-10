@@ -5,7 +5,7 @@
 
 use crate::catalog::generated_names::TakenNames;
 use crate::names::RelationName;
-use crate::parser::ir::{DefaultExpr, IndexColumn, PartitionStrategy, TypeName};
+use crate::parser::ir::{DefaultExpr, IndexColumn, IndexKeyOptions, PartitionStrategy, TypeName};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default)]
@@ -574,6 +574,12 @@ pub struct IndexState {
     pub name: String,
     /// Index entries in definition order. Order matters for prefix matching.
     pub entries: Vec<IndexColumn>,
+    /// The options of each key in `entries`, by position
+    /// ([`IndexKeyOptions::at`]). Empty when every key has the defaults.
+    pub key_options: Vec<IndexKeyOptions>,
+    /// Non-key columns from `INCLUDE (...)` of a `CREATE INDEX`, in written
+    /// order. The index behind a constraint has none recorded (#360).
+    pub include_columns: Vec<String>,
     pub unique: bool,
     /// Deparsed WHERE clause for partial indexes (e.g. `"active = true"`).
     pub where_clause: Option<String>,
@@ -587,6 +593,11 @@ pub struct IndexState {
 impl IndexState {
     /// Default index access method in PostgreSQL.
     pub const DEFAULT_ACCESS_METHOD: &str = "btree";
+
+    /// The options of the key at `position` in `entries`.
+    pub fn key_options_at(&self, position: usize) -> &IndexKeyOptions {
+        IndexKeyOptions::at(&self.key_options, position)
+    }
 
     /// Iterator over plain column names, skipping expression entries.
     pub fn column_names(&self) -> impl Iterator<Item = &str> {
