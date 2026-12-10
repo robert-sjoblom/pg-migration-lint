@@ -335,9 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fires_when_parent_exists_but_not_partitioned() {
-        // Parent exists in catalog but was NOT created with partitioned_by,
-        // so partition_by is None. The fallback "any CHECK" logic kicks in.
+    fn test_fallback_any_check_when_parent_exists_but_is_not_partitioned() {
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "bigint", false)
