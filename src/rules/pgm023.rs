@@ -36,15 +36,15 @@ pub(super) fn check(
                 let Some(lock) = combinable_lock_level(&at.actions) else {
                     continue;
                 };
-                let sets_not_null = has_set_not_null(&at.actions);
+                let not_null_columns = columns_set_not_null(&at.actions);
 
                 match chains.entry((key.clone(), lock)) {
                     Entry::Occupied(mut chain)
-                        if chain.get().sets_not_null && has_drop_constraint(&at.actions) =>
+                        if chain.get().is_reordered_by_joining(&at.actions) =>
                     {
                         chain.insert(Chain {
                             last_statement: stmt.span.clone(),
-                            sets_not_null,
+                            not_null_columns,
                         });
                     }
                     Entry::Occupied(mut chain) => {
@@ -61,12 +61,12 @@ pub(super) fn check(
                             &stmt.span,
                         ));
                         chain.last_statement = stmt.span.clone();
-                        chain.sets_not_null |= sets_not_null;
+                        chain.not_null_columns.extend(not_null_columns);
                     }
                     Entry::Vacant(no_chain) => {
                         no_chain.insert(Chain {
                             last_statement: stmt.span.clone(),
-                            sets_not_null,
+                            not_null_columns,
                         });
                     }
                 }
@@ -90,26 +90,51 @@ pub(super) fn check(
 struct Chain {
     /// The statement the next finding names as the preceding one.
     last_statement: SourceSpan,
-    /// A statement of the chain has a `SET NOT NULL`. A later statement with
-    /// a `DROP CONSTRAINT` then starts a chain of its own: PostgreSQL runs
-    /// every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`,
-    /// whatever the written order, so in one statement the drop could remove
-    /// the CHECK that lets the `SET NOT NULL` skip its table scan (PGM013).
-    /// The rule does not look the constraint up: PostgreSQL accepts more
-    /// CHECK forms as proof than the catalog recognizes.
-    sets_not_null: bool,
+    /// The columns the chain's statements `SET NOT NULL`. PostgreSQL runs
+    /// every `DROP CONSTRAINT` and `DROP NOT NULL` of an `ALTER TABLE` before
+    /// its `SET NOT NULL`, whatever the written order, so a later statement
+    /// with one of those cannot always join the chain
+    /// ([`Chain::is_reordered_by_joining`]).
+    not_null_columns: Vec<String>,
 }
 
-fn has_set_not_null(actions: &[AlterTableAction]) -> bool {
-    actions
-        .iter()
-        .any(|a| matches!(a, AlterTableAction::SetNotNull { .. }))
+impl Chain {
+    /// True when writing `actions` into the chain's statement would change
+    /// what the statements do, because PostgreSQL would run a drop in
+    /// `actions` before a `SET NOT NULL` of the chain that is written first:
+    ///
+    /// - a `DROP CONSTRAINT` could remove the CHECK that lets the `SET NOT
+    ///   NULL` skip its table scan (PGM013). The rule does not look the
+    ///   constraint up: PostgreSQL accepts more CHECK forms as proof than the
+    ///   catalog recognizes.
+    /// - a `DROP NOT NULL` of a column the chain sets NOT NULL would run
+    ///   first and leave the column NOT NULL, where the separate statements
+    ///   leave it nullable
+    ///   (`verify/tests/other/pgm023_set_and_drop_not_null_order.sql`).
+    ///
+    /// Such a statement starts a chain of its own.
+    fn is_reordered_by_joining(&self, actions: &[AlterTableAction]) -> bool {
+        if self.not_null_columns.is_empty() {
+            return false;
+        }
+        actions.iter().any(|action| match action {
+            AlterTableAction::DropConstraint { .. } => true,
+            AlterTableAction::DropNotNull { column_name } => {
+                self.not_null_columns.contains(column_name)
+            }
+            _ => false,
+        })
+    }
 }
 
-fn has_drop_constraint(actions: &[AlterTableAction]) -> bool {
+fn columns_set_not_null(actions: &[AlterTableAction]) -> Vec<String> {
     actions
         .iter()
-        .any(|a| matches!(a, AlterTableAction::DropConstraint { .. }))
+        .filter_map(|action| match action {
+            AlterTableAction::SetNotNull { column_name } => Some(column_name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Lock level classification for a set of ALTER TABLE actions.
@@ -273,7 +298,7 @@ mod tests {
                 IrNode::AlterTable(AlterTable {
                     name: QualifiedName::unqualified("authors"),
                     actions: vec![AlterTableAction::DropNotNull {
-                        column_name: "email".to_string(),
+                        column_name: "id".to_string(),
                     }],
                 }),
                 5,
@@ -358,7 +383,7 @@ mod tests {
                 IrNode::AlterTable(AlterTable {
                     name: QualifiedName::qualified("myschema", "authors"),
                     actions: vec![AlterTableAction::DropNotNull {
-                        column_name: "name".to_string(),
+                        column_name: "id".to_string(),
                     }],
                 }),
                 3,
@@ -662,6 +687,54 @@ mod tests {
             reported_lines(ORDERS_WITH_VALID_NOT_NULL_CHECKS, &change),
             expected_lines
         );
+    }
+
+    #[rstest]
+    #[case::alone("ALTER COLUMN id DROP NOT NULL")]
+    #[case::alongside_another_action(
+        "ALTER COLUMN status SET DEFAULT 'new', ALTER COLUMN id DROP NOT NULL"
+    )]
+    fn drop_not_null_after_set_not_null_on_the_same_column_no_finding(#[case] drop_action: &str) {
+        let change = format!(
+            "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+             ALTER TABLE orders {drop_action};"
+        );
+
+        let lines = reported_lines(ORDERS_WITH_VALID_NOT_NULL_CHECKS, &change);
+
+        assert!(lines.is_empty(), "got {lines:?}");
+    }
+
+    #[test]
+    fn drop_not_null_after_set_not_null_on_another_column_fires() {
+        let lines = reported_lines(
+            ORDERS_WITH_VALID_NOT_NULL_CHECKS,
+            "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+             ALTER TABLE orders ALTER COLUMN status DROP NOT NULL;",
+        );
+        assert_eq!(lines, [2]);
+    }
+
+    #[test]
+    fn drop_not_null_before_set_not_null_on_the_same_column_fires() {
+        let lines = reported_lines(
+            ORDERS_WITH_VALID_NOT_NULL_CHECKS,
+            "ALTER TABLE orders ALTER COLUMN id DROP NOT NULL;\n\
+             ALTER TABLE orders ALTER COLUMN id SET NOT NULL;",
+        );
+        assert_eq!(lines, [2]);
+    }
+
+    #[test]
+    fn drop_not_null_of_a_column_set_not_null_two_statements_earlier_starts_a_new_chain() {
+        let lines = reported_lines(
+            ORDERS_WITH_VALID_NOT_NULL_CHECKS,
+            "ALTER TABLE orders ALTER COLUMN id SET NOT NULL;\n\
+             ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';\n\
+             ALTER TABLE orders ALTER COLUMN id DROP NOT NULL;\n\
+             ALTER TABLE orders ALTER COLUMN status DROP DEFAULT;",
+        );
+        assert_eq!(lines, [2, 4]);
     }
 
     #[test]

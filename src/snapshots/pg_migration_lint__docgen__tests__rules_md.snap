@@ -751,6 +751,8 @@ ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';
 
 A `DROP CONSTRAINT` written before the `SET NOT NULL` is reported as usual: the drop runs first either way, so combining the two changes nothing.
 
+For the same reason, a statement with a `DROP NOT NULL` is not combined with an earlier statement that has a `SET NOT NULL` of the same column. PostgreSQL runs the `DROP NOT NULL` first, so in one statement the column ends up NOT NULL, where the two statements leave it nullable. The `DROP NOT NULL` statement starts a new chain. A `DROP NOT NULL` of another column, or one written before the `SET NOT NULL`, is reported as usual.
+
 `ATTACH PARTITION` and `DETACH PARTITION` are never reported by this rule. PostgreSQL's grammar makes `partition_cmd` occupy the entire `ALTER TABLE` statement, so these actions can never be combined with anything else, and "combine them" is not applicable advice for this pair.
 
 Tables created within the same set of changed files are exempt — lock contention for brand-new tables is harmless.
