@@ -182,6 +182,8 @@ mod tests {
     const INDEX_USERS_EMAIL: &str = "CREATE INDEX idx_users_email ON users (email);";
     const DROP_USERS_CREATE_AUDIT: &str =
         "DROP TABLE users; CREATE TABLE audit (id bigint PRIMARY KEY);";
+    const STAGE_ORDERS: &str = "CREATE TEMPORARY TABLE staged_orders (id bigint); \
+         CREATE INDEX staged_orders_idx ON staged_orders (id);";
 
     fn unit(file: &str, sql: &str, is_down: bool) -> MigrationUnit {
         let parsed = MigrationUnit {
@@ -342,6 +344,32 @@ mod tests {
         pipeline.lint(&up("V002__drop_users.sql", "DROP TABLE users;"), &[]);
 
         pipeline.catalog.assert_no_table("users");
+    }
+
+    #[test]
+    fn linting_an_up_removes_its_temporary_tables_from_the_catalog() {
+        let mut pipeline = LintPipeline::new();
+
+        pipeline.lint(&up("V001__stage_orders.sql", STAGE_ORDERS), &[]);
+
+        pipeline.catalog.assert_same_state_as(&Catalog::new());
+    }
+
+    #[test]
+    fn linting_an_up_frees_its_temporary_names_for_the_next_linted_unit() {
+        let mut pipeline = LintPipeline::new();
+        pipeline.lint(&up("V001__stage_orders.sql", STAGE_ORDERS), &[]);
+
+        let findings = pipeline.lint(
+            &up(
+                "V002__stage_invoices.sql",
+                "CREATE TEMPORARY TABLE staged_invoices (id bigint); \
+                 CREATE INDEX staged_orders_idx ON staged_invoices (id);",
+            ),
+            &[RuleId::Pgm027],
+        );
+
+        assert_eq!(rule_ids(&findings), []);
     }
 
     #[test]
