@@ -68,6 +68,21 @@ pub(super) fn check(
     findings
 }
 
+/// The function a finding on `default_expr` names, among every function the
+/// expression calls, at any depth: the first one known to be volatile, or
+/// else the first one of unknown volatility. `None` when the expression
+/// calls no function, or only functions known to be stable or immutable.
+fn function_to_report(default_expr: &DefaultExpr) -> Option<&str> {
+    let function_names = default_expr.function_names();
+    let volatility_is =
+        |name: &str, wanted: Option<FnVolatility>| fn_volatility::lookup(name) == wanted;
+    function_names
+        .iter()
+        .find(|name| volatility_is(name, Some(FnVolatility::Volatile)))
+        .or_else(|| function_names.iter().find(|name| volatility_is(name, None)))
+        .copied()
+}
+
 /// Check a single column definition for a volatile default.
 fn check_column(
     col: &ColumnDef,
@@ -76,10 +91,7 @@ fn check_column(
     file: &Path,
     span: &SourceSpan,
 ) -> Option<Finding> {
-    let func_name = match &col.default_expr {
-        Some(DefaultExpr::FunctionCall { name, .. }) => name,
-        Some(DefaultExpr::Literal(_)) | Some(DefaultExpr::Other(_)) | None => return None,
-    };
+    let func_name = function_to_report(col.default_expr.as_ref()?)?;
 
     match fn_volatility::lookup(func_name) {
         Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
@@ -145,10 +157,7 @@ fn check_set_default(
     file: &Path,
     span: &SourceSpan,
 ) -> Option<Finding> {
-    let func_name = match default_expr {
-        DefaultExpr::FunctionCall { name, .. } => name,
-        DefaultExpr::Literal(_) | DefaultExpr::Other(_) => return None,
-    };
+    let func_name = function_to_report(default_expr)?;
 
     match fn_volatility::lookup(func_name) {
         Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
@@ -202,11 +211,109 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, normalized};
+    use rstest::rstest;
 
     fn col_with_default(name: &str, default: DefaultExpr) -> ColumnDef {
         ColumnDef::test(name, "timestamptz").with_default(default)
+    }
+
+    fn findings_on_existing_orders(sql: &str) -> Vec<Finding> {
+        let before = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "int", false);
+            })
+            .build();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        RuleId::Pgm006.check(&normalized(parse_sql(sql)), &ctx)
+    }
+
+    #[rstest]
+    #[case::operator_expression("double precision DEFAULT (random() * 10)", "random")]
+    #[case::argument_of_an_immutable_call("text DEFAULT md5(random()::text)", "random")]
+    #[case::cast_of_a_call("text DEFAULT gen_random_uuid()::text", "gen_random_uuid")]
+    #[case::coalesce(
+        "timestamptz DEFAULT COALESCE(NULL, clock_timestamp())",
+        "clock_timestamp"
+    )]
+    #[case::case_branch(
+        "double precision DEFAULT CASE WHEN true THEN random() ELSE 0 END",
+        "random"
+    )]
+    #[case::array_element("double precision[] DEFAULT ARRAY[random()]", "random")]
+    #[case::volatile_named_before_an_unknown_function(
+        "text DEFAULT my_func(1) || md5(random()::text)",
+        "random"
+    )]
+    fn volatile_call_inside_a_default_expression_is_reported_as_known_volatile(
+        #[case] column_type_and_default: &str,
+        #[case] function: &str,
+    ) {
+        let findings = findings_on_existing_orders(&format!(
+            "ALTER TABLE orders ADD COLUMN c {column_type_and_default};"
+        ));
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Minor);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Column 'c' on 'orders' uses '{function}()' as default (known volatile)."
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::stable_call_in_an_operator_expression("timestamptz DEFAULT (now() + interval '1 day')")]
+    #[case::immutable_call_of_a_stable_call("text DEFAULT upper(to_char(now(), 'YYYY'))")]
+    #[case::cast_of_a_stable_call("date DEFAULT now()::date")]
+    #[case::operator_expression_without_a_call("int DEFAULT (1 + 2)")]
+    #[case::sql_value_function("timestamptz DEFAULT CURRENT_TIMESTAMP")]
+    fn default_expression_without_a_volatile_or_unknown_call_is_not_reported(
+        #[case] column_type_and_default: &str,
+    ) {
+        let findings = findings_on_existing_orders(&format!(
+            "ALTER TABLE orders ADD COLUMN c {column_type_and_default};"
+        ));
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn unknown_function_inside_a_default_expression_is_reported_as_info() {
+        let findings = findings_on_existing_orders(
+            "ALTER TABLE orders ADD COLUMN c int DEFAULT (my_func() + 1);",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("Column 'c' on 'orders' uses function 'my_func()' as default."),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn set_default_with_a_volatile_call_inside_an_expression_is_reported_as_info() {
+        let findings = findings_on_existing_orders(
+            "ALTER TABLE orders ALTER COLUMN id SET DEFAULT (random() * 10)::int;",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("SET DEFAULT 'random()' on column 'id' of 'orders' (known volatile)."),
+            "got {}",
+            findings[0].message
+        );
     }
 
     #[test]

@@ -252,6 +252,8 @@ The attach gets a migration of its own because this rule judges the child's CHEC
 
 Detects `ALTER TABLE ... ADD COLUMN` with a volatile function call as the DEFAULT expression on an existing table. On PostgreSQL 11+, non-volatile defaults are applied lazily without rewriting the table. Volatile defaults (`random()`, `gen_random_uuid()`, `clock_timestamp()`, etc.) force a full table rewrite under an ACCESS EXCLUSIVE lock.
 
+The rule looks at every function called in the default expression, at any depth: `DEFAULT (random() * 10)` and `DEFAULT md5(random()::text)` are reported like `DEFAULT random()`. One volatile call makes the whole expression volatile. It descends through calls and their arguments, operators, casts, `CASE`, `COALESCE`, `GREATEST`/`LEAST`, `ARRAY[...]`, `ROW(...)`, subscripts and `COLLATE`; a call inside any other form is not seen.
+
 Note: `now()` and `current_timestamp` are **STABLE** in PostgreSQL, not volatile. They are evaluated once at ALTER TABLE time and the single value is stored in the catalog — no table rewrite occurs.
 
 **Severity levels per finding**:
