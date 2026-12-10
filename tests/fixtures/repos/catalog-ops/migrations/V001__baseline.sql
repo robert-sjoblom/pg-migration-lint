@@ -6,9 +6,10 @@ CREATE TABLE orders (
     status text NOT NULL
 );
 
--- Named FK without covering index (NOT VALID for PGM014 safe pattern)
+-- Named FK (NOT VALID for PGM014 safe pattern) and the only index that covers it
 ALTER TABLE orders ADD CONSTRAINT fk_customer
     FOREIGN KEY (customer_id) REFERENCES customers(id) NOT VALID;
+CREATE INDEX idx_orders_customer_id ON orders (customer_id);
 
 -- Named CHECK (NOT VALID)
 ALTER TABLE orders ADD CONSTRAINT chk_status
