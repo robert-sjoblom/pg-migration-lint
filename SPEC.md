@@ -1159,6 +1159,8 @@ SonarQube 10.3+ format: rule metadata (`cleanCodeAttribute`, `type`, `impacts`) 
 
 An ungrouped finding has no `secondaryLocations`.
 
+The format has no severity per issue: `severity`, `type` and `impacts` exist only on a `rules` entry, and an issue names its rule. Every issue is therefore imported at its rule's default severity and impact. A finding that the tool reports at another severity keeps that severity in the text and SARIF output and for `--fail-on`, but not in SonarQube: a down migration finding capped to INFO (PGM901), and the statements PGM006, PGM007 and PGM020 report below their default.
+
 ### 7.2 SARIF
 
 Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v4`. This produces inline PR annotations with no API integration needed.
