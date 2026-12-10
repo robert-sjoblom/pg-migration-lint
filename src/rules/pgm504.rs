@@ -24,6 +24,7 @@ pub(super) fn check(
         .iter()
         .filter_map(|stmt| match &stmt.node {
             IrNode::CreateTable(ct) => Some(ct.name.relation()),
+            IrNode::CreateTableAs(ctas) => Some(ctas.name.relation()),
             _ => None,
         })
         .collect();

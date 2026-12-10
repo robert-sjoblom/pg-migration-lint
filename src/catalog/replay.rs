@@ -57,6 +57,7 @@ pub(crate) fn end_session(catalog: &mut Catalog) {
 fn apply_node(catalog: &mut Catalog, node: &IrNode) -> Option<String> {
     match node {
         IrNode::CreateTable(ct) => return apply_create_table(catalog, ct),
+        IrNode::CreateTableAs(ctas) => return apply_create_table_as(catalog, ctas),
         IrNode::AlterTable(at) => apply_alter_table(catalog, at),
         IrNode::CreateIndex(ci) => return apply_create_index(catalog, ci),
         IrNode::DropIndex(di) => apply_drop_index(catalog, di),
@@ -169,6 +170,30 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
 
     catalog.insert_table(table);
     warning
+}
+
+/// Handle `CREATE TABLE ... AS` and `SELECT ... INTO`: insert the table, so
+/// later statements run against a table the catalog has. Its columns come
+/// from a query and stay unknown: the table has none in the catalog, and a
+/// rule that cannot find a column treats it as unknown. It has no
+/// constraints and no indexes, as in PostgreSQL
+/// (`verify/tests/other/create_table_as.sql`).
+///
+/// A table of that name already in the catalog is kept with `IF NOT EXISTS`
+/// and replaced otherwise, with the warnings [`apply_create_table`] gives.
+fn apply_create_table_as(catalog: &mut Catalog, ctas: &CreateTableAs) -> Option<String> {
+    apply_create_table(
+        catalog,
+        &CreateTable {
+            name: ctas.name.clone(),
+            columns: Vec::new(),
+            constraints: Vec::new(),
+            persistence: ctas.persistence,
+            if_not_exists: ctas.if_not_exists,
+            partition_by: None,
+            partition_of: None,
+        },
+    )
 }
 
 /// Handle ALTER TABLE: apply each action to the existing table.

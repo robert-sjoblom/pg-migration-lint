@@ -45,6 +45,7 @@ Key IR nodes (`src/parser/ir.rs`):
 ```rust
 pub enum IrNode<N = ResolvedName> {
     CreateTable(CreateTable<N>),
+    CreateTableAs(CreateTableAs<N>),    // CREATE TABLE ... AS, SELECT ... INTO
     AlterTable(AlterTable<N>),
     CreateIndex(CreateIndex<N>),
     DropIndex(DropIndex<N>),
@@ -118,14 +119,14 @@ Key methods on `TableState`:
 - `constraint_backed_by(&self, index_name: &str) -> Option<&ConstraintState>` - the PRIMARY KEY, UNIQUE or EXCLUDE constraint the index backs (they share a name); replay keeps such an index on `DROP INDEX`, as PostgreSQL rejects it, and PGM027 reports the statement
 
 The catalog tracks:
-- Table creation/deletion
+- Table creation/deletion. A table made from a query (`CREATE TABLE ... AS`, `SELECT ... INTO`; `IrNode::CreateTableAs { name, persistence, if_not_exists }`) is registered without columns, constraints or indexes: its columns are not known, and a rule that cannot find a column treats it as unknown. No `CREATE TABLE` rule judges the statement
 - Column additions/modifications/deletions (including type changes)
 - Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
 - Table, column and index renames. A renamed table stays in its schema and its partitions' `parent_table` follows it. A renamed column is renamed in its table's indexes, constraints and partition key. A table or index rename PostgreSQL rejects because the new name is taken changes nothing
-- Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. `CREATE TEMPORARY TABLE ... AS` is not a `CreateTable` node and is not tracked
+- Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. A temporary table made with `CREATE TEMPORARY TABLE ... AS` or `SELECT ... INTO TEMP` is a `CreateTableAs` node and is keyed in `pg_temp` the same way
 - `incomplete` on a table that an unparseable statement names (its `table_hint`)
 - `DROP SCHEMA ... CASCADE`, which drops every table in the schema. Without CASCADE it changes nothing
 

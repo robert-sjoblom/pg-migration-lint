@@ -191,6 +191,15 @@ impl<'a> SessionNames<'a> {
                 partition_by,
                 partition_of: partition_of.map(|parent| self.table(parent)),
             }),
+            IrNode::CreateTableAs(CreateTableAs {
+                name,
+                persistence,
+                if_not_exists,
+            }) => IrNode::CreateTableAs(CreateTableAs {
+                name: self.created_table(name, persistence),
+                persistence,
+                if_not_exists,
+            }),
             IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
                 name: self.table(name),
                 actions: actions

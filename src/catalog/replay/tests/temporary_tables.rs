@@ -36,6 +36,14 @@ fn index_names(catalog: &Catalog, table: &str) -> Vec<String> {
      ALTER TABLE staging RENAME TO stage;"
 )]
 #[case::written_in_pg_temp("CREATE TABLE pg_temp.stage (id bigint);")]
+#[case::made_from_a_query(
+    "CREATE TEMP TABLE stage AS SELECT id FROM orders;
+     CREATE INDEX stage_idx ON stage (id);"
+)]
+#[case::select_into_temp(
+    "SELECT id INTO TEMP stage FROM orders;
+     CREATE INDEX stage_idx ON stage (id);"
+)]
 fn temporary_table_is_gone_after_the_unit_that_created_it(#[case] unit: &str) {
     let expected = replay_sql(&[ORDERS_WITH_AN_INDEX]);
 

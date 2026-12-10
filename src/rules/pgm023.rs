@@ -157,6 +157,7 @@ fn combinable_lock_level(actions: &[AlterTableAction]) -> Option<LockLevel> {
 fn table_key_of(node: &IrNode) -> Option<&RelationName> {
     match node {
         IrNode::CreateTable(ct) => Some(ct.name.relation()),
+        IrNode::CreateTableAs(ctas) => Some(ctas.name.relation()),
         IrNode::CreateIndex(ci) => Some(ci.table_name.relation()),
         IrNode::DropTable(dt) => Some(dt.name.relation()),
         IrNode::TruncateTable(tt) => Some(tt.name.relation()),

@@ -117,7 +117,8 @@ impl LintPipeline {
 }
 
 /// The tables `unit` creates, run against `catalog_before`, for
-/// `LintContext::is_existing_table` to treat as new. A `CREATE TABLE IF NOT
+/// `LintContext::is_existing_table` to treat as new, those made from a query
+/// (`CREATE TABLE ... AS`, `SELECT ... INTO`) included. A `CREATE TABLE IF NOT
 /// EXISTS` of a table `catalog_before` already holds is a no-op, not a
 /// creation, and must not mask rules on later statements, so it is left out.
 fn tables_created_by<'a>(
@@ -131,6 +132,11 @@ fn tables_created_by<'a>(
                 if !(ct.if_not_exists && catalog_before.has_table(ct.name.relation())) =>
             {
                 Some(ct.name.relation())
+            }
+            IrNode::CreateTableAs(ctas)
+                if !(ctas.if_not_exists && catalog_before.has_table(ctas.name.relation())) =>
+            {
+                Some(ctas.name.relation())
             }
             _ => None,
         })
@@ -380,5 +386,59 @@ mod tests {
         );
 
         assert_eq!(pipeline.tables_created_in_change, HashSet::new());
+    }
+
+    const ORDERS: &str = "CREATE TABLE orders (id bigint PRIMARY KEY, total numeric);";
+    const STATEMENTS_ON_ORDERS_ARCHIVE: &str =
+        "CREATE INDEX orders_archive_id_idx ON orders_archive (id);
+         ALTER TABLE orders_archive ADD COLUMN note text NOT NULL;
+         DROP TABLE orders_archive;";
+    const EXISTING_TABLE_RULES: &[RuleId] = &[RuleId::Pgm001, RuleId::Pgm008, RuleId::Pgm201];
+
+    #[rstest::rstest]
+    #[case::create_table_as("CREATE TABLE orders_archive AS SELECT * FROM orders;")]
+    #[case::select_into("SELECT * INTO orders_archive FROM orders;")]
+    fn a_table_made_from_a_query_in_an_earlier_migration_is_an_existing_table(
+        #[case] made_from_a_query: &str,
+    ) {
+        let mut pipeline = LintPipeline::new();
+        pipeline.replay(&up("V001__orders.sql", ORDERS));
+        pipeline.replay(&up("V002__archive.sql", made_from_a_query));
+
+        let findings = pipeline.lint(
+            &up("V003__use.sql", STATEMENTS_ON_ORDERS_ARCHIVE),
+            EXISTING_TABLE_RULES,
+        );
+
+        assert_eq!(rule_ids(&findings), EXISTING_TABLE_RULES);
+    }
+
+    #[rstest::rstest]
+    #[case::create_table_as("CREATE TABLE orders_archive AS SELECT * FROM orders;")]
+    #[case::select_into("SELECT * INTO orders_archive FROM orders;")]
+    fn a_table_made_from_a_query_in_the_change_is_a_new_table(#[case] made_from_a_query: &str) {
+        let mut pipeline = LintPipeline::new();
+        pipeline.replay(&up("V001__orders.sql", ORDERS));
+
+        let in_its_own_file = pipeline.lint(
+            &up(
+                "V002__archive.sql",
+                &format!("{made_from_a_query}\n{STATEMENTS_ON_ORDERS_ARCHIVE}"),
+            ),
+            &[
+                RuleId::Pgm001,
+                RuleId::Pgm008,
+                RuleId::Pgm201,
+                RuleId::Pgm502,
+                RuleId::Pgm506,
+            ],
+        );
+        let in_a_later_changed_file = pipeline.lint(
+            &up("V003__use.sql", STATEMENTS_ON_ORDERS_ARCHIVE),
+            EXISTING_TABLE_RULES,
+        );
+
+        assert_eq!(rule_ids(&in_its_own_file), []);
+        assert_eq!(rule_ids(&in_a_later_changed_file), []);
     }
 }

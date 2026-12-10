@@ -3625,6 +3625,7 @@ fn test_replay_preserves_access_method() {
 
 mod collision_suffixes;
 mod create_index_onto_taken_name;
+mod create_table_as;
 mod drop_index_of_constraint;
 mod generated_names;
 mod implicit_index_names;

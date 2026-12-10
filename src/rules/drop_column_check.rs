@@ -141,6 +141,12 @@ impl TablesCreatedByUnit {
                     self.0.insert(table.clone());
                 }
             }
+            IrNode::CreateTableAs(ctas) => {
+                let table = ctas.name.relation();
+                if !(ctas.if_not_exists && state_before.has_table(table)) {
+                    self.0.insert(table.clone());
+                }
+            }
             IrNode::RenameTable { name, new_name } => {
                 let old = name.relation();
                 if !state_before.has_table(old)

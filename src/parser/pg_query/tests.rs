@@ -2488,3 +2488,100 @@ fn test_parse_alter_column_set_default_null() {
         other => panic!("Expected AlterTable, got: {:?}", other),
     }
 }
+
+fn created_from_query(sql: &str) -> Vec<(QualifiedName, TablePersistence, bool)> {
+    parse_sql(sql)
+        .into_iter()
+        .filter_map(|located| match located.node {
+            IrNode::CreateTableAs(ctas) => Some((ctas.name, ctas.persistence, ctas.if_not_exists)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[rstest]
+#[case::create_table_as(
+    "CREATE TABLE a AS SELECT 1 AS x;",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Permanent,
+    false
+)]
+#[case::if_not_exists_in_a_schema(
+    "CREATE TABLE IF NOT EXISTS s.a AS SELECT 1 AS x WITH NO DATA;",
+    QualifiedName::qualified("s", "a"),
+    TablePersistence::Permanent,
+    true
+)]
+#[case::temporary(
+    "CREATE TEMP TABLE a AS SELECT 1 AS x;",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Temporary,
+    false
+)]
+#[case::unlogged_from_values(
+    "CREATE UNLOGGED TABLE a (x) AS VALUES (1);",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Unlogged,
+    false
+)]
+#[case::as_execute(
+    "CREATE TABLE a AS EXECUTE q(1);",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Permanent,
+    false
+)]
+#[case::select_into(
+    "SELECT 1 AS x INTO a;",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Permanent,
+    false
+)]
+#[case::select_into_temp(
+    "SELECT * INTO TEMP a FROM b;",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Temporary,
+    false
+)]
+#[case::select_into_unlogged_in_a_schema(
+    "SELECT * INTO UNLOGGED s.a FROM b;",
+    QualifiedName::qualified("s", "a"),
+    TablePersistence::Unlogged,
+    false
+)]
+#[case::select_into_in_the_first_branch_of_a_union(
+    "SELECT 1 AS x INTO a UNION SELECT 2 UNION SELECT 3;",
+    QualifiedName::unqualified("a"),
+    TablePersistence::Permanent,
+    false
+)]
+fn table_made_from_a_query_is_a_create_table_as_node(
+    #[case] sql: &str,
+    #[case] name: QualifiedName,
+    #[case] persistence: TablePersistence,
+    #[case] if_not_exists: bool,
+) {
+    assert_eq!(
+        created_from_query(sql),
+        [(name, persistence, if_not_exists)]
+    );
+}
+
+#[rstest]
+#[case::plain_select("SELECT 1 AS x;")]
+#[case::union("SELECT 1 UNION SELECT 2;")]
+#[case::materialized_view("CREATE MATERIALIZED VIEW a AS SELECT 1 AS x;")]
+#[case::view("CREATE VIEW a AS SELECT 1 AS x;")]
+fn statement_that_makes_no_table_from_a_query_is_ignored(#[case] sql: &str) {
+    let nodes = parse_sql(sql);
+
+    assert!(
+        matches!(
+            nodes.as_slice(),
+            [Located {
+                node: IrNode::Ignored { .. },
+                ..
+            }]
+        ),
+        "got {nodes:?}"
+    );
+}
