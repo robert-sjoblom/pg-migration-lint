@@ -596,6 +596,12 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 ///
 /// For the Liquibase strategy, the sub-strategy is controlled by `config.liquibase.strategy`
 /// (`"auto"`, `"bridge"`, `"update-sql"`).
+///
+/// # Errors
+///
+/// Returns an error when loading fails, or when the strategy is none of the
+/// above. `Config::from_file` rejects such a value already; this covers a
+/// `Config` built in code.
 fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     match config.migrations.strategy.as_str() {
         "liquibase" => {
@@ -625,17 +631,10 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .context("Failed to load migrations")?;
             Ok(history)
         }
-        other => {
-            eprintln!(
-                "pg-migration-lint: unknown strategy '{other}', falling back to filename_lexicographic",
-            );
-            let run_in_tx = config.migrations.run_in_transaction.unwrap_or(true);
-            let loader = SqlLoader::new(run_in_tx);
-            let history = loader
-                .load(&config.migrations.paths)
-                .context("Failed to load migrations")?;
-            Ok(history)
-        }
+        other => anyhow::bail!(
+            "unknown migrations.strategy '{other}'. Valid values: {}",
+            pg_migration_lint::config::MIGRATION_STRATEGIES.join(", ")
+        ),
     }
 }
 
