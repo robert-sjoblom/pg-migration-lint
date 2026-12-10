@@ -84,8 +84,7 @@ fn apply_node(catalog: &mut Catalog, node: &IrNode) -> Option<String> {
         IrNode::InsertInto(_) | IrNode::UpdateTable(_) | IrNode::DeleteFrom(_) => {
             /* DML: no schema change */
         }
-        IrNode::Unparseable { table_hint, .. } => apply_unparseable(catalog, table_hint.as_ref()),
-        IrNode::TransactionControl(_) | IrNode::Ignored { .. } => { /* no-op */ }
+        IrNode::TransactionControl(_) | IrNode::Ignored { .. } | IrNode::Unparseable { .. } => {}
     }
     None
 }
@@ -129,7 +128,6 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
         indexes: Vec::new(),
         constraints: Vec::new(),
         has_primary_key: false,
-        incomplete: false,
         is_partitioned: ct.partition_by.is_some(),
         partition_by: ct.partition_by.as_ref().map(|pb| PartitionByInfo {
             strategy: pb.strategy,
@@ -873,15 +871,6 @@ fn replace_column_in_expression(expression: &str, old: &str, new: &str) -> Strin
         }
     }
     result
-}
-
-/// Handle Unparseable: if a table_hint is provided, mark that table as incomplete.
-fn apply_unparseable(catalog: &mut Catalog, table_hint: Option<&ResolvedName>) {
-    if let Some(hint) = table_hint
-        && let Some(table) = catalog.get_table_mut(hint.relation())
-    {
-        table.incomplete = true;
-    }
 }
 
 /// Convert an IR ColumnDef to a catalog ColumnState.

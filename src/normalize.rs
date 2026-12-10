@@ -331,13 +331,7 @@ impl<'a> SessionNames<'a> {
             },
             IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
             IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
-            IrNode::Unparseable {
-                raw_sql,
-                table_hint,
-            } => IrNode::Unparseable {
-                raw_sql,
-                table_hint: table_hint.map(|table| self.table(table)),
-            },
+            IrNode::Unparseable { raw_sql } => IrNode::Unparseable { raw_sql },
         }
     }
 }
@@ -1306,44 +1300,6 @@ mod tests {
         assert_resolved_into_written_schema(&table, "billing", "orders");
         assert_eq!(old_name, "orders_pkey");
         assert_eq!(new_name, "purchases_pkey");
-    }
-
-    #[test]
-    fn unqualified_unparseable_table_hint_is_resolved_into_default_schema() {
-        let IrNode::Unparseable { table_hint, .. } = resolved(IrNode::Unparseable {
-            raw_sql: "DO $$ ... $$".to_string(),
-            table_hint: Some(QualifiedName::unqualified("orders")),
-        }) else {
-            panic!("expected Unparseable");
-        };
-
-        let hint = table_hint.expect("table_hint should be set");
-        assert_resolved_into_default_schema(&hint, "orders");
-    }
-
-    #[test]
-    fn qualified_unparseable_table_hint_keeps_its_schema() {
-        let IrNode::Unparseable { table_hint, .. } = resolved(IrNode::Unparseable {
-            raw_sql: "DO $$ ... $$".to_string(),
-            table_hint: Some(QualifiedName::qualified("myschema", "orders")),
-        }) else {
-            panic!("expected Unparseable");
-        };
-
-        let hint = table_hint.expect("table_hint should be set");
-        assert_resolved_into_written_schema(&hint, "myschema", "orders");
-    }
-
-    #[test]
-    fn unparseable_without_table_hint_stays_without_one() {
-        let IrNode::Unparseable { table_hint, .. } = resolved(IrNode::Unparseable {
-            raw_sql: "DO $$ ... $$".to_string(),
-            table_hint: None,
-        }) else {
-            panic!("expected Unparseable");
-        };
-
-        assert!(table_hint.is_none());
     }
 
     #[test]
