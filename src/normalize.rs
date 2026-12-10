@@ -348,6 +348,9 @@ fn resolve_alter_table_action(
 ) -> AlterTableAction<ResolvedName> {
     match action {
         AlterTableAction::AddColumn(column) => AlterTableAction::AddColumn(column),
+        AlterTableAction::IfColumnNotExists { column_name } => {
+            AlterTableAction::IfColumnNotExists { column_name }
+        }
         AlterTableAction::DropColumn { name } => AlterTableAction::DropColumn { name },
         AlterTableAction::AddConstraint { constraint, origin } => AlterTableAction::AddConstraint {
             constraint: resolve_constraint(constraint, session),

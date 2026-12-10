@@ -3623,6 +3623,7 @@ fn test_replay_preserves_access_method() {
     assert!(!idx.is_btree(), "GIN index should not be btree");
 }
 
+mod add_column_if_not_exists;
 mod collision_suffixes;
 mod create_index_onto_taken_name;
 mod drop_index_of_constraint;
