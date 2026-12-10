@@ -573,7 +573,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Lock level classification**:
   - All actions are `VALIDATE CONSTRAINT` → `SHARE UPDATE EXCLUSIVE`
   - Any other action → `ACCESS EXCLUSIVE`
-  - Statements with different lock levels are tracked independently.
+  - Statements with different lock levels are never reported against each other, and a statement of one level ends the chain of the other on the same table: in `ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `SET NOT NULL` nothing is reported, since merging the first and third would run the `SET NOT NULL` before the CHECK is valid (PGM013). Statements after it start a new chain.
 - **Chain breaking**: Any intervening statement that references the same table and is not an `ALTER TABLE` action list (e.g., `CREATE INDEX`, `INSERT INTO`, or an `ALTER TABLE ... RENAME TO`, `RENAME COLUMN` or `RENAME CONSTRAINT`, none of which can join an action list) breaks the chain for that table.
 - **Does not fire when**:
   - Single `ALTER TABLE` per table

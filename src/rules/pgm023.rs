@@ -21,7 +21,7 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    let mut chains: HashMap<(RelationName, LockLevel), Chain> = HashMap::new();
+    let mut chains: HashMap<RelationName, Chain> = HashMap::new();
 
     for stmt in statements {
         match &stmt.node {
@@ -38,11 +38,13 @@ pub(super) fn check(
                 };
                 let sets_not_null = has_set_not_null(&at.actions);
 
-                match chains.entry((key.clone(), lock)) {
+                match chains.entry(key.clone()) {
                     Entry::Occupied(mut chain)
-                        if chain.get().sets_not_null && has_drop_constraint(&at.actions) =>
+                        if chain.get().lock != lock
+                            || (chain.get().sets_not_null && has_drop_constraint(&at.actions)) =>
                     {
                         chain.insert(Chain {
+                            lock,
                             last_statement: stmt.span.clone(),
                             sets_not_null,
                         });
@@ -65,6 +67,7 @@ pub(super) fn check(
                     }
                     Entry::Vacant(no_chain) => {
                         no_chain.insert(Chain {
+                            lock,
                             last_statement: stmt.span.clone(),
                             sets_not_null,
                         });
@@ -74,9 +77,7 @@ pub(super) fn check(
             node => {
                 // Non-ALTER statement: if it references a table, break its chain.
                 if let Some(key) = table_key_of(node) {
-                    // Remove both lock-level chains for this table.
-                    chains.remove(&(key.clone(), LockLevel::AccessExclusive));
-                    chains.remove(&(key.clone(), LockLevel::ShareUpdateExclusive));
+                    chains.remove(key);
                 }
             }
         }
@@ -87,7 +88,14 @@ pub(super) fn check(
 
 /// The consecutive `ALTER TABLE` statements on one table, at one lock level,
 /// that can be written as a single statement doing what they do now.
+///
+/// A statement at the other lock level on the same table ends the chain and
+/// starts its own: merging the statements on either side of it would move
+/// one of them across it. In `ADD CONSTRAINT ... NOT VALID`, `VALIDATE
+/// CONSTRAINT`, `SET NOT NULL`, a `SET NOT NULL` moved up into the first
+/// statement runs before the CHECK is valid and scans the table (PGM013).
 struct Chain {
+    lock: LockLevel,
     /// The statement the next finding names as the preceding one.
     last_statement: SourceSpan,
     /// A statement of the chain has a `SET NOT NULL`. A later statement with
@@ -113,7 +121,7 @@ fn has_drop_constraint(actions: &[AlterTableAction]) -> bool {
 }
 
 /// Lock level classification for a set of ALTER TABLE actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LockLevel {
     /// All actions are `VALIDATE CONSTRAINT` — takes `SHARE UPDATE EXCLUSIVE`.
     ShareUpdateExclusive,
@@ -446,6 +454,54 @@ mod tests {
 
         let findings = RuleId::Pgm023.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn set_not_null_after_validate_is_not_combined_with_the_add_constraint_before_it() {
+        let lines = reported_lines(
+            "CREATE TABLE orders (id bigint, email text);",
+            "ALTER TABLE orders ADD CONSTRAINT orders_email_nn CHECK (email IS NOT NULL) NOT VALID;\n\
+             ALTER TABLE orders VALIDATE CONSTRAINT orders_email_nn;\n\
+             ALTER TABLE orders ALTER COLUMN email SET NOT NULL;",
+        );
+        assert!(lines.is_empty(), "got {lines:?}");
+    }
+
+    #[test]
+    fn validate_statements_on_either_side_of_another_alter_table_are_not_combined() {
+        let lines = reported_lines(
+            "CREATE TABLE orders (id bigint, email text);
+             ALTER TABLE orders ADD CONSTRAINT orders_id_nn CHECK (id IS NOT NULL) NOT VALID;",
+            "ALTER TABLE orders VALIDATE CONSTRAINT orders_id_nn;\n\
+             ALTER TABLE orders ADD CONSTRAINT orders_email_nn CHECK (email IS NOT NULL) NOT VALID;\n\
+             ALTER TABLE orders VALIDATE CONSTRAINT orders_email_nn;",
+        );
+        assert!(lines.is_empty(), "got {lines:?}");
+    }
+
+    #[test]
+    fn statements_after_a_validate_combine_with_each_other() {
+        let lines = reported_lines(
+            "CREATE TABLE orders (id bigint, email text);",
+            "ALTER TABLE orders ADD CONSTRAINT orders_email_nn CHECK (email IS NOT NULL) NOT VALID;\n\
+             ALTER TABLE orders VALIDATE CONSTRAINT orders_email_nn;\n\
+             ALTER TABLE orders ALTER COLUMN email SET NOT NULL;\n\
+             ALTER TABLE orders ALTER COLUMN email SET DEFAULT '';",
+        );
+        assert_eq!(lines, [4]);
+    }
+
+    #[test]
+    fn validate_on_another_table_does_not_end_the_chain() {
+        let lines = reported_lines(
+            "CREATE TABLE orders (id bigint, email text);
+             CREATE TABLE customers (id bigint);
+             ALTER TABLE customers ADD CONSTRAINT customers_id_nn CHECK (id IS NOT NULL) NOT VALID;",
+            "ALTER TABLE orders ALTER COLUMN email SET DEFAULT '';\n\
+             ALTER TABLE customers VALIDATE CONSTRAINT customers_id_nn;\n\
+             ALTER TABLE orders ADD COLUMN note text;",
+        );
+        assert_eq!(lines, [3]);
     }
 
     #[test]

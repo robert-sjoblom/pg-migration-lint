@@ -732,7 +732,7 @@ ALTER TABLE authors
   ADD COLUMN website text;
 ```
 
-Chains are broken by any intervening statement that references the same table (e.g., `CREATE INDEX CONCURRENTLY`). Statements with different lock levels (e.g., `VALIDATE CONSTRAINT` vs `SET NOT NULL`) are tracked independently and do not trigger this rule against each other.
+Chains are broken by any intervening statement that references the same table (e.g., `CREATE INDEX CONCURRENTLY`). Statements with different lock levels (`VALIDATE CONSTRAINT` takes SHARE UPDATE EXCLUSIVE, everything else ACCESS EXCLUSIVE) are never reported against each other, and a statement of one level also ends the chain of the other on its table: the statements before and after it cannot be merged without moving one of them across it. In `ADD CONSTRAINT ... CHECK (...) NOT VALID`, then `VALIDATE CONSTRAINT`, then `SET NOT NULL`, nothing is reported: merging the `SET NOT NULL` into the first statement would run it before the CHECK is valid, with the full table scan [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013) warns about.
 
 A statement with a `DROP CONSTRAINT` is not combined with an earlier statement that has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`). PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in one statement the drop could remove the valid CHECK that lets the `SET NOT NULL` skip its full table scan (see [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013)). The rule does not look at which constraint is dropped. The `DROP CONSTRAINT` statement starts a new chain instead, so later statements can still be combined with it.
 
