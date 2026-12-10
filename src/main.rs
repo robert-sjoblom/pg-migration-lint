@@ -59,7 +59,7 @@ struct Args {
     #[arg(long)]
     changed_files_from: Option<PathBuf>,
 
-    /// Explain a specific rule (e.g., --explain PGM001)
+    /// Explain a specific rule (e.g., --explain PGM001). Rule IDs are not case-sensitive
     #[arg(long)]
     explain: Option<String>,
 

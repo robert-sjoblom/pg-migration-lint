@@ -994,6 +994,8 @@ The following rules are specified but deferred. Rule IDs are assigned only when 
 
 Prints a detailed explanation of the rule: what it detects, why it's dangerous, concrete examples of the failure mode, and how to fix it. The header lines (rule, severity, enabled by default, description) are followed by the rule's `src/rules/docs/pgmXXX.md` printed verbatim as CommonMark. Exits 0. No file scanning.
 
+A rule ID is read without regard to letter case wherever one is given: `--explain pgm001`, the `[rules]` lists in the configuration file, and suppression comments. Output always shows the upper-case form.
+
 ### 4.5 `--list-rules [enabled|disabled]`
 
 Lists every non-meta rule with its ID, default severity, and enabled-by-default status, one per line. Omit the filter to list all rules; `enabled`/`disabled` narrow the listing to rules matching that `default_enabled()` state. Exits 0. An unrecognized filter value is a CLI parse error (exit 2). No file scanning.

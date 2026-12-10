@@ -644,6 +644,20 @@ fn test_explain_known_rule() {
 }
 
 #[test]
+fn explain_accepts_a_lower_case_rule_id() {
+    let output = run_lint(&["--explain", "pgm001"]);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("Rule: PGM001\n"), "stdout: {stdout}");
+}
+
+#[test]
 fn test_explain_unknown_rule() {
     let output = run_lint(&["--explain", "PGM999"]);
 

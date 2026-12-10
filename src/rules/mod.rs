@@ -253,7 +253,14 @@ mod tests {
         assert!("PGM000".parse::<RuleId>().is_err());
         assert!("PGM999".parse::<RuleId>().is_err());
         assert!("garbage".parse::<RuleId>().is_err());
-        assert!("pgm001".parse::<RuleId>().is_err()); // case-sensitive
+    }
+
+    #[rstest::rstest]
+    #[case::lower("pgm001")]
+    #[case::mixed("Pgm001")]
+    #[case::upper("PGM001")]
+    fn rule_id_from_str_ignores_ascii_case(#[case] written: &str) {
+        assert_eq!(written.parse::<RuleId>(), Ok(RuleId::Pgm001));
     }
 
     #[test]

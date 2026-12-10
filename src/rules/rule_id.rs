@@ -12,9 +12,14 @@ use crate::{
 /// A flat enum covering all rule families. Match statements are exhaustive:
 /// adding a new variant forces updates in `sonarqube_meta()`, `effort_minutes()`,
 /// and everywhere else a rule ID is dispatched on.
+///
+/// `FromStr` ignores ASCII case, so `--explain`, the `[rules]` lists in the
+/// config file and suppression comments all accept `pgm001` for `PGM001`.
+/// `Display` and `as_str` always give the upper-case form.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter, EnumString, IntoStaticStr,
 )]
+#[strum(ascii_case_insensitive)]
 pub enum RuleId {
     // 0xx — Unsafe DDL
     /// `CREATE INDEX` without `CONCURRENTLY` on existing tables.
