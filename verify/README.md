@@ -62,8 +62,14 @@ to every version. Call `assert_true` / `assert_false` / `assert_eq` /
 `assert_explain_contains` from `lib/framework.sql`; the runner collects the results table.
 For exact catalog names, `constraint_names`, `constraint_index` and `index_names` in the
 same file return sorted text that is never NULL, ready for `assert_eq` (a NULL actual makes
-`assert_eq` error out without recording a row, so the assertion would silently vanish).
+`assert_eq` error out without recording a row).
 Each file gets a freshly created database.
+
+`psql` carries on after a statement that fails, so a test can provoke an error at top level
+and assert on `LAST_ERROR_SQLSTATE` afterwards. A failed statement that calls an `assert_*`
+function is different: its assertion recorded nothing, so the runner reports it as a failed
+assertion and the file fails. That covers an `assert_*` call whose argument raises, a NULL
+passed to `assert_eq`, and a `DO` block with assertions that lets an error escape.
 
 **Rust suite.** Add a file under `lock-tests/tests/`. One `#[rstest]` function per claim,
 parameterized `#[values(14, 15, 16, 17, 18, 19)]`, so a failure is attributable to one claim on
