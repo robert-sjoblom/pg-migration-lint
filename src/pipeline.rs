@@ -74,7 +74,7 @@ impl LintPipeline {
     /// Replay an up unit, record the tables it creates, then lint it against
     /// the catalog before and after it.
     fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
-        let catalog_before = self.catalog.clone();
+        let catalog_before = self.catalog.snapshot();
         replay::apply_statements(&mut self.catalog, unit);
         self.tables_created_in_change
             .extend(tables_created_by(unit, &catalog_before).cloned());
@@ -221,6 +221,38 @@ mod tests {
         let mut ids: Vec<RuleId> = findings.iter().map(|finding| finding.rule_id).collect();
         ids.sort();
         ids
+    }
+
+    #[test]
+    fn linting_every_unit_leaves_the_catalog_that_replaying_them_leaves() {
+        let history = [
+            up("V001__create_users.sql", CREATE_USERS),
+            down("V001__create_users_down.sql", "DROP TABLE users;"),
+            up("V002__index_users_email.sql", INDEX_USERS_EMAIL),
+            up(
+                "V003__orders.sql",
+                "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint REFERENCES users (id));
+                 CREATE TEMPORARY TABLE staging (id bigint);
+                 ALTER TABLE users ADD COLUMN name text;",
+            ),
+            down("V003__orders_down.sql", "DROP TABLE orders;"),
+            up(
+                "V004__drop_and_rename.sql",
+                "DROP INDEX idx_users_email;
+                 ALTER TABLE orders RENAME TO purchases;
+                 ALTER TABLE users DROP COLUMN name;",
+            ),
+            up("V005__drop_users.sql", "DROP TABLE users CASCADE;"),
+        ];
+        let rules: Vec<RuleId> = RuleId::lint_rules().collect();
+
+        let mut linted = LintPipeline::new();
+        let mut replayed = LintPipeline::new();
+        for unit in &history {
+            linted.lint(unit, &rules);
+            replayed.replay(unit);
+            linted.catalog.assert_same_state_as(&replayed.catalog);
+        }
     }
 
     #[test]

@@ -93,8 +93,8 @@ Built by replaying migrations in order. Represents schema state at each migratio
 
 ```rust
 pub struct Catalog {
-    tables: HashMap<RelationName, TableState>,
-    index_to_table: HashMap<RelationName, RelationName>,  // index → owning table, both in the table's schema
+    tables: SnapshotMap<RelationName, TableState>,
+    index_to_table: SnapshotMap<RelationName, RelationName>,  // index → owning table, both in the table's schema
 }
 
 pub struct TableState {
@@ -110,6 +110,8 @@ pub struct TableState {
     pub parent_table: Option<RelationName>,
 }
 ```
+
+`SnapshotMap` (`src/catalog/snapshot_map.rs`) is a hash map whose clones share their entries and copy only the writes made since the last `Catalog::snapshot`, so the copy of the catalog made for every linted unit, and the ones `replay::map_with_state_before` makes, do not grow with the number of tables.
 
 Key methods on `TableState`:
 - `get_column(&self, name: &str) -> Option<&ColumnState>`
@@ -241,7 +243,7 @@ impl LintPipeline {
     }
 
     fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
-        let catalog_before = self.catalog.clone();
+        let catalog_before = self.catalog.snapshot();
         apply_statements(&mut self.catalog, unit);
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog

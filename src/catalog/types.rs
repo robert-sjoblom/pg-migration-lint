@@ -4,21 +4,32 @@
 //! It's built by replaying migrations in order.
 
 use crate::catalog::generated_names::TakenNames;
+use crate::catalog::snapshot_map::SnapshotMap;
 use crate::names::RelationName;
 use crate::parser::ir::{DefaultExpr, IndexColumn, PartitionStrategy, TypeName};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
-    tables: HashMap<RelationName, TableState>,
+    tables: SnapshotMap<RelationName, TableState>,
     /// Reverse lookup: index → owning table. An index lives in its table's
     /// schema, so every key has the same schema as the table it maps to.
-    index_to_table: HashMap<RelationName, RelationName>,
+    index_to_table: SnapshotMap<RelationName, RelationName>,
 }
 
 impl Catalog {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A copy of the catalog as it is now, which later changes to either
+    /// leave alone. Unlike `clone`, it first folds in the changes made while
+    /// an earlier copy was alive, so a copy stays as cheap as the changes
+    /// since the last one however many tables the catalog holds. The earlier
+    /// copies must have been dropped for that.
+    pub(crate) fn snapshot(&mut self) -> Catalog {
+        self.tables.settle();
+        self.index_to_table.settle();
+        self.clone()
     }
 
     /// Look up a table by its schema-qualified name.
@@ -726,6 +737,70 @@ mod tests {
     use crate::catalog::builder::{CatalogAssertions, CatalogBuilder, rel};
     use crate::parser::ir::PartitionStrategy;
     use rstest::rstest;
+
+    fn orders_with_status_index() -> Catalog {
+        CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "integer", false)
+                    .column("status", "text", true)
+                    .index("idx_status", &["status"], false);
+            })
+            .table("customers", |t| {
+                t.column("id", "integer", false);
+            })
+            .build()
+    }
+
+    fn add_note_column_drop_customers_and_unregister_idx_status(catalog: &mut Catalog) {
+        let orders = catalog.get_table_mut(&rel("orders")).unwrap();
+        orders.columns.push(ColumnState {
+            name: "note".to_string(),
+            ..orders.columns[0].clone()
+        });
+        catalog.remove_table(&rel("customers"));
+        catalog.unregister_index(&rel("idx_status"), &rel("orders"));
+    }
+
+    #[test]
+    fn a_snapshot_keeps_its_state_when_the_catalog_changes() {
+        let mut catalog = orders_with_status_index();
+
+        let snapshot = catalog.snapshot();
+        add_note_column_drop_customers_and_unregister_idx_status(&mut catalog);
+
+        snapshot.assert_same_state_as(&orders_with_status_index());
+        assert!(catalog.table("orders").get_column("note").is_some());
+        catalog.assert_no_table("customers");
+        catalog.assert_index_unregistered("idx_status");
+    }
+
+    #[test]
+    fn the_catalog_keeps_its_state_when_a_snapshot_changes() {
+        let mut catalog = orders_with_status_index();
+
+        let mut snapshot = catalog.snapshot();
+        add_note_column_drop_customers_and_unregister_idx_status(&mut snapshot);
+
+        catalog.assert_same_state_as(&orders_with_status_index());
+        assert!(snapshot.table("orders").get_column("note").is_some());
+        snapshot.assert_no_table("customers");
+        snapshot.assert_index_unregistered("idx_status");
+    }
+
+    #[test]
+    fn a_later_snapshot_has_the_changes_made_while_an_earlier_one_was_alive() {
+        let mut catalog = orders_with_status_index();
+        let earlier = catalog.snapshot();
+        add_note_column_drop_customers_and_unregister_idx_status(&mut catalog);
+        drop(earlier);
+
+        let later = catalog.snapshot();
+
+        later.assert_same_state_as(&catalog);
+        assert!(later.table("orders").get_column("note").is_some());
+        later.assert_no_table("customers");
+        later.assert_index_unregistered("idx_status");
+    }
 
     #[test]
     fn test_is_partition_child() {
