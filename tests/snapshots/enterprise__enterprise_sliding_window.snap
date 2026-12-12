@@ -730,7 +730,7 @@ expression: snapshot
     - line: 4
       message: "DROP INDEX 'idx_orders_status' on existing table 'orders' should use CONCURRENTLY to avoid holding an exclusive lock."
       rule: PGM002
-      severity: Critical
+      severity: Major
     - line: 4
       message: "DROP INDEX 'idx_orders_status' without IF EXISTS will fail if the index does not exist."
       rule: PGM401

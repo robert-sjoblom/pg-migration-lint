@@ -94,9 +94,9 @@ Does not fire when the table is created in the same set of changed files (lockin
 ### PGM002 — Missing CONCURRENTLY on DROP INDEX
 {: #pgm002}
 
-**Severity**: Critical
+**Severity**: Major
 
-Detects `DROP INDEX` without the `CONCURRENTLY` option, where the index belongs to a pre-existing table. Without `CONCURRENTLY`, PostgreSQL acquires an ACCESS EXCLUSIVE lock on the table.
+Detects `DROP INDEX` without the `CONCURRENTLY` option, where the index belongs to a pre-existing table. Without `CONCURRENTLY`, PostgreSQL acquires an ACCESS EXCLUSIVE lock on the table. The statement waits behind any transaction that still holds a lock on the table, such as a long-running query, and every other query on the table waits behind it; the lock is held until the migration's transaction ends.
 
 **Example** (bad):
 ```sql
@@ -1495,7 +1495,7 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | Rule | Severity | Default | Description |
 |------|----------|---------|-------------|
 | [PGM001](#pgm001) | Critical | On | Missing CONCURRENTLY on CREATE INDEX |
-| [PGM002](#pgm002) | Critical | On | Missing CONCURRENTLY on DROP INDEX |
+| [PGM002](#pgm002) | Major | On | Missing CONCURRENTLY on DROP INDEX |
 | [PGM003](#pgm003) | Critical | On | CONCURRENTLY inside transaction |
 | [PGM004](#pgm004) | Critical | On | DETACH PARTITION on existing table without CONCURRENTLY |
 | [PGM005](#pgm005) | Major | On | ATTACH PARTITION of existing table without pre-validated CHECK |

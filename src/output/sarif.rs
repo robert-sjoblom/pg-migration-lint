@@ -693,7 +693,7 @@ mod tests {
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
-                RuleId::Pgm002,
+                RuleId::Pgm003,
                 Severity::Critical,
                 "critical finding".to_string(),
                 Path::new("b.sql"),
