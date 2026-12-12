@@ -55,7 +55,7 @@ When using the config file, the `--format` flag is not needed -- the tool reads 
 
 ## Severity
 
-The Generic Issue Import format carries severity on the rule, not on the issue, so every issue is imported at its rule's default severity and impact. A finding that pg-migration-lint reports at a lower severity is not lowered in SonarQube. This affects findings in down migrations, which the text and SARIF output cap to INFO, and the statements that PGM006, PGM007 and PGM020 report below their default severity. To keep down migrations out of SonarQube, leave them out of the changed file list or exclude them with `sonar.exclusions`.
+The Generic Issue Import format carries severity on the rule, not on the issue, so every issue is imported at its rule's default severity and impact. A finding that pg-migration-lint reports at a lower severity is not lowered in SonarQube. This affects findings in down migrations, which the text output and `--fail-on` treat as INFO and SARIF reports at level `note`, and the statements that PGM006, PGM007 and PGM020 report below their default severity. SARIF has one level, `note`, for both MINOR and INFO, so a MINOR rule's finding that is lowered to INFO looks the same there as one that is not. To keep down migrations out of SonarQube when you pass a changed file list, leave them out of it. Without `--changed-files` or `--changed-files-from` every migration file is linted, down migrations included, and the only way is to keep those files out of the SonarQube analysis, for example with `sonar.exclusions`.
 
 ## Repeated findings
 

@@ -1159,7 +1159,7 @@ SonarQube 10.3+ format: rule metadata (`cleanCodeAttribute`, `type`, `impacts`) 
 
 An ungrouped finding has no `secondaryLocations`.
 
-The format has no severity per issue: `severity`, `type` and `impacts` exist only on a `rules` entry, and an issue names its rule. Every issue is therefore imported at its rule's default severity and impact. A finding that the tool reports at another severity keeps that severity in the text and SARIF output and for `--fail-on`, but not in SonarQube: a down migration finding capped to INFO (PGM901), and the statements PGM006, PGM007 and PGM020 report below their default.
+The format has no severity per issue: `severity`, `type` and `impacts` exist only on a `rules` entry, and an issue names its rule. Every issue is therefore imported at its rule's default severity and impact. A finding that the tool reports at another severity is therefore not lowered in SonarQube: a down migration finding capped to INFO (PGM901), and the statements PGM006, PGM007 and PGM020 report below their default. The text output shows such a finding's own severity, and `--fail-on` compares it with the threshold. SARIF and `github-review` show it as a level: `error` for BLOCKER and CRITICAL, `warning` for MAJOR, `note` for MINOR and INFO. They show the lowering only when it changes the level, so a MINOR finding lowered to INFO is `note` either way.
 
 ### 7.2 SARIF
 
