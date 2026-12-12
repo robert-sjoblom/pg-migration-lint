@@ -189,6 +189,8 @@ line 6: unknown key 'disable' in [rules]. Valid keys: disabled, enabled
 line 9: unknown section [bogus]. Valid sections: [migrations], [liquibase], [output], [cli], [rules]
 ```
 
+`migrations.include` and `migrations.exclude` were removed in 3.0. They never had any effect, so a configuration that still has one is an error (exit 2) that names the key and its line and tells you to delete it. A working exclusion is tracked in [#527](https://github.com/robert-sjoblom/pg-migration-lint/issues/527).
+
 Every error in the config file starts with `Failed to load configuration from` and the path of the file, also when the file is the default `pg-migration-lint.toml`.
 
 You can also view this reference from the CLI with `--explain-config`:
@@ -213,14 +215,6 @@ paths = ["db/migrations"]
 # Any other value is a config error (exit 2).
 # Default: "filename_lexicographic"
 strategy = "filename_lexicographic"
-
-# File patterns to include when scanning migration directories.
-# Default: ["*.sql", "*.xml"]
-include = ["*.sql", "*.xml"]
-
-# File patterns to exclude.
-# Default: []
-exclude = ["**/test/**"]
 
 # Default schema for unqualified table names.
 # Unqualified names like "orders" are normalized to "public.orders" for
