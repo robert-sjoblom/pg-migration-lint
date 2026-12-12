@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Start of the error for a `liquibase` binary that could not be started.
+pub(super) const LIQUIBASE_NOT_STARTED: &str = "Failed to execute liquibase";
+
 /// Monotonic counter for unique offline temp directories.
 static OFFLINE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -101,7 +104,7 @@ impl UpdateSqlLoader {
             .output()
             .map_err(|e| LoadError::BridgeError {
                 message: format!(
-                    "Failed to execute liquibase at '{}': {}",
+                    "{LIQUIBASE_NOT_STARTED} at '{}': {}",
                     self.binary_path.display(),
                     e
                 ),
