@@ -393,6 +393,8 @@ fn apply_create_index(catalog: &mut Catalog, ci: &CreateIndex) -> Option<String>
     table.indexes.push(IndexState {
         name: index_name.clone(),
         entries,
+        key_options: ci.key_options.clone(),
+        include_columns: ci.include_columns.clone(),
         unique: ci.unique,
         where_clause: ci.where_clause.clone(),
         only: ci.only,
@@ -766,6 +768,11 @@ fn apply_rename_column(
     // in the codebase matches on expression text content).
     for idx in &mut table.indexes {
         rename_in_index_columns(&mut idx.entries, old_name, new_name);
+        for included in &mut idx.include_columns {
+            if included == old_name {
+                *included = new_name.to_string();
+            }
+        }
     }
 
     // Update constraints that reference the old column name.
@@ -973,6 +980,8 @@ fn attach_backing_index(
                 .iter()
                 .map(|c| IndexColumn::Column(c.clone()))
                 .collect(),
+            key_options: Vec::new(),
+            include_columns: Vec::new(),
             unique: true,
             where_clause: None,
             only: false,

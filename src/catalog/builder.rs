@@ -355,6 +355,8 @@ impl TableBuilder {
         self.state.indexes.push(IndexState {
             name: name.to_string(),
             entries,
+            key_options: Vec::new(),
+            include_columns: Vec::new(),
             unique,
             where_clause: None,
             only: false,

@@ -292,6 +292,9 @@ pub struct CreateIndex<N = ResolvedName> {
     pub index_name: Option<String>,
     pub table_name: N,
     pub columns: Vec<IndexColumn>,
+    /// The options of each key in `columns`, by position. Empty when every
+    /// key has the defaults.
+    pub key_options: Vec<IndexKeyOptions>,
     /// Non-key columns from `INCLUDE (...)`, in written order.
     pub include_columns: Vec<String>,
     pub unique: bool,
@@ -564,6 +567,38 @@ pub enum TableConstraint<N = ResolvedName> {
     },
 }
 
+/// What an index key is written with besides its column or expression. The
+/// default is a key written with none of it: ascending, NULLs last, the
+/// type's default operator class and the column's collation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IndexKeyOptions {
+    /// `DESC`.
+    pub descending: bool,
+    /// Where NULLs sort, as written or as the direction implies: first for
+    /// `DESC`, last for `ASC`.
+    pub nulls_first: bool,
+    /// The operator class as written, such as `text_pattern_ops`.
+    pub operator_class: Option<String>,
+    /// The `COLLATE` collation as written.
+    pub collation: Option<String>,
+}
+
+impl IndexKeyOptions {
+    /// The options of a key written with none.
+    pub const DEFAULT: Self = Self {
+        descending: false,
+        nulls_first: false,
+        operator_class: None,
+        collation: None,
+    };
+
+    /// The options of the key at `position` in `key_options`, a list that
+    /// is empty or shorter than the keys when the rest have the defaults.
+    pub fn at(key_options: &[Self], position: usize) -> &Self {
+        key_options.get(position).unwrap_or(&Self::DEFAULT)
+    }
+}
+
 /// An element in an index's column list.
 ///
 /// Most indexes reference plain column names, but expression indexes
@@ -759,6 +794,7 @@ impl CreateIndex<QualifiedName> {
             index_name: index_name.into(),
             table_name,
             columns: vec![],
+            key_options: vec![],
             include_columns: vec![],
             unique: false,
             concurrent: false,

@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm508.md")]
 
 use crate::catalog::replay::created_index_names;
+use crate::catalog::types::IndexState;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -64,7 +65,11 @@ pub(super) fn check(
             let other_cols: Vec<&str> = other_idx.column_names().collect();
 
             if new_cols == other_cols {
-                // Exact duplicate
+                if !same_key_options(new_idx, other_idx, new_cols.len())
+                    || !same_include_columns(new_idx, other_idx)
+                {
+                    continue;
+                }
                 findings.push(rule.make_finding(
                     format!(
                         "Index '{}' on '{}' ({}) is an exact duplicate of index '{}'.",
@@ -76,8 +81,7 @@ pub(super) fn check(
                     ctx.file,
                     &stmt.span,
                 ));
-            } else if is_prefix(&new_cols, &other_cols) && !new_idx.unique {
-                // New index is a prefix of existing — new is redundant
+            } else if is_prefix(&new_cols, &other_cols) && is_covered_by(new_idx, other_idx) {
                 findings.push(rule.make_finding(
                     format!(
                         "Index '{}' on '{}' ({}) is redundant — \
@@ -91,8 +95,7 @@ pub(super) fn check(
                     ctx.file,
                     &stmt.span,
                 ));
-            } else if is_prefix(&other_cols, &new_cols) && !other_idx.unique {
-                // Existing index is a prefix of new — existing made redundant
+            } else if is_prefix(&other_cols, &new_cols) && is_covered_by(other_idx, new_idx) {
                 findings.push(rule.make_finding(
                     format!(
                         "Index '{}' on '{}' ({}) makes existing index '{}' ({}) redundant — \
@@ -111,6 +114,35 @@ pub(super) fn check(
     }
 
     findings
+}
+
+/// True when `shorter`, whose key columns are a prefix of `longer`'s, serves
+/// no query that `longer` does not: it enforces no uniqueness, its keys have
+/// the sort order, operator class and collation of the keys they are compared
+/// with, and `longer` holds every column it has in `INCLUDE`.
+fn is_covered_by(shorter: &IndexState, longer: &IndexState) -> bool {
+    !shorter.unique
+        && same_key_options(shorter, longer, shorter.entries.len())
+        && shorter.include_columns.iter().all(|included| {
+            longer.include_columns.contains(included)
+                || longer.column_names().any(|key| key == included)
+        })
+}
+
+/// True when the first `key_count` keys of `a` and `b` are written with the
+/// same sort order, operator class and collation, position by position.
+fn same_key_options(a: &IndexState, b: &IndexState, key_count: usize) -> bool {
+    (0..key_count).all(|position| a.key_options_at(position) == b.key_options_at(position))
+}
+
+/// True when `a` and `b` have the same `INCLUDE` columns, in any order.
+fn same_include_columns(a: &IndexState, b: &IndexState) -> bool {
+    let includes_all_of = |x: &IndexState, y: &IndexState| {
+        y.include_columns
+            .iter()
+            .all(|included| x.include_columns.contains(included))
+    };
+    includes_all_of(a, b) && includes_all_of(b, a)
 }
 
 /// Returns true if `shorter` is a non-empty strict prefix of `longer`.
@@ -149,6 +181,7 @@ mod tests {
                 .map(|c| IndexColumn::Column(c.to_string()))
                 .collect(),
             include_columns: vec![],
+            key_options: vec![],
             unique: false,
             concurrent: false,
             if_not_exists: false,
@@ -693,6 +726,113 @@ mod tests {
                 "Index 'orders_a_idx' on 'orders' (a) is redundant — index 'idx_orders_a_b' \
                  (a, b) covers the same prefix."
             ]
+        );
+    }
+
+    const ORDERS: &str = "CREATE TABLE orders (id bigint PRIMARY KEY, state text, created_at timestamptz, email text);";
+
+    #[rstest::rstest]
+    #[case::descending_nulls_last("(created_at)", "(created_at DESC NULLS LAST)")]
+    #[case::descending("(created_at)", "(created_at DESC)")]
+    #[case::nulls_first("(created_at)", "(created_at NULLS FIRST)")]
+    #[case::operator_class("(email)", "(email text_pattern_ops)")]
+    #[case::collation("(email)", "(email COLLATE \"C\")")]
+    #[case::collation_in_parentheses("(email)", "((email COLLATE \"C\"))")]
+    #[case::include_columns("(email)", "(email) INCLUDE (state)")]
+    #[case::other_include_columns("(email) INCLUDE (state)", "(email) INCLUDE (created_at)")]
+    #[case::prefix_with_another_sort_order("(created_at DESC NULLS LAST)", "(created_at, email)")]
+    #[case::prefix_of_keys_with_another_sort_order(
+        "(created_at)",
+        "(created_at DESC NULLS LAST, email)"
+    )]
+    #[case::prefix_with_another_operator_class("(email text_pattern_ops)", "(email, created_at)")]
+    #[case::prefix_with_include_columns_the_longer_lacks(
+        "(email) INCLUDE (state)",
+        "(email, created_at)"
+    )]
+    fn test_indexes_that_serve_different_queries_are_not_redundant(
+        #[case] existing: &str,
+        #[case] new: &str,
+    ) {
+        for (first, second) in [(existing, new), (new, existing)] {
+            let messages = messages_for_change(
+                &format!("{ORDERS} CREATE INDEX first_idx ON orders {first};"),
+                &format!("CREATE INDEX second_idx ON orders {second};"),
+            );
+            assert!(messages.is_empty(), "{first} then {second}: {messages:?}");
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::same_sort_order(
+        "(created_at DESC NULLS LAST)",
+        "(created_at DESC NULLS LAST)",
+        "Index 'second_idx' on 'orders' (created_at) is an exact duplicate of index 'first_idx'."
+    )]
+    #[case::default_sort_order_written_out(
+        "(created_at)",
+        "(created_at ASC NULLS LAST)",
+        "Index 'second_idx' on 'orders' (created_at) is an exact duplicate of index 'first_idx'."
+    )]
+    #[case::descending_with_its_default_nulls_order_written_out(
+        "(created_at DESC)",
+        "(created_at DESC NULLS FIRST)",
+        "Index 'second_idx' on 'orders' (created_at) is an exact duplicate of index 'first_idx'."
+    )]
+    #[case::same_operator_class_and_collation(
+        "(email COLLATE \"C\" text_pattern_ops)",
+        "(email COLLATE \"C\" text_pattern_ops)",
+        "Index 'second_idx' on 'orders' (email) is an exact duplicate of index 'first_idx'."
+    )]
+    #[case::same_include_columns_in_another_order(
+        "(email) INCLUDE (state, created_at)",
+        "(email) INCLUDE (created_at, state)",
+        "Index 'second_idx' on 'orders' (email) is an exact duplicate of index 'first_idx'."
+    )]
+    #[case::prefix_with_the_same_sort_order(
+        "(created_at DESC, email)",
+        "(created_at DESC)",
+        "Index 'second_idx' on 'orders' (created_at) is redundant \u{2014} index 'first_idx' (created_at, email) covers the same prefix."
+    )]
+    #[case::prefix_whose_include_column_is_a_key_of_the_longer(
+        "(email, state)",
+        "(email) INCLUDE (state)",
+        "Index 'second_idx' on 'orders' (email) is redundant \u{2014} index 'first_idx' (email, state) covers the same prefix."
+    )]
+    #[case::prefix_whose_include_column_the_longer_includes_too(
+        "(email, created_at) INCLUDE (state)",
+        "(email) INCLUDE (state)",
+        "Index 'second_idx' on 'orders' (email) is redundant \u{2014} index 'first_idx' (email, created_at) covers the same prefix."
+    )]
+    #[case::longer_with_include_columns_the_prefix_lacks(
+        "(email)",
+        "(email, created_at) INCLUDE (state)",
+        "Index 'second_idx' on 'orders' (email, created_at) makes existing index 'first_idx' (email) redundant \u{2014} the new index covers the same prefix."
+    )]
+    fn test_indexes_with_matching_key_options_are_still_redundant(
+        #[case] existing: &str,
+        #[case] new: &str,
+        #[case] expected: &str,
+    ) {
+        let messages = messages_for_change(
+            &format!("{ORDERS} CREATE INDEX first_idx ON orders {existing};"),
+            &format!("CREATE INDEX second_idx ON orders {new};"),
+        );
+        assert_eq!(messages, [expected]);
+    }
+
+    #[test]
+    fn test_include_columns_follow_a_column_rename() {
+        let messages = messages_for_change(
+            &format!(
+                "{ORDERS} CREATE INDEX first_idx ON orders (email) INCLUDE (state);
+                 ALTER TABLE orders RENAME COLUMN state TO status;"
+            ),
+            "CREATE INDEX second_idx ON orders (email) INCLUDE (status);",
+        );
+        assert_eq!(
+            messages,
+            ["Index 'second_idx' on 'orders' (email) is an exact duplicate of index 'first_idx'."]
         );
     }
 }

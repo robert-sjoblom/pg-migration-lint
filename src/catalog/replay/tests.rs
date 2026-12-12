@@ -3227,6 +3227,7 @@ fn test_drop_unique_constraint_removes_backing_index() {
         table_name: qname("users"),
         columns: vec![IndexColumn::Column("email".to_string())],
         include_columns: vec![],
+        key_options: vec![],
         unique: true,
         concurrent: true,
         if_not_exists: false,
