@@ -80,13 +80,14 @@ fn test_suppressed_repo_no_findings() {
 }
 
 #[test]
-fn test_all_files_changed_fresh_repo() {
-    // All files passed as changed — no prior history to replay.
-    // catalog_before starts empty for V001. DDL-safety rules like PGM001
-    // must not fire because all tables are new.
+fn index_on_a_table_created_by_an_earlier_changed_file_needs_no_concurrently() {
     let findings = common::lint_fixture(
         "clean",
-        &["V001__create_users.sql", "V002__create_orders.sql"],
+        &[
+            "V001__create_users.sql",
+            "V002__create_orders.sql",
+            "V003__index_users_name.sql",
+        ],
     );
     assert!(
         findings.is_empty(),

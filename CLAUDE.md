@@ -289,7 +289,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
 - `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
-- `clean/` - All migrations correct, expect 0 findings
+- `clean/` - All migrations correct when every file is changed, expect 0 findings (`V003` indexes a table `V001` created without `CONCURRENTLY`)
 - `down-migrations/` - A `_down.sql` that drops the table its up creates; the later `V002__index_users_email.sql` must still see the table (down migrations never change the replayed schema)
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it

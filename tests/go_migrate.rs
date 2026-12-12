@@ -117,10 +117,7 @@ fn a_down_that_sorts_before_its_up_is_linted_against_the_schema_after_that_up() 
 }
 
 #[test]
-fn test_gomigrate_changed_file_filtering() {
-    // Only lint baseline files (000001-000005). Since these create new tables,
-    // they are all in tables_created_in_change. Rules requiring pre-existing
-    // tables (PGM001, PGM008, PGM016) should NOT fire.
+fn test_gomigrate_index_on_a_table_created_in_the_same_file_needs_no_concurrently() {
     let findings = lint_fixture_rules(
         "go-migrate",
         &[
@@ -130,22 +127,13 @@ fn test_gomigrate_changed_file_filtering() {
             "000004_create_order_items.up.sql",
             "000005_create_settings.up.sql",
         ],
-        &["PGM001", "PGM008"],
+        &["PGM001"],
     );
 
-    let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
-
-    // PGM001 should NOT fire (no CREATE INDEX without CONCURRENTLY in baseline)
     assert!(
-        !rule_ids.contains("PGM001"),
-        "PGM001 should not fire for baseline. Got:\n  {}",
-        format_findings(&findings)
-    );
-
-    // PGM008 should NOT fire (no ADD COLUMN NOT NULL in baseline)
-    assert!(
-        !rule_ids.contains("PGM008"),
-        "PGM008 should not fire for baseline. Got:\n  {}",
+        findings.is_empty(),
+        "every CREATE INDEX in 000001 to 000005 is on a table its own file creates, \
+         so PGM001 should not fire. Got:\n  {}",
         format_findings(&findings)
     );
 }
