@@ -1,4 +1,4 @@
--- @claim: CREATE INDEX onto a name a relation in the table's schema already has fails with 42P07 "relation ... already exists" (PGM027): an index of another table or of the same table, the index of a PRIMARY KEY, UNIQUE or EXCLUDE constraint, or a table
+-- @claim: CREATE INDEX onto a name a relation in the table's schema already has fails with 42P07 "relation ... already exists": an index of another table or of the same table, the index of a PRIMARY KEY, UNIQUE or EXCLUDE constraint, or a table
 -- @claim: CONCURRENTLY does not change that, and the failed CONCURRENTLY build leaves no index behind
 -- @claim: Inside a transaction block, CONCURRENTLY fails with 25001 first (PGM003)
 -- @claim: A sequence, a view, or the index PostgreSQL creates on a partition takes the name too

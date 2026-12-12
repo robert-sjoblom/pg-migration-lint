@@ -60,7 +60,7 @@ fn statement_findings(
             Some(idx_name) => using_index_message(
                 at,
                 idx_name,
-                UsingIndex::for_rule_deferring_to_pgm027(ctx, state, at.name.relation(), idx_name),
+                UsingIndex::in_catalog(state, at.name.relation(), idx_name),
             ),
             None => Some(format!(
                 "ADD UNIQUE on existing table '{table}' without USING INDEX \
@@ -79,14 +79,10 @@ fn statement_findings(
 
 /// The message for `ALTER TABLE at ADD UNIQUE USING INDEX idx_name`, where
 /// `target` is what `idx_name` refers to just before the statement. `None`
-/// when there is nothing to report: attaching the index takes no long lock,
-/// or PostgreSQL rejects the statement and PGM027 reports it.
+/// when there is nothing to report: attaching the index takes no long lock.
 fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) -> Option<String> {
     let table = at.name.display_name();
     match target {
-        // Only while PGM027 judges the unit. Postgres rejects the statement
-        // and builds nothing, so there is no lock to report; PGM027 reports it.
-        UsingIndex::OfAnotherTable { .. } => None,
         UsingIndex::Missing => Some(format!(
             "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
              referenced index does not exist."
@@ -148,11 +144,11 @@ mod tests {
     #[case::index_name_moved_to_another_table_earlier_in_the_unit(
         "CREATE TABLE customers (email text);
          CREATE TABLE orders (email text);
-         CREATE INDEX idx_customers_email ON orders (email);",
+         CREATE UNIQUE INDEX idx_customers_email ON orders (email);",
         "DROP INDEX idx_customers_email;
-         CREATE UNIQUE INDEX idx_customers_email ON customers (email);"
+         CREATE INDEX idx_customers_email ON customers (email);"
     )]
-    fn test_add_unique_using_index_of_another_tables_index_is_left_to_pgm027(
+    fn test_add_unique_using_index_of_another_tables_index_is_judged_as_the_altered_tables_own(
         #[case] history: &str,
         #[case] earlier_in_unit: &str,
     ) {
@@ -163,8 +159,18 @@ mod tests {
         let after = catalog_from_sql(&format!("{history}\n{change}"));
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
-        let findings = RuleId::Pgm017.check(&normalized(parse_sql(&change)), &ctx);
-        assert!(findings.is_empty(), "got {findings:?}");
+        let messages: Vec<String> = RuleId::Pgm017
+            .check(&normalized(parse_sql(&change)), &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "ADD UNIQUE USING INDEX 'idx_customers_email' on table 'orders': \
+              referenced index is not UNIQUE."
+            ]
+        );
     }
 
     #[test]

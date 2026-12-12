@@ -11,8 +11,7 @@ use crate::rules::{Finding, LintContext, RuleId};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Build a `LintContext` with default settings (in transaction, PGM027
-/// enabled).
+/// Build a `LintContext` with default settings (in transaction).
 pub fn make_ctx<'a>(
     before: &'a Catalog,
     after: &'a Catalog,
@@ -24,7 +23,6 @@ pub fn make_ctx<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction: true,
-        pgm027_enabled: true,
         file,
     }
 }
@@ -42,7 +40,6 @@ pub fn make_ctx_with_txn<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction,
-        pgm027_enabled: true,
         file,
     }
 }
@@ -63,9 +60,6 @@ pub fn make_ctx_with_txn<'a>(
 ///
 /// // With explicit run_in_transaction flag:
 /// lint_ctx!(ctx, &before, &after, "migrations/001.sql", txn: false);
-///
-/// // With PGM027 left out of the rules the unit is linted with:
-/// lint_ctx!(ctx, &before, &after, "migrations/001.sql", pgm027_enabled: false);
 /// ```
 macro_rules! lint_ctx {
     ($ctx:ident, $before:expr, $after:expr, $file:expr) => {
@@ -89,14 +83,6 @@ macro_rules! lint_ctx {
         let $ctx = $crate::rules::test_helpers::make_ctx_with_txn(
             $before, $after, &__lint_file, &__lint_created, $txn,
         );
-    };
-    ($ctx:ident, $before:expr, $after:expr, $file:expr, pgm027_enabled: $enabled:expr) => {
-        let __lint_file = ::std::path::PathBuf::from($file);
-        let __lint_created = ::std::collections::HashSet::<$crate::names::RelationName>::new();
-        let $ctx = $crate::rules::LintContext {
-            pgm027_enabled: $enabled,
-            ..$crate::rules::test_helpers::make_ctx($before, $after, &__lint_file, &__lint_created)
-        };
     };
 }
 

@@ -4,7 +4,6 @@ use crate::catalog::replay::map_with_state_before;
 use crate::catalog::{Catalog, IndexState, TableState};
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan, TableConstraint};
-use crate::rules::rejected_statements::RejectedStatements;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Foreign key without covering index on referencing columns";
@@ -114,11 +113,8 @@ fn added_fks_without_coverage(
 /// top, so an index renamed or created earlier in the unit is found under the
 /// name the statement drops it by. There is no finding when that statement
 /// drops no covering index, as with `DETACH PARTITION`, which PGM501 does not
-/// judge, or, while PGM027 is enabled, when PostgreSQL rejects it:
-/// `DROP INDEX covering_idx, constraint_idx` fails as a whole, though replay
-/// drops `covering_idx`, and PGM027 reports it. While PGM027 is disabled, the
-/// drop counts as replay applies it. A unit without a statement that can drop
-/// an index, or that loses no key's coverage, is not replayed.
+/// judge. A unit without a statement that can drop an index, or that loses no
+/// key's coverage, is not replayed.
 fn fks_left_without_coverage_by_drops(
     rule: &impl Rule,
     statements: &[Located<IrNode>],
@@ -141,7 +137,6 @@ fn fks_left_without_coverage_by_drops(
                 .collect()
         });
 
-    let rejected = RejectedStatements::new(ctx, statements);
     let mut findings: Vec<(usize, Finding)> = Vec::new();
     for (position, fk) in losing_coverage.iter().enumerate() {
         let fk_before_each_statement: Vec<&FkBeforeStatement<'_>> = before_each_statement
@@ -154,9 +149,6 @@ fn fks_left_without_coverage_by_drops(
         let Some(stmt) = statements.get(stmt_index) else {
             continue;
         };
-        if rejected.contains(&stmt.span) {
-            continue;
-        }
         let finding = rule.make_finding(
             format!(
                 "{dropping} leaves foreign key '{fk_name}' on '{table}({cols})' without a \
@@ -358,8 +350,7 @@ impl<'s> IndexDrop<'_, 's> {
 /// order. An index renamed or created earlier in the unit is in `catalog`
 /// under the name the statement uses. `DROP INDEX` of a constraint's index
 /// drops nothing here, as PostgreSQL rejects it (`cannot drop index ...
-/// because constraint ... requires it`): replay keeps the index whether or
-/// not PGM027 is enabled, and PGM027, while enabled, reports the statement.
+/// because constraint ... requires it`), and replay keeps the index.
 fn index_drops<'c, 's>(catalog: &'c Catalog, stmt: &'s Located<IrNode>) -> Vec<IndexDrop<'c, 's>> {
     match &stmt.node {
         IrNode::DropIndex(di) => {
@@ -1938,7 +1929,7 @@ mod tests {
     }
 
     #[test]
-    fn rejected_statement_ending_coverage_reports_nothing_though_an_earlier_drop_took_an_index() {
+    fn drop_index_of_the_last_covering_index_fires_also_when_it_names_a_constraint_index_too() {
         let history = "
             CREATE TABLE customers (id int PRIMARY KEY);
             CREATE TABLE orders (
@@ -1951,26 +1942,25 @@ mod tests {
             CREATE INDEX idx_orders_customer_id_id ON orders (customer_id, id);";
         let earlier_drop = "DROP INDEX idx_orders_customer_id;";
 
-        let rejected = lines_and_messages_for_change(
+        let lost_coverage_on_line_2 = [(
+            2,
+            format!(
+                "Dropping index 'idx_orders_customer_id_id' leaves foreign key \
+                 'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                 {SCAN_COST}"
+            ),
+        )];
+
+        let with_a_constraint_index = lines_and_messages_for_change(
             history,
             &format!("{earlier_drop}\nDROP INDEX idx_orders_customer_id_id, uq_orders_code;"),
         );
-        assert!(rejected.is_empty(), "got {rejected:?}");
+        assert_eq!(with_a_constraint_index, lost_coverage_on_line_2);
 
-        let accepted = lines_and_messages_for_change(
+        let alone = lines_and_messages_for_change(
             history,
             &format!("{earlier_drop}\nDROP INDEX idx_orders_customer_id_id;"),
         );
-        assert_eq!(
-            accepted,
-            [(
-                2,
-                format!(
-                    "Dropping index 'idx_orders_customer_id_id' leaves foreign key \
-                     'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
-                     {SCAN_COST}"
-                )
-            )]
-        );
+        assert_eq!(alone, lost_coverage_on_line_2);
     }
 }

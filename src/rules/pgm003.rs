@@ -1,7 +1,6 @@
 #![doc = include_str!("docs/pgm003.md")]
 
 use crate::parser::ir::{AlterTableAction, IrNode, Located, TransactionControl};
-use crate::rules::rejected_statements::RejectedStatements;
 use crate::rules::{
     Finding, LintContext, Rule, Severity, TransactionWindow, TransactionWindowKind,
 };
@@ -18,7 +17,6 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let windows = ctx.transaction_windows(statements);
-    let rejected = RejectedStatements::new(ctx, statements);
 
     statements
         .iter()
@@ -28,14 +26,7 @@ pub(super) fn check(
             let message = windows
                 .window_of(index)
                 .and_then(|window| transaction_block_message(window, statements))?;
-            // A DROP INDEX CONCURRENTLY naming a constraint's index fails in or
-            // out of a transaction, and PGM027's fix, dropping the constraint
-            // instead, needs no CONCURRENTLY. A CREATE INDEX CONCURRENTLY onto a
-            // taken name fails in a transaction on the transaction first, and
-            // PGM027's fix, a free name, still needs CONCURRENTLY.
-            let left_to_pgm027 =
-                matches!(stmt.node, IrNode::DropIndex(_)) && rejected.contains(&stmt.span);
-            (!left_to_pgm027).then(|| rule.make_finding(message, ctx.file, &stmt.span))
+            Some(rule.make_finding(message, ctx.file, &stmt.span))
         })
         .collect()
 }
@@ -339,25 +330,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::tool_transaction(true, "DROP INDEX CONCURRENTLY orders_code_key;")]
-    #[case::begin_block(false, "BEGIN;\nDROP INDEX CONCURRENTLY orders_code_key;\nCOMMIT;")]
-    fn drop_index_concurrently_of_a_constraint_index_in_a_transaction_no_finding(
+    #[case::tool_transaction(true, "DROP INDEX CONCURRENTLY orders_code_key;", 1)]
+    #[case::begin_block(false, "BEGIN;\nDROP INDEX CONCURRENTLY orders_code_key;\nCOMMIT;", 2)]
+    fn drop_index_concurrently_of_a_constraint_index_in_a_transaction_fires(
         #[case] run_in_transaction: bool,
         #[case] change: &str,
+        #[case] expected_line: usize,
     ) {
         let findings = findings_for_change(change, run_in_transaction);
-        assert!(findings.is_empty(), "{findings:?}");
-    }
-
-    #[test]
-    fn drop_index_concurrently_of_a_plain_index_beside_a_constraint_index_fires() {
-        let change = "BEGIN;
-                      DROP INDEX CONCURRENTLY orders_code_key;
-                      DROP INDEX CONCURRENTLY orders_status_idx;
-                      COMMIT;";
-
-        let findings = findings_for_change(change, false);
-        assert_eq!(finding_lines(&findings), [3], "{findings:?}");
+        assert_eq!(finding_lines(&findings), [expected_line], "{findings:?}");
     }
 
     #[test]

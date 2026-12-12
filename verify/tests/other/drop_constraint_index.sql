@@ -1,4 +1,4 @@
--- @claim: DROP INDEX of the index behind a PRIMARY KEY, UNIQUE or EXCLUDE constraint fails with 2BP01 "cannot drop index ... because constraint ... requires it" (PGM027)
+-- @claim: DROP INDEX of the index behind a PRIMARY KEY, UNIQUE or EXCLUDE constraint fails with 2BP01 "cannot drop index ... because constraint ... requires it"
 -- @claim: IF EXISTS, CASCADE and CONCURRENTLY do not change that
 -- @claim: DROP INDEX naming a constraint's index and a plain index fails as a whole; the plain index stays
 -- @claim: The failed statement leaves the constraint and its index in place

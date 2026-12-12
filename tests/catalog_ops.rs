@@ -22,7 +22,7 @@ fn dropping_a_foreign_key_and_then_its_covering_index_reports_the_index_drop_but
     let findings = common::lint_fixture_rules(
         "catalog-ops",
         &["V002__catalog_ops.sql"],
-        &["PGM002", "PGM027", "PGM501"],
+        &["PGM002", "PGM501"],
     );
     assert_eq!(
         rule_line_message(&findings),
@@ -137,11 +137,11 @@ fn test_catalog_ops_set_default_volatile_fires_pgm006() {
 }
 
 #[test]
-fn add_primary_key_using_another_tables_index_is_rejected_and_leaves_the_table_without_one() {
+fn add_primary_key_using_another_tables_index_leaves_the_table_without_one() {
     let findings = common::lint_fixture_rules(
         "catalog-ops",
         &["V005__using_index_of_another_table.sql"],
-        &["PGM027", "PGM502"],
+        &["PGM502"],
     );
     let reported: Vec<(&str, &str)> = findings
         .iter()
@@ -149,23 +149,16 @@ fn add_primary_key_using_another_tables_index_is_rejected_and_leaves_the_table_w
         .collect();
     assert_eq!(
         reported,
-        [
-            (
-                "PGM027",
-                "ADD PRIMARY KEY USING INDEX 'customers_id_idx' on table 'shipments' fails: \
-                 the index belongs to table 'customers'."
-            ),
-            ("PGM502", "Table 'shipments' has no primary key."),
-        ]
+        [("PGM502", "Table 'shipments' has no primary key.")]
     );
 }
 
 #[test]
-fn create_index_onto_another_tables_index_name_is_rejected_and_builds_nothing() {
+fn create_index_onto_another_tables_index_name_builds_nothing() {
     let findings = common::lint_fixture_rules(
         "catalog-ops",
         &["V006__create_index_onto_taken_name.sql"],
-        &["PGM027", "PGM502", "PGM503"],
+        &["PGM502", "PGM503"],
     );
     let reported: Vec<(&str, &str)> = findings
         .iter()
@@ -173,14 +166,7 @@ fn create_index_onto_another_tables_index_name_is_rejected_and_builds_nothing() 
         .collect();
     assert_eq!(
         reported,
-        [
-            (
-                "PGM027",
-                "CREATE INDEX 'customers_id_idx' on table 'invoices' fails: \
-                 index 'customers_id_idx' on table 'customers' already has that name."
-            ),
-            ("PGM502", "Table 'invoices' has no primary key."),
-        ]
+        [("PGM502", "Table 'invoices' has no primary key.")]
     );
 }
 
@@ -204,27 +190,6 @@ fn earlier_migration_creates_the_temporary_tables_and_indexes_whose_names_the_ne
             "CREATE INDEX 'staged_lookup_idx' without IF NOT EXISTS will fail if the index \
              already exists.",
         ]
-    );
-}
-
-#[test]
-fn temporary_relations_take_no_name_from_permanent_ones_or_from_an_earlier_migration() {
-    let findings = common::lint_fixture_rules(
-        "catalog-ops",
-        &["V009__temporary_names_reused.sql"],
-        &["PGM027"],
-    );
-    let reported: Vec<(usize, &str)> = findings
-        .iter()
-        .map(|f| (f.start_line, f.message.as_str()))
-        .collect();
-    assert_eq!(
-        reported,
-        [(
-            15,
-            "Renaming table 'invoices' to 'customers' fails: \
-             table 'customers' already has that name."
-        )]
     );
 }
 

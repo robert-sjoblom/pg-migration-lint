@@ -1,7 +1,6 @@
 #![doc = include_str!("docs/pgm002.md")]
 
 use crate::parser::ir::{IrNode, Located};
-use crate::rules::rejected_statements::RejectedStatements;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Missing CONCURRENTLY on DROP INDEX";
@@ -16,7 +15,6 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let rejected = RejectedStatements::new(ctx, statements);
 
     for stmt in statements {
         if let IrNode::DropIndex(ref di) = stmt.node {
@@ -49,12 +47,6 @@ pub(super) fn check(
             if is_partitioned && idx_is_only {
                 // Case A: ON ONLY stub on partitioned parent — safe to drop without
                 // CONCURRENTLY; it only affects the invalid parent stub.
-                continue;
-            }
-
-            // Postgres rejects a DROP INDEX naming a constraint's index and
-            // drops nothing; while PGM027 is enabled, it reports the failure.
-            if rejected.contains(&stmt.span) {
                 continue;
             }
 
@@ -219,6 +211,31 @@ mod tests {
             findings[0].message,
             "DROP INDEX 'idx_orders_status' on existing table 'orders' should use \
              CONCURRENTLY to avoid holding an exclusive lock."
+        );
+    }
+
+    #[test]
+    fn test_drop_index_naming_a_constraint_index_and_a_plain_index_fires_for_each() {
+        let history = "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
+                       CREATE INDEX orders_status_idx ON orders (status);";
+        let change = "DROP INDEX orders_status_idx, orders_pkey;";
+        let before = catalog_from_sql(history);
+        let after = catalog_from_sql(&format!("{history}\n{change}"));
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let messages: Vec<String> = RuleId::Pgm002
+            .check(&normalized(parse_sql(change)), &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "DROP INDEX 'orders_status_idx' on existing table 'orders' should use \
+                 CONCURRENTLY to avoid holding an exclusive lock.",
+                "DROP INDEX 'orders_pkey' on existing table 'orders' should use \
+                 CONCURRENTLY to avoid holding an exclusive lock.",
+            ]
         );
     }
 

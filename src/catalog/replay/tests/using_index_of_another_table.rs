@@ -1,6 +1,6 @@
 //! `ADD PRIMARY KEY` or `ADD UNIQUE ... USING INDEX idx` where `idx` belongs
 //! to another table. Postgres fails the statement with 55000 and changes
-//! nothing (`verify/tests/other/pgm027_using_index_of_another_table.sql`),
+//! nothing (`verify/tests/other/using_index_of_another_table.sql`),
 //! so replay changes nothing either. An index the catalog does not have in
 //! the table's schema may exist outside the tracked migrations, so the
 //! constraint is added as before.

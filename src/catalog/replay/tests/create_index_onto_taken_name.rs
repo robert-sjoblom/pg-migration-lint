@@ -1,7 +1,7 @@
 //! `CREATE INDEX name` where a relation in the table's schema already has
 //! `name`. Postgres fails the statement with 42P07, with or without
 //! `CONCURRENTLY`, and `IF NOT EXISTS` makes it a no-op; either way it
-//! creates nothing (`verify/tests/other/pgm027_create_index_onto_taken_name.sql`),
+//! creates nothing (`verify/tests/other/create_index_onto_taken_name.sql`),
 //! so replay changes nothing either.
 
 use rstest::rstest;
@@ -59,6 +59,47 @@ fn create_index_onto_a_taken_name_changes_nothing(#[case] sql: &str) {
     let after = replayed_on(&before, sql);
 
     after.assert_same_state_as(&before);
+}
+
+fn warnings_replaying(before: &Catalog, sql: &str) -> Vec<String> {
+    let mut catalog = before.clone();
+    steps_from_sql(&[sql], TEST_DEFAULT_SCHEMA)
+        .iter()
+        .flat_map(|unit| &unit.statements)
+        .filter_map(|statement| apply_node(&mut catalog, &statement.node))
+        .collect()
+}
+
+#[rstest]
+#[case::if_not_exists_onto_an_index_of_another_table(
+    "CREATE INDEX IF NOT EXISTS archive_slot_idx ON orders (status);",
+    "CREATE INDEX IF NOT EXISTS `archive_slot_idx` skipped: a relation of that name already \
+     exists in catalog. The migration chain may be inconsistent."
+)]
+#[case::if_not_exists_onto_a_table(
+    "CREATE INDEX IF NOT EXISTS archive ON orders (id);",
+    "CREATE INDEX IF NOT EXISTS `archive` skipped: a relation of that name already exists in \
+     catalog. The migration chain may be inconsistent."
+)]
+#[case::without_if_not_exists(
+    "CREATE INDEX archive_slot_idx ON orders (status);",
+    "CREATE INDEX `archive_slot_idx` skipped: a relation of that name already exists in \
+     catalog. The migration chain may be inconsistent."
+)]
+fn create_index_onto_a_taken_name_returns_a_warning(#[case] sql: &str, #[case] expected: &str) {
+    let before = archive_orders_and_analytics_reports();
+
+    assert_eq!(warnings_replaying(&before, sql), [expected]);
+}
+
+#[rstest]
+#[case::free_name("CREATE INDEX IF NOT EXISTS orders_id_idx ON orders (id);")]
+#[case::taken_only_in_another_schema("CREATE INDEX IF NOT EXISTS reports_id_idx ON orders (id);")]
+#[case::unnamed("CREATE INDEX ON orders (status);")]
+fn create_index_onto_a_free_name_returns_no_warning(#[case] sql: &str) {
+    let before = archive_orders_and_analytics_reports();
+
+    assert_eq!(warnings_replaying(&before, sql), Vec::<String>::new());
 }
 
 #[rstest]
