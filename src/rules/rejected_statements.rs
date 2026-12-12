@@ -24,13 +24,9 @@ use crate::rules::using_index::{UsingIndex, has_using_index};
 /// When it is not, PGM027 reports nothing and no rule skips a statement
 /// because PGM027 would report it: each reports the statement as it would a
 /// statement PostgreSQL accepts, which may be nothing. No unit is judged
-/// while PGM027 is disabled (`ctx.pgm027_enabled`). Nor is a down migration:
-/// it used to be linted against the schema at its filename sort position,
-/// which for a go-migrate down file is the schema before its up file. The
-/// loader now puts it right after its up file (SPEC §2.1), and the `is_down`
-/// exception stays until the last step of #328 removes it.
+/// while PGM027 is disabled (`ctx.pgm027_enabled`).
 pub(super) fn unit_is_judged(ctx: &LintContext<'_>) -> bool {
-    ctx.pgm027_enabled && !ctx.is_down
+    ctx.pgm027_enabled
 }
 
 /// The statements of a unit PostgreSQL rejects, as [`rejections`] judges
@@ -311,8 +307,8 @@ mod tests {
     use rstest::rstest;
 
     use crate::parser::pg_query::parse_sql;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
-    use crate::rules::{LintContext, Rule, RuleId};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, normalized};
+    use crate::rules::{Rule, RuleId};
 
     const ORDERS_WITH_CONSTRAINTS_AND_A_COVERED_FK: &str = "
         CREATE TABLE customers (id bigint PRIMARY KEY);
@@ -330,22 +326,6 @@ mod tests {
         let before = catalog_from_sql(history);
         let after = catalog_from_sql(&format!("{history}\n{change}"));
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
-        rule.check(&normalized(parse_sql(change)), &ctx)
-            .into_iter()
-            .map(|finding| finding.message)
-            .collect()
-    }
-
-    fn messages_for_down_change(rule: RuleId, change: &str) -> Vec<String> {
-        let history = ORDERS_WITH_CONSTRAINTS_AND_A_COVERED_FK;
-        let before = catalog_from_sql(history);
-        let after = catalog_from_sql(&format!("{history}\n{change}"));
-        let file = std::path::PathBuf::from("migrations/000002_orders.down.sql");
-        let created = std::collections::HashSet::new();
-        let ctx = LintContext {
-            is_down: true,
-            ..make_ctx(&before, &after, &file, &created)
-        };
         rule.check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
             .map(|finding| finding.message)
@@ -432,36 +412,6 @@ mod tests {
         assert_eq!(rule_on_accepted.len(), 1, "got {rule_on_accepted:?}");
         let pgm027_on_accepted = messages_for_change(RuleId::Pgm027, accepted_of_the_same_shape);
         assert!(pgm027_on_accepted.is_empty(), "got {pgm027_on_accepted:?}");
-    }
-
-    #[rstest]
-    #[case::pgm002(RuleId::Pgm002, "DROP INDEX orders_pkey;")]
-    #[case::pgm003(RuleId::Pgm003, "DROP INDEX CONCURRENTLY orders_pkey;")]
-    #[case::pgm401(RuleId::Pgm401, "DROP INDEX orders_pkey;")]
-    #[case::pgm402(RuleId::Pgm402, "CREATE INDEX archive ON orders (code);")]
-    #[case::pgm501(RuleId::Pgm501, "DROP INDEX orders_customer_id_idx, orders_code_key;")]
-    #[case::pgm504(RuleId::Pgm504, "ALTER TABLE archive RENAME TO customers;")]
-    #[case::pgm016(
-        RuleId::Pgm016,
-        "ALTER TABLE ledger ADD PRIMARY KEY USING INDEX customers_pkey;"
-    )]
-    #[case::pgm017(
-        RuleId::Pgm017,
-        "ALTER TABLE ledger ADD UNIQUE USING INDEX orders_customer_id_idx;"
-    )]
-    #[case::pgm107(
-        RuleId::Pgm107,
-        "ALTER TABLE ledger ADD PRIMARY KEY USING INDEX customers_pkey;"
-    )]
-    fn rule_reports_a_statement_of_a_down_migration_that_pgm027_does_not_judge(
-        #[case] rule: RuleId,
-        #[case] rejected_outside_a_down_migration: &str,
-    ) {
-        let rule_on_down = messages_for_down_change(rule, rejected_outside_a_down_migration);
-        assert_eq!(rule_on_down.len(), 1, "got {rule_on_down:?}");
-        let pgm027_on_down =
-            messages_for_down_change(RuleId::Pgm027, rejected_outside_a_down_migration);
-        assert!(pgm027_on_down.is_empty(), "got {pgm027_on_down:?}");
     }
 
     #[rstest]

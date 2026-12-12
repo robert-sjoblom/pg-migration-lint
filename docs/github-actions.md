@@ -86,6 +86,10 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `exit-code` | Exit code of the linter: 0 = clean, 1 = findings at or above the threshold. When the tool itself fails (exit code 2, for example a configuration error) the step fails and this output is empty. |
 | `findings-count` | Total number of findings. Repeated findings grouped into one (see [Repeated findings](#repeated-findings)) count once. |
 
+### Down migrations
+
+Down migrations are files whose name ends in `.down.sql`, in any letter case. They are ignored, so a pull request that changes only down files gets no findings: the action posts no comments and removes the comments an earlier run left on the pull request. Every other `.sql` file is linted as a forward migration, including one named like `V012__scale_down.sql`: if your down migrations are named `X_down.sql`, rename them to `X.down.sql` or keep them outside `migrations.paths`.
+
 ### Pull requests from forks
 
 A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.

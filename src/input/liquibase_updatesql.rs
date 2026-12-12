@@ -194,7 +194,6 @@ pub fn parse_updatesql_output(output: &str) -> Result<Vec<RawMigrationUnit>, Loa
                 source_file: PathBuf::from(cs.source_file),
                 source_line_offset: 1,
                 run_in_transaction: true, // update-sql doesn't reliably expose this
-                is_down: false,
             }
         })
         .collect();

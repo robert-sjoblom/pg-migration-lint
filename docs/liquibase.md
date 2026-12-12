@@ -31,7 +31,7 @@ The tool uses a two-tier approach for Liquibase XML processing (JRE required):
 
 ## Notes
 
-> **Note:** Rollback SQL is never linted. Both strategies read only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. Down migration detection (PGM901 severity cap) only applies to SQL files with `.down.sql` or `_down.sql` filename suffixes.
+> **Note:** Rollback SQL is never linted. Both strategies read only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. The filename rule that makes the SQL loader ignore down migrations (`.down.sql`) is not applied to Liquibase changelogs or to the files they include.
 
 > **Note:** With `strategy = "auto"`, when both the bridge JAR and `update-sql` fail, the error lists what each of them reported, with a loader's output indented under its name. The hint to check the JRE, `bridge_jar_path` and `binary_path` is printed only when neither `java` nor `liquibase` could be run; once one of them ran, what it reported is the cause.
 

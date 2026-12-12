@@ -15,28 +15,19 @@ fn test_gomigrate_parses_all_migrations() {
     let history = loader
         .load(&[base])
         .expect("Failed to load go-migrate fixture");
-    // 13 up files + 3 down files + 1 comment-only down file = 17 total
     assert_eq!(
         history.units.len(),
-        17,
-        "Should have 17 migration units (13 up + 3 down + 1 comment-only down)"
+        14,
+        "the 14 up files are loaded and the 3 down files are not"
     );
-}
-
-#[test]
-fn test_gomigrate_up_down_detection() {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/repos/go-migrate/migrations");
-    let loader = SqlLoader::default();
-    let history = loader
-        .load(&[base])
-        .expect("Failed to load go-migrate fixture");
-
-    let up_count = history.units.iter().filter(|u| !u.is_down).count();
-    let down_count = history.units.iter().filter(|u| u.is_down).count();
-
-    assert_eq!(up_count, 14, "Should have 14 up migrations");
-    assert_eq!(down_count, 3, "Should have 3 down migrations");
+    assert!(
+        history
+            .units
+            .iter()
+            .all(|unit| unit.id.ends_with(".up.sql")),
+        "Got: {:?}",
+        history.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -61,57 +52,18 @@ fn test_gomigrate_lint_all_finds_violations() {
     );
 }
 
-#[test]
-fn test_gomigrate_down_migration_capped() {
-    // Lint only the last down migration which creates an index without CONCURRENTLY.
-    // It targets the orders table which is pre-existing in catalog_before.
-    // PGM001 would normally fire as CRITICAL, but since it's a down migration,
-    // all findings should be capped to INFO severity.
-    let findings = lint_fixture(
-        "go-migrate",
-        &["000015_drop_index_no_concurrently.down.sql"],
-    );
+#[rstest]
+#[case::without_statements("000001_create_users.down.sql")]
+#[case::drops_a_primary_key_column("000012_add_primary_key_no_unique.down.sql")]
+#[case::creates_an_index_without_concurrently_and_has_no_up(
+    "000015_drop_index_no_concurrently.down.sql"
+)]
+fn a_changed_down_yields_no_findings(#[case] down: &str) {
+    let findings = lint_fixture("go-migrate", &[down]);
 
-    let rule_ids: Vec<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
-    assert_eq!(
-        rule_ids,
-        ["PGM001", "PGM402"],
-        "Down migration should produce PGM001 and PGM402 (capped to INFO): PGM027 skips down \
-         migrations, though idx_orders_status from 000006 still looks taken, and PGM402 does \
-         not leave the statement to it there"
-    );
-
-    for finding in &findings {
-        assert_eq!(
-            finding.severity,
-            pg_migration_lint::rules::Severity::Info,
-            "All findings in down migration should be capped to INFO. Got {} with severity {}",
-            finding.rule_id,
-            finding.severity
-        );
-    }
-}
-
-#[test]
-fn a_down_that_sorts_before_its_up_is_linted_against_the_schema_after_that_up() {
-    let findings = lint_fixture_rules(
-        "go-migrate",
-        &["000012_add_primary_key_no_unique.down.sql"],
-        &["PGM009", "PGM011"],
-    );
-
-    let reported: Vec<_> = findings
-        .iter()
-        .map(|f| (f.rule_id.as_str(), f.severity))
-        .collect();
-    assert_eq!(
-        reported,
-        [
-            ("PGM009", pg_migration_lint::rules::Severity::Info),
-            ("PGM011", pg_migration_lint::rules::Severity::Info),
-        ],
-        "audit_log.id is the primary key once 000012's up has run, so dropping it reports \
-         PGM011 next to PGM009, both capped to INFO. Got:\n  {}",
+    assert!(
+        findings.is_empty(),
+        "Got:\n  {}",
         format_findings(&findings)
     );
 }

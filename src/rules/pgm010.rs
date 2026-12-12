@@ -295,7 +295,6 @@ mod tests {
             source_file: PathBuf::from("migrations/001.sql"),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         };
         apply(&mut catalog, &unit);
 
@@ -359,7 +358,6 @@ mod tests {
             source_file: PathBuf::from("migrations/001.sql"),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         };
         apply(&mut catalog, &unit);
 

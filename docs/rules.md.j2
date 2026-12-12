@@ -6,7 +6,7 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with {{ rule_count }} lint rules across seven categories:
+`pg-migration-lint` ships with {{ rule_count }} lint rules across six categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
@@ -14,7 +14,6 @@ title: Rule Reference
 - **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
-- **Meta-behavior** (PGM901) — cross-cutting behavior modifiers (not standalone lint rules).
 
 ## How to use
 
@@ -91,5 +90,5 @@ In a Liquibase XML changelog the directives are XML comments (`<!-- pgm-lint:sup
 | Rule | Severity | Default | Description |
 |------|----------|---------|-------------|
 {% for rule in all_rules -%}
-| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {% if rule.is_meta %}Always applied{% elif rule.opt_in %}Off (opt-in){% else %}On{% endif %} | {{ rule.description }} |
+| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {% if rule.opt_in %}Off (opt-in){% else %}On{% endif %} | {{ rule.description }} |
 {% endfor -%}

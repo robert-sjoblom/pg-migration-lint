@@ -73,7 +73,7 @@ In `src/rules/mod.rs`, add:
 mod pgmXXX;
 ```
 
-The rule is automatically included — `RuleId::lint_rules()` iterates all non-meta enum variants via `strum::EnumIter`.
+The rule is automatically included: `RuleId::lint_rules()` iterates all enum variants via `strum::EnumIter`.
 
 In the same file's tests, bump the `RuleId::iter().count()` assertion in `test_rule_id_display_round_trip`.
 
@@ -158,11 +158,10 @@ Provided to every rule's `check()` function:
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `catalog_before` | `&Catalog` | State before the current unit was applied. For a down unit: the state right after its up unit, or at its filename sort position when it has no up unit |
+| `catalog_before` | `&Catalog` | State before the current unit was applied |
 | `catalog_after` | `&Catalog` | State after the current unit was applied |
-| `tables_created_in_change` | `&HashSet<RelationName>` | Tables created by the changed up units so far, plus, while a changed down unit is linted, the tables it creates |
+| `tables_created_in_change` | `&HashSet<RelationName>` | Tables created by the changed units so far |
 | `run_in_transaction` | `bool` | Whether the migration unit runs in a transaction |
-| `is_down` | `bool` | Whether this is a down/rollback migration |
 | `pgm027_enabled` | `bool` | Whether PGM027 is among the rules the unit is linted with; `LintPipeline::lint` sets it from the active rule set. See [`rejected_statements`](#rejected_statements) |
 | `file` | `&Path` | The source file being linted |
 
@@ -294,7 +293,7 @@ if rejected.contains(&stmt.span) {
 }
 ```
 
-The unit is judged on the first `contains` call, so a rule that asks only before reporting replays nothing when it has nothing to report. Whether a unit is judged at all is one decision, `unit_is_judged(ctx)`, which `RejectedStatements`, `UsingIndex::for_rule_deferring_to_pgm027` and PGM027 itself share. A unit is not judged while PGM027 is disabled (`ctx.pgm027_enabled` is false), so turning PGM027 off in the config, the remedy for a replay gap that makes it report a statement PostgreSQL accepts, makes no rule skip a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. Nor is a down migration judged: it can sort before its up file, so it is linted against the wrong schema. In a unit that is not judged PGM027 reports nothing, `contains` is false for every statement, and the other rules report as if nothing were rejected. A suppression comment for PGM027 does not count, as suppressions are applied after every rule has run. Replay does not depend on the rule set, so a rule that reads the catalog sees the same schema either way: PGM508 on a `CREATE INDEX` onto a taken name, which replay leaves out, and PGM501 on a `DROP INDEX` of a constraint's index, which replay keeps.
+The unit is judged on the first `contains` call, so a rule that asks only before reporting replays nothing when it has nothing to report. Whether a unit is judged at all is one decision, `unit_is_judged(ctx)`, which `RejectedStatements`, `UsingIndex::for_rule_deferring_to_pgm027` and PGM027 itself share. A unit is not judged while PGM027 is disabled (`ctx.pgm027_enabled` is false), so turning PGM027 off in the config, the remedy for a replay gap that makes it report a statement PostgreSQL accepts, makes no rule skip a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. In a unit that is not judged PGM027 reports nothing, `contains` is false for every statement, and the other rules report as if nothing were rejected. A suppression comment for PGM027 does not count, as suppressions are applied after every rule has run. Replay does not depend on the rule set, so a rule that reads the catalog sees the same schema either way: PGM508 on a `CREATE INDEX` onto a taken name, which replay leaves out, and PGM501 on a `DROP INDEX` of a constraint's index, which replay keeps.
 
 ### `transaction_window`
 
@@ -370,7 +369,7 @@ Table names, including `fk()`'s referenced table, are written `"orders"` (meanin
 ### test_helpers
 
 - `lint_ctx!(ctx, &before, &after, "migrations/002.sql")`: the form rules use. Binds `ctx` through `make_ctx` and owns the file path and `created` set for you; append `created: ["orders"]` to fill the `created` set, `txn: false` to go through `make_ctx_with_txn` instead, or `pgm027_enabled: false` to lint as if PGM027 were disabled
-- `make_ctx(before, after, file, created)`: build a `LintContext` with default settings (in transaction, not a down migration, PGM027 enabled)
+- `make_ctx(before, after, file, created)`: build a `LintContext` with default settings (in transaction, PGM027 enabled)
 - `make_ctx_with_txn(before, after, file, created, run_in_transaction)` — same but with explicit transaction flag
 - `located(node)` — take a parser-form `IrNode<QualifiedName>`, resolve its names against `public` as the pipeline would, and wrap it in a `Located` with a dummy span at line 1
 - `located_at(node, line)`: same as `located`, with the span at `line`, for tests whose findings depend on statement lines
@@ -398,7 +397,6 @@ Rule IDs follow the pattern `PGM<family><number>`:
 | 3xx | DML in migrations | UPDATE/DELETE in migration files |
 | 4xx | Idempotency | Missing IF EXISTS / IF NOT EXISTS |
 | 5xx | Schema design | Schema quality & informational |
-| 9xx | Meta | Meta-behaviors modifying other rules |
 
 All variants live in a single flat `RuleId` enum (no per-family sub-enums). Gaps within a family are intentional. Do not reuse retired IDs.
 
@@ -454,5 +452,5 @@ make docs-sync
 - All public functions require doc comments.
 - The `EXPLAIN` markdown must follow the contract in step 6, which `src/rules/rule_docs_tests.rs` checks for every rule.
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`).
-- Down migrations get INFO severity cap automatically (PGM901) — rules don't need to handle this.
+- Down migrations (name ends in `.down.sql`, any letter case) are dropped by the SQL loader, so rules never see one. A `_down.sql` file is a forward migration.
 - Error paths: parse failures on individual files warn and continue; rules don't see unparseable SQL (it becomes `IrNode::Unparseable`, which replay skips).

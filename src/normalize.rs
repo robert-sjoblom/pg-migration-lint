@@ -37,7 +37,6 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         source_file,
         source_line_offset,
         run_in_transaction,
-        is_down,
     } = unit;
     let mut session = SessionNames::new(default_schema);
     MigrationUnit {
@@ -52,7 +51,6 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         source_file,
         source_line_offset,
         run_in_transaction,
-        is_down,
     }
 }
 
@@ -496,7 +494,6 @@ mod tests {
             source_file: PathBuf::from(format!("{id}.sql")),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         }
     }
 
@@ -614,7 +611,6 @@ mod tests {
                 source_file: PathBuf::from(format!("{i:03}.sql")),
                 source_line_offset: 1,
                 run_in_transaction: true,
-                is_down: false,
             })
             .collect();
         resolve_units(parsed, DEFAULT_SCHEMA)
@@ -885,7 +881,6 @@ mod tests {
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 12,
             run_in_transaction: false,
-            is_down: true,
         };
 
         let [resolved_unit]: [MigrationUnit; 1] = resolve_units(vec![parsed], DEFAULT_SCHEMA)
@@ -896,7 +891,6 @@ mod tests {
         assert_eq!(resolved_unit.source_file, PathBuf::from("db/changelog.xml"));
         assert_eq!(resolved_unit.source_line_offset, 12);
         assert!(!resolved_unit.run_in_transaction);
-        assert!(resolved_unit.is_down);
         assert_eq!(resolved_unit.statements.len(), 1);
         assert_eq!(resolved_unit.statements[0].span, span);
     }

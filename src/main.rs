@@ -31,7 +31,7 @@ mod paths;
 use pg_migration_lint::config::{MIGRATION_STRATEGIES, OutputFormat, unknown_value_message};
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
-use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
+use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter};
 use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
@@ -96,7 +96,7 @@ struct Args {
 /// Filter for `--list-rules`.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum RuleListFilter {
-    /// Every non-meta rule.
+    /// Every rule.
     All,
     /// Only rules whose `default_enabled()` is `true`.
     Enabled,
@@ -314,10 +314,8 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
 /// that look suspiciously large. Prints [`LintedFiles::summary`] to stderr.
 ///
-/// The units are taken in `history`'s order, in which the loader has put each
-/// down unit right after its up unit, so a linted down unit sees the schema
-/// right after its up migration even when only the down file is changed. A
-/// linted down unit in `history.unpaired_downs` gets a warning on stderr.
+/// A down migration file has no unit in `history`, as the loader leaves it
+/// out, so one named in `changed_files` matches nothing and is not linted.
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
@@ -345,11 +343,7 @@ fn lint_history_counting_files(
     config: &Config,
     changed_files: Option<&[PathBuf]>,
 ) -> (Vec<Finding>, LintedFiles) {
-    let MigrationHistory {
-        units,
-        unpaired_downs,
-    } = history;
-    let units = normalize::resolve_units(units, &config.migrations.default_schema);
+    let units = normalize::resolve_units(history.units, &config.migrations.default_schema);
 
     // Build changed files set for O(1) lookup. Canonicalize paths where
     // possible for reliable matching, and strip any leading `./` -- a
@@ -415,10 +409,6 @@ fn lint_history_counting_files(
                 .entry(unit.source_file.clone())
                 .or_insert(0) += 1;
 
-            if unit.is_down && unpaired_downs.contains(&unit.source_file) {
-                eprintln!("Warning: {}", unpaired_down_warning(&unit.source_file));
-            }
-
             let mut unit_findings = pipeline.lint(unit, &active_rules);
 
             // Parse suppressions from source file and filter findings.
@@ -435,16 +425,6 @@ fn lint_history_counting_files(
                 }
             };
             let suppressions = parse_suppressions(&source);
-
-            for id in suppressions.rule_ids() {
-                if id.is_meta() {
-                    eprintln!(
-                        "Warning: meta rule '{}' in suppression comment in {} (meta rules cannot be suppressed)",
-                        id,
-                        unit.source_file.display()
-                    );
-                }
-            }
 
             let suppression_scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
             unit_findings.retain(|f| {
@@ -610,7 +590,7 @@ fn explain_rule(rule_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// List all non-meta rules with their ID, default severity, and
+/// List all rules with their ID, default severity, and
 /// enabled/disabled status, narrowed by `filter`.
 ///
 /// When `config` is `None`, the enabled/disabled column shows each rule's
@@ -695,10 +675,7 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .map(|r| r.into_migration_unit())
                 .collect();
 
-            Ok(MigrationHistory {
-                units,
-                unpaired_downs: HashSet::new(),
-            })
+            Ok(MigrationHistory { units })
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
@@ -937,7 +914,6 @@ mod repeated_findings_tests {
     fn unit(
         source_file: &str,
         statement: Located<IrNode<QualifiedName>>,
-        is_down: bool,
     ) -> MigrationUnit<QualifiedName> {
         MigrationUnit {
             id: format!("{source_file}:{}", statement.span.start_line),
@@ -945,7 +921,6 @@ mod repeated_findings_tests {
             source_file: PathBuf::from(source_file),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down,
         }
     }
 
@@ -963,15 +938,12 @@ mod repeated_findings_tests {
                 unit(
                     "changelog.xml",
                     create_table_with_timestamps("events", 3, 3),
-                    false,
                 ),
                 unit(
                     "changelog.xml",
                     create_table_with_timestamps("audits", 3, 10),
-                    false,
                 ),
             ],
-            unpaired_downs: HashSet::new(),
         };
 
         let findings = timestamp_findings(history);
@@ -979,39 +951,6 @@ mod repeated_findings_tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].locations().count(), 6);
         assert_eq!(findings[0].file, Path::new("changelog.xml"));
-    }
-
-    #[test]
-    fn down_migration_findings_group_at_info() {
-        let history = MigrationHistory {
-            units: vec![
-                unit(
-                    "V002__events.up.sql",
-                    create_table_with_timestamps("events", 5, 1),
-                    false,
-                ),
-                unit(
-                    "V002__events.down.sql",
-                    create_table_with_timestamps("events_old", 5, 1),
-                    true,
-                ),
-            ],
-            unpaired_downs: HashSet::new(),
-        };
-
-        let findings = timestamp_findings(history);
-
-        let groups: Vec<(&Path, Severity, usize)> = findings
-            .iter()
-            .map(|f| (f.file.as_path(), f.severity, f.locations().count()))
-            .collect();
-        assert_eq!(
-            groups,
-            vec![
-                (Path::new("V002__events.up.sql"), Severity::Minor, 5),
-                (Path::new("V002__events.down.sql"), Severity::Info, 5),
-            ]
-        );
     }
 }
 
@@ -1064,7 +1003,6 @@ mod liquibase_suppression_tests {
                 .into_iter()
                 .map(|raw| raw.into_migration_unit())
                 .collect(),
-            unpaired_downs: HashSet::new(),
         };
 
         lint_history(history, &Config::default(), None)
@@ -1192,9 +1130,7 @@ mod strip_prefix_hunk_routing_tests {
                 source_file: PathBuf::from(source_file),
                 source_line_offset: 1,
                 run_in_transaction: true,
-                is_down: false,
             }],
-            unpaired_downs: HashSet::new(),
         }
     }
 
@@ -1204,7 +1140,6 @@ mod strip_prefix_hunk_routing_tests {
                 .iter()
                 .flat_map(|source_file| history_with_a_finding(source_file).units)
                 .collect(),
-            unpaired_downs: HashSet::new(),
         }
     }
 

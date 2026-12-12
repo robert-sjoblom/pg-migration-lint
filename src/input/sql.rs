@@ -8,7 +8,6 @@ use crate::input::{LoadError, MigrationHistory, MigrationUnit, without_byte_orde
 use crate::parser::ir::QualifiedName;
 use crate::parser::pg_query::parse_sql;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Loader for plain SQL migration files.
@@ -17,10 +16,9 @@ use std::path::{Path, PathBuf};
 /// filename with runs of digits compared as numbers (`V2` before `V10`).
 /// Each file becomes one `MigrationUnit`.
 ///
-/// Down migrations are detected by filename suffix: the stem (minus `.sql`)
-/// must end with `.down` or `_down`. A down migration undoes its up
-/// migration, the file of the same directory and name stem, so it is moved
-/// to directly follow that file instead of keeping its sort position.
+/// Down migrations are ignored: a file whose name ends in `.down.sql`, in
+/// any letter case, is never loaded, so nothing after the loader knows it
+/// exists.
 pub struct SqlLoader {
     run_in_transaction: bool,
 }
@@ -38,11 +36,9 @@ impl SqlLoader {
     /// path to a `.sql` file.
     ///
     /// Files that fail to read or parse are reported as errors. The loader
-    /// collects all SQL files across all paths, sorts them, moves each down
-    /// migration to directly follow its up migration, and returns the
-    /// complete migration history. A down migration without an up migration
-    /// keeps its sort position and is listed in
-    /// `MigrationHistory::unpaired_downs`.
+    /// collects all SQL files across all paths, leaves out the down
+    /// migrations (also one given as a direct path), sorts the rest, and
+    /// returns the complete migration history.
     pub fn load(&self, paths: &[PathBuf]) -> Result<MigrationHistory, LoadError> {
         let mut sql_files: Vec<PathBuf> = Vec::new();
 
@@ -51,7 +47,7 @@ impl SqlLoader {
                 let entries = collect_sql_files(path)?;
                 sql_files.extend(entries);
             } else if path.is_file() {
-                if is_sql_file(path) {
+                if is_forward_migration_file(path) {
                     sql_files.push(path.clone());
                 }
             } else {
@@ -66,28 +62,22 @@ impl SqlLoader {
         }
 
         sort_by_file_name(&mut sql_files);
-        let ReplayOrder {
-            files,
-            unpaired_downs,
-        } = order_downs_after_their_ups(sql_files);
 
         let mut units = Vec::new();
-        for file in &files {
+        for file in &sql_files {
             let unit = self.load_file(file)?;
             units.push(unit);
         }
 
-        Ok(MigrationHistory {
-            units,
-            unpaired_downs,
-        })
+        Ok(MigrationHistory { units })
     }
 
     /// Load a single SQL file and parse it into a `MigrationUnit`.
     ///
     /// The file is read entirely into memory, parsed into IR nodes, and
     /// wrapped in a `MigrationUnit` with metadata derived from the filename.
-    /// A UTF-8 byte order mark at the start of the file is skipped.
+    /// A UTF-8 byte order mark at the start of the file is skipped. The
+    /// filename is not inspected: `load` is what leaves down migrations out.
     pub fn load_file(&self, path: &Path) -> Result<MigrationUnit<QualifiedName>, LoadError> {
         let source = std::fs::read_to_string(path).map_err(|e| LoadError::Io {
             path: path.to_path_buf(),
@@ -101,15 +91,12 @@ impl SqlLoader {
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_else(|| path.to_string_lossy().to_string());
 
-        let is_down = is_down_migration(&filename);
-
         Ok(MigrationUnit {
             id: filename,
             statements,
             source_file: path.to_path_buf(),
             source_line_offset: 1,
             run_in_transaction: self.run_in_transaction,
-            is_down,
         })
     }
 }
@@ -122,7 +109,8 @@ impl Default for SqlLoader {
     }
 }
 
-/// Collect all `.sql` files from a directory (non-recursive).
+/// Collect the `.sql` files of a directory that are not down migrations
+/// (non-recursive).
 fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
     let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io {
         path: dir.to_path_buf(),
@@ -138,7 +126,7 @@ fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
         })?;
 
         let path = entry.path();
-        if path.is_file() && is_sql_file(&path) {
+        if path.is_file() && is_forward_migration_file(&path) {
             files.push(path);
         }
     }
@@ -151,6 +139,15 @@ fn is_sql_file(path: &Path) -> bool {
     path.extension()
         .map(|ext| ext.eq_ignore_ascii_case("sql"))
         .unwrap_or(false)
+}
+
+/// Whether `load` loads the file: it has a `.sql` extension and is not named
+/// like a down migration.
+fn is_forward_migration_file(path: &Path) -> bool {
+    let is_down = path
+        .file_name()
+        .is_some_and(|name| is_down_migration(&name.to_string_lossy()));
+    is_sql_file(path) && !is_down
 }
 
 /// Sort by filename in natural order, whatever the directory, so that the
@@ -224,138 +221,17 @@ fn without_leading_zeros(digits: &[u8]) -> &[u8] {
     &digits[zero_count..]
 }
 
-/// Detect down migration by checking that the filename (minus `.sql` extension)
-/// ends with `.down` or `_down`.
+/// Detect a down migration: the filename ends in `.down.sql`, the
+/// golang-migrate convention, in any letter case.
 ///
-/// Matches: `000001_create_users.down.sql`, `V001__drop_table_down.sql`
-/// Does not match: `downtown_orders.sql`, `V001_shutdown.sql`
+/// Matches: `000001_create_users.down.sql`, `000001_create_users.DOWN.SQL`
+/// Does not match: `downtown_orders.sql`, `000024_closures.down.up.sql`
+///
+/// A name ending in `_down.sql` does not match either: it cannot be told
+/// from a forward migration such as `V012__scale_down.sql`, and a forward
+/// migration must never be skipped.
 fn is_down_migration(filename: &str) -> bool {
-    DownName::parse(filename).is_some()
-}
-
-/// The name of a down migration file, split at its `.down` or `_down` marker.
-struct DownName<'a> {
-    /// The filename up to the marker: `000001_create_users` for
-    /// `000001_create_users.down.sql`.
-    stem: &'a str,
-    /// The character that starts the marker, `.` or `_`.
-    separator: char,
-}
-
-impl<'a> DownName<'a> {
-    fn parse(filename: &'a str) -> Option<Self> {
-        let marked_stem = match filename.rsplit_once('.') {
-            Some((stem, extension)) if extension.eq_ignore_ascii_case("sql") => stem,
-            _ => filename,
-        };
-        ['.', '_'].into_iter().find_map(|separator| {
-            let stem = marked_stem.strip_suffix("down")?.strip_suffix(separator)?;
-            Some(Self { stem, separator })
-        })
-    }
-
-    /// The filenames, minus the `.sql` extension, that the up migration of
-    /// this down migration can have, the preferred one first: the stem with
-    /// an `up` marker written like the `down` one (`X.up` for `X.down`, `X_up`
-    /// for `X_down`), then the stem alone (`X`).
-    fn up_names(&self) -> [String; 2] {
-        [
-            format!("{}{}up", self.stem, self.separator),
-            self.stem.to_string(),
-        ]
-    }
-}
-
-/// The order `SqlLoader::load` loads files in, and the down migrations in it
-/// that have no up migration.
-struct ReplayOrder {
-    files: Vec<PathBuf>,
-    unpaired_downs: HashSet<PathBuf>,
-}
-
-/// Move each down migration in `sorted_files` to directly follow its up
-/// migration, so that it is linted against the schema it undoes.
-///
-/// The up migration of a down migration is the file in the same directory
-/// that is not itself a down migration and is named by `DownName::up_names`.
-/// Names are compared as written, so the pairing is as case-sensitive as the
-/// detection of the `down` marker; the `.sql` extension matches in any case.
-/// Several down migrations of one up migration follow it in their sorted
-/// order. A down migration without an up migration keeps its place and is
-/// returned in `unpaired_downs`, and so does every other file.
-fn order_downs_after_their_ups(sorted_files: Vec<PathBuf>) -> ReplayOrder {
-    let names: Vec<String> = sorted_files
-        .iter()
-        .map(|file| {
-            file.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
-        .collect();
-
-    let mut ups: HashMap<(Option<&Path>, String), usize> = HashMap::new();
-    for (index, file) in sorted_files.iter().enumerate() {
-        if is_down_migration(&names[index]) {
-            continue;
-        }
-        if let Some(name) = file.file_stem() {
-            ups.entry((file.parent(), name.to_string_lossy().into_owned()))
-                .or_insert(index);
-        }
-    }
-
-    let mut downs_of_up: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut moved_downs: HashSet<usize> = HashSet::new();
-    let mut unpaired_downs: HashSet<PathBuf> = HashSet::new();
-    for (index, file) in sorted_files.iter().enumerate() {
-        let Some(down) = DownName::parse(&names[index]) else {
-            continue;
-        };
-        let up = down
-            .up_names()
-            .into_iter()
-            .find_map(|name| ups.get(&(file.parent(), name)));
-        match up {
-            Some(up) => {
-                downs_of_up.entry(*up).or_default().push(index);
-                moved_downs.insert(index);
-            }
-            None => {
-                unpaired_downs.insert(file.clone());
-            }
-        }
-    }
-
-    let order: Vec<usize> = (0..sorted_files.len())
-        .filter(|index| !moved_downs.contains(index))
-        .flat_map(|index| {
-            let downs = downs_of_up.remove(&index).unwrap_or_default();
-            std::iter::once(index).chain(downs)
-        })
-        .collect();
-
-    let mut files: Vec<Option<PathBuf>> = sorted_files.into_iter().map(Some).collect();
-    ReplayOrder {
-        files: order
-            .into_iter()
-            .filter_map(|index| files[index].take())
-            .collect(),
-        unpaired_downs,
-    }
-}
-
-/// The warning for a linted down migration that has no up migration (see
-/// `MigrationHistory::unpaired_downs`). It is how a forward migration that is
-/// only named like a down migration (`V012__scale_down.sql`) gets noticed.
-pub fn unpaired_down_warning(file: &Path) -> String {
-    format!(
-        "'{}' is treated as a down migration, but no up migration with the matching name was \
-         found in its directory. Its findings are capped to INFO, it is linted against the \
-         schema at its place in the filename order, and its changes are not applied to the \
-         schema later migrations are linted against. If it is a forward migration, rename it \
-         so that its name does not end in `_down` or `.down` before the `.sql` extension.",
-        file.display()
-    )
+    filename.to_lowercase().ends_with(".down.sql")
 }
 
 #[cfg(test)]
@@ -390,7 +266,6 @@ mod tests {
         assert_eq!(unit.source_file, file_path);
         assert_eq!(unit.source_line_offset, 1);
         assert!(unit.run_in_transaction);
-        assert!(!unit.is_down);
         assert!(!unit.statements.is_empty());
     }
 
@@ -422,100 +297,35 @@ mod tests {
         assert_eq!(lines, [(false, 2), (false, 3)]);
     }
 
-    #[test]
-    fn test_is_down_migration_dot_suffix() {
-        assert!(is_down_migration("V001__create_users.down.sql"));
-        assert!(is_down_migration("000001_create_users.down.sql"));
+    #[rstest::rstest]
+    #[case::golang_migrate("000001_create_users.down.sql")]
+    #[case::versioned("V001__create_users.down.sql")]
+    #[case::uppercase_marker("000001_create_users.DOWN.sql")]
+    #[case::mixed_case_marker_and_extension("000001_create_users.Down.SQL")]
+    #[case::mixed_case_extension("000001_create_users.down.sQl")]
+    #[case::down_marker_twice("000024_closures.down.down.sql")]
+    #[case::only_the_suffix(".down.sql")]
+    fn a_name_ending_in_dot_down_dot_sql_in_any_letter_case_is_a_down_migration(
+        #[case] filename: &str,
+    ) {
+        assert!(is_down_migration(filename));
     }
 
-    #[test]
-    fn test_is_down_migration_underscore_suffix() {
-        assert!(is_down_migration("V001__create_users_down.sql"));
-        assert!(is_down_migration("000001_create_users_down.sql"));
-    }
-
-    #[test]
-    fn test_is_down_migration_case_insensitive_extension() {
-        for ext in ["sql", "sqL", "sQl", "sQL", "Sql", "SqL", "SQl", "SQL"] {
-            assert!(is_down_migration(&format!("V001__drop.down.{ext}")));
-            assert!(is_down_migration(&format!("V001__drop_down.{ext}")));
-            assert!(!is_down_migration(&format!("V001__create_users.{ext}")));
-            assert!(!is_down_migration(&format!("V001__drop.DOWN.{ext}")));
-            assert!(!is_down_migration(&format!("V001__drop_DOWN.{ext}")));
-        }
-    }
-
-    #[test]
-    fn test_is_not_down_migration_regular_files() {
-        assert!(!is_down_migration("V001__create_users.sql"));
-        assert!(!is_down_migration("000001_create_users.sql"));
-    }
-
-    #[test]
-    fn test_is_not_down_false_positive_contains_down() {
-        // "down" appears in the name but is not a suffix — must NOT match
-        assert!(!is_down_migration("downtown_orders.sql"));
-        assert!(!is_down_migration("V001_shutdown.sql"));
-        assert!(!is_down_migration("markdown_notes.sql"));
-        assert!(!is_down_migration("V002__breakdown_tables.sql"));
-        assert!(!is_down_migration("V003__download_cache.sql"));
-    }
-
-    #[test]
-    fn test_load_file_down_migration_dot() {
-        let dir = tempfile::tempdir().expect("Failed to create temp dir");
-        let file_path = dir.path().join("V001__create_users.down.sql");
-        fs::write(&file_path, "DROP TABLE users;").expect("Failed to write test file");
-
-        let unit = SqlLoader::default()
-            .load_file(&file_path)
-            .expect("Failed to load file");
-        assert!(unit.is_down);
-    }
-
-    #[test]
-    fn test_load_file_down_migration_underscore() {
-        let dir = tempfile::tempdir().expect("Failed to create temp dir");
-        let file_path = dir.path().join("V001__create_users_down.sql");
-        fs::write(&file_path, "DROP TABLE users;").expect("Failed to write test file");
-
-        let unit = SqlLoader::default()
-            .load_file(&file_path)
-            .expect("Failed to load file");
-        assert!(unit.is_down);
-    }
-
-    #[test]
-    fn test_load_file_not_down_migration() {
-        let dir = tempfile::tempdir().expect("Failed to create temp dir");
-        let file_path = dir.path().join("V001__create_users.sql");
-        fs::write(&file_path, "CREATE TABLE users (id int);").expect("Failed to write test file");
-
-        let unit = SqlLoader::default()
-            .load_file(&file_path)
-            .expect("Failed to load file");
-        assert!(!unit.is_down);
-    }
-
-    fn paths(files: &[&str]) -> Vec<PathBuf> {
-        files.iter().map(PathBuf::from).collect()
-    }
-
-    fn replay_order_of(files: &[&str]) -> Vec<PathBuf> {
-        let mut files = paths(files);
-        sort_by_file_name(&mut files);
-        order_downs_after_their_ups(files).files
-    }
-
-    fn unpaired_downs_of(files: &[&str]) -> Vec<PathBuf> {
-        let mut files = paths(files);
-        sort_by_file_name(&mut files);
-        let mut unpaired: Vec<PathBuf> = order_downs_after_their_ups(files)
-            .unpaired_downs
-            .into_iter()
-            .collect();
-        unpaired.sort();
-        unpaired
+    #[rstest::rstest]
+    #[case::plain("V001__create_users.sql")]
+    #[case::up("000001_create_users.up.sql")]
+    #[case::underscore_down("V001__create_users_down.sql")]
+    #[case::underscore_down_forward_migration("000003_scale_down.sql")]
+    #[case::uppercase_underscore_down("V001__create_users_DOWN.sql")]
+    #[case::down_before_up("000024_closures.down.up.sql")]
+    #[case::uppercase_down_before_up("000024_closures.DOWN.UP.sql")]
+    #[case::starts_with_down("downtown_orders.sql")]
+    #[case::ends_with_a_word_ending_in_down("V001_shutdown.sql")]
+    #[case::contains_down("V003__download_cache.sql")]
+    #[case::no_sql_extension("000001_create_users.down")]
+    #[case::bare_down("down.sql")]
+    fn other_names_are_not_down_migrations(#[case] filename: &str) {
+        assert!(!is_down_migration(filename));
     }
 
     #[rstest::rstest]
@@ -574,24 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unpadded_down_follows_its_up_in_numeric_order() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/10_items.down.sql",
-                "m/10_items.up.sql",
-                "m/2_orders.down.sql",
-                "m/2_orders.up.sql",
-            ]),
-            paths(&[
-                "m/2_orders.up.sql",
-                "m/2_orders.down.sql",
-                "m/10_items.up.sql",
-                "m/10_items.down.sql",
-            ])
-        );
-    }
-
-    #[test]
     fn the_loader_replays_unpadded_versions_in_numeric_order() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         for (file, sql) in [
@@ -617,291 +409,83 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_dot_down_follows_its_dot_up() {
-        assert_eq!(
-            replay_order_of(&["m/000001_users.down.sql", "m/000001_users.up.sql"]),
-            paths(&["m/000001_users.up.sql", "m/000001_users.down.sql"])
-        );
+    fn loaded_ids(dir: &Path) -> Vec<String> {
+        SqlLoader::default()
+            .load(&[dir.to_path_buf()])
+            .expect("Failed to load migrations")
+            .units
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect()
     }
 
     #[test]
-    fn an_underscore_down_follows_its_underscore_up() {
-        assert_eq!(
-            replay_order_of(&["m/V001__users_down.sql", "m/V001__users_up.sql"]),
-            paths(&["m/V001__users_up.sql", "m/V001__users_down.sql"])
-        );
-    }
-
-    #[test]
-    fn an_underscore_down_follows_the_up_named_by_its_bare_stem() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/V001__users.sql",
-                "m/V001__users_archive.sql",
-                "m/V001__users_down.sql",
-            ]),
-            paths(&[
-                "m/V001__users.sql",
-                "m/V001__users_down.sql",
-                "m/V001__users_archive.sql",
-            ])
-        );
-    }
-
-    #[test]
-    fn a_dot_down_follows_the_up_named_by_its_bare_stem() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/V001__users-archive.sql",
-                "m/V001__users.down.sql",
-                "m/V001__users.sql"
-            ]),
-            paths(&[
-                "m/V001__users-archive.sql",
-                "m/V001__users.sql",
-                "m/V001__users.down.sql"
-            ])
-        );
-    }
-
-    #[test]
-    fn a_paired_down_is_not_reported_as_unpaired() {
-        assert!(
-            unpaired_downs_of(&[
-                "m/000001_users.down.sql",
-                "m/000001_users.up.sql",
-                "m/V002__orders.sql",
-                "m/V002__orders_down.sql",
-            ])
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_down_without_an_up_keeps_its_sort_position_and_is_unpaired() {
-        let files = [
-            "m/V011__orders.sql",
-            "m/V012__scale_down.sql",
-            "m/V013__items.sql",
-        ];
-
-        assert_eq!(replay_order_of(&files), paths(&files));
-        assert_eq!(
-            unpaired_downs_of(&files),
-            paths(&["m/V012__scale_down.sql"])
-        );
-    }
-
-    #[test]
-    fn files_that_are_not_moved_keep_their_sort_order() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/000001_a.down.sql",
-                "m/000001_a.up.sql",
-                "m/000002_b.up.sql",
-                "m/000003_c.down.sql",
-                "m/000003_c.up.sql",
-                "m/000004_d_down.sql",
-                "m/000005_e.up.sql",
-            ]),
-            paths(&[
-                "m/000001_a.up.sql",
-                "m/000001_a.down.sql",
-                "m/000002_b.up.sql",
-                "m/000003_c.up.sql",
-                "m/000003_c.down.sql",
-                "m/000004_d_down.sql",
-                "m/000005_e.up.sql",
-            ])
-        );
-    }
-
-    #[test]
-    fn two_downs_of_one_up_both_follow_it_in_sort_order() {
-        let files = [
-            "m/V001__users.down.sql",
-            "m/V001__users.sql",
-            "m/V001__users_down.sql",
-        ];
-
-        assert_eq!(
-            replay_order_of(&files),
-            paths(&[
-                "m/V001__users.sql",
-                "m/V001__users.down.sql",
-                "m/V001__users_down.sql"
-            ])
-        );
-        assert!(unpaired_downs_of(&files).is_empty());
-    }
-
-    #[test]
-    fn a_dot_down_prefers_the_dot_up_over_the_bare_stem() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/V001__users.down.sql",
-                "m/V001__users.sql",
-                "m/V001__users.up.sql"
-            ]),
-            paths(&[
-                "m/V001__users.sql",
-                "m/V001__users.up.sql",
-                "m/V001__users.down.sql"
-            ])
-        );
-    }
-
-    #[test]
-    fn an_underscore_down_prefers_the_underscore_up_over_the_bare_stem() {
-        assert_eq!(
-            replay_order_of(&[
-                "m/V001__users.sql",
-                "m/V001__users_down.sql",
-                "m/V001__users_up.sql"
-            ]),
-            paths(&[
-                "m/V001__users.sql",
-                "m/V001__users_up.sql",
-                "m/V001__users_down.sql"
-            ])
-        );
-    }
-
-    #[test]
-    fn a_down_does_not_pair_with_an_up_marked_with_the_other_separator() {
-        let dot_down = ["m/V001__users.down.sql", "m/V001__users_up.sql"];
-        let underscore_down = ["m/V002__orders.up.sql", "m/V002__orders_down.sql"];
-
-        assert_eq!(replay_order_of(&dot_down), paths(&dot_down));
-        assert_eq!(
-            unpaired_downs_of(&dot_down),
-            paths(&["m/V001__users.down.sql"])
-        );
-        assert_eq!(replay_order_of(&underscore_down), paths(&underscore_down));
-        assert_eq!(
-            unpaired_downs_of(&underscore_down),
-            paths(&["m/V002__orders_down.sql"])
-        );
-    }
-
-    #[test]
-    fn a_down_does_not_pair_with_an_up_in_another_directory() {
-        let files = ["b/000001_users.down.sql", "a/000001_users.up.sql"];
-
-        assert_eq!(replay_order_of(&files), paths(&files));
-        assert_eq!(
-            unpaired_downs_of(&files),
-            paths(&["b/000001_users.down.sql"])
-        );
-    }
-
-    #[test]
-    fn a_down_pairs_with_the_up_of_its_own_directory_when_two_directories_share_a_stem() {
-        assert_eq!(
-            replay_order_of(&[
-                "a/000001_users.down.sql",
-                "b/000001_users.down.sql",
-                "a/000001_users.up.sql",
-                "b/000001_users.up.sql",
-            ]),
-            paths(&[
-                "a/000001_users.up.sql",
-                "a/000001_users.down.sql",
-                "b/000001_users.up.sql",
-                "b/000001_users.down.sql",
-            ])
-        );
-    }
-
-    #[test]
-    fn a_down_does_not_pair_with_a_file_that_is_itself_a_down() {
-        let files = ["m/V001__scale_down.sql", "m/V001__scale_down_down.sql"];
-
-        assert_eq!(replay_order_of(&files), paths(&files));
-        assert_eq!(unpaired_downs_of(&files), paths(&files));
-    }
-
-    #[test]
-    fn a_down_does_not_pair_with_an_up_whose_stem_differs_in_case() {
-        let files = ["m/V001__Users.sql", "m/V001__users_down.sql"];
-
-        assert_eq!(replay_order_of(&files), paths(&files));
-        assert_eq!(
-            unpaired_downs_of(&files),
-            paths(&["m/V001__users_down.sql"])
-        );
-    }
-
-    #[test]
-    fn a_down_pairs_with_an_up_whose_sql_extension_differs_in_case() {
-        assert_eq!(
-            replay_order_of(&["m/000001_users.down.sql", "m/000001_users.up.SQL"]),
-            paths(&["m/000001_users.up.SQL", "m/000001_users.down.sql"])
-        );
-    }
-
-    #[rstest::rstest]
-    #[case::dot_down("m/000001_users.down.Sql", "m/000001_users.up.sQL")]
-    #[case::underscore_down("m/V001__users_down.sqL", "m/V001__users_up.sql")]
-    #[case::bare_up("m/V001__users_down.Sql", "m/V001__users.SQl")]
-    fn a_down_with_a_mixed_case_sql_extension_follows_its_up(#[case] down: &str, #[case] up: &str) {
-        assert_eq!(replay_order_of(&[down, up]), paths(&[up, down]));
-        assert!(unpaired_downs_of(&[down, up]).is_empty());
-    }
-
-    #[test]
-    fn a_file_with_an_uppercase_down_marker_is_an_up_and_is_not_moved() {
-        let files = ["m/V001__users.sql", "m/V001__users_DOWN.sql"];
-
-        assert_eq!(replay_order_of(&files), paths(&files));
-        assert!(unpaired_downs_of(&files).is_empty());
-    }
-
-    #[test]
-    fn the_unpaired_down_warning_names_the_file_and_the_rename() {
-        assert_eq!(
-            unpaired_down_warning(Path::new("migrations/V012__scale_down.sql")),
-            "'migrations/V012__scale_down.sql' is treated as a down migration, but no up \
-             migration with the matching name was found in its directory. Its findings are \
-             capped to INFO, it is linted against the schema at its place in the filename \
-             order, and its changes are not applied to the schema later migrations are linted \
-             against. If it is a forward migration, rename it so that its name does not end \
-             in `_down` or `.down` before the `.sql` extension."
-        );
-    }
-
-    #[test]
-    fn the_loader_orders_a_down_after_its_up_and_reports_only_the_unpaired_down() {
+    fn the_loader_leaves_out_dot_down_files_and_loads_underscore_down_files() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         for (file, sql) in [
             ("000001_users.down.sql", "DROP TABLE users;"),
             ("000001_users.up.sql", "CREATE TABLE users (id int);"),
-            (
-                "000002_scale_down.sql",
-                "ALTER TABLE users ADD COLUMN plan text;",
-            ),
+            ("V002__orders.sql", "CREATE TABLE orders (id int);"),
+            ("V002__orders_down.sql", "DROP TABLE orders;"),
         ] {
             fs::write(dir.path().join(file), sql).expect("write");
         }
 
+        assert_eq!(
+            loaded_ids(dir.path()),
+            [
+                "000001_users.up.sql",
+                "V002__orders.sql",
+                "V002__orders_down.sql"
+            ]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::mixed_case_extension("000001_users.down.Sql")]
+    #[case::uppercase_marker("000001_users.DOWN.sql")]
+    #[case::mixed_case_marker_and_extension("000001_users.Down.SQL")]
+    fn the_loader_leaves_out_a_down_migration_written_in_another_letter_case(#[case] down: &str) {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        fs::write(dir.path().join(down), "DROP TABLE users;").expect("write");
+
+        assert!(loaded_ids(dir.path()).is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::uppercase_underscore_down("V001__users_DOWN.sql")]
+    #[case::uppercase_down_before_up("000001_users.DOWN.UP.sql")]
+    fn the_loader_loads_a_forward_migration_with_an_uppercase_down_in_its_name(
+        #[case] forward: &str,
+    ) {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        fs::write(dir.path().join(forward), "CREATE TABLE users (id int);").expect("write");
+
+        assert_eq!(loaded_ids(dir.path()), [forward]);
+    }
+
+    #[test]
+    fn the_loader_leaves_out_a_down_migration_given_as_a_direct_path() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let down = dir.path().join("000001_users.down.sql");
+        let up = dir.path().join("000001_users.up.sql");
+        fs::write(&down, "DROP TABLE users;").expect("write");
+        fs::write(&up, "CREATE TABLE users (id int);").expect("write");
+
         let history = SqlLoader::default()
-            .load(&[dir.path().to_path_buf()])
+            .load(&[down, up])
             .expect("Failed to load migrations");
 
         let ids: Vec<&str> = history.units.iter().map(|unit| unit.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "000001_users.up.sql",
-                "000001_users.down.sql",
-                "000002_scale_down.sql"
-            ]
-        );
-        assert_eq!(
-            history.unpaired_downs,
-            HashSet::from([dir.path().join("000002_scale_down.sql")])
-        );
+        assert_eq!(ids, ["000001_users.up.sql"]);
+    }
+
+    #[test]
+    fn a_down_migration_that_is_not_valid_utf8_is_never_read() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        fs::write(dir.path().join("000001_users.down.sql"), [0xff, 0xfe]).expect("write");
+
+        assert!(loaded_ids(dir.path()).is_empty());
     }
 
     #[test]

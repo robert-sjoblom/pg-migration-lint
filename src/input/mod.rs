@@ -4,7 +4,6 @@
 
 use crate::names::ResolvedName;
 use crate::parser::ir::{IrNode, Located, QualifiedName};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -43,26 +42,16 @@ pub struct MigrationUnit<N = ResolvedName> {
     /// Liquibase: derived from runInTransaction attribute.
     /// Plain SQL files: `[migrations] run_in_transaction`, true when absent.
     pub run_in_transaction: bool,
-
-    /// Is this a down/rollback migration?
-    pub is_down: bool,
 }
 
 /// An ordered sequence of migration units representing the full history,
 /// as the loaders produce it: parsed, not yet normalized.
 ///
-/// A down unit directly follows the up unit it undoes when the loader found
-/// one (`sql::SqlLoader::load`), so the schema replayed up to a down unit's
-/// position is the schema right after its up migration.
+/// It holds forward migrations only. `sql::SqlLoader::load` leaves out down
+/// migration files, and the Liquibase loaders read no rollback SQL.
 #[derive(Debug)]
 pub struct MigrationHistory {
     pub units: Vec<MigrationUnit<QualifiedName>>,
-
-    /// The `source_file` of each down unit the loader found no up migration
-    /// for. Such a unit is at its filename sort position, which may not be
-    /// where it runs, and may be a forward migration that is only named like
-    /// a down migration; linting one prints `sql::unpaired_down_warning`.
-    pub unpaired_downs: HashSet<PathBuf>,
 }
 
 /// Raw migration unit with unparsed SQL text. Used by Liquibase loaders
@@ -83,9 +72,6 @@ pub struct RawMigrationUnit {
 
     /// Whether this unit executes inside a transaction.
     pub run_in_transaction: bool,
-
-    /// Is this a down/rollback migration?
-    pub is_down: bool,
 }
 
 impl RawMigrationUnit {
@@ -116,7 +102,6 @@ impl RawMigrationUnit {
             source_file: self.source_file,
             source_line_offset: self.source_line_offset,
             run_in_transaction: self.run_in_transaction,
-            is_down: self.is_down,
         }
     }
 }
@@ -133,7 +118,6 @@ mod tests {
             source_file: PathBuf::from("test.sql"),
             source_line_offset: offset,
             run_in_transaction: true,
-            is_down: false,
         }
     }
 
@@ -262,14 +246,12 @@ mod tests {
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 7,
             run_in_transaction: false,
-            is_down: true,
         };
         let unit = raw.into_migration_unit();
         assert_eq!(unit.id, "cs-42");
         assert_eq!(unit.source_file, PathBuf::from("db/changelog.xml"));
         assert_eq!(unit.source_line_offset, 7);
         assert!(!unit.run_in_transaction);
-        assert!(unit.is_down);
     }
 }
 

@@ -116,8 +116,8 @@ mod tests {
     use crate::normalize::resolve_units;
     use crate::parser::pg_query::parse_sql;
     use crate::pipeline::LintPipeline;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
-    use crate::rules::{LintContext, Rule, RuleId};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, normalized};
+    use crate::rules::{Rule, RuleId};
 
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {
         let before = catalog_from_sql(history);
@@ -715,7 +715,6 @@ mod tests {
                 source_file: PathBuf::from(format!("migrations/V{i:03}.sql")),
                 source_line_offset: 1,
                 run_in_transaction: true,
-                is_down: false,
             })
             .collect();
         let units = resolve_units(units, TEST_DEFAULT_SCHEMA);
@@ -888,24 +887,5 @@ mod tests {
             RuleId::Pgm027.check(&normalized(parse_sql("DROP INDEX orders_pkey;")), &ctx);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, RuleId::Pgm027.default_severity());
-    }
-
-    #[test]
-    fn down_migration_is_silent() {
-        let history = ARCHIVE_ORDERS_AND_ANALYTICS_REPORTS;
-        let change = "CREATE INDEX archive_slot_idx ON orders (status);
-                      ALTER TABLE orders RENAME TO archive;";
-        let before = catalog_from_sql(history);
-        let after = catalog_from_sql(&format!("{history}\n{change}"));
-        let file = std::path::PathBuf::from("migrations/000002_orders.down.sql");
-        let created = std::collections::HashSet::new();
-        let ctx = LintContext {
-            is_down: true,
-            ..make_ctx(&before, &after, &file, &created)
-        };
-
-        let findings = RuleId::Pgm027.check(&normalized(parse_sql(change)), &ctx);
-
-        assert!(findings.is_empty(), "got {findings:?}");
     }
 }

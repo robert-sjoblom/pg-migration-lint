@@ -93,13 +93,13 @@ fn holds_together(parent_names: &str) -> String {
     )
 }
 
-fn unit_ids_and_down_flags() -> Vec<(String, bool)> {
+fn loaded_unit_ids() -> Vec<String> {
     SqlLoader::default()
         .load(&[migrations_dir()])
         .expect("Failed to load go-migrate-real-world fixture")
         .units
         .into_iter()
-        .map(|unit| (unit.id, unit.is_down))
+        .map(|unit| unit.id)
         .collect()
 }
 
@@ -254,18 +254,6 @@ fn a_file_holding_only_one_create_index_concurrently_is_reported_as_inside_a_tra
 }
 
 #[test]
-fn a_down_file_holding_only_one_drop_index_concurrently_is_reported_as_inside_a_transaction_at_info()
- {
-    let file_name = "000013_hold_notes_p2024_kind_index.down.sql";
-
-    assert_eq!(reported(file_name), [(RuleId::Pgm003, 1)]);
-    assert_eq!(
-        the_one_finding_of(RuleId::Pgm003, file_name).severity,
-        Severity::Info
-    );
-}
-
-#[test]
 fn a_file_holding_only_one_create_index_concurrently_gets_no_finding_outside_a_transaction() {
     assert_eq!(
         reported_outside_a_transaction("000013_hold_notes_p2024_kind_index.up.sql"),
@@ -342,21 +330,6 @@ fn create_table_if_not_exists_after_drop_table_cascade_is_reported_as_a_no_op_th
 }
 
 #[test]
-fn create_table_if_not_exists_after_drop_table_cascade_in_a_down_migration_is_reported_as_a_no_op_though_the_table_was_dropped_above()
- {
-    assert_eq!(
-        reported("000021_reset_visits.down.sql"),
-        [
-            (RuleId::Pgm201, 1),
-            (RuleId::Pgm202, 1),
-            (RuleId::Pgm401, 1),
-            (RuleId::Pgm403, 3),
-            (RuleId::Pgm502, 3),
-        ]
-    );
-}
-
-#[test]
 fn timestamp_to_timestamptz_using_at_time_zone_is_reported_only_at_info_though_it_rewrites_the_table()
  {
     let file_name = "000022_members_enrolled_at_with_time_zone.up.sql";
@@ -377,21 +350,30 @@ fn alter_table_statements_on_either_side_of_create_hypertable_get_no_finding() {
 }
 
 #[test]
-fn an_up_migration_whose_description_ends_in_down_is_loaded_as_an_up_directly_followed_by_its_down()
-{
-    let units = unit_ids_and_down_flags();
-    let up = units
-        .iter()
-        .position(|(id, _)| id == "000024_create_closures.down.up.sql")
-        .expect("000024_create_closures.down.up.sql is in the fixture");
+fn an_up_migration_whose_description_ends_in_down_is_loaded() {
+    let ids = loaded_unit_ids();
 
-    assert_eq!(
-        units[up..up + 2],
-        [
-            ("000024_create_closures.down.up.sql".to_string(), false),
-            ("000024_create_closures.down.down.sql".to_string(), true),
-        ]
+    assert!(
+        ids.iter()
+            .any(|id| id == "000024_create_closures.down.up.sql"),
+        "Got: {ids:?}"
     );
+}
+
+#[test]
+fn no_down_file_is_loaded() {
+    let down_files_on_disk = std::fs::read_dir(migrations_dir())
+        .expect("the fixture directory is readable")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".down.sql"))
+        .count();
+    let loaded_downs: Vec<String> = loaded_unit_ids()
+        .into_iter()
+        .filter(|id| id.ends_with(".down.sql"))
+        .collect();
+
+    assert_eq!(down_files_on_disk, 6);
+    assert_eq!(loaded_downs, Vec::<String>::new());
 }
 
 #[test]
@@ -410,36 +392,6 @@ fn an_up_migration_whose_description_ends_in_down_is_linted_at_full_severity() {
         the_one_finding_of(RuleId::Pgm001, file_name).severity,
         Severity::Critical
     );
-}
-
-#[test]
-fn a_down_whose_version_differs_from_its_up_is_unpaired_and_stays_before_the_up() {
-    let history = SqlLoader::default()
-        .load(&[migrations_dir()])
-        .expect("Failed to load go-migrate-real-world fixture");
-    let unpaired: Vec<PathBuf> = history.unpaired_downs.iter().cloned().collect();
-    let ids: Vec<&str> = history.units.iter().map(|unit| unit.id.as_str()).collect();
-    let down = ids
-        .iter()
-        .position(|id| *id == "000025_guard_loan_dates.down.sql")
-        .expect("000025_guard_loan_dates.down.sql is in the fixture");
-
-    assert_eq!(
-        unpaired,
-        [migrations_dir().join("000025_guard_loan_dates.down.sql")]
-    );
-    assert_eq!(
-        ids[down..down + 2],
-        [
-            "000025_guard_loan_dates.down.sql",
-            "000026_guard_loan_dates.up.sql",
-        ]
-    );
-}
-
-#[test]
-fn a_down_that_drops_a_trigger_and_its_function_gets_no_finding() {
-    assert_eq!(reported("000025_guard_loan_dates.down.sql"), []);
 }
 
 #[test]

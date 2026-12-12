@@ -137,9 +137,9 @@ fn group_key(finding: &Finding) -> GroupKey {
 /// primary location is the member with the lowest line, and the other
 /// members become its [`Finding::additional_locations`], ordered by line,
 /// each keeping its own message. Severity is never merged: findings at
-/// different severities (a rule that reports some statements as INFO, or
-/// a down migration capped by PGM901) count and group separately. Findings
-/// whose group stays below `threshold` are returned unchanged and in order.
+/// different severities (a rule that reports some statements as INFO)
+/// count and group separately. Findings whose group stays below
+/// `threshold` are returned unchanged and in order.
 ///
 /// A `threshold` of 0 turns grouping off; 1 makes one finding per rule,
 /// severity and file.

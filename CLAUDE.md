@@ -130,8 +130,7 @@ The catalog tracks:
 **Single-pass replay strategy**: The pipeline iterates through migration history once. For each unit:
 - If in changed files: clone catalog, apply unit, lint with both before/after catalogs
 - Otherwise: just apply unit to catalog
-- A down unit (`is_down`) never changes the catalog or `tables_created_in_change`: if changed, it is linted against the catalog at its position, its own effect only in throwaway copies; otherwise it is skipped
-- `SqlLoader::load` (`src/input/sql.rs`) moves each down unit to directly follow its up unit (same directory; `X.up.sql` or `X.sql` for `X.down.sql`, `X_up.sql` or `X.sql` for `X_down.sql`), so "its position" is right after its up, also when only the down file is changed. A down without an up keeps its sort position and is listed in `MigrationHistory::unpaired_downs`; `lint_history` prints `unpaired_down_warning` to stderr when it lints one
+- Down migration files (name ends in `.down.sql`, in any letter case) never become units: `SqlLoader::load` (`src/input/sql.rs`) leaves them out, so they are never replayed or linted, and one named in the changed files matches nothing. Every other `.sql` file is a forward migration, including `X_down.sql` and `x.down.up.sql` (SPEC §2.1)
 - No separate "replay_until" phase
 
 ### Rule System
@@ -160,7 +159,6 @@ pub struct LintContext<'a> {
     pub catalog_after: &'a Catalog,   // State AFTER applying current unit
     pub tables_created_in_change: &'a HashSet<RelationName>,  // For "new table" detection
     pub run_in_transaction: bool,     // From MigrationUnit metadata
-    pub is_down: bool,                // Down/rollback migration flag
     pub pgm027_enabled: bool,         // PGM027 is in the active rule set (LintPipeline::lint sets it)
     pub file: &'a Path,
 }
@@ -168,7 +166,7 @@ pub struct LintContext<'a> {
 
 Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). The two-catalog approach enables single-pass replay without needing separate replay runs.
 
-A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011; a constraint the statement itself drops by name is not reported), PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage, and `src/rules/rejected_statements.rs` to find the statements PostgreSQL rejects: PGM027 reports them, and rules that would report what such a statement does skip it through `RejectedStatements::contains` (PGM002, PGM003, PGM401, PGM402, PGM501, PGM504), or, for an index of another table, through `UsingIndex::for_rule_deferring_to_pgm027` (PGM016, PGM017, PGM107). They skip only while `unit_is_judged(ctx)` holds: `ctx.pgm027_enabled` and not `ctx.is_down`. Otherwise PGM027 reports nothing and no rule skips a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. Suppressing PGM027 with a comment does not count, as suppressions are applied after the rules run.
+A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011; a constraint the statement itself drops by name is not reported), PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage, and `src/rules/rejected_statements.rs` to find the statements PostgreSQL rejects: PGM027 reports them, and rules that would report what such a statement does skip it through `RejectedStatements::contains` (PGM002, PGM003, PGM401, PGM402, PGM501, PGM504), or, for an index of another table, through `UsingIndex::for_rule_deferring_to_pgm027` (PGM016, PGM017, PGM107). They skip only while `unit_is_judged(ctx)` holds, which is `ctx.pgm027_enabled`. Otherwise PGM027 reports nothing and no rule skips a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. Suppressing PGM027 with a comment does not count, as suppressions are applied after the rules run.
 
 A rule that needs to know which statements run in the same transaction (locks held together until it ends) or inside a transaction block (where `CONCURRENTLY` fails) calls `ctx.transaction_windows(statements)` (`src/rules/transaction_window.rs`). It splits the unit into `TransactionWindow`s, each a contiguous `statement_range()` of statement indices with a `kind()`: `Autocommit` (one SQL statement on its own; the nodes of `DROP TABLE a, b` share it), `BeginBlock` (`BEGIN` through `COMMIT`/`ROLLBACK`, or to the end of the unit when nothing ends it) or `ToolTransaction` (a transaction `run_in_transaction` opens: from the first statement, or from the statement after a `COMMIT`/`ROLLBACK` in the file, to the next `COMMIT`/`ROLLBACK` or the end of the unit). With `run_in_transaction` every window is a `ToolTransaction`, because the statements after the file's `COMMIT` run in a new transaction: golang-migrate's default single `Exec` runs them as a new implicit transaction (`verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), and JDBC runners with autocommit off (Flyway, Liquibase) send a fresh `BEGIN` (not measured). A `BEGIN` in the file does nothing there, because a transaction, the tool's, is always open. `psql --single-transaction` would run them as autocommit statements instead; the windows do not model that. Every node, `TransactionControl` included, is in exactly one window; a `BEGIN` inside a transaction and a `COMMIT`/`ROLLBACK` outside one do nothing, as in PostgreSQL. Look a statement's window up by index with `window_of(index)`, not by span: the two nodes of `COMMIT AND CHAIN` share a span but not a window. The windows are built on each call, not cached on the context. Do not use them to decide whether a table is new; `tables_created_in_change` does that.
 
@@ -182,7 +180,7 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 - **MINOR**: Potentially unintended behavior
 - **INFO**: Informational findings
 
-#### Rules (50 total, plus PGM901)
+#### Rules (50 total)
 
 **0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together), statements that fail against the schema from earlier migrations.
 **1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point. PGM108 (varchar(n)) is opt-in.
@@ -190,7 +188,6 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 **3xx — DML in Migrations** (PGM302–PGM303): UPDATE, DELETE on existing tables.
 **4xx — Idempotency Guards** (PGM401–PGM403): Missing IF EXISTS / IF NOT EXISTS, misleading IF NOT EXISTS no-ops. Opt-in.
 **5xx — Schema Design** (PGM501–PGM509): Missing FK index, no PK, UNIQUE NOT NULL instead of PK, renames, unlogged tables, redundant indexes, mixed-case/reserved-word identifiers.
-**9xx — Meta-behavior** (PGM901): Down migrations cap all findings to INFO.
 
 ## Development Workflow
 
@@ -228,32 +225,20 @@ pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit);
 
 `MigrationUnit` defaults to `MigrationUnit<ResolvedName>`, so replay only accepts units that have been through `resolve_units`. `apply` is `apply_statements` followed by `end_session`, which removes the unit's temporary tables.
 
-`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Only up units change them:
+`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Every unit is a forward migration:
 ```rust
 impl LintPipeline {
     fn replay(&mut self, unit: &MigrationUnit) {
-        if !unit.is_down { apply(&mut self.catalog, unit); }
+        apply(&mut self.catalog, unit);
     }
 
     fn lint(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
-        if unit.is_down { self.lint_down(unit, rules) } else { self.lint_up(unit, rules) }
-    }
-
-    fn lint_up(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
         apply_statements(&mut self.catalog, unit);
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog
                                                           // pgm027_enabled = rules.contains(&RuleId::Pgm027)
         end_session(&mut self.catalog);                   // the unit's temporary tables go
-    }
-
-    fn lint_down(&self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {  // &self: changes nothing
-        let catalog_after = self.catalog.clone() with the unit's statements applied;  // its temporary tables stay
-        created = self.tables_created_in_change plus the tables the unit creates;
-        run rules with (&self.catalog, &catalog_after) and created;
-                                                          // pgm027_enabled = rules.contains(&RuleId::Pgm027)
-        cap findings to INFO;                             // PGM901
     }
 }
 ```
@@ -291,10 +276,9 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
 - `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
 - `clean/` - All migrations correct when every file is changed, expect 0 findings (`V003` indexes a table `V001` created without `CONCURRENTLY`)
-- `down-migrations/` - A `_down.sql` that drops the table its up creates; the later `V002__index_users_email.sql` must still see the table (down migrations never change the replayed schema)
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it
-- `go-migrate/` - go-migrate convention (.up.sql / .down.sql pairs)
+- `go-migrate/` - go-migrate convention (.up.sql files loaded, .down.sql files ignored)
 - `go-migrate-real-world/` - golang-migrate history of patterns seen in real migration histories (repartition by swap, `CONCURRENTLY` files, `DO` blocks, up and down files that do not pair by name); `tests/real_world_go_migrate.rs` pins the exact findings per file, wrong and missing ones included
 - `liquibase-fresh/` - Liquibase bridge on a fresh repo with every changeset changed, expect only PGM402
 - `liquibase-multi-schema/` - Liquibase bridge with multi-schema changelogs
@@ -302,7 +286,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `liquibase-rollback/` - Liquibase changesets with `<rollback>` blocks (inline SQL, nested changes, `<sqlFile>`, a `changeSetId` reference, empty, rollback only) and a derived rollback; both loaders must emit only the forward SQL
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation
-- `paired-downs/` - Down pairing: go-migrate `.down.sql` files that sort before their `.up.sql` and are linted right after it, and `000003_scale_down.sql`, a forward migration named like a down, which has no up and gets the stderr warning when linted
+- `paired-downs/` - Ignored `.down.sql` files: go-migrate downs that sort before their `.up.sql` and get no finding when changed, and `000003_scale_down.sql`, a forward migration named like a down, which is loaded and linted like any other
 - `partition-lock-hazard/` - PGM024: a repartition of 5 partitioned parents in one transaction (one finding per parent, each naming all five), the safe DETACH CONCURRENTLY then DROP, two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (no finding), and `V005__parents_locked_alone_then_together.sql`, where per-unit dedup keeps only the single-parent findings, so none names both parents
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
 - `schema-qualified/` - Schema-qualified names and cross-schema references
@@ -315,7 +299,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - All public functions require doc comments
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
-- Down migrations (`.down.sql` / `_down.sql` suffix) always get INFO severity cap (PGM901) and never change the replayed catalog. Each is linted right after its up migration; pairing is by filename in the input layer, never in the pipeline or the drivers
+- Down migrations (name ends in `.down.sql`, any letter case) are ignored: the SQL loader drops them, and nothing in normalize, replay, the pipeline, the rules or the drivers knows about them. `_down.sql` is not a down convention: a forward migration must never be skipped
 - Error paths: config errors exit 2. A file with a statement that fails to parse is skipped without a warning, neither linted nor replayed, and does not change the exit code (known limitation, issue #352)
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 

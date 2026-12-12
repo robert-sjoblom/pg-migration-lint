@@ -11,8 +11,8 @@ use crate::rules::{Finding, LintContext, RuleId};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Build a `LintContext` with default settings (in transaction, not a down
-/// migration, PGM027 enabled).
+/// Build a `LintContext` with default settings (in transaction, PGM027
+/// enabled).
 pub fn make_ctx<'a>(
     before: &'a Catalog,
     after: &'a Catalog,
@@ -24,7 +24,6 @@ pub fn make_ctx<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction: true,
-        is_down: false,
         pgm027_enabled: true,
         file,
     }
@@ -43,7 +42,6 @@ pub fn make_ctx_with_txn<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction,
-        is_down: false,
         pgm027_enabled: true,
         file,
     }
@@ -170,7 +168,6 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
         source_file: PathBuf::new(),
         source_line_offset: 1,
         run_in_transaction: true,
-        is_down: false,
     };
     let mut replayed = catalog.clone();
     crate::catalog::replay::apply_statements(&mut replayed, &unit);
@@ -200,7 +197,6 @@ pub fn findings_per_changed_migration(
         source_file: PathBuf::from(format!("migrations/{number:03}.sql")),
         source_line_offset: 1,
         run_in_transaction,
-        is_down: false,
     };
     let mut pipeline = LintPipeline::new();
     for (index, sql) in history.iter().enumerate() {
