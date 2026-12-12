@@ -255,10 +255,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
         RuleId::Pgm205,
         "CREATE TABLE myschema.events (id bigint PRIMARY KEY);",
     ),
-    schema(
-        RuleId::Pgm301,
-        "CREATE TABLE config (key text PRIMARY KEY, value text);",
-    ),
     schema(RuleId::Pgm302, SHOP),
     schema(
         RuleId::Pgm303,

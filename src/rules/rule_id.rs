@@ -136,9 +136,6 @@ pub enum RuleId {
     Pgm205,
 
     // 3xx — DML in migrations
-    /// `INSERT INTO` existing table in migration.
-    #[strum(serialize = "PGM301")]
-    Pgm301,
     /// `UPDATE` on existing table in migration.
     #[strum(serialize = "PGM302")]
     Pgm302,
@@ -349,7 +346,6 @@ dispatch_rules! {
     Pgm204 => pgm204,
     Pgm205 => pgm205,
     // 3xx — DML in migrations
-    Pgm301 => pgm301,
     Pgm302 => pgm302,
     Pgm303 => pgm303,
     // 4xx — Idempotency guards

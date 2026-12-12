@@ -6,12 +6,12 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 52 lint rules across seven categories:
+`pg-migration-lint` ships with 51 lint rules across seven categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
-- **DML in Migrations** (PGM301-PGM303) — flag data manipulation statements on existing tables.
+- **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
 - **Meta-behavior** (PGM901) — cross-cutting behavior modifiers (not standalone lint rules).
@@ -22,7 +22,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-3 of the 52 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+3 of the 51 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -1154,22 +1154,6 @@ DROP SCHEMA myschema CASCADE;
 
 ## 3xx — DML in Migration Rules
 
-### PGM301 — INSERT INTO existing table in migration
-{: #pgm301}
-
-**Severity**: Info
-
-Detects `INSERT INTO` targeting a table that already exists in the database (not created in the same migration file). While seed data and lookup table population are valid use cases, they deserve review because large inserts can cause lock contention, WAL pressure, and timeouts.
-
-**Example** (flagged):
-```sql
-INSERT INTO config (key, value) VALUES ('feature_x', 'enabled');
-```
-
-Not flagged when inserting into a table created in the same migration file.
-
----
-
 ### PGM302 — UPDATE on existing table in migration
 {: #pgm302}
 
@@ -1626,7 +1610,6 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM203](#pgm203) | Minor | On | TRUNCATE TABLE on existing table |
 | [PGM204](#pgm204) | Major | On | TRUNCATE TABLE CASCADE on existing table |
 | [PGM205](#pgm205) | Critical | On | DROP SCHEMA CASCADE |
-| [PGM301](#pgm301) | Info | On | INSERT INTO existing table in migration |
 | [PGM302](#pgm302) | Minor | On | UPDATE on existing table in migration |
 | [PGM303](#pgm303) | Minor | On | DELETE FROM existing table in migration |
 | [PGM401](#pgm401) | Minor | Off (opt-in) | Missing IF EXISTS on DROP TABLE / DROP INDEX |

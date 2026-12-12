@@ -8,7 +8,7 @@ Static analyzer for PostgreSQL migration files.
 
 ## What it does
 
-pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 52 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
+pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 51 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
 
 Output formats are SARIF (for GitHub Code Scanning inline PR annotations) and human-readable text.
 
@@ -24,7 +24,7 @@ Three active static analyzers exist for PostgreSQL migrations. This is how their
 | Type anti-patterns (`char`, `money`, `serial`, `json`, `timestamp` without tz, `varchar(n)`, floating-point) | Yes (9 rules) | Partial (prefer-text, prefer-timestamptz, prefer-bigint, prefer-identity) | No |
 | Missing FK index | Yes — catalog-aware, detects across migration boundaries | No | Trace-only (E15) |
 | Destructive operations (`DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`) | Yes | Partial (`ban-drop-table`, `ban-truncate-cascade`) | No |
-| DML in migrations (`INSERT`/`UPDATE`/`DELETE` on existing tables) | Yes | No | No |
+| DML in migrations (`UPDATE`/`DELETE` on existing tables) | Yes | No | No |
 | Idempotency guards (`IF EXISTS` / `IF NOT EXISTS`) | Yes (opt-in) | No | No |
 | Schema design (missing PK, risky renames, unlogged tables, redundant indexes, reserved-word identifiers) | Yes | No | No |
 | Catalog-aware analysis (schema state before vs. after each migration) | Yes — replays full migration history | No | No |
@@ -147,14 +147,14 @@ Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax su
 
 ## Rules
 
-pg-migration-lint ships with 52 rules across seven categories. 49 run by default; the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 51 rules across seven categories. 48 run by default; the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
 - **Unsafe DDL (PGM001-PGM027)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
 `VACUUM FULL`, `CLUSTER`, statements that fail against the schema from earlier migrations.
 - **Type Anti-patterns (PGM101-PGM109)** -- mostly Minor/Info (PGM107 is Major). `timestamp` without time zone, `char(n)`, `money`, `serial`, `json`, `integer` primary keys, `varchar(n)`, floating-point columns.
 Derived from the PostgreSQL wiki "Don't Do This" page.
 - **Destructive Operations (PGM201-PGM205)** -- Minor/Major/Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
-- **DML in Migrations (PGM301-PGM303)** -- Info/Minor. `INSERT`, `UPDATE`, `DELETE` on existing tables.
+- **DML in Migrations (PGM302-PGM303)** -- Minor. `UPDATE`, `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
 - **Schema Design (PGM501-PGM509)** -- Major/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
 - **Meta-behavior (PGM901)** -- Down migrations cap all findings to Info.
@@ -287,7 +287,7 @@ group_threshold = 5
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM301 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 # Default: []
 disabled = []
@@ -344,7 +344,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
-The ID of a removed rule (PGM012, PGM023, PGM025 and PGM507, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
+The ID of a removed rule (PGM012, PGM023, PGM025, PGM301 and PGM507, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.
 

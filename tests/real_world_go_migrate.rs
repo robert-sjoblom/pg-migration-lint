@@ -105,8 +105,6 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
             (RuleId::Pgm024, 19),
             (RuleId::Pgm024, 41),
             (RuleId::Pgm026, 19),
-            (RuleId::Pgm301, 50),
-            (RuleId::Pgm301, 54),
             (RuleId::Pgm302, 52),
             (RuleId::Pgm402, 19),
             (RuleId::Pgm402, 23),
@@ -126,19 +124,7 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
 }
 
 #[test]
-fn a_repartition_by_swap_copies_the_whole_table_and_the_copy_is_reported_only_at_info_as_seed_data()
-{
-    let copy = lint_only("000007_partition_loans.up.sql", IN_A_TRANSACTION)
-        .into_iter()
-        .find(|finding| finding.rule_id == RuleId::Pgm301 && finding.start_line == 50)
-        .expect("PGM301 on INSERT INTO loans SELECT * FROM old_loans");
-
-    assert_eq!(copy.severity, Severity::Info);
-    assert!(copy.message.contains("seed data"), "Got: {}", copy.message);
-}
-
-#[test]
-fn a_repartition_by_swap_with_plain_create_table_gets_no_lock_and_no_copy_finding_though_it_differs_from_the_one_above_only_by_if_not_exists()
+fn a_repartition_by_swap_with_plain_create_table_gets_no_lock_finding_though_it_differs_from_the_one_above_only_by_if_not_exists()
  {
     assert_eq!(
         reported("000008_partition_holds.up.sql"),
