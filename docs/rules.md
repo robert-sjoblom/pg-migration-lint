@@ -1534,7 +1534,7 @@ Does not fire when a replacement table with the old name is created in the same 
 
 **Severity**: Info
 
-Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table, once per renamed column. A column rename silently invalidates all queries, views, and application code referencing the old name.
+Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table, once per `RENAME COLUMN` statement. A column rename silently invalidates all queries, views, and application code referencing the old name.
 
 **Example** (bad):
 ```sql

@@ -109,4 +109,38 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn test_suppressing_one_rename_leaves_every_other_rename_of_the_table_reported() {
+        let change = "-- pgm-lint:suppress PGM505
+ALTER TABLE orders RENAME COLUMN status TO state;
+ALTER TABLE orders RENAME COLUMN note TO remark;
+ALTER TABLE orders RENAME COLUMN total TO amount;";
+        let mut findings = crate::rules::test_helpers::findings_for_change(
+            RuleId::Pgm505,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text, note text, total numeric);",
+            change,
+        );
+        let suppressions = crate::suppress::parse_suppressions(change);
+        findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
+        crate::rules::dedup_findings(&mut findings);
+
+        let reported: Vec<(usize, &str)> = findings
+            .iter()
+            .map(|f| (f.start_line, f.message.as_str()))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                (
+                    3,
+                    "Renaming column 'note' to 'remark' on existing table 'orders' will break queries referencing the old column name."
+                ),
+                (
+                    4,
+                    "Renaming column 'total' to 'amount' on existing table 'orders' will break queries referencing the old column name."
+                ),
+            ]
+        );
+    }
 }

@@ -844,7 +844,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on a table that exists in `catalog_before`. Each rename gets its own finding, also several on one table in one file.
 - **Does not fire when**:
   - The table does not exist in `catalog_before`
-- **Message**: `Renaming column '{old_name}' to '{new_name}' on table '{table}'. Ensure all application queries, views, and functions referencing the old column name are updated.`
+- **Message**: `Renaming column '{old_name}' to '{new_name}' on existing table '{table}' will break queries referencing the old column name.`
 
 #### PGM506 — `CREATE UNLOGGED TABLE`
 
