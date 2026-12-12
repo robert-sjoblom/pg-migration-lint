@@ -1,2 +1,2 @@
--- pgm-lint:suppress-file PGM009,PGM025
+-- pgm-lint:suppress-file PGM009
 ALTER TABLE room_bookings DROP COLUMN room;

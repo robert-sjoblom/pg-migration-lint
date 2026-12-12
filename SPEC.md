@@ -266,7 +266,7 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM5xx**: Schema design & informational rules
 - **PGM9xx**: Meta-behaviors that modify how other rules operate (not standalone rules)
 
-**Removed rules**: PGM012 and PGM023 (both removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+**Removed rules**: PGM012, PGM023 and PGM025 (all removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
 ### 4.2 v1 Rules
 
@@ -579,20 +579,6 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Known limitation**: the linter does not track `DEFAULT` partitions, and both safe alternatives assume the parent has none. PostgreSQL's documentation says `DETACH PARTITION ... CONCURRENTLY` is not allowed while the partitioned table has a default partition (not measured in `verify/`), so there the detach must be the plain form, which takes ACCESS EXCLUSIVE on the parent and which PGM004 reports. It also says `ATTACH PARTITION` takes ACCESS EXCLUSIVE on the default partition and scans it unless a `CHECK` constraint on it excludes the new partition's bounds. `verify/lock-tests/tests/partition_ddl_lock_matrix.rs` notes that lock in a comment and leaves the default partition out of its setup on purpose, so neither the lock nor the scan is measured.
 - **Message (`DROP TABLE`)**: `DROP TABLE '{child}' is a partition of '{parent}': this acquires ACCESS EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes routed through it until commit — and the data is permanently lost. DETACH PARTITION '{child}' CONCURRENTLY first, then drop the now-standalone table.`
 - **Message (`CREATE TABLE ... PARTITION OF`)**: `CREATE TABLE '{child}' PARTITION OF '{parent}' acquires ACCESS EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes routed through it until commit. Create '{child}' as a standalone table and ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE EXCLUSIVE on the parent.`
-
-#### PGM025 — `DROP COLUMN` silently removes EXCLUDE constraint
-
-- **Severity**: MINOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in an `EXCLUDE` constraint on the table. The table and its constraints are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint added or renamed earlier in the unit counts, and so does a column or table renamed there.
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `Exclude`. If so, fire.
-- **Does not fire when**:
-  - The column is not part of any EXCLUDE constraint
-  - The migration dropped the constraint explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
-  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the constraint: one spanning two columns the statement drops is reported once, with the first of them
-  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
-  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
-- **Known limitation**: PostgreSQL rejects `DROP COLUMN` without `CASCADE` (2BP01) when an EXCLUDE expression element, such as `lower(e)` or `(lower(e) COLLATE "C")`, references the column. Replay removes the constraint anyway and PGM025 reports it as silently removed. Tracked in #318, measured in `verify/tests/other/drop_column_expression_index.sql`.
-- **Message**: `Dropping column '{col}' from table '{table}' silently removes EXCLUDE constraint '{constraint}'. Verify that the exclusion guarantee is no longer needed.`
 
 #### PGM026 — One transaction locks several partitioned parent tables
 
@@ -1052,7 +1038,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012 and PGM023, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023 and PGM025, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 disabled = []
 
@@ -1284,3 +1270,4 @@ pg-migration-lint/
 | 1.32    | 2026-12-12 | Removed the SonarQube Generic Issue Import output format, its per-rule metadata and §5.2 (3.0, breaking). `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) that names the remaining formats, `sarif` and `text`. §7.2 to §7.5 are renumbered §7.1 to §7.4; earlier rows of this table use the old numbers. |
 | 1.33    | 2026-12-12 | Removed PGM023 (multiple `ALTER TABLE` statements on the same table can be combined) (3.0, breaking). Its claim holds only when each statement runs in its own transaction, which neither golang-migrate nor Liquibase does by default. §4.1 lists removed rules: their IDs are still accepted and do nothing: silently in suppression comments, with one warning per list in `[rules]`. |
 | 1.34    | 2026-12-12 | Removed PGM012 (`DROP COLUMN` silently removes foreign key) (3.0, breaking). For a single-column key the finding says nothing the statement does not, as the referencing column is gone, and on real histories every sampled finding was the intended effect. PGM010, PGM011 and PGM025 stay. The ID is listed with the removed rules in §4.1. |
+| 1.35    | 2026-12-12 | Removed PGM025 (`DROP COLUMN` silently removes EXCLUDE constraint) (3.0, breaking). The rule was correct, but it never fired on real histories (690 SQL files, 2,528 Liquibase changesets). Reporting the case from PGM010 is tracked in #525; until then a `DROP COLUMN` that removes an EXCLUDE constraint is reported only by PGM009. Replay still removes the constraint with the column. The ID is listed with the removed rules in §4.1. |

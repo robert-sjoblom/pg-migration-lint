@@ -1,6 +1,6 @@
 //! Shared helper for rules that inspect `DROP COLUMN` effects on constraints/indexes.
 //!
-//! Used by PGM010, PGM011 and PGM025, which all follow the same pattern: filter to
+//! Used by PGM010 and PGM011, which follow the same pattern: filter to
 //! `ALTER TABLE ... DROP COLUMN` on pre-existing tables, then inspect the constraints
 //! involving the dropped column.
 //!

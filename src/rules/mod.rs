@@ -70,7 +70,6 @@ mod pgm020;
 mod pgm021;
 mod pgm022;
 mod pgm024;
-mod pgm025;
 mod pgm026;
 mod pgm027;
 
@@ -244,7 +243,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 55);
+        assert_eq!(RuleId::iter().count(), 54);
     }
 
     #[test]

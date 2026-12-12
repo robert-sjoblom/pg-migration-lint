@@ -243,13 +243,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm021, SHOP),
     schema(RuleId::Pgm022, SHOP_WITH_INDEXES),
     schema(RuleId::Pgm024, PARTITIONED),
-    schema(
-        RuleId::Pgm025,
-        "CREATE TABLE bookings (
-             id bigint PRIMARY KEY, room int, period tsrange,
-             EXCLUDE USING gist (room WITH =, period WITH &&)
-         );",
-    ),
     schema(RuleId::Pgm026, PARTITIONED),
     schema(RuleId::Pgm201, SHOP),
     schema(RuleId::Pgm202, SHOP),
