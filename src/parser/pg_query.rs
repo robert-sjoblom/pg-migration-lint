@@ -548,7 +548,9 @@ fn extract_type_modifiers(typmods: &[pg_query::protobuf::Node]) -> Vec<i64> {
 ///
 /// Mapping:
 /// - `AConst` (Integer, String, Boolean) -> `DefaultExpr::Literal`
-/// - `FuncCall` -> `DefaultExpr::FunctionCall`
+/// - `FuncCall` whose arguments call no function, with or without casts
+///   around it -> `DefaultExpr::FunctionCall`
+/// - Any other expression with a function call in it -> `DefaultExpr::CallsFunctions`
 /// - Everything else -> `DefaultExpr::Other`
 fn convert_default_expr(node: &pg_query::protobuf::Node) -> DefaultExpr {
     match node.node.as_ref() {
@@ -563,6 +565,17 @@ fn convert_default_expr(node: &pg_query::protobuf::Node) -> DefaultExpr {
 /// `Node` wrapper first) and the `AtColumnDefault` handler (which already has the
 /// inner `NodeEnum`).
 fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
+    if let NodeEnum::FuncCall(fc) = without_outer_casts(node)
+        && fc
+            .args
+            .iter()
+            .all(|arg| called_function_names(arg).is_empty())
+    {
+        return DefaultExpr::FunctionCall {
+            name: function_name(fc),
+            args: fc.args.iter().map(deparse_node).collect(),
+        };
+    }
     match node {
         NodeEnum::AConst(ac) => {
             let literal_str = match ac.val.as_ref() {
@@ -577,25 +590,99 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
             };
             DefaultExpr::Literal(literal_str)
         }
-        NodeEnum::FuncCall(fc) => {
-            let name = fc
-                .funcname
-                .iter()
-                .rev()
-                .find_map(|n| match n.node.as_ref() {
-                    Some(NodeEnum::String(s)) => Some(s.sval.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "unknown".to_string());
-            let args: Vec<String> = fc.args.iter().map(deparse_node).collect();
-            DefaultExpr::FunctionCall { name, args }
-        }
         _ => {
             let wrapper = pg_query::protobuf::Node {
                 node: Some(node.clone()),
             };
-            DefaultExpr::Other(deparse_node(&wrapper))
+            let sql = deparse_node(&wrapper);
+            let function_names = called_function_names(&wrapper);
+            if function_names.is_empty() {
+                DefaultExpr::Other(sql)
+            } else {
+                DefaultExpr::CallsFunctions {
+                    sql,
+                    function_names,
+                }
+            }
         }
+    }
+}
+
+/// The expression the casts around `node` are applied to: `nextval('s')` for
+/// `nextval('s')::int`. `node` itself when it is not a cast.
+fn without_outer_casts(node: &NodeEnum) -> &NodeEnum {
+    let mut expression = node;
+    while let NodeEnum::TypeCast(cast) = expression {
+        match cast.arg.as_deref().and_then(|arg| arg.node.as_ref()) {
+            Some(inner) => expression = inner,
+            None => break,
+        }
+    }
+    expression
+}
+
+/// The bare name of the function `fc` calls: the last part of a
+/// schema-qualified name.
+fn function_name(fc: &pg_query::protobuf::FuncCall) -> String {
+    fc.funcname
+        .iter()
+        .rev()
+        .find_map(|n| match n.node.as_ref() {
+            Some(NodeEnum::String(s)) => Some(s.sval.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The bare name of every function called in the expression `node`,
+/// outermost first. It descends through the expression forms a column
+/// default is usually written with: calls and their arguments, operators,
+/// casts, `CASE`, `COALESCE`, `GREATEST`/`LEAST`, `IS NULL` and boolean
+/// tests, `AND`/`OR`/`NOT`, `ARRAY[...]`, `ROW(...)`, subscripts and
+/// `COLLATE`. A call inside any other form is not found.
+fn called_function_names(node: &pg_query::protobuf::Node) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_called_function_names(node, &mut names);
+    names
+}
+
+fn collect_called_function_names(node: &pg_query::protobuf::Node, names: &mut Vec<String>) {
+    let Some(inner) = node.node.as_ref() else {
+        return;
+    };
+    if let NodeEnum::FuncCall(fc) = inner {
+        names.push(function_name(fc));
+    }
+    for operand in operands(inner) {
+        collect_called_function_names(operand, names);
+    }
+}
+
+/// The direct sub-expressions of `node`, for the expression forms
+/// [`called_function_names`] descends through.
+fn operands(node: &NodeEnum) -> Vec<&pg_query::protobuf::Node> {
+    fn one(operand: &Option<Box<pg_query::protobuf::Node>>) -> Vec<&pg_query::protobuf::Node> {
+        operand.as_deref().into_iter().collect()
+    }
+    match node {
+        NodeEnum::FuncCall(e) => e.args.iter().collect(),
+        NodeEnum::AExpr(e) => [one(&e.lexpr), one(&e.rexpr)].concat(),
+        NodeEnum::BoolExpr(e) => e.args.iter().collect(),
+        NodeEnum::TypeCast(e) => one(&e.arg),
+        NodeEnum::CollateClause(e) => one(&e.arg),
+        NodeEnum::NamedArgExpr(e) => one(&e.arg),
+        NodeEnum::NullTest(e) => one(&e.arg),
+        NodeEnum::BooleanTest(e) => one(&e.arg),
+        NodeEnum::CoalesceExpr(e) => e.args.iter().collect(),
+        NodeEnum::MinMaxExpr(e) => e.args.iter().collect(),
+        NodeEnum::AArrayExpr(e) => e.elements.iter().collect(),
+        NodeEnum::RowExpr(e) => e.args.iter().collect(),
+        NodeEnum::List(e) => e.items.iter().collect(),
+        NodeEnum::CaseExpr(e) => [one(&e.arg), e.args.iter().collect(), one(&e.defresult)].concat(),
+        NodeEnum::CaseWhen(e) => [one(&e.expr), one(&e.result)].concat(),
+        NodeEnum::AIndirection(e) => [one(&e.arg), e.indirection.iter().collect()].concat(),
+        NodeEnum::AIndices(e) => [one(&e.lidx), one(&e.uidx)].concat(),
+        _ => vec![],
     }
 }
 

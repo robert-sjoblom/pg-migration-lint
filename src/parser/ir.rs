@@ -512,10 +512,35 @@ impl fmt::Display for TypeName {
 pub enum DefaultExpr {
     /// A constant literal: 0, 'active', TRUE, etc.
     Literal(String),
-    /// A function call: now(), gen_random_uuid(), my_func(), etc.
+    /// A function call whose arguments call no function: now(),
+    /// gen_random_uuid(), my_func(1), etc. A cast around the call is dropped:
+    /// `nextval('s')::int` is a call of `nextval`.
     FunctionCall { name: String, args: Vec<String> },
-    /// An expression we parsed but can't categorize. Treated as opaque.
+    /// Any other expression that calls at least one function, such as
+    /// `(random() * 10)` or `md5(random()::text)`. `function_names` has the
+    /// bare name of every call the parser found, outermost first.
+    CallsFunctions {
+        sql: String,
+        function_names: Vec<String>,
+    },
+    /// An expression we parsed but can't categorize, in which the parser
+    /// found no function call. Treated as opaque.
     Other(String),
+}
+
+impl DefaultExpr {
+    /// The bare name of every function the expression calls, outermost
+    /// first. Empty for a literal and for an expression in which the parser
+    /// found no call.
+    pub fn function_names(&self) -> Vec<&str> {
+        match self {
+            DefaultExpr::FunctionCall { name, .. } => vec![name.as_str()],
+            DefaultExpr::CallsFunctions { function_names, .. } => {
+                function_names.iter().map(String::as_str).collect()
+            }
+            DefaultExpr::Literal(_) | DefaultExpr::Other(_) => vec![],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

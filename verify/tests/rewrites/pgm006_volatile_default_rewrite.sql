@@ -1,5 +1,6 @@
 -- @claim: ADD COLUMN with volatile default forces table rewrite (PGM006)
 -- @claim: ADD COLUMN with non-volatile default does NOT rewrite on PG11+ (lazy apply)
+-- @claim: A volatile call anywhere in the default expression forces the rewrite; a stable call inside an expression does not
 -- @min_version: 14
 
 -- Setup rewrite detection
@@ -51,6 +52,33 @@ ALTER TABLE test_vd ADD COLUMN zero_val int DEFAULT 0;
 SELECT assert_false(
     rewrite_trap_fired(),
     'Non-volatile literal 0 default does NOT rewrite'
+);
+
+-- Test 6: Volatile call inside an operator expression SHOULD rewrite
+SELECT rewrite_trap_reset();
+ALTER TABLE test_vd ADD COLUMN scaled_rand double precision DEFAULT (random() * 10);
+
+SELECT assert_true(
+    rewrite_trap_fired(),
+    'Volatile call inside an expression (random() * 10) DOES rewrite'
+);
+
+-- Test 7: Volatile call in the arguments of an immutable function SHOULD rewrite
+SELECT rewrite_trap_reset();
+ALTER TABLE test_vd ADD COLUMN token text DEFAULT md5(random()::text);
+
+SELECT assert_true(
+    rewrite_trap_fired(),
+    'Volatile call nested in an immutable call (md5(random()::text)) DOES rewrite'
+);
+
+-- Test 8: Stable call inside an expression should NOT rewrite
+SELECT rewrite_trap_reset();
+ALTER TABLE test_vd ADD COLUMN expires_at timestamptz DEFAULT (now() + interval '1 day');
+
+SELECT assert_false(
+    rewrite_trap_fired(),
+    'Stable call inside an expression (now() + interval) does NOT rewrite'
 );
 
 -- Cleanup

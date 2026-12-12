@@ -2435,6 +2435,81 @@ fn test_parse_alter_column_set_default_string_literal() {
     }
 }
 
+fn added_column_default(sql: &str) -> DefaultExpr {
+    match parse_sql(sql).remove(0).node {
+        IrNode::AlterTable(at) => match at.actions.into_iter().next() {
+            Some(AlterTableAction::AddColumn(column)) => match column.default_expr {
+                Some(default_expr) => default_expr,
+                None => panic!("column has no default"),
+            },
+            other => panic!("Expected AddColumn, got: {other:?}"),
+        },
+        other => panic!("Expected AlterTable, got: {other:?}"),
+    }
+}
+
+#[test]
+fn default_expression_with_calls_lists_every_called_function_outermost_first() {
+    let default_expr = added_column_default(
+        "ALTER TABLE t ADD COLUMN c text DEFAULT upper(md5(pg_catalog.random()::text)) || now()::text;",
+    );
+
+    assert_eq!(
+        default_expr.function_names(),
+        ["upper", "md5", "random", "now"]
+    );
+    assert!(
+        matches!(&default_expr, DefaultExpr::CallsFunctions { sql, .. } if sql.contains("random()")),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
+fn default_that_is_one_call_with_call_free_arguments_stays_a_function_call() {
+    let default_expr = added_column_default(
+        "ALTER TABLE t ADD COLUMN c bigint DEFAULT nextval('t_c_seq'::regclass);",
+    );
+
+    assert!(
+        matches!(&default_expr, DefaultExpr::FunctionCall { name, .. } if name == "nextval"),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
+fn cast_around_one_call_with_call_free_arguments_is_still_a_function_call() {
+    let default_expr =
+        added_column_default("ALTER TABLE t ADD COLUMN c int DEFAULT nextval('t_c_seq')::int;");
+
+    assert!(
+        matches!(&default_expr, DefaultExpr::FunctionCall { name, .. } if name == "nextval"),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
+fn cast_around_a_call_with_a_call_in_its_arguments_is_not_a_function_call() {
+    let default_expr =
+        added_column_default("ALTER TABLE t ADD COLUMN c text DEFAULT md5(random()::text)::text;");
+
+    assert_eq!(default_expr.function_names(), ["md5", "random"]);
+    assert!(
+        matches!(&default_expr, DefaultExpr::CallsFunctions { .. }),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
+fn default_expression_without_a_call_stays_opaque() {
+    let default_expr = added_column_default("ALTER TABLE t ADD COLUMN c int DEFAULT (1 + 2);");
+
+    assert!(
+        matches!(&default_expr, DefaultExpr::Other(_)),
+        "got: {default_expr:?}"
+    );
+    assert!(default_expr.function_names().is_empty());
+}
+
 #[test]
 fn test_parse_alter_column_set_default_typecast() {
     let sql = "ALTER TABLE t ALTER COLUMN created_at SET DEFAULT '2024-01-01'::timestamptz;";
