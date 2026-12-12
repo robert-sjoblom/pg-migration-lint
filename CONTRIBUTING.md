@@ -351,8 +351,7 @@ let catalog = CatalogBuilder::new()
          .index("idx_status", &["status"], false)
          .pk(&["id"])
          .fk("fk_customer", &["customer_id"], "customers", &["id"])
-         .unique("uq_email", &["email"])
-         .incomplete();  // mark as affected by unparseable SQL
+         .unique("uq_email", &["email"]);
     })
     .build();
 ```
@@ -362,7 +361,7 @@ Methods of the table builder the closure receives:
 - columns: `column()`, `column_with_default()`
 - indexes: `index()`, `index_with_method()` (an access method such as `"gin"`), `only_index()` (`ON ONLY`), `partial_index()` (with a `WHERE` clause), `expression_index()` (entries prefixed `"expr:"` are expressions)
 - constraints: `pk()` (named `{table}_pkey`), `named_pk()`, `fk()`, `unique()`, `check_constraint()`, `exclude_constraint()`. An unnamed CHECK or EXCLUDE constraint gets the name PostgreSQL would generate. None of them adds a backing index
-- table state: `incomplete()`, `partitioned_by()`, `partition_of()`, `display_name()`
+- table state: `partitioned_by()`, `partition_of()`, `display_name()`
 
 To inspect a catalog in a test, use the `CatalogAssertions` trait from the same file: `table()`, `assert_table()`, `assert_no_table()`, `assert_partition_children()`, `assert_index_owner()`, `assert_index_unregistered()` and `assert_same_state_as()`. Each panics with what the catalog actually holds.
 
@@ -456,4 +455,4 @@ make docs-sync
 - The `EXPLAIN` markdown must follow the contract in step 6, which `src/rules/rule_docs_tests.rs` checks for every rule.
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`).
 - Down migrations get INFO severity cap automatically (PGM901) — rules don't need to handle this.
-- Error paths: parse failures on individual files warn and continue; rules don't see unparseable SQL (it becomes `IrNode::Unparseable` with a table hint that marks the table as `incomplete`).
+- Error paths: parse failures on individual files warn and continue; rules don't see unparseable SQL (it becomes `IrNode::Unparseable`, which replay skips).
