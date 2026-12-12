@@ -28,36 +28,44 @@ fn test_repartition_reports_one_pgm024_finding_per_parent() {
             common::format_findings(&findings)
         );
     }
+
+    let holds_all_five_parents = "The same transaction takes ACCESS EXCLUSIVE on 5 partitioned \
+         parents ('preliminary_postings', 'transaction_references', 'booking_information', \
+         'preliminary_vouchers', 'transactions') and holds each lock until it ends: each parent \
+         stays locked while the transaction waits for the next, and if a lock times out, the \
+         work on every parent rolls back. If these locks are acceptable, change one parent per \
+         transaction, for example one migration per parent.";
+    assert_eq!(
+        findings
+            .iter()
+            .map(several_parents_sentences)
+            .collect::<Vec<_>>(),
+        [Some(holds_all_five_parents); 5]
+    );
+}
+
+fn several_parents_sentences(finding: &pg_migration_lint::Finding) -> Option<&str> {
+    finding
+        .message
+        .find("The same transaction")
+        .map(|start| &finding.message[start..])
 }
 
 #[test]
-fn test_repartition_reports_one_pgm026_finding_naming_all_five_parents() {
+fn test_no_finding_names_several_parents_when_dedup_keeps_only_their_earlier_single_parent_transactions()
+ {
     let findings = common::lint_fixture_rules(
         "partition-lock-hazard",
-        &["V002__repartition.sql"],
-        &["PGM026"],
+        &["V005__parents_locked_alone_then_together.sql"],
+        &["PGM024"],
     );
 
-    let [finding] = findings.as_slice() else {
-        panic!(
-            "one BEGIN/COMMIT block locking 5 parents is one transaction, so exactly one \
-             PGM026 finding. Got:\n  {}",
-            common::format_findings(&findings)
-        );
-    };
     assert_eq!(
-        finding.start_line, 5,
-        "PGM026 belongs on the first DROP TABLE, not on BEGIN"
-    );
-    assert_eq!(finding.severity, pg_migration_lint::Severity::Critical);
-    assert!(
-        finding.message.contains(
-            "on 5 partitioned parents ('preliminary_postings', 'transaction_references', \
-             'booking_information', 'preliminary_vouchers', 'transactions')"
-        ),
-        "the message names each parent once, in the order the transaction first locks it. \
-         Got:\n  {}",
-        finding.message
+        findings
+            .iter()
+            .map(|finding| (finding.start_line, several_parents_sentences(finding)))
+            .collect::<Vec<_>>(),
+        [(1, None), (5, None)]
     );
 }
 
@@ -86,7 +94,7 @@ fn test_dropping_whole_hierarchies_partitions_first_reports_only_the_drops() {
     let findings = common::lint_fixture_rules(
         "partition-lock-hazard",
         &["V004__drop_whole_hierarchies.sql"],
-        &["PGM024", "PGM026", "PGM201"],
+        &["PGM024", "PGM201"],
     );
 
     let reported: Vec<(String, usize)> = findings

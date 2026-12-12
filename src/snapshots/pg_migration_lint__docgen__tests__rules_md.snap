@@ -10,7 +10,7 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 51 lint rules across seven categories:
+`pg-migration-lint` ships with 50 lint rules across seven categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
@@ -26,7 +26,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-4 of the 51 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+4 of the 50 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -192,7 +192,7 @@ Two things to plan for with `CONCURRENTLY`:
 1. It cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 2. It still waits for conflicting traffic on the parent, and an interrupted wait does not roll back. The first phase has already committed, so the child is left pending-detach in `pg_inherits` (`inhdetachpending`). Queries routed through the parent already skip the partition's rows while the rows remain in it, and the state does not self-resolve. A retry of the same `DETACH ... CONCURRENTLY` fails with SQLSTATE `55000` (hint: `FINALIZE`). Recovery is `DETACH PARTITION ... FINALIZE` or `DROP TABLE` on the child. While pending, that `DROP TABLE` still takes ACCESS EXCLUSIVE on the parent. It can lose to the same traffic that caused the interruption.
 
-When one transaction locks several partitioned parents, with plain `DETACH PARTITION` or the statements [PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) reports, [PGM026](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm026) reports that as well: each parent stays locked while the transaction waits for the next.
+When one transaction locks several partitioned parents, each parent stays locked while the transaction waits for the next. [PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) says so for the statements it reports, but does not count a parent locked only by a plain `DETACH PARTITION`: detach from one parent per transaction.
 
 **Example**:
 ```sql
@@ -715,7 +715,7 @@ The rule does not fire when the same migration also drops the parent, whether by
 
 Both fixes below assume the parent has no `DEFAULT` partition, which the linter does not track. PostgreSQL's documentation says that `DETACH PARTITION ... CONCURRENTLY` is not allowed while the partitioned table has a default partition. With one, the detach has to be the plain form, which takes ACCESS EXCLUSIVE on the parent: give it a short migration of its own so that the lock is held as briefly as possible. [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004) reports that plain detach all the same. The documentation also says that `ATTACH PARTITION` takes ACCESS EXCLUSIVE on the default partition, and scans it for rows that belong in the new partition unless a `CHECK` constraint on the default partition already excludes the new partition's bounds.
 
-When one transaction locks several parents this way, [PGM026](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm026) reports that as well: each parent stays locked while the transaction waits for the next.
+When one transaction locks two or more parents this way, each finding in it also names all of those parents. A transaction holds every lock it takes until it ends, so each parent stays locked while the transaction waits for the next parent's lock behind the traffic already running there, and if one lock times out, the work on every parent rolls back. A transaction is the whole file when the migration tool runs it in a transaction (`run_in_transaction = true`, which also models golang-migrate's default mode), up to a `COMMIT` in the file and again after it; otherwise a `BEGIN ... COMMIT` block, or one statement on its own. `DROP TABLE a, b` is one statement, and so one transaction, even when `a` and `b` are partitions of different parents. The fixes below avoid the ACCESS EXCLUSIVE lock altogether. Where the locks are acceptable, change one parent per transaction, so that each lock is held only for that parent's own work; a separate migration per parent is the safest way to get there. A parent locked only by a plain `DETACH PARTITION` is not counted with the others.
 
 **Example**:
 ```sql
@@ -747,44 +747,6 @@ ALTER TABLE measurements_2025 VALIDATE CONSTRAINT measurements_2025_bound;
 ALTER TABLE measurements ATTACH PARTITION measurements_2025
     FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
 ```
-
----
-
-### PGM026 — One transaction locks several partitioned parent tables
-{: #pgm026}
-
-**Severity**: Critical
-
-Detects one transaction that takes ACCESS EXCLUSIVE on two or more partitioned parent tables that existed before the change. `DROP TABLE` of a partition and `CREATE TABLE ... PARTITION OF` each lock the partition's parent ([PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024)), as does a plain `ALTER TABLE ... DETACH PARTITION` ([PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004)), and a transaction holds every lock it takes until it ends. Once the transaction has locked the first parent, reads and writes routed through it wait, and they go on waiting while the transaction queues for the next parent's lock behind the traffic already running there. Each further parent adds its wait to the time the earlier ones stay blocked. If one of those locks cannot be taken, because a `lock_timeout` expires or the transaction deadlocks with application traffic that touches two of the parents, the transaction aborts: the work on every parent rolls back, after the earlier parents were blocked for nothing.
-
-The rule looks at each transaction of the migration on its own: the whole file when the migration tool runs it in a transaction, a `BEGIN ... COMMIT` block, or one statement outside a transaction block. A `COMMIT` in a file the tool runs in a transaction ends the tool's transaction, and the statements after it run in a new one, which the rule counts on its own. `DROP TABLE a, b` is one statement, and so one transaction, that locks the parents of both `a` and `b`: it holds the lock on `a`'s parent while it waits for `b`'s. The rule fires once per transaction that locks two or more parents, at the first statement that locks one, and names them all. golang-migrate's default mode runs a file of several statements as one implicit transaction, which `run_in_transaction = true` models; with `false`, the rule counts each statement on its own and misses two parents locked in such a file.
-
-`ATTACH PARTITION` and `DETACH PARTITION ... CONCURRENTLY` do not count. They take only SHARE UPDATE EXCLUSIVE on the parent, which lets reads and writes go on, and `DETACH ... CONCURRENTLY` cannot run inside a transaction block at all. Dropping a partition that the migration detached earlier locks no parent either, as the table is no longer a partition, but a plain `DETACH` before the drop has already locked the parent and counts. A parent created in the same change does not count, as nothing uses it yet. Nor does a parent the migration itself drops, in any of its transactions: reads and writes routed through it fail once the migration has run, whichever statement locked it first.
-
-PGM024 flags the same `DROP TABLE` and `CREATE TABLE ... PARTITION OF` statements (one finding per parent in the unit), and PGM004 each plain `DETACH PARTITION`: they say that each parent gets locked, this rule that one transaction holds several of those locks at once. Their fixes (detach the partition concurrently, then drop it; create the new table standalone, then attach it) avoid the ACCESS EXCLUSIVE lock and so clear this rule as well. Where the ACCESS EXCLUSIVE locks are acceptable, change one parent per transaction, so that each lock is held only for that parent's own work. A separate migration per parent is the safest way to get there. A `COMMIT` inside a migration the tool runs in a transaction does split it, but if a statement after the `COMMIT` fails, the migration is left half applied.
-
-**Example** (bad):
-```sql
-BEGIN;
-DROP TABLE measurements_2023;
-CREATE TABLE readings_2026 PARTITION OF readings
-    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
-COMMIT;
-```
-
-**Fix** where the ACCESS EXCLUSIVE locks are acceptable: one migration per parent:
-```sql
--- Migration 1: locks measurements only
-DROP TABLE measurements_2023;
-```
-
-```sql
--- Migration 2: locks readings only
-CREATE TABLE readings_2026 PARTITION OF readings
-    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
-```
-
-[PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) still reports both statements, as each one locks its parent. Its fixes clear both rules.
 
 ---
 
@@ -1600,7 +1562,6 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
 | [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
 | [PGM024](#pgm024) | Critical | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM026](#pgm026) | Critical | On | One transaction locks several partitioned parent tables |
 | [PGM027](#pgm027) | Major | On | Statement fails against the schema from earlier migrations |
 | [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
 | [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |

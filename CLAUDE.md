@@ -182,9 +182,9 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 - **MINOR**: Potentially unintended behavior
 - **INFO**: Informational findings
 
-#### Rules (51 total, plus PGM901)
+#### Rules (50 total, plus PGM901)
 
-**0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations, several partitioned parents locked in one transaction, statements that fail against the schema from earlier migrations.
+**0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together), statements that fail against the schema from earlier migrations.
 **1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point. PGM108 (varchar(n)) is opt-in.
 **2xx — Destructive Operations** (PGM201–PGM205): DROP TABLE, DROP TABLE CASCADE, TRUNCATE, TRUNCATE CASCADE, DROP SCHEMA CASCADE.
 **3xx — DML in Migrations** (PGM302–PGM303): UPDATE, DELETE on existing tables.
@@ -303,7 +303,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation
 - `paired-downs/` - Down pairing: go-migrate `.down.sql` files that sort before their `.up.sql` and are linted right after it, and `000003_scale_down.sql`, a forward migration named like a down, which has no up and gets the stderr warning when linted
-- `partition-lock-hazard/` - PGM024 and PGM026: a repartition of 5 partitioned parents in one transaction (PGM024: one finding per parent; PGM026: one finding naming all five), the safe DETACH CONCURRENTLY then DROP, and two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (neither rule fires)
+- `partition-lock-hazard/` - PGM024: a repartition of 5 partitioned parents in one transaction (one finding per parent, each naming all five), the safe DETACH CONCURRENTLY then DROP, two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (no finding), and `V005__parents_locked_alone_then_together.sql`, where per-unit dedup keeps only the single-parent findings, so none names both parents
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
 - `schema-qualified/` - Schema-qualified names and cross-schema references
 - `suppressed/` - All violations suppressed, expect 0 findings

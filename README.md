@@ -8,7 +8,7 @@ Static analyzer for PostgreSQL migration files.
 
 ## What it does
 
-pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 51 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
+pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 50 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
 
 Output formats are SARIF (for GitHub Code Scanning inline PR annotations) and human-readable text.
 
@@ -147,7 +147,7 @@ Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax su
 
 ## Rules
 
-pg-migration-lint ships with 51 rules across seven categories. 47 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 50 rules across seven categories. 46 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
 - **Unsafe DDL (PGM001-PGM027)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
 `VACUUM FULL`, `CLUSTER`, statements that fail against the schema from earlier migrations.
@@ -225,10 +225,10 @@ strategy = "filename_lexicographic"
 default_schema = "public"
 
 # Whether plain SQL files run inside a transaction by default. PGM003
-# (CONCURRENTLY inside a transaction) and PGM026 (one transaction locks
-# several partitioned parents) read it, along with the file's own BEGIN,
-# COMMIT and ROLLBACK. With true, a COMMIT in the file ends the
-# transaction, and the statements after it run in a new one.
+# (CONCURRENTLY inside a transaction) and PGM024 (which names the
+# partitioned parents one transaction locks) read it, along with the
+# file's own BEGIN, COMMIT and ROLLBACK. With true, a COMMIT in the file
+# ends the transaction, and the statements after it run in a new one.
 #   golang-migrate, default mode: leave it true. golang-migrate sends the
 #     whole file as one query, and PostgreSQL runs a query of several
 #     statements as one transaction.
@@ -294,7 +294,7 @@ group_threshold = 5
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025, PGM301 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM026, PGM301 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 # Default: []
 disabled = []
@@ -351,7 +351,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
-The ID of a removed rule (PGM012, PGM023, PGM025, PGM301 and PGM507, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
+The ID of a removed rule (PGM012, PGM023, PGM025, PGM026, PGM301 and PGM507, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.
 
