@@ -243,7 +243,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm021, SHOP),
     schema(RuleId::Pgm022, SHOP_WITH_INDEXES),
     schema(RuleId::Pgm024, PARTITIONED),
-    schema(RuleId::Pgm026, PARTITIONED),
     schema(RuleId::Pgm201, SHOP),
     schema(RuleId::Pgm202, SHOP),
     schema(
@@ -309,13 +308,7 @@ struct KeptFinding {
 /// The findings at MAJOR or above that a `**Fix**` is documented to keep.
 /// The doc has to say so next to the fix; `because` says why the fix is
 /// shown all the same.
-const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[KeptFinding {
-    doc: RuleId::Pgm026,
-    fix: "**Fix** where the ACCESS EXCLUSIVE locks are acceptable",
-    keeps: RuleId::Pgm024,
-    because: "one migration per parent ends PGM026 without the detach and attach that \
-                  PGM024 asks for; the doc points to those as the fix that clears both",
-}];
+const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[];
 
 struct BlockNotLinted {
     doc: RuleId,

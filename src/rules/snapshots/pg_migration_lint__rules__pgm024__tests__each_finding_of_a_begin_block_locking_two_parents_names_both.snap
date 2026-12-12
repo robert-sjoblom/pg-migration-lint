@@ -1,0 +1,16 @@
+---
+source: src/rules/pgm024.rs
+expression: findings
+---
+- rule_id: PGM024
+  severity: Critical
+  message: "DROP TABLE 'measurements_2023' is a partition of 'measurements': this acquires ACCESS EXCLUSIVE on 'measurements' for the duration, blocking all reads and writes routed through it until commit — and the data is permanently lost. DETACH PARTITION 'measurements_2023' CONCURRENTLY first, then drop the now-standalone table. The same transaction takes ACCESS EXCLUSIVE on 2 partitioned parents ('measurements', 'readings') and holds each lock until it ends: each parent stays locked while the transaction waits for the next, and if a lock times out, the work on every parent rolls back. If these locks are acceptable, change one parent per transaction, for example one migration per parent."
+  file: migrations/010.sql
+  start_line: 2
+  end_line: 2
+- rule_id: PGM024
+  severity: Critical
+  message: "CREATE TABLE 'readings_2025' PARTITION OF 'readings' acquires ACCESS EXCLUSIVE on 'readings' for the duration, blocking all reads and writes routed through it until commit. Create 'readings_2025' as a standalone table and ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE EXCLUSIVE on the parent. The same transaction takes ACCESS EXCLUSIVE on 2 partitioned parents ('measurements', 'readings') and holds each lock until it ends: each parent stays locked while the transaction waits for the next, and if a lock times out, the work on every parent rolls back. If these locks are acceptable, change one parent per transaction, for example one migration per parent."
+  file: migrations/010.sql
+  start_line: 3
+  end_line: 3

@@ -1,8 +1,8 @@
-//! The pre-existing partitioned parent a statement takes ACCESS EXCLUSIVE
-//! on. PGM024 reports each `DROP TABLE` and `CREATE TABLE ... PARTITION OF`
-//! that locks one (PGM004 reports a plain `DETACH PARTITION`), and PGM026
-//! counts the parents one transaction locks. A parent the unit itself drops
-//! is not one of them.
+//! The pre-existing partitioned parent a `DROP TABLE` or
+//! `CREATE TABLE ... PARTITION OF` takes ACCESS EXCLUSIVE on. PGM024 reports
+//! each such statement and names the parents one transaction locks together.
+//! A parent the unit itself drops is not one of them. A plain
+//! `DETACH PARTITION` locks its parent too, but PGM004 reports that.
 
 use std::collections::HashSet;
 
@@ -15,7 +15,7 @@ use crate::rules::LintContext;
 pub(super) struct ParentLock<'s> {
     /// What the statement does to the partition.
     pub(super) statement: ParentLockingStatement,
-    /// The partition the statement drops, creates or detaches.
+    /// The partition the statement drops or creates.
     pub(super) child: &'s ResolvedName,
     /// The parent the statement locks.
     pub(super) parent: LockedParent,
@@ -28,10 +28,6 @@ pub(super) enum ParentLockingStatement {
     DropPartition,
     /// `CREATE TABLE child PARTITION OF parent`.
     CreatePartitionOf,
-    /// `ALTER TABLE parent DETACH PARTITION child` without `CONCURRENTLY`.
-    /// `DETACH ... CONCURRENTLY` takes only SHARE UPDATE EXCLUSIVE on the
-    /// parent, so it is not one of these.
-    PlainDetachPartition,
 }
 
 /// A partitioned parent a statement locks.
@@ -49,7 +45,7 @@ pub(super) struct ParentLocks<'s> {
     /// dropping it (a `DETACH` after the `DROP` fails), so the child is no
     /// partition when it is dropped and the drop locks no parent. Detaching
     /// it `CONCURRENTLY` first is the safe pattern PGM004 recommends; a plain
-    /// `DETACH` takes ACCESS EXCLUSIVE on the parent itself, which `taken_by`
+    /// `DETACH` takes ACCESS EXCLUSIVE on the parent itself, which PGM004
     /// reports.
     detached_in_unit: HashSet<&'s RelationName>,
     /// Tables the unit drops by name, in any of its transactions and at any
@@ -128,8 +124,7 @@ impl<'s> ParentLocks<'s> {
 
     /// The pre-existing parent `node` takes ACCESS EXCLUSIVE on, if any. A
     /// parent counts when it is in `catalog_before`, not created in the
-    /// change and not dropped by the unit; the parent of a plain
-    /// `DETACH PARTITION` must also be partitioned there.
+    /// change and not dropped by the unit.
     pub(super) fn taken_by(
         &self,
         node: &'s IrNode,
@@ -179,31 +174,6 @@ impl<'s> ParentLocks<'s> {
                     parent: LockedParent {
                         key: parent_name.relation().clone(),
                         display_name: parent_name.display_name(),
-                    },
-                })
-            }
-            IrNode::AlterTable(at) => {
-                let child = at.actions.iter().find_map(|action| match action {
-                    AlterTableAction::DetachPartition {
-                        child,
-                        concurrent: false,
-                    } => Some(child),
-                    _ => None,
-                })?;
-                let parent_key = at.name.relation();
-                let parent_is_partitioned = ctx
-                    .catalog_before
-                    .get_table(parent_key)
-                    .is_some_and(|parent| parent.is_partitioned);
-                if !parent_is_partitioned || !ctx.is_existing_table(parent_key) {
-                    return None;
-                }
-                Some(ParentLock {
-                    statement: ParentLockingStatement::PlainDetachPartition,
-                    child,
-                    parent: LockedParent {
-                        key: parent_key.clone(),
-                        display_name: at.name.display_name(),
                     },
                 })
             }

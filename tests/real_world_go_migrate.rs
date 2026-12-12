@@ -69,6 +69,30 @@ fn the_one_finding_of(rule: RuleId, file_name: &str) -> Finding {
     of_the_rule.remove(0)
 }
 
+fn pgm024_several_parents_sentences(file_name: &str, run_in_transaction: bool) -> Vec<String> {
+    lint_only(file_name, run_in_transaction)
+        .into_iter()
+        .filter(|finding| finding.rule_id == RuleId::Pgm024)
+        .map(|finding| {
+            finding
+                .message
+                .find("The same transaction")
+                .map(|start| finding.message[start..].to_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn holds_together(parent_names: &str) -> String {
+    format!(
+        "The same transaction takes ACCESS EXCLUSIVE on 2 partitioned parents ({parent_names}) \
+         and holds each lock until it ends: each parent stays locked while the transaction \
+         waits for the next, and if a lock times out, the work on every parent rolls back. If \
+         these locks are acceptable, change one parent per transaction, for example one \
+         migration per parent."
+    )
+}
+
 fn unit_ids_and_down_flags() -> Vec<(String, bool)> {
     SqlLoader::default()
         .load(&[migrations_dir()])
@@ -104,7 +128,6 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
         [
             (RuleId::Pgm024, 19),
             (RuleId::Pgm024, 41),
-            (RuleId::Pgm026, 19),
             (RuleId::Pgm302, 52),
             (RuleId::Pgm402, 19),
             (RuleId::Pgm402, 23),
@@ -119,6 +142,13 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
             (RuleId::Pgm502, 41),
             (RuleId::Pgm502, 44),
             (RuleId::Pgm502, 47),
+        ]
+    );
+    assert_eq!(
+        pgm024_several_parents_sentences("000007_partition_loans.up.sql", IN_A_TRANSACTION),
+        [
+            holds_together("'loans', 'loan_notes'"),
+            holds_together("'loans', 'loan_notes'"),
         ]
     );
 }
@@ -179,13 +209,12 @@ fn unique_indexes_built_concurrently_and_promoted_to_primary_keys_get_no_finding
 }
 
 #[test]
-fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reported_once_per_parent_and_once_for_the_transaction()
+fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reported_once_per_parent_naming_both()
  {
     let file_name = "000012_split_2026_into_quarters.up.sql";
     let expected = [
         (RuleId::Pgm024, 3),
         (RuleId::Pgm024, 4),
-        (RuleId::Pgm026, 3),
         (RuleId::Pgm201, 3),
         (RuleId::Pgm201, 4),
         (RuleId::Pgm401, 3),
@@ -200,6 +229,19 @@ fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reporte
 
     assert_eq!(reported(file_name), expected);
     assert_eq!(reported_outside_a_transaction(file_name), expected);
+
+    let both_findings_name_both_parents = [
+        holds_together("'loan_notes', 'loans'"),
+        holds_together("'loan_notes', 'loans'"),
+    ];
+    assert_eq!(
+        pgm024_several_parents_sentences(file_name, IN_A_TRANSACTION),
+        both_findings_name_both_parents
+    );
+    assert_eq!(
+        pgm024_several_parents_sentences(file_name, OUTSIDE_A_TRANSACTION),
+        both_findings_name_both_parents
+    );
 }
 
 #[test]

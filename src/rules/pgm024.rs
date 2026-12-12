@@ -1,7 +1,9 @@
 #![doc = include_str!("docs/pgm024.md")]
 
 use crate::parser::ir::{IrNode, Located};
-use crate::rules::partition_parent_lock::{ParentLockingStatement, ParentLocks};
+use crate::rules::partition_parent_lock::{
+    LockedParent, ParentLock, ParentLockingStatement, ParentLocks,
+};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str =
@@ -17,36 +19,84 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let parent_locks = ParentLocks::of_unit(statements);
-    statements
+    ctx.transaction_windows(statements)
         .iter()
-        .filter_map(|stmt| {
-            let lock = parent_locks.taken_by(&stmt.node, ctx)?;
-            let child = lock.child.display_name();
-            let parent = &lock.parent.display_name;
-            let message = match lock.statement {
-                ParentLockingStatement::DropPartition => format!(
-                    "DROP TABLE '{child}' is a partition of '{parent}': this acquires ACCESS \
-                     EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes \
-                     routed through it until commit — and the data is permanently lost. \
-                     DETACH PARTITION '{child}' CONCURRENTLY first, then drop the \
-                     now-standalone table.",
-                ),
-                ParentLockingStatement::CreatePartitionOf => format!(
-                    "CREATE TABLE '{child}' PARTITION OF '{parent}' acquires ACCESS EXCLUSIVE on \
-                     '{parent}' for the duration, blocking all reads and writes routed \
-                     through it until commit. Create '{child}' as a standalone table and \
-                     ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE \
-                     EXCLUSIVE on the parent.",
-                ),
-                // PGM004 reports a plain DETACH PARTITION.
-                ParentLockingStatement::PlainDetachPartition => return None,
-            };
-            Some(
-                rule.make_finding(message, ctx.file, &stmt.span)
-                    .with_dedup_key(lock.parent.key),
-            )
+        .flat_map(|window| {
+            let reported: Vec<_> = window
+                .statements_in(statements)
+                .iter()
+                .filter_map(|stmt| {
+                    let lock = parent_locks.taken_by(&stmt.node, ctx)?;
+                    let message = locked_parent_message(&lock);
+                    Some((stmt, lock.parent, message))
+                })
+                .collect();
+            let held_together =
+                several_parents_held_together(reported.iter().map(|(_, parent, _)| parent));
+            reported
+                .into_iter()
+                .map(|(stmt, parent, message)| {
+                    let message = match &held_together {
+                        Some(held_together) => format!("{message} {held_together}"),
+                        None => message,
+                    };
+                    rule.make_finding(message, ctx.file, &stmt.span)
+                        .with_dedup_key(parent.key)
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
+}
+
+fn locked_parent_message(lock: &ParentLock<'_>) -> String {
+    let child = lock.child.display_name();
+    let parent = &lock.parent.display_name;
+    match lock.statement {
+        ParentLockingStatement::DropPartition => format!(
+            "DROP TABLE '{child}' is a partition of '{parent}': this acquires ACCESS \
+             EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes \
+             routed through it until commit — and the data is permanently lost. \
+             DETACH PARTITION '{child}' CONCURRENTLY first, then drop the \
+             now-standalone table.",
+        ),
+        ParentLockingStatement::CreatePartitionOf => format!(
+            "CREATE TABLE '{child}' PARTITION OF '{parent}' acquires ACCESS EXCLUSIVE on \
+             '{parent}' for the duration, blocking all reads and writes routed \
+             through it until commit. Create '{child}' as a standalone table and \
+             ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE \
+             EXCLUSIVE on the parent.",
+        ),
+    }
+}
+
+/// The sentences added to each finding of a transaction whose reported
+/// statements lock two or more distinct parents. Names each parent once, in
+/// the order the transaction first locks it.
+fn several_parents_held_together<'p>(
+    parents: impl Iterator<Item = &'p LockedParent>,
+) -> Option<String> {
+    let mut distinct: Vec<&LockedParent> = Vec::new();
+    for parent in parents {
+        if !distinct.iter().any(|seen| seen.key == parent.key) {
+            distinct.push(parent);
+        }
+    }
+    if distinct.len() < 2 {
+        return None;
+    }
+    let names = distinct
+        .iter()
+        .map(|parent| format!("'{}'", parent.display_name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "The same transaction takes ACCESS EXCLUSIVE on {count} partitioned parents \
+         ({names}) and holds each lock until it ends: each parent stays locked while the \
+         transaction waits for the next, and if a lock times out, the work on every parent \
+         rolls back. If these locks are acceptable, change one parent per transaction, for \
+         example one migration per parent.",
+        count = distinct.len(),
+    ))
 }
 
 #[cfg(test)]
@@ -375,6 +425,242 @@ mod tests {
         assert_eq!(
             finding_lines(sql, run_in_transaction),
             expected_finding_lines
+        );
+    }
+
+    fn findings_for(sql: &str, run_in_transaction: bool) -> Vec<Finding> {
+        let before = measurements_and_readings_partitioned();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: run_in_transaction);
+        rule_id().check(&normalized(parse_sql(sql)), &ctx)
+    }
+
+    fn several_parents_sentences(finding: &Finding) -> Option<&str> {
+        finding
+            .message
+            .find("The same transaction")
+            .map(|start| &finding.message[start..])
+    }
+
+    const HOLDS_MEASUREMENTS_THEN_READINGS: &str = "The same transaction takes ACCESS EXCLUSIVE \
+         on 2 partitioned parents ('measurements', 'readings') and holds each lock until it \
+         ends: each parent stays locked while the transaction waits for the next, and if a \
+         lock times out, the work on every parent rolls back. If these locks are acceptable, \
+         change one parent per transaction, for example one migration per parent.";
+
+    #[test]
+    fn each_finding_of_a_begin_block_locking_two_parents_names_both() {
+        let findings = findings_for(
+            "BEGIN;\n\
+             DROP TABLE measurements_2023;\n\
+             CREATE TABLE readings_2025 PARTITION OF readings FOR VALUES FROM (20) TO (30);\n\
+             COMMIT;",
+            false,
+        );
+
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::run_in_transaction(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE readings_2023;",
+        true
+    )]
+    #[case::one_drop_table_outside_a_transaction_block(
+        "DROP TABLE measurements_2023, readings_2023;",
+        false
+    )]
+    #[case::begin_block_under_run_in_transaction(
+        "BEGIN;\n\
+         DROP TABLE measurements_2023;\n\
+         DROP TABLE readings_2023;\n\
+         COMMIT;",
+        true
+    )]
+    fn each_finding_names_both_parents_locked_in_one_transaction(
+        #[case] sql: &str,
+        #[case] run_in_transaction: bool,
+    ) {
+        let findings = findings_for(sql, run_in_transaction);
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [
+                Some(HOLDS_MEASUREMENTS_THEN_READINGS),
+                Some(HOLDS_MEASUREMENTS_THEN_READINGS)
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::one_autocommit_statement_per_parent(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE readings_2023;",
+        false
+    )]
+    #[case::one_begin_block_per_parent(
+        "BEGIN;\n\
+         DROP TABLE measurements_2023;\n\
+         COMMIT;\n\
+         BEGIN;\n\
+         DROP TABLE readings_2023;\n\
+         COMMIT;",
+        false
+    )]
+    #[case::commit_between_the_parents_under_run_in_transaction(
+        "DROP TABLE measurements_2023;\n\
+         COMMIT;\n\
+         DROP TABLE readings_2023;",
+        true
+    )]
+    fn two_parents_locked_in_separate_transactions_keep_the_single_parent_message(
+        #[case] sql: &str,
+        #[case] run_in_transaction: bool,
+    ) {
+        let findings = findings_for(sql, run_in_transaction);
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn one_parent_locked_by_several_statements_of_one_transaction_keeps_the_single_parent_message()
+    {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE measurements_2024;\n\
+             CREATE TABLE measurements_2025 PARTITION OF measurements\n\
+                 FOR VALUES FROM (20) TO (30);",
+            true,
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [None, None, None]
+        );
+    }
+
+    #[test]
+    fn names_each_parent_once_in_the_order_the_transaction_first_locks_it() {
+        let findings = findings_for(
+            "DROP TABLE readings_2023;\n\
+             DROP TABLE measurements_2023;\n\
+             CREATE TABLE readings_2025 PARTITION OF readings FOR VALUES FROM (20) TO (30);\n\
+             DROP TABLE measurements_2024;",
+            true,
+        );
+
+        let holds_readings_then_measurements = HOLDS_MEASUREMENTS_THEN_READINGS.replace(
+            "('measurements', 'readings')",
+            "('readings', 'measurements')",
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [Some(holds_readings_then_measurements.as_str()); 4]
+        );
+    }
+
+    #[test]
+    fn parents_with_the_same_bare_name_in_two_schemas_are_both_named() {
+        let before = catalog_from_sql(
+            "CREATE TABLE readings (id bigint NOT NULL) PARTITION BY RANGE (id);
+             CREATE SCHEMA audit;
+             CREATE TABLE audit.readings (id bigint NOT NULL) PARTITION BY RANGE (id);",
+        );
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: true);
+
+        let findings = rule_id().check(
+            &normalized(parse_sql(
+                "CREATE TABLE readings_2025 PARTITION OF readings FOR VALUES FROM (20) TO (30);\n\
+                 CREATE TABLE audit.readings_2025 PARTITION OF audit.readings\n\
+                     FOR VALUES FROM (20) TO (30);",
+            )),
+            &ctx,
+        );
+
+        let holds_both_readings = HOLDS_MEASUREMENTS_THEN_READINGS.replace(
+            "('measurements', 'readings')",
+            "('readings', 'audit.readings')",
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [Some(holds_both_readings.as_str()); 2]
+        );
+    }
+
+    #[test]
+    fn a_parent_locked_only_by_a_plain_detach_is_not_counted_with_the_others() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             ALTER TABLE readings DETACH PARTITION readings_2023;",
+            true,
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.start_line, several_parents_sentences(finding)))
+                .collect::<Vec<_>>(),
+            [(1, None)]
+        );
+    }
+
+    #[test]
+    fn a_parent_the_unit_drops_is_not_counted_with_the_others() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE readings_2023;\n\
+             DROP TABLE readings;",
+            true,
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.start_line, several_parents_sentences(finding)))
+                .collect::<Vec<_>>(),
+            [(1, None)]
+        );
+    }
+
+    #[test]
+    fn a_transaction_locking_two_parents_does_not_change_the_message_in_the_units_other_transactions()
+     {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             COMMIT;\n\
+             DROP TABLE measurements_2024;\n\
+             DROP TABLE readings_2023;",
+            true,
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.start_line, several_parents_sentences(finding)))
+                .collect::<Vec<_>>(),
+            [
+                (1, None),
+                (3, Some(HOLDS_MEASUREMENTS_THEN_READINGS)),
+                (4, Some(HOLDS_MEASUREMENTS_THEN_READINGS))
+            ]
         );
     }
 
