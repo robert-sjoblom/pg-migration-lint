@@ -599,22 +599,55 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
     }
 }
 
-/// True when the `USING` expression `expr` of `ALTER COLUMN column TYPE
-/// new_type` is just the column: `column`, `(column)`, or either cast to
-/// `new_type`. PostgreSQL converts the column the same way without `USING`.
+/// True when the `USING` expression `expr` of `ALTER TABLE table ALTER COLUMN
+/// column TYPE new_type` is just the column: `column`, `(column)`,
+/// `table.column`, or any of them cast to `new_type`. PostgreSQL converts the
+/// column the same way without `USING`.
 fn is_plain_conversion_of(
     expr: &pg_query::protobuf::Node,
+    table: &QualifiedName,
     column: &str,
     new_type: &TypeName,
 ) -> bool {
-    let is_the_column =
-        |node: &pg_query::protobuf::Node| parenthesized_column(node).as_deref() == Some(column);
+    let is_the_column = |node: &pg_query::protobuf::Node| {
+        parenthesized_column(node).as_deref() == Some(column)
+            || is_column_qualified_by_its_table(node, table, column)
+    };
     match expr.node.as_ref() {
         Some(NodeEnum::TypeCast(cast)) => {
             cast.arg.as_deref().is_some_and(is_the_column)
                 && extract_type_name(cast.type_name.as_ref()).0 == *new_type
         }
         _ => is_the_column(expr),
+    }
+}
+
+/// True when `expr` is `table.column`, or `schema.table.column` with the
+/// schema the statement wrote for `table`.
+fn is_column_qualified_by_its_table(
+    expr: &pg_query::protobuf::Node,
+    table: &QualifiedName,
+    column: &str,
+) -> bool {
+    let Some(NodeEnum::ColumnRef(column_ref)) = expr.node.as_ref() else {
+        return false;
+    };
+    let fields: Option<Vec<&str>> = column_ref
+        .fields
+        .iter()
+        .map(|field| match field.node.as_ref() {
+            Some(NodeEnum::String(name)) => Some(name.sval.as_str()),
+            _ => None,
+        })
+        .collect();
+    match fields.as_deref() {
+        Some([table_name, column_name]) => *table_name == table.name && *column_name == column,
+        Some([schema, table_name, column_name]) => {
+            table.schema.as_deref() == Some(*schema)
+                && *table_name == table.name
+                && *column_name == column
+        }
+        _ => false,
     }
 }
 
@@ -632,7 +665,7 @@ fn convert_alter_table(
             continue;
         };
 
-        let new_actions = convert_alter_table_cmd(cmd);
+        let new_actions = convert_alter_table_cmd(cmd, &name);
         actions.extend(new_actions);
     }
 
@@ -653,6 +686,7 @@ fn convert_alter_table(
 /// [`ConstraintOrigin::AddColumn`](crate::parser::ir::ConstraintOrigin::AddColumn).
 fn convert_alter_table_cmd(
     cmd: &pg_query::protobuf::AlterTableCmd,
+    table: &QualifiedName,
 ) -> Vec<AlterTableAction<QualifiedName>> {
     match cmd.subtype() {
         pg_query::protobuf::AlterTableType::AtAddColumn => {
@@ -709,7 +743,7 @@ fn convert_alter_table_cmd(
                 .unwrap_or_else(|| TypeName::simple(UNKNOWN_TYPE));
             let using = column_def
                 .and_then(|col| col.raw_default.as_deref())
-                .filter(|expr| !is_plain_conversion_of(expr, &cmd.name, &new_type))
+                .filter(|expr| !is_plain_conversion_of(expr, table, &cmd.name, &new_type))
                 .map(deparse_node);
 
             vec![AlterTableAction::AlterColumnType {

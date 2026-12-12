@@ -1,5 +1,5 @@
 -- @claim: ALTER COLUMN TYPE ... USING <expression> rewrites the table even for a pair of types that needs no rewrite without USING (PGM007)
--- @claim: USING that is just the column, alone, in parentheses or cast to the new type, converts as no USING does: no rewrite for such a pair
+-- @claim: USING that is just the column, alone, in parentheses, qualified by its table or cast to the new type, converts as no USING does: no rewrite for such a pair
 -- @claim: USING an expression rewrites even when the type does not change
 -- @min_version: 14
 
@@ -10,6 +10,7 @@ CREATE TABLE test_using(
     plain varchar(10),
     bare varchar(10),
     parens varchar(10),
+    qualified varchar(10),
     cast_to_new varchar(10),
     cast_to_new_length varchar(10),
     fn_call varchar(10),
@@ -18,7 +19,7 @@ CREATE TABLE test_using(
     amount numeric(10,2),
     seen timestamp
 );
-INSERT INTO test_using VALUES (1, 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 1.5, now());
+INSERT INTO test_using VALUES (1, 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 1.5, now());
 
 SELECT rewrite_trap_reset();
 ALTER TABLE test_using ALTER COLUMN plain TYPE text;
@@ -31,6 +32,10 @@ SELECT assert_false(rewrite_trap_fired(), 'varchar(10)->text USING bare does NOT
 SELECT rewrite_trap_reset();
 ALTER TABLE test_using ALTER COLUMN parens TYPE text USING (parens);
 SELECT assert_false(rewrite_trap_fired(), 'varchar(10)->text USING (parens) does NOT rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_using ALTER COLUMN qualified TYPE text USING test_using.qualified;
+SELECT assert_false(rewrite_trap_fired(), 'varchar(10)->text USING test_using.qualified does NOT rewrite');
 
 SELECT rewrite_trap_reset();
 ALTER TABLE test_using ALTER COLUMN cast_to_new TYPE text USING cast_to_new::text;

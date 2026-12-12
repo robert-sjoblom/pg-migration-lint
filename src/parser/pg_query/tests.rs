@@ -2456,6 +2456,8 @@ fn using_of_alter_column_type(sql: &str) -> Option<String> {
     "code::varchar(5)"
 )]
 #[case::another_column("TYPE text USING other", "other")]
+#[case::the_column_of_another_table("TYPE text USING u.code", "u.code")]
+#[case::the_column_of_the_table_in_another_schema("TYPE text USING audit.t.code", "audit.t.code")]
 #[case::cast_of_an_expression_to_the_new_type(
     "TYPE text USING upper(code)::text",
     "upper(code)::text"
@@ -2472,6 +2474,8 @@ fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[
 #[case::no_using("TYPE text")]
 #[case::the_column("TYPE text USING code")]
 #[case::the_column_in_parentheses("TYPE text USING (code)")]
+#[case::the_column_qualified_by_its_table("TYPE text USING t.code")]
+#[case::the_qualified_column_cast_to_the_new_type("TYPE text USING (t.code)::text")]
 #[case::the_column_cast_to_the_new_type("TYPE text USING code::text")]
 #[case::the_column_cast_with_the_new_length("TYPE varchar(20) USING CAST(code AS varchar(20))")]
 #[case::the_column_cast_under_another_type_name(
@@ -2480,6 +2484,16 @@ fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[
 fn using_that_is_just_the_column_is_dropped(#[case] alter_column: &str) {
     assert_eq!(
         using_of_alter_column_type(&format!("ALTER TABLE t ALTER COLUMN code {alter_column};")),
+        None
+    );
+}
+
+#[test]
+fn using_the_column_qualified_by_the_written_schema_and_table_is_dropped() {
+    assert_eq!(
+        using_of_alter_column_type(
+            "ALTER TABLE audit.t ALTER COLUMN code TYPE text USING audit.t.code;"
+        ),
         None
     );
 }

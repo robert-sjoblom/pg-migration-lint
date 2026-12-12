@@ -331,6 +331,7 @@ mod tests {
     #[rstest]
     #[case::the_column("code TYPE text USING code")]
     #[case::the_column_in_parentheses("code TYPE text USING (code)")]
+    #[case::the_column_qualified_by_its_table("code TYPE text USING orders.code")]
     #[case::the_column_cast_to_the_new_type("code TYPE text USING code::text")]
     fn using_that_is_just_the_column_is_judged_by_the_types_alone(#[case] alter_column: &str) {
         let findings = pgm007_findings(

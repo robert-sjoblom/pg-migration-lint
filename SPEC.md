@@ -362,7 +362,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `varbit(n)` → `varbit(m)` where `m > n`
   - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
 - Safe casts produce no finding. All other type changes fire as CRITICAL.
-- **`USING`**: a `USING` expression that computes a value rewrites the table whatever the two types are, so it fires as CRITICAL also for a pair on the allowlist, and its message says `... ('{col}': {old_type} → {new_type}) with a USING expression rewrites the entire table ...`. `USING` that is just the column, alone, in parentheses or cast to the new type, is treated as no `USING` (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
+- **`USING`**: a `USING` expression that computes a value rewrites the table whatever the two types are, so it fires as CRITICAL also for a pair on the allowlist, and its message says `... ('{col}': {old_type} → {new_type}) with a USING expression rewrites the entire table ...`. `USING` that is just the column, alone, in parentheses, qualified by the altered table's name (`USING orders.code`) or cast to the new type, is treated as no `USING` (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table
