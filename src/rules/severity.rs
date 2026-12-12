@@ -33,21 +33,16 @@ impl Severity {
             Severity::Blocker => "Blocker",
         }
     }
+}
 
-    /// SonarQube severity string.
-    pub fn sonarqube_str(&self) -> &'static str {
-        match self {
+impl std::fmt::Display for Severity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
             Severity::Info => "INFO",
             Severity::Minor => "MINOR",
             Severity::Major => "MAJOR",
             Severity::Critical => "CRITICAL",
             Severity::Blocker => "BLOCKER",
-        }
-    }
-}
-
-impl std::fmt::Display for Severity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.sonarqube_str())
+        })
     }
 }

@@ -16,9 +16,8 @@ pub use crate::rules::transaction_window::{
 
 /// Base URL of the hosted rule reference (GitHub Pages).
 ///
-/// Cross-references inside `src/rules/docs/*.md` and the SonarQube rule
-/// descriptions both link here, so `rule_docs_tests` checks the markdown
-/// against this constant.
+/// Cross-references inside `src/rules/docs/*.md` link here, so
+/// `rule_docs_tests` checks the markdown against this constant.
 pub const DOCS_BASE_URL: &str = "https://robert-sjoblom.github.io/pg-migration-lint/rules";
 
 mod alter_table_check;

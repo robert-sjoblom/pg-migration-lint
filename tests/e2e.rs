@@ -413,68 +413,59 @@ fn test_sarif_output_file_created() {
     );
 }
 
+fn assert_exits_2_saying_sonarqube_was_removed(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Invalid configuration: the output format 'sonarqube' was removed in 3.0. \
+             Remaining formats: sarif, text"
+        ),
+        "stderr: {stderr}"
+    );
+}
+
 #[test]
-fn test_sonarqube_output_file_created() {
+fn a_config_asking_for_the_removed_sonarqube_format_is_a_config_error() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
-
     let config_path = write_temp_config(
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
-        &["sonarqube"],
+        &["sarif", "sonarqube"],
         "critical",
     );
 
-    let changed = comma_join(&changed_migration_files("all-rules"));
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
 
-    let _output = run_lint(&[
+    assert_exits_2_saying_sonarqube_was_removed(&output);
+    assert!(!output_dir.exists(), "no report is written");
+}
+
+#[test]
+fn the_format_flag_asking_for_the_removed_sonarqube_format_is_a_config_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = fixture_path("all-rules").join("migrations");
+    let output_dir = tmp.path().join("output");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations_dir.to_string_lossy(),
+        &output_dir.to_string_lossy(),
+        &["sarif"],
+        "critical",
+    );
+
+    let output = run_lint(&[
         "--config",
         &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
         "--format",
         "sonarqube",
     ]);
 
-    let sonar_path = output_dir.join("findings.json");
-    assert!(
-        sonar_path.exists(),
-        "SonarQube JSON file should be created at {}",
-        sonar_path.display()
-    );
-
-    let content = std::fs::read_to_string(&sonar_path).expect("read SonarQube JSON");
-    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse SonarQube JSON");
-
-    let issues = parsed["issues"]
-        .as_array()
-        .expect("issues should be an array");
-    assert!(
-        !issues.is_empty(),
-        "SonarQube issues should not be empty for all-rules fixture"
-    );
-
-    // Verify top-level rules array exists with engineId
-    let rules = parsed["rules"]
-        .as_array()
-        .expect("rules should be an array");
-    assert!(
-        !rules.is_empty(),
-        "SonarQube rules should not be empty for all-rules fixture"
-    );
-    for rule in rules {
-        assert_eq!(rule["engineId"], "pg-migration-lint");
-    }
-
-    // Verify each issue has required fields (10.3+ slim format)
-    for issue in issues {
-        assert!(issue["ruleId"].is_string());
-        assert!(issue["effortMinutes"].is_u64());
-        assert!(issue["primaryLocation"]["message"].is_string());
-        assert!(issue["primaryLocation"]["filePath"].is_string());
-    }
+    assert_exits_2_saying_sonarqube_was_removed(&output);
+    assert!(!output_dir.exists(), "no report is written");
 }
 
 #[test]
@@ -1332,8 +1323,8 @@ fn test_fail_on_cli_override() {
 
 #[test]
 fn test_full_pipeline_with_findings() {
-    // Showcase E2E test: run against all-rules fixture, generate both SARIF
-    // and SonarQube output, verify exit code, output files, and content.
+    // Showcase E2E test: run against all-rules fixture, generate SARIF
+    // output, verify exit code, output file, and content.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -1342,7 +1333,7 @@ fn test_full_pipeline_with_findings() {
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
-        &["sarif", "sonarqube"],
+        &["sarif"],
         "info",
     );
     // Some rules are opt-in by default (see
@@ -1396,27 +1387,6 @@ fn test_full_pipeline_with_findings() {
     let sarif_results = sarif["runs"][0]["results"]
         .as_array()
         .expect("SARIF results array");
-
-    // Verify SonarQube output file
-    let sonar_path = output_dir.join("findings.json");
-    assert!(
-        sonar_path.exists(),
-        "SonarQube file should exist at {}",
-        sonar_path.display()
-    );
-    let sonar_content = std::fs::read_to_string(&sonar_path).expect("read SonarQube");
-    let sonar: serde_json::Value = serde_json::from_str(&sonar_content).expect("parse SonarQube");
-
-    let sonar_issues = sonar["issues"].as_array().expect("SonarQube issues array");
-
-    // Both should have the same count
-    assert_eq!(
-        sarif_results.len(),
-        sonar_issues.len(),
-        "SARIF and SonarQube should have equal result counts: SARIF={}, SonarQube={}",
-        sarif_results.len(),
-        sonar_issues.len()
-    );
 
     // Should have found all the expected rules
     let sarif_rule_ids: std::collections::HashSet<&str> = sarif_results
@@ -1668,17 +1638,17 @@ fn test_go_migrate_fixture_via_binary() {
 
 #[test]
 fn test_multiple_format_outputs() {
-    // Verify that passing multiple formats via config produces all output files.
+    // Verify that passing multiple formats via config produces every report.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
 
-    // Config with both sarif and sonarqube as default formats
+    // Config with both sarif and text as default formats
     let config_path = write_temp_config(
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
-        &["sarif", "sonarqube"],
+        &["sarif", "text"],
         "critical",
     );
 
@@ -1699,14 +1669,13 @@ fn test_multiple_format_outputs() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Both files should be created
     assert!(
         output_dir.join("findings.sarif").exists(),
         "SARIF file should exist"
     );
     assert!(
-        output_dir.join("findings.json").exists(),
-        "SonarQube JSON file should exist"
+        String::from_utf8_lossy(&output.stdout).contains("PGM001"),
+        "the text report should be on stdout"
     );
 }
 
@@ -1847,56 +1816,9 @@ fn test_changed_files_bare_filename_does_not_match() {
 // ===========================================================================
 
 #[test]
-fn test_empty_changed_files_writes_empty_report() {
-    // When --changed-files is present but empty, selective mode is active:
-    // no files are linted, but the output report file is still written.
-    // This lets CI always invoke the tool and guarantees the report file exists.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let migrations_dir = fixture_path("all-rules").join("migrations");
-    let output_dir = tmp.path().join("output");
-
-    let config_path = write_temp_config(
-        tmp.path(),
-        &migrations_dir.to_string_lossy(),
-        &output_dir.to_string_lossy(),
-        &["sonarqube"],
-        "critical",
-    );
-
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        "",
-    ]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "Empty --changed-files should exit 0. stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    // Report file should exist with 0 issues
-    let sonar_path = output_dir.join("findings.json");
-    assert!(
-        sonar_path.exists(),
-        "SonarQube findings.json should be created even with empty --changed-files"
-    );
-
-    let content = std::fs::read_to_string(&sonar_path).expect("read findings.json");
-    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse JSON");
-    let issues = parsed["issues"].as_array().expect("issues array");
-    assert!(
-        issues.is_empty(),
-        "Empty --changed-files should produce 0 issues, got {}",
-        issues.len()
-    );
-}
-
-#[test]
 fn test_empty_changed_files_from_writes_empty_report() {
-    // Same as above but using --changed-files-from with an empty file.
+    // Selective mode with an empty --changed-files-from file: nothing is
+    // linted, but the report file is still written.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -1905,7 +1827,7 @@ fn test_empty_changed_files_from_writes_empty_report() {
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
-        &["sonarqube"],
+        &["sarif"],
         "critical",
     );
 
@@ -1926,16 +1848,17 @@ fn test_empty_changed_files_from_writes_empty_report() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let sonar_path = output_dir.join("findings.json");
     assert!(
-        sonar_path.exists(),
-        "SonarQube findings.json should be created even with empty --changed-files-from"
+        output_dir.join("findings.sarif").exists(),
+        "findings.sarif should be created even with empty --changed-files-from"
     );
 }
 
 #[test]
 fn test_empty_changed_files_writes_empty_sarif() {
-    // Same as test_empty_changed_files_writes_empty_report but for SARIF output.
+    // When --changed-files is present but empty, selective mode is active:
+    // no files are linted, but the output report file is still written.
+    // This lets CI always invoke the tool and guarantees the report file exists.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -1985,88 +1908,6 @@ fn test_empty_changed_files_writes_empty_sarif() {
 // ===========================================================================
 // strip_prefix: finding paths get prefix stripped in reports
 // ===========================================================================
-
-#[test]
-fn test_strip_prefix_in_sonarqube_output() {
-    // Verify that output.strip_prefix removes the configured prefix from
-    // finding file paths in the emitted report.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let migrations_dir = fixture_path("all-rules").join("migrations");
-    let output_dir = tmp.path().join("output");
-
-    // Write a config with strip_prefix that matches the fixture path prefix.
-    // The migration files are at e.g. .../tests/fixtures/repos/all-rules/migrations/V002__violations.sql
-    // We'll strip everything up to and including "repos/" so the path becomes
-    // all-rules/migrations/V002__violations.sql
-    let prefix_to_strip = format!(
-        "{}/",
-        fixture_path("all-rules")
-            .parent()
-            .expect("parent")
-            .to_string_lossy()
-    );
-
-    let config_content = format!(
-        r#"[migrations]
-paths = ["{}"]
-strategy = "filename_lexicographic"
-
-[output]
-formats = ["sonarqube"]
-dir = "{}"
-strip_prefix = "{}"
-
-[cli]
-fail_on = "info"
-"#,
-        migrations_dir.to_string_lossy(),
-        output_dir.to_string_lossy(),
-        prefix_to_strip,
-    );
-
-    let config_path = tmp.path().join("pg-migration-lint.toml");
-    std::fs::write(&config_path, config_content).expect("write config");
-
-    let changed = comma_join(&changed_migration_files("all-rules"));
-
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-    ]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Should find violations. stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let sonar_path = output_dir.join("findings.json");
-    let content = std::fs::read_to_string(&sonar_path).expect("read findings.json");
-    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse JSON");
-
-    let issues = parsed["issues"].as_array().expect("issues array");
-    assert!(!issues.is_empty(), "Should have findings");
-
-    // Verify the paths have been stripped
-    for issue in issues {
-        let file_path = issue["primaryLocation"]["filePath"]
-            .as_str()
-            .expect("filePath");
-        assert!(
-            file_path.starts_with("all-rules/migrations/"),
-            "Expected stripped path starting with 'all-rules/migrations/', got: {}",
-            file_path
-        );
-        assert!(
-            !file_path.contains(&prefix_to_strip),
-            "Path should not contain the stripped prefix. path: {}",
-            file_path
-        );
-    }
-}
 
 #[test]
 fn test_strip_prefix_in_sarif_output() {
@@ -2151,7 +1992,7 @@ fn write_repo_with_an_awkwardly_named_migration(root: &Path, strip_prefix_line: 
     std::fs::write(
         root.join("pg-migration-lint.toml"),
         format!(
-            "[migrations]\npaths = [\"db/my migrations\"]\n\n[output]\nformats = [\"sarif\", \"sonarqube\"]\ndir = \"out\"\n{strip_prefix_line}\n"
+            "[migrations]\npaths = [\"db/my migrations\"]\n\n[output]\nformats = [\"sarif\", \"text\"]\ndir = \"out\"\n{strip_prefix_line}\n"
         ),
     )
     .expect("write config");
@@ -2173,18 +2014,14 @@ fn sarif_uris(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn sonarqube_file_paths(root: &Path) -> Vec<String> {
-    let content = std::fs::read_to_string(root.join("out/findings.json")).expect("read json");
-    let parsed: serde_json::Value = serde_json::from_str(&content).expect("parse json");
-    parsed["issues"]
-        .as_array()
-        .expect("issues")
-        .iter()
-        .map(|issue| {
-            issue["primaryLocation"]["filePath"]
-                .as_str()
-                .expect("filePath")
-                .to_string()
+fn text_report_paths(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(' '))
+        .map(|heading| {
+            let location = heading.splitn(3, ' ').nth(2).expect("location");
+            let (path, _line) = location.rsplit_once(':').expect("path:line");
+            path.to_string()
         })
         .collect()
 }
@@ -2206,7 +2043,7 @@ fn default_config_lookup_reports_paths_without_a_leading_dot_slash() {
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
-        sonarqube_file_paths(tmp.path()),
+        text_report_paths(&output),
         ["db/my migrations/001 no#pk.sql"]
     );
     assert_eq!(
@@ -2223,10 +2060,7 @@ fn strip_prefix_applies_with_the_default_config_lookup() {
     let output = run_lint_in(tmp.path(), &["--fail-on", "none"]);
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        sonarqube_file_paths(tmp.path()),
-        ["my migrations/001 no#pk.sql"]
-    );
+    assert_eq!(text_report_paths(&output), ["my migrations/001 no#pk.sql"]);
     assert_eq!(
         sarif_uris(tmp.path()),
         ["my%20migrations/001%20no%23pk.sql"]
@@ -2246,7 +2080,7 @@ fn an_absolute_config_path_reports_paths_relative_to_the_working_directory() {
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
-        sonarqube_file_paths(tmp.path()),
+        text_report_paths(&output),
         ["db/my migrations/001 no#pk.sql"]
     );
     assert_eq!(
@@ -2268,7 +2102,7 @@ fn write_repo_with_its_config_in_a_subdirectory(root: &Path, strip_prefix_line: 
     std::fs::write(
         &config,
         format!(
-            "[migrations]\npaths = [\"../db/migrations\"]\n\n[output]\nformats = [\"sarif\", \"sonarqube\"]\ndir = \"../out\"\n{strip_prefix_line}\n"
+            "[migrations]\npaths = [\"../db/migrations\"]\n\n[output]\nformats = [\"sarif\", \"text\"]\ndir = \"../out\"\n{strip_prefix_line}\n"
         ),
     )
     .expect("write config");
@@ -2286,7 +2120,7 @@ fn a_config_in_a_subdirectory_with_parent_dir_paths_reports_paths_relative_to_th
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(
-            sonarqube_file_paths(tmp.path()),
+            text_report_paths(&output),
             ["db/migrations/001_nopk.sql"],
             "--config {config}"
         );
@@ -2309,7 +2143,7 @@ fn strip_prefix_applies_with_a_config_in_a_subdirectory_with_parent_dir_paths() 
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(
-            sonarqube_file_paths(tmp.path()),
+            text_report_paths(&output),
             ["migrations/001_nopk.sql"],
             "--config {config}"
         );
@@ -2335,7 +2169,7 @@ fn a_migration_directory_above_the_working_directory_keeps_its_leading_parent_di
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
-        sonarqube_file_paths(tmp.path()),
+        text_report_paths(&output),
         ["../db/migrations/001_nopk.sql"]
     );
 }
@@ -2369,7 +2203,7 @@ paths = ["db/migrations"]
 strategy = "filename_lexicographic"
 
 [output]
-formats = ["sonarqube"]
+formats = ["sarif"]
 dir = "build/output"
 
 [cli]
@@ -2385,7 +2219,7 @@ fail_on = "critical"
             "--config",
             &config_path.to_string_lossy(),
             "--format",
-            "sonarqube",
+            "sarif",
         ])
         .output()
         .expect("execute binary");
@@ -2400,7 +2234,7 @@ fail_on = "critical"
     );
 
     // Output dir should be under config_dir, not under CWD
-    let expected_output = config_dir.join("build/output/findings.json");
+    let expected_output = config_dir.join("build/output/findings.sarif");
     assert!(
         expected_output.exists(),
         "Output should be written relative to config dir at {}. stderr: {}",
@@ -2410,7 +2244,7 @@ fail_on = "critical"
 }
 
 /// Lints the `repeated-findings` fixture's changed files with PGM401 enabled,
-/// writing SARIF and SonarQube reports to `<tmp>/output`. `extra_output_toml`
+/// writing a SARIF report to `<tmp>/output`. `extra_output_toml`
 /// is added to the config's `[output]` section.
 fn lint_repeated_findings(tmp: &Path, extra_output_toml: &str, fail_on: &str) -> Output {
     let migrations_dir = fixture_path("repeated-findings").join("migrations");
@@ -2419,7 +2253,7 @@ fn lint_repeated_findings(tmp: &Path, extra_output_toml: &str, fail_on: &str) ->
         &config_path,
         format!(
             "[migrations]\npaths = [\"{}\"]\n\n\
-             [output]\nformats = [\"sarif\", \"sonarqube\"]\ndir = \"{}\"\n{extra_output_toml}\n\n\
+             [output]\nformats = [\"sarif\"]\ndir = \"{}\"\n{extra_output_toml}\n\n\
              [cli]\nfail_on = \"{fail_on}\"\n\n\
              [rules]\nenabled = [\"PGM401\"]\n",
             migrations_dir.to_string_lossy(),
@@ -2480,20 +2314,6 @@ fn test_repeated_findings_are_grouped_by_default() {
             ("PGM401", 1),
         ]
     );
-
-    let sonarqube = read_json_report(tmp.path(), "findings.json");
-    let secondary_counts: Vec<usize> = sonarqube["issues"]
-        .as_array()
-        .expect("issues array")
-        .iter()
-        .map(|issue| {
-            issue
-                .get("secondaryLocations")
-                .and_then(serde_json::Value::as_array)
-                .map_or(0, Vec::len)
-        })
-        .collect();
-    assert_eq!(secondary_counts, vec![19, 19, 4, 0, 0, 0, 0]);
 }
 
 #[test]

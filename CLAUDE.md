@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`pg-migration-lint` is a Rust CLI tool that statically analyzes PostgreSQL migration files for safety and correctness issues. It builds an internal table catalog by replaying migration history, then lints only new/changed files. Outputs SARIF (GitHub Code Scanning) and SonarQube Generic Issue Import JSON.
+`pg-migration-lint` is a Rust CLI tool that statically analyzes PostgreSQL migration files for safety and correctness issues. It builds an internal table catalog by replaying migration history, then lints only new/changed files. Outputs SARIF (GitHub Code Scanning) and text.
 
 ## Key Commands
 
@@ -33,7 +33,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
 5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM301-PGM303, PGM401-PGM403, PGM501-PGM509)
-6. **Output** (`src/output/`): Emits SARIF, SonarQube JSON, or text
+6. **Output** (`src/output/`): Emits SARIF or text
 
 Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations. Before the reports are written, `normalize_report_paths` (`src/main.rs`, `paths::report_path`) makes every finding's path relative to the working directory, without `./`, and applies `output.strip_prefix`; the SARIF reporter percent-encodes it into `artifactLocation.uri`. A next-statement suppression covers one statement in a SQL file and the whole changeset in a Liquibase XML changelog (`SuppressionScope` in `src/suppress.rs`).
 
@@ -203,13 +203,12 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 3. Register the rule:
    - `src/rules/rule_id.rs`: add a `PgmXXX` variant to `RuleId` in its family section (doc comment plus `#[strum(serialize = "PGMXXX")]`), and a `PgmXXX => pgmXXX,` line to the `dispatch_rules!` invocation
    - `src/rules/mod.rs`: add `mod pgmXXX;`, and bump the `RuleId::iter().count()` assertion in `test_rule_id_display_round_trip`
-   - `src/output/sonarqube.rs`: add the variant to the exhaustive `sonarqube_meta()` and `effort_minutes()` matches
    - Opt-in rules only: add the variant to `RuleId::default_enabled()`
 4. Add unit tests with positive and negative cases in the rule file's `#[cfg(test)] mod tests`, using `CatalogBuilder` plus `lint_ctx!` and `located` from `src/rules/test_helpers.rs`, calling `RuleId::PgmXXX.check(..)` and snapshotting the findings with `insta`
 5. Add a violation to fixture repo `tests/fixtures/repos/all-rules/` and a suppressed one to `tests/fixtures/repos/suppressed/`; `tests/baseline.rs` fails if any lint rule does not fire in either
 6. Add the rule's section to `SPEC.md`: behaviour only (Severity, Triggers, Does not fire when, Message). The heading title must equal `DESCRIPTION` and the Severity bullet must start with `DEFAULT_SEVERITY`; a test under `--features docgen` checks both.
 7. Update the hand-written rule count and family ranges: the count in `README.md` (twice), `docs/index.md` and the Rules heading above, and the family's range in `README.md`, `docs/rules.md.j2` and this file when the new ID extends it. `docs/rules.md` fills in its count from `{{ rule_count }}`.
-8. Run `cargo test --features docgen`, accept the `rules_md` snapshot along with the rule's own and the SonarQube `all_rules_metadata_snapshot` (`cargo insta accept`), then `make docs-sync` to regenerate `docs/rules.md`. Any later change to a rule's markdown needs the same pass.
+8. Run `cargo test --features docgen`, accept the `rules_md` snapshot along with the rule's own (`cargo insta accept`), then `make docs-sync` to regenerate `docs/rules.md`. Any later change to a rule's markdown needs the same pass.
 
 ### Working with IR
 

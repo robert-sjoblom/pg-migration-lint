@@ -10,7 +10,7 @@ Static analyzer for PostgreSQL migration files.
 
 pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 56 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
 
-Output formats include SARIF (for GitHub Code Scanning inline PR annotations), SonarQube Generic Issue Import JSON, and human-readable text.
+Output formats are SARIF (for GitHub Code Scanning inline PR annotations) and human-readable text.
 
 ## Comparison with Squawk and Eugene
 
@@ -170,7 +170,6 @@ See the [full rule reference](https://robert-sjoblom.github.io/pg-migration-lint
 ## Integrations
 
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) -- Workflow YAML for linting changed migrations on PRs with SARIF upload
-- [SonarQube](https://robert-sjoblom.github.io/pg-migration-lint/sonarqube) -- Generic Issue Import JSON setup
 - [Liquibase XML](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR and `update-sql` configuration
 
 ## Configuration Reference
@@ -256,20 +255,20 @@ binary_path = "/usr/local/bin/liquibase"
 strategy = "auto"
 
 [output]
-# Output formats to produce. One or more of: "sarif", "sonarqube", "text"
+# Output formats to produce. One or more of: "sarif", "text"
+# ("sonarqube" was removed in 3.0 and is now a config error.)
 # Default: ["sarif"]
-formats = ["sarif", "sonarqube"]
+formats = ["sarif"]
 
 # Directory for output files.
-# SARIF is written to <dir>/findings.sarif
-# SonarQube JSON is written to <dir>/findings.json
+# SARIF is written to <dir>/findings.sarif; text goes to stdout
 # Default: "build/reports/migration-lint"
 dir = "build/reports/migration-lint"
 
 # Optional prefix to strip from finding file paths before emitting reports.
 # Report paths are relative to the working directory and have no leading "./";
 # the prefix is matched against that path, by whole path components.
-# Useful when running from a project root but SonarQube expects module-relative paths.
+# Useful when running from a project root but the report consumer expects module-relative paths.
 # Example: strip_prefix = "impl/" turns "impl/src/main/..." into "src/main/..."
 # Default: none
 # strip_prefix = "impl/"
@@ -277,10 +276,10 @@ dir = "build/reports/migration-lint"
 # Group repeated findings. Once one rule reports at least this many findings
 # at one severity in one file, they are reported as one finding at the lowest
 # line that names the lines of the others (SARIF: one result with every
-# location; SonarQube: one issue with secondary locations). A group counts as
-# one finding in the finding count. Suppressed statements are not counted.
+# location). A group counts as one finding in the finding count. Suppressed
+# statements are not counted.
 # A single-file changelog may want 0: a new violation can join an existing
-# group instead of showing up as a new alert or issue.
+# group instead of showing up as a new alert.
 # 1 = one finding per rule, severity and file; 0 = never group.
 # Default: 5
 group_threshold = 5
@@ -377,7 +376,7 @@ OPTIONS:
   --changed-files <list>           Comma-separated list of changed files to lint
   --changed-files-from <path>      Path to file containing changed file paths
                                    (one per line)
-  --format <format>                Override output format: sarif, sonarqube, text
+  --format <format>                Override output format: sarif, text
   --fail-on <severity>             Override exit code threshold:
                                    blocker, critical, major, minor, info, none
   --explain <rule>                 Print detailed explanation of a rule and exit

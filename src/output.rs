@@ -1,8 +1,8 @@
 //! Output reporters for different formats
 //!
-//! Supports SARIF 2.1.0, SonarQube Generic Issue Import JSON, and text output.
+//! Supports SARIF 2.1.0 and text output.
 
-use crate::rules::{Finding, FindingLocation, Rule, RuleId, Severity};
+use crate::rules::{Finding, FindingLocation};
 use std::collections::BTreeSet;
 use std::path::Path;
 use thiserror::Error;
@@ -84,40 +84,6 @@ impl Default for SarifReporter {
     }
 }
 
-/// Rule metadata for the SonarQube 10.3+ reporter.
-pub struct RuleInfo {
-    /// Rule identifier.
-    pub id: RuleId,
-    /// Short human-readable name (from `Rule::description()`).
-    pub name: String,
-    /// Default severity for this rule.
-    pub default_severity: Severity,
-}
-
-impl RuleInfo {
-    /// Build rule metadata for all non-meta rules.
-    pub fn all() -> Vec<Self> {
-        RuleId::lint_rules()
-            .map(|r| RuleInfo {
-                id: r,
-                name: r.description().to_string(),
-                default_severity: r.default_severity(),
-            })
-            .collect()
-    }
-}
-
-pub struct SonarQubeReporter {
-    rules: Vec<RuleInfo>,
-}
-
-impl SonarQubeReporter {
-    /// Create a new SonarQube reporter with rule metadata for the 10.3+ format.
-    pub fn new(rules: Vec<RuleInfo>) -> Self {
-        Self { rules }
-    }
-}
-
 /// Normalize a path to use forward slashes for cross-platform output.
 pub(crate) fn normalize_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
@@ -170,7 +136,6 @@ pub fn also_at_lines(anchor_line: usize, others: &[FindingLocation]) -> Option<S
 pub mod test_helpers;
 
 pub(crate) mod sarif;
-pub(crate) mod sonarqube;
 pub(crate) mod text;
 
 // Re-exported so external consumers (the `pg-migration-lint` binary crate's
@@ -256,12 +221,6 @@ mod tests {
     #[test]
     fn sarif_filename() {
         assert_eq!(SarifReporter.filename(), "findings.sarif");
-    }
-
-    #[test]
-    fn sonarqube_filename() {
-        let reporter = SonarQubeReporter::new(RuleInfo::all());
-        assert_eq!(reporter.filename(), "findings.json");
     }
 
     #[test]

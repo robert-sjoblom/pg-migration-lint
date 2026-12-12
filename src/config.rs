@@ -24,6 +24,24 @@ pub enum ConfigError {
     Validation(String),
 }
 
+/// The output formats `output.formats` and `--format` accept.
+pub const OUTPUT_FORMATS: [&str; 2] = ["sarif", "text"];
+
+const REMOVED_SONARQUBE_FORMAT: &str = "sonarqube";
+
+/// Rejects an output format that was removed, naming the ones that remain.
+///
+/// A format that never existed is not rejected here: `main` warns and skips it.
+pub fn reject_removed_output_format(format: &str) -> Result<(), ConfigError> {
+    if format.eq_ignore_ascii_case(REMOVED_SONARQUBE_FORMAT) {
+        return Err(ConfigError::Validation(format!(
+            "the output format '{format}' was removed in 3.0. Remaining formats: {}",
+            OUTPUT_FORMATS.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 /// Main configuration structure
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Config {
@@ -118,7 +136,7 @@ impl Default for LiquibaseConfig {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OutputConfig {
-    /// Output formats: "sarif", "sonarqube", "text"
+    /// Output formats: "sarif", "text"
     #[serde(default = "default_formats")]
     pub formats: Vec<String>,
 
@@ -129,7 +147,7 @@ pub struct OutputConfig {
     /// Optional prefix to strip from finding file paths before emitting reports.
     /// It is matched by whole path components against the report path, which
     /// is relative to the working directory and has no leading `./`.
-    /// Useful when running from a project root but SonarQube expects module-relative paths.
+    /// Useful when running from a project root but the report consumer expects module-relative paths.
     /// Example: `strip_prefix = "impl/"` turns `impl/src/main/...` into `src/main/...`.
     #[serde(default)]
     pub strip_prefix: Option<String>,
@@ -320,7 +338,7 @@ const SECTION_OUTPUT: &str = "\
   formats = [\"sarif\"]
     Output report formats to generate.
     Type: list of strings
-    Values: \"sarif\", \"sonarqube\", \"text\"
+    Values: \"sarif\", \"text\"
     Default: [\"sarif\"]
 
   dir = \"build/reports/migration-lint\"
@@ -332,8 +350,8 @@ const SECTION_OUTPUT: &str = "\
     Optional prefix to strip from finding file paths before emitting reports.
     Report paths are relative to the working directory, without a leading
     \"./\"; the prefix is matched against that path by whole components.
-    Useful when running from a project root but the report consumer (e.g.
-    SonarQube) expects module-relative paths.
+    Useful when running from a project root but the report consumer expects
+    module-relative paths.
     Type: string (optional)
     Default: none
 
@@ -484,6 +502,10 @@ impl Config {
                 "invalid fail_on value '{}'. Valid values: blocker, critical, major, minor, info, none",
                 fail_on
             )));
+        }
+
+        for format in &self.output.formats {
+            reject_removed_output_format(format)?;
         }
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
@@ -785,6 +807,25 @@ mod tests {
         let toml = "[output]\nstrip_prefix = \"impl/\"";
         let config = parse_and_validate(toml).unwrap();
         assert_eq!(config.output.strip_prefix, Some("impl/".to_string()));
+    }
+
+    #[test]
+    fn the_removed_sonarqube_format_is_rejected_naming_the_remaining_formats() {
+        let error =
+            parse_and_validate("[output]\nformats = [\"sarif\", \"sonarqube\"]").unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: the output format 'sonarqube' was removed in 3.0. \
+             Remaining formats: sarif, text"
+        );
+    }
+
+    #[test]
+    fn the_remaining_output_formats_are_accepted() {
+        let config = parse_and_validate("[output]\nformats = [\"sarif\", \"text\"]").unwrap();
+
+        assert_eq!(config.output.formats, OUTPUT_FORMATS);
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub mod suppress;
 pub use catalog::{Catalog, TableState};
 pub use config::Config;
 pub use names::{RelationName, ResolvedName};
-pub use output::{RuleInfo, sarif_level};
+pub use output::sarif_level;
 pub use parser::ir::{IrNode, Located};
 pub use pipeline::LintPipeline;
 pub use rules::{Finding, FindingLocation, Rule, RuleId, Severity};
