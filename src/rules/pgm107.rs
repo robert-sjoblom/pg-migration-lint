@@ -111,7 +111,7 @@ fn statement_findings(
 }
 
 /// A column of a primary key that `ALTER TABLE ... ADD PRIMARY KEY` adds,
-/// with the name of its type as the table holds it just before the statement.
+/// with the name of the type it has once the statement has run.
 struct AddedPkColumn<'a> {
     name: &'a str,
     type_name: &'a str,
@@ -194,14 +194,14 @@ fn small_int_columns<'a>(
 }
 
 /// The name of the type column `column` has once `at` has run on `table`:
-/// the type of the statement's last `ALTER COLUMN ... TYPE` of it, else of
-/// its `ADD COLUMN`, else the type the table holds.
+/// the type of the statement's `ALTER COLUMN ... TYPE` of it, else of its
+/// `ADD COLUMN`, else the type the table holds.
 fn type_name_after<'a>(
     at: &'a AlterTable,
     table: Option<&'a TableState>,
     column: &str,
 ) -> Option<&'a str> {
-    let retyped = at.actions.iter().rev().find_map(|action| match action {
+    let retyped = at.actions.iter().find_map(|action| match action {
         AlterTableAction::AlterColumnType {
             column_name,
             new_type,
@@ -340,6 +340,46 @@ mod tests {
             change,
         );
         assert_eq!(messages, expected);
+    }
+
+    #[rstest]
+    #[case::column_added_after_the_key(
+        "ALTER TABLE accounts ADD PRIMARY KEY (id), ADD COLUMN id int NOT NULL;",
+        &["Primary key column 'id' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_widened_after_the_key(
+        "ALTER TABLE accounts ADD PRIMARY KEY (code), ALTER COLUMN code TYPE bigint;",
+        &[]
+    )]
+    fn test_add_pk_reads_a_column_its_statement_changes_after_the_key_clause(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        let messages = messages_for_change(
+            "CREATE TABLE accounts (name text, code int NOT NULL, big_code bigint NOT NULL);",
+            change,
+        );
+        assert_eq!(messages, expected);
+    }
+
+    #[rstest]
+    #[case::column_added_in_the_statement(
+        "ALTER TABLE accounts ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (id);",
+        &["Primary key column 'id' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_retyped_in_the_statement(
+        "ALTER TABLE accounts ALTER COLUMN code TYPE int, ADD PRIMARY KEY (code);",
+        &["Primary key column 'code' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_untouched_by_the_statement(
+        "ALTER TABLE accounts ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (code);",
+        &[]
+    )]
+    fn test_add_pk_on_a_table_not_in_the_catalog_reads_only_the_columns_its_statement_changes(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        assert_eq!(messages_for_change("", change), expected);
     }
 
     #[test]
