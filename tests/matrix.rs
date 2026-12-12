@@ -22,7 +22,6 @@ fn make_ctx<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction: true,
-        pgm027_enabled: true,
         file,
     }
 }

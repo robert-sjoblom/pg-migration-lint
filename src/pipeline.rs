@@ -52,10 +52,6 @@ impl LintPipeline {
     /// and the tables it creates are added to `tables_created_in_change`, so
     /// later units see both. The rules see the unit's temporary tables in
     /// `catalog_after`; they leave the catalog once the rules have run.
-    ///
-    /// `rules` also sets `LintContext::pgm027_enabled`: with a set that lacks
-    /// PGM027, the rules that leave a statement PostgreSQL rejects to PGM027
-    /// report it as they would a statement PostgreSQL accepts.
     pub fn lint(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
         replay::apply_statements(&mut self.catalog, unit);
@@ -110,7 +106,6 @@ fn run_rules(
         catalog_after,
         tables_created_in_change,
         run_in_transaction: unit.run_in_transaction,
-        pgm027_enabled: rules.contains(&RuleId::Pgm027),
         file: &unit.source_file,
     };
 

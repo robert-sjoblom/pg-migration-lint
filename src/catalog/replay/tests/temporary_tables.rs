@@ -164,3 +164,60 @@ fn generated_index_name_on_a_temporary_table_ignores_permanent_names() {
 
     assert_eq!(index_names(&catalog, "pg_temp.stage"), ["stage_a_idx"]);
 }
+
+fn open_session_after(history: &str, unit: &str) -> Catalog {
+    let mut catalog = replay_sql(&[history]);
+    let units = steps_from_sql(&[unit], TEST_DEFAULT_SCHEMA);
+    apply_statements(&mut catalog, &units[0]);
+    catalog
+}
+
+#[test]
+fn temporary_table_renamed_onto_a_permanent_tables_name_is_renamed_and_leaves_that_table_as_it_was()
+{
+    let catalog = open_session_after(
+        ORDERS_WITH_AN_INDEX,
+        "CREATE TEMP TABLE stage (ref text);
+         ALTER TABLE stage RENAME TO orders;",
+    );
+
+    catalog.assert_no_table("pg_temp.stage");
+    assert!(catalog.table("pg_temp.orders").get_column("ref").is_some());
+    assert!(catalog.table("orders").get_column("ref").is_none());
+    assert_eq!(
+        index_names(&catalog, "orders"),
+        ["orders_a_idx", "orders_pkey"]
+    );
+}
+
+#[test]
+fn second_temporary_table_of_a_name_in_one_unit_replaces_the_first() {
+    let catalog = open_session_after(
+        ORDERS_WITH_AN_INDEX,
+        "CREATE TEMP TABLE stage (id bigint);
+         CREATE INDEX stage_idx ON stage (id);
+         CREATE TEMP TABLE stage (ref text);",
+    );
+
+    let stage = catalog.table("pg_temp.stage");
+    assert!(stage.get_column("ref").is_some());
+    assert!(stage.get_column("id").is_none());
+    assert_eq!(index_names(&catalog, "pg_temp.stage"), Vec::<String>::new());
+    catalog.assert_index_unregistered("pg_temp.stage_idx");
+}
+
+#[test]
+fn drop_index_of_a_temporary_index_named_as_a_permanent_constraints_index_drops_the_temporary_one()
+{
+    let catalog = open_session_after(
+        ORDERS_WITH_AN_INDEX,
+        "CREATE TEMP TABLE stage (a int);
+         CREATE INDEX orders_pkey ON stage (a);
+         DROP INDEX orders_pkey;",
+    );
+
+    assert_eq!(index_names(&catalog, "pg_temp.stage"), Vec::<String>::new());
+    catalog.assert_index_unregistered("pg_temp.orders_pkey");
+    catalog.assert_index_owner("orders_pkey", "orders");
+    assert!(catalog.table("orders").has_primary_key);
+}

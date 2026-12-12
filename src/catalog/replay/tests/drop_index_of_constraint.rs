@@ -1,6 +1,6 @@
 //! `DROP INDEX` of the index behind a PRIMARY KEY or UNIQUE constraint.
 //! Postgres rejects it with 2BP01 and changes nothing
-//! (`verify/tests/other/pgm027_drop_constraint_index.sql`), so replay
+//! (`verify/tests/other/drop_constraint_index.sql`), so replay
 //! changes nothing either.
 
 use rstest::rstest;

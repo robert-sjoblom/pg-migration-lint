@@ -1,4 +1,4 @@
--- @claim: ADD PRIMARY KEY / ADD UNIQUE ... USING INDEX naming another table's index in the altered table's schema fails with 55000 "index ... does not belong to table ..." (PGM027)
+-- @claim: ADD PRIMARY KEY / ADD UNIQUE ... USING INDEX naming another table's index in the altered table's schema fails with 55000 "index ... does not belong to table ..."
 -- @claim: When that index already backs a constraint of its own table, the statement fails first with 55000 "index ... is already associated with a constraint"
 -- @claim: The index is looked up in the altered table's schema only; a same-named index in another schema reads as missing (42704)
 -- @claim: The failed statement changes neither table

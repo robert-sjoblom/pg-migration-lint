@@ -154,10 +154,9 @@ pub struct AlterTable<N = ResolvedName> {
 }
 
 impl<N> AlterTable<N> {
-    /// The `(constraint keyword, index name)` of each `ADD PRIMARY KEY` or
-    /// `ADD UNIQUE ... USING INDEX index` in this statement, in statement
-    /// order. The keyword is `PRIMARY KEY` or `UNIQUE`.
-    pub fn using_index_constraints(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    /// The index name of each `ADD PRIMARY KEY` or `ADD UNIQUE ... USING
+    /// INDEX index` in this statement, in statement order.
+    pub fn using_index_constraints(&self) -> impl Iterator<Item = &str> {
         self.actions.iter().filter_map(|action| match action {
             AlterTableAction::AddConstraint {
                 constraint:
@@ -166,7 +165,7 @@ impl<N> AlterTable<N> {
                         ..
                     },
                 ..
-            } => Some(("PRIMARY KEY", index.as_str())),
+            } => Some(index.as_str()),
             AlterTableAction::AddConstraint {
                 constraint:
                     TableConstraint::Unique {
@@ -174,7 +173,7 @@ impl<N> AlterTable<N> {
                         ..
                     },
                 ..
-            } => Some(("UNIQUE", index.as_str())),
+            } => Some(index.as_str()),
             _ => None,
         })
     }

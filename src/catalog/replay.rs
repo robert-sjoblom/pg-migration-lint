@@ -252,10 +252,10 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
 /// True when an `ADD PRIMARY KEY` or `ADD UNIQUE ... USING INDEX` of `at`
 /// names an index the catalog places on another table
 /// ([`Catalog::other_table_owning_index`]). PostgreSQL rejects the whole
-/// statement, and PGM027 reports it. An index the catalog does not have may
-/// exist outside the tracked migrations, so it does not count.
+/// statement. An index the catalog does not have may exist outside the
+/// tracked migrations, so it does not count.
 fn uses_another_tables_index(catalog: &Catalog, at: &AlterTable) -> bool {
-    at.using_index_constraints().any(|(_, index)| {
+    at.using_index_constraints().any(|index| {
         catalog
             .other_table_owning_index(at.name.relation(), index)
             .is_some()
@@ -364,17 +364,16 @@ fn validate_constraint(table: &mut TableState, constraint_name: &str) {
 /// Handle CREATE INDEX: add an index to the target table.
 ///
 /// When a relation in the table's schema already has the index's name
-/// ([`relation_holding_index_name`]), PostgreSQL creates nothing: it rejects
-/// the statement, which PGM027 reports, or with `IF NOT EXISTS` skips it
-/// with a notice. We keep the catalog as it is and return a warning, even
-/// when the table is not in the catalog: the migration chain is ambiguous at
-/// that point. Otherwise a table missing from the catalog is silently
-/// skipped.
+/// ([`index_name_is_taken`]), PostgreSQL creates nothing: it rejects the
+/// statement, or with `IF NOT EXISTS` skips it with a notice. We keep the
+/// catalog as it is and return a warning, even when the table is not in the
+/// catalog: the migration chain is ambiguous at that point. Otherwise a
+/// table missing from the catalog is silently skipped.
 fn apply_create_index(catalog: &mut Catalog, ci: &CreateIndex) -> Option<String> {
     let table_key = ci.table_name.relation();
     let index_name = created_index_name(catalog, ci);
 
-    if relation_holding_index_name(catalog, ci).is_some() {
+    if index_name_is_taken(catalog, ci) {
         let if_not_exists = if ci.if_not_exists {
             " IF NOT EXISTS"
         } else {
@@ -417,28 +416,25 @@ fn created_index_name(catalog: &Catalog, ci: &CreateIndex) -> String {
     }
 }
 
-/// The relation in the table's schema that already has the name `ci` gives
-/// its index, if any. PostgreSQL then creates nothing: without `IF NOT
+/// True when a relation in the table's schema already has the name `ci`
+/// gives its index. PostgreSQL then creates nothing: without `IF NOT
 /// EXISTS` the statement fails with 42P07, with or without `CONCURRENTLY`,
 /// and with it the statement is skipped with a notice
-/// (`verify/tests/other/pgm027_create_index_onto_taken_name.sql`). Any
-/// relation the catalog records counts, a table as much as an index
-/// ([`Catalog::relation_named`]); sequences and views are relations too, but
-/// the catalog does not record them. Replay leaves the statement out on it,
-/// and PGM027 reports it. An unnamed `CREATE INDEX` has `None`: its
-/// generated name avoids every taken one. The table itself need not be in
-/// the catalog.
-pub(crate) fn relation_holding_index_name<'c>(
-    catalog: &'c Catalog,
-    ci: &CreateIndex,
-) -> Option<NamedRelation<'c>> {
-    let name = ci.index_name.as_deref()?;
-    catalog.relation_named(&ci.table_name.relation().in_same_schema(name))
+/// (`verify/tests/other/create_index_onto_taken_name.sql`). Any relation the
+/// catalog records counts, a table as much as an index
+/// ([`Catalog::has_relation_named`]); sequences and views are relations too,
+/// but the catalog does not record them. Replay leaves the statement out on
+/// it. Never true for an unnamed `CREATE INDEX`: its generated name avoids
+/// every taken one. The table itself need not be in the catalog.
+fn index_name_is_taken(catalog: &Catalog, ci: &CreateIndex) -> bool {
+    ci.index_name.as_deref().is_some_and(|name| {
+        catalog.has_relation_named(&ci.table_name.relation().in_same_schema(name))
+    })
 }
 
 /// For each of `statements`, the name of the index it creates, as replaying
 /// them on top of `catalog` names it. `None` when it creates none: it is not
-/// a `CREATE INDEX`, or its name is taken ([`relation_holding_index_name`]),
+/// a `CREATE INDEX`, or its name is taken ([`index_name_is_taken`]),
 /// so PostgreSQL rejects it or, with `IF NOT EXISTS`, skips it. A generated
 /// name, and whether a name is taken, depend on every relation created or
 /// dropped before the statement, in the schema and earlier in `statements`,
@@ -454,7 +450,7 @@ pub(crate) fn created_index_names(
         statements,
         |node| matches!(node, IrNode::CreateIndex(_)),
         |state, stmt| match &stmt.node {
-            IrNode::CreateIndex(ci) if relation_holding_index_name(state, ci).is_none() => {
+            IrNode::CreateIndex(ci) if !index_name_is_taken(state, ci) => {
                 Some(created_index_name(state, ci))
             }
             _ => None,

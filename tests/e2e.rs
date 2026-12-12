@@ -906,53 +906,63 @@ fn a_suppress_file_comment_naming_pgm108_gets_no_warning_while_the_rule_is_off()
     assert_eq!(output.status.code(), Some(0));
 }
 
-/// The rule IDs the binary reports, in text format, for the all-rules
-/// fixture's `V024__statement_fails.sql`, a table rename onto a name an
-/// earlier migration took, with `rules_toml` appended to the config.
-fn rules_reported_for_a_rename_onto_a_taken_name(rules_toml: &str) -> Vec<String> {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let migrations_dir = fixture_path("all-rules").join("migrations");
-    let output_dir = tmp.path().join("output");
-    let config_path = write_temp_config(
-        tmp.path(),
-        &migrations_dir.to_string_lossy(),
-        &output_dir.to_string_lossy(),
-        &["text"],
-        "info",
-    );
-    append_to_config(&config_path, rules_toml);
-    let changed = migrations_dir.join("V024__statement_fails.sql");
-
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed.to_string_lossy(),
-        "--format",
-        "text",
-    ]);
-
-    String::from_utf8_lossy(&output.stdout)
+fn replay_warnings(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
         .lines()
-        .filter(|line| !line.starts_with(char::is_whitespace))
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .map(str::to_string)
+        .filter(|line| line.starts_with("Warning: CREATE "))
+        .map(str::to_owned)
         .collect()
 }
 
 #[test]
-fn rename_onto_a_taken_name_is_left_to_pgm027_while_it_is_enabled() {
+fn create_index_if_not_exists_onto_a_name_another_relation_has_warns_on_stderr() {
+    let output = lint_orders_migrations(
+        "",
+        &[
+            (
+                "V001__create_tables.sql",
+                "CREATE TABLE customers (id bigint PRIMARY KEY, email text);\n\
+                 CREATE TABLE orders (id bigint PRIMARY KEY, status text);\n\
+                 CREATE INDEX lookup_idx ON customers (email);\n",
+            ),
+            (
+                "V002__index_orders_status.sql",
+                "CREATE INDEX IF NOT EXISTS lookup_idx ON orders (status);\n",
+            ),
+        ],
+    );
+
     assert_eq!(
-        rules_reported_for_a_rename_onto_a_taken_name(""),
-        ["PGM027"]
+        replay_warnings(&output),
+        [
+            "Warning: CREATE INDEX IF NOT EXISTS `lookup_idx` skipped: a relation of that name \
+             already exists in catalog. The migration chain may be inconsistent."
+        ]
     );
 }
 
 #[test]
-fn rename_onto_a_taken_name_is_reported_by_pgm504_once_config_disables_pgm027() {
+fn catalog_ops_fixture_warns_about_its_create_index_onto_a_taken_name_and_not_about_its_reused_temporary_names()
+ {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("catalog-ops")
+            .join("migrations")
+            .to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
     assert_eq!(
-        rules_reported_for_a_rename_onto_a_taken_name("\n[rules]\ndisabled = [\"PGM027\"]\n"),
-        ["PGM504"]
+        replay_warnings(&output),
+        [
+            "Warning: CREATE INDEX `customers_id_idx` skipped: a relation of that name already \
+             exists in catalog. The migration chain may be inconsistent."
+        ]
     );
 }
 

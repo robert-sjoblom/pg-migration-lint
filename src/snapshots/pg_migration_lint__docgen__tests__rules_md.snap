@@ -10,9 +10,9 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 50 lint rules across six categories:
+`pg-migration-lint` ships with 49 lint rules across six categories:
 
-- **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
+- **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
 - **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
@@ -25,7 +25,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-4 of the 50 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+4 of the 49 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -91,7 +91,7 @@ CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);
 
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-Does not fire when the table is created in the same set of changed files (locking an empty table is harmless). It does fire on a `CREATE INDEX` whose name a table or index in the schema already has, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: with a free name, the statement still needs `CONCURRENTLY`.
+Does not fire when the table is created in the same set of changed files (locking an empty table is harmless).
 
 ---
 
@@ -113,8 +113,6 @@ DROP INDEX CONCURRENTLY idx_orders_status;
 ```
 
 `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
-
-While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint, alone or with other indexes. PostgreSQL rejects the whole statement and drops nothing, and PGM027 reports it.
 
 ---
 
@@ -172,8 +170,6 @@ COMMIT;
 ```sql
 CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
 ```
-
-While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX CONCURRENTLY` that names the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL rejects it in or out of a transaction, and PGM027 reports it; its fix, `ALTER TABLE ... DROP CONSTRAINT`, needs no `CONCURRENTLY`. It does fire on a `CREATE INDEX CONCURRENTLY` whose name is already taken, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports too: inside a transaction PostgreSQL fails it on the transaction first, and with a free name it still has to run outside one.
 
 See also [PGM001](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001), [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002), and [PGM022](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm022).
 
@@ -546,7 +542,7 @@ Keep the `DROP CONSTRAINT` a statement of its own: PostgreSQL runs every `DROP C
 
 Then build the unique index and add the primary key in two further migrations, as in the fix above; with the columns NOT NULL, `USING INDEX` runs no implicit `SET NOT NULL`.
 
-The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built, and columns made NOT NULL, earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does.
+The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built, and columns made NOT NULL, earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does. An index of that name that belongs to another table in the table's schema is judged as if it were the table's own, with its columns looked up on the altered table, although PostgreSQL rejects the statement.
 
 ---
 
@@ -575,7 +571,7 @@ ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE USING INDEX idx_orders_email;
 
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does.
+The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does. An index of that name that belongs to another table in the table's schema is judged as if it were the table's own, although PostgreSQL rejects the statement.
 
 See also [PGM016](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm016).
 
@@ -749,68 +745,6 @@ ALTER TABLE measurements ATTACH PARTITION measurements_2025
 
 ---
 
-### PGM027 — Statement fails against the schema from earlier migrations
-{: #pgm027}
-
-**Severity**: Major
-
-Detects a statement that PostgreSQL will reject, given the schema built from the earlier migrations and the earlier statements of the same migration. The deploy breaks at that statement. Inside a transaction the whole migration rolls back; outside one, the statements before it stay applied and the migration is left half-done, so a rerun starts from a state nobody planned for.
-
-Each statement is checked against the schema as it stands just before it, so a name freed or taken earlier in the same migration counts. The rule fires only on positive evidence: an object the migration history does not show may exist outside it, so a missing table, index or constraint is never reported.
-
-The statements after a rejected one are still checked, by this rule and by the others, as if the migration went on past it, in or out of a transaction. Once the failing statement is fixed and the migration runs again, they run too, so their findings still apply.
-
-Temporary tables and their indexes live in a schema of their own and are gone when the migration ends, so a name one of them has is free for permanent tables and indexes, and for the temporary tables of later migrations. A table made with `CREATE TEMPORARY TABLE ... AS` or `SELECT ... INTO TEMPORARY` is not recognised as temporary yet: an index on it that reuses the name of a permanent table or index is reported though PostgreSQL accepts it.
-
-It currently detects:
-
-- `ADD PRIMARY KEY` or `ADD UNIQUE ... USING INDEX idx` where `idx` belongs to another table. PostgreSQL looks the index up in the altered table's schema and requires it to be one of that table's indexes.
-- Renaming a table, index or constraint onto a name that is taken. A table or index needs the name free among the schema's tables and indexes. A constraint needs it free among its table's constraints. Renaming a PRIMARY KEY, UNIQUE or EXCLUDE constraint renames its index too, and the other way round, so those need both.
-- `DROP INDEX` of the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL refuses with or without `CONCURRENTLY`, `IF EXISTS` or `CASCADE`; the constraint has to be dropped instead.
-- `CREATE INDEX idx`, with or without `CONCURRENTLY`, where a table or index in the indexed table's schema already has the name `idx`, the index behind a PRIMARY KEY, UNIQUE or EXCLUDE constraint included. Index names share one namespace with tables, so PostgreSQL fails the statement and builds nothing. An unnamed `CREATE INDEX` gets a generated name that is free, and `CREATE INDEX IF NOT EXISTS` skips the statement instead of failing, so neither is reported. Sequences, views and the indexes PostgreSQL creates on partitions take names too, but the schema built from the migration history does not track them, so a clash with one of those goes unreported. The other way round, a drop or rename that the schema misses, such as `ALTER TABLE` used to rename an index or a `DROP INDEX` inside a `DO` block or a statement the parser cannot read, leaves the old name looking taken, so a later `CREATE INDEX` reusing it is reported though it succeeds.
-
-**Example** (bad):
-```sql
--- V001
-CREATE TABLE customers (id bigint PRIMARY KEY, email text, created_at timestamptz);
-CREATE UNIQUE INDEX customers_email_idx ON customers (email);
-CREATE INDEX idx_created_at ON customers (created_at);
-CREATE TABLE orders (id bigint PRIMARY KEY, email text, created_at timestamptz);
-CREATE TABLE archive (id bigint PRIMARY KEY);
-
--- V002: each statement fails
-ALTER TABLE orders ADD CONSTRAINT orders_email_key UNIQUE USING INDEX customers_email_idx;
-ALTER TABLE archive RENAME TO orders;
-DROP INDEX orders_pkey;
-CREATE INDEX idx_created_at ON orders (created_at);
-```
-
-**Fix**: build the index on the table the constraint is for, pick a free name (or drop or rename the object that holds it first), and remove a constraint's index with `ALTER TABLE ... DROP CONSTRAINT`:
-```sql
--- Migration 1, outside a transaction: build the unique index on orders
-CREATE UNIQUE INDEX CONCURRENTLY orders_email_idx ON orders (email);
-```
-
-```sql
--- Migration 2, outside a transaction: build the other index under a free name
-CREATE INDEX CONCURRENTLY orders_created_at_idx ON orders (created_at);
-```
-
-```sql
--- Migration 3: the statements that need no CONCURRENTLY
-ALTER TABLE orders ADD CONSTRAINT orders_email_key UNIQUE USING INDEX orders_email_idx;
-ALTER TABLE archive RENAME TO orders_archive;
-ALTER TABLE orders DROP CONSTRAINT orders_pkey;
-```
-
-`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so each one gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports Migrations 1 and 2 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
-
-While this rule is enabled, a statement it reports is not reported by [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002), [PGM016](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm016), [PGM017](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm017), [PGM107](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm107), [PGM401](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm401), [PGM402](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm402), [PGM501](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm501) or [PGM504](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm504), since it never takes effect, nor a `DROP INDEX CONCURRENTLY` by [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003), as its fix needs no `CONCURRENTLY`. Disabling this rule in the configuration, for example because it reports a statement that PostgreSQL in fact accepts, makes those rules judge the statement as they would one PostgreSQL accepts, which may mean no finding: PGM016, PGM017 and PGM107 then judge another table's index named in `USING INDEX` as if it were the altered table's own. Suppressing a finding of this rule with a `pgm-lint:suppress` or `pgm-lint:suppress-file` comment does not have that effect: suppression comments are applied after every rule has run, so those rules still skip the statement. Disabling this rule does not change the schema the linter builds from the migrations either: a `CREATE INDEX` onto a taken name still builds no index there, so [PGM508](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm508) does not report it, and [PGM501](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm501) does not count it as covering a foreign key; a `DROP INDEX` of only a constraint's index still drops nothing there, so PGM501 does not report a foreign key it would leave without a covering index.
-
-A `CREATE INDEX` onto a taken name is still reported by [PGM001](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001) on an existing table, and by [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) with `CONCURRENTLY` inside a transaction: once it has a free name, it still needs `CONCURRENTLY` on an existing table, and `CONCURRENTLY` still cannot run inside a transaction.
-
----
-
 ## 1xx — Type Anti-pattern Rules
 
 These rules flag column types that should be avoided per the PostgreSQL wiki's ["Don't Do This"](https://wiki.postgresql.org/wiki/Don't_Do_This) recommendations.
@@ -951,7 +885,7 @@ CREATE TABLE orders (
 );
 ```
 
-`ALTER TABLE ... ADD PRIMARY KEY` reads the column types as they stand just before the statement, so a column added or retyped earlier in the same migration counts with its new type.
+`ALTER TABLE ... ADD PRIMARY KEY` reads the column types as they stand just before the statement, so a column added or retyped earlier in the same migration counts with its new type. With `USING INDEX`, the key columns are the index's; the columns of an index that belongs to another table in the table's schema are read as the table's own, although PostgreSQL rejects the statement.
 
 ---
 
@@ -1186,8 +1120,6 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;
 
 The index of an existing table is dropped with `CONCURRENTLY` as well, or [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002) reports the statement. `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-While [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, it does not fire on a `DROP INDEX` that names the index behind a PRIMARY KEY or UNIQUE constraint. PostgreSQL rejects it with or without `IF EXISTS`, and PGM027 reports it.
-
 ---
 
 ### PGM402 — Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
@@ -1200,8 +1132,6 @@ Detects `CREATE TABLE` or `CREATE INDEX` without the `IF NOT EXISTS` clause. Wit
 This rule is opt-in: it is off by default. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM402"]`.
 
 An unnamed `CREATE INDEX` is not reported. PostgreSQL gives it a generated name that is free in the schema, so it cannot fail on an existing index, and `IF NOT EXISTS` requires a name.
-
-Nor, while [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, is a `CREATE INDEX` whose name a table or index in the schema already has. PostgreSQL rejects it, and `IF NOT EXISTS` would only turn that into a silent no-op that builds no index; PGM027 reports it.
 
 **Example** (bad):
 ```sql
@@ -1293,11 +1223,11 @@ The index comes first, so the foreign key is covered from the migration that add
 DROP INDEX CONCURRENTLY idx_order_items_order_id;
 ```
 
-It does not fire when the same file drops the foreign key too, when another usable index still covers it once the file is done, one the file creates included, when the foreign key had no covering index before the file, as with a temporary index the file creates and drops again, or when the same file adds the foreign key, which the first check already reports once. Nor, while [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) is enabled, does it fire on a statement PostgreSQL rejects, such as a `DROP INDEX` that also names the index behind a PRIMARY KEY or UNIQUE constraint: nothing is dropped, and PGM027 reports it. When several statements in a file drop covering indexes of one foreign key, the finding goes to the statement that leaves the key without a covering index, or to the last such statement when the file covers the key again in between.
+It does not fire when the same file drops the foreign key too, when another usable index still covers it once the file is done, one the file creates included, when the foreign key had no covering index before the file, as with a temporary index the file creates and drops again, or when the same file adds the foreign key, which the first check already reports once. When several statements in a file drop covering indexes of one foreign key, the finding goes to the statement that leaves the key without a covering index, or to the last such statement when the file covers the key again in between.
 
 **Known limitation**: the schema built from the migration history does not record the index PostgreSQL gives each partition for an index on its partitioned parent, so a partition's foreign key counts as covered through the parent's index instead. After `ALTER TABLE ... DETACH PARTITION`, the rule no longer counts the parent's index for the detached table, though PostgreSQL leaves the table its own copy of it. So the rule does not report the detach, nor a drop that leaves the foreign key covered through the parent until a later `DETACH PARTITION` in the same file. Once a partition is detached, dropping its own covering index is reported even when the copy of the parent's index still covers the foreign key.
 
-**Column matching**: FK columns `(a, b)` count as covered by any usable index that contains at least one of `a` or `b`, in any position: `(a, b)`, `(b, a)`, `(a)` and `(c, b)` all count. An index that leads with an FK column avoids the sequential scan even when it holds only some of the FK columns, as `(a)` does: PostgreSQL uses it for the column it has and filters on the rest, though an index on all the FK columns performs better (`verify/tests/fk/pgm501_fk_seqscan_without_index.sql`). An index that holds the FK columns only after another column, such as `(c, b)`, counts too, though it often does not avoid the scan; see the known limitation below. The check uses the catalog state after the entire file is processed, so creating the index later in the same file avoids a false positive. A `CREATE INDEX` whose name a table or index in the schema already has creates nothing, as PostgreSQL rejects it ([PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027)), so it does not count.
+**Column matching**: FK columns `(a, b)` count as covered by any usable index that contains at least one of `a` or `b`, in any position: `(a, b)`, `(b, a)`, `(a)` and `(c, b)` all count. An index that leads with an FK column avoids the sequential scan even when it holds only some of the FK columns, as `(a)` does: PostgreSQL uses it for the column it has and filters on the rest, though an index on all the FK columns performs better (`verify/tests/fk/pgm501_fk_seqscan_without_index.sql`). An index that holds the FK columns only after another column, such as `(c, b)`, counts too, though it often does not avoid the scan; see the known limitation below. The check uses the catalog state after the entire file is processed, so creating the index later in the same file avoids a false positive. A `CREATE INDEX` whose name a table or index in the schema already has creates nothing, as PostgreSQL rejects it, so it does not count.
 
 **Known limitation**: the rule accepts an index that holds the FK columns only in a non-leading position, and stays silent where PostgreSQL still reads the whole table. Measured on PostgreSQL 14 to 19 in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`, for a foreign key on `b` whose only index is `(c, b)`, and for one on `(a, b)` whose only index is `(c, a, b)`:
 
@@ -1466,7 +1396,7 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 - Either index is partial (has a WHERE clause).
 - Either index has expression entries.
 - The indexes use different access methods (btree vs GIN vs ...).
-- The new index's name is already taken by a relation in the table's schema, an index or a table alike. PostgreSQL creates nothing: it skips a `CREATE INDEX IF NOT EXISTS` with a notice and rejects any other, which [PGM027](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm027) reports. An unnamed index never has a taken name: when its generated name (`{table}_{columns}_idx`) is taken, PostgreSQL adds a numeric suffix (`orders_customer_id_idx1`), and the finding uses that name.
+- The new index's name is already taken by a relation in the table's schema, an index or a table alike. PostgreSQL creates nothing: it skips a `CREATE INDEX IF NOT EXISTS` with a notice and rejects any other. An unnamed index never has a taken name: when its generated name (`{table}_{columns}_idx`) is taken, PostgreSQL adds a numeric suffix (`orders_customer_id_idx1`), and the finding uses that name.
 - A later statement of the file adds a constraint of the new index's name to the table, so the linter cannot tell which of the two indexes the statement created. PostgreSQL rejects that later statement.
 
 **Fix**: leave the redundant index out of the migration. When it is already deployed, drop it in a migration of its own, outside a transaction:
@@ -1533,7 +1463,6 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
 | [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
 | [PGM024](#pgm024) | Critical | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM027](#pgm027) | Major | On | Statement fails against the schema from earlier migrations |
 | [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
 | [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |
 | [PGM103](#pgm103) | Minor | On | Column uses char(n) type |

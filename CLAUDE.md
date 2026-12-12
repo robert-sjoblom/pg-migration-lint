@@ -32,7 +32,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 2. **Parser** (`src/parser/`): Converts SQL to Intermediate Representation (IR) using `pg_query` bindings
 3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
-5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM302-PGM303, PGM401-PGM403, PGM501-PGM509)
+5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM024, PGM101-PGM109, PGM201-PGM205, PGM302-PGM303, PGM401-PGM403, PGM501-PGM509)
 6. **Output** (`src/output/`): Emits SARIF or text
 
 Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations. Before the reports are written, `normalize_report_paths` (`src/main.rs`, `paths::report_path`) makes every finding's path relative to the working directory, without `./`, and applies `output.strip_prefix`; the SARIF reporter percent-encodes it into `artifactLocation.uri`. A next-statement suppression covers one statement in a SQL file and the whole changeset in a Liquibase XML changelog (`SuppressionScope` in `src/suppress.rs`).
@@ -114,12 +114,12 @@ Key methods on `TableState`:
 - `get_column(&self, name: &str) -> Option<&ColumnState>`
 - `has_indexed_fk_column(&self, fk_columns: &[String]) -> bool` - true if any usable index contains at least one FK column, in any position (btree and hash count; skips other access methods, partial and ON ONLY indexes); used by PGM501
 - `has_unique_not_null(&self) -> bool` - PGM503 fires on such a table and PGM502 skips it (btree-only, skips partial/expression indexes)
-- `constraint_backed_by(&self, index_name: &str) -> Option<&ConstraintState>` - the PRIMARY KEY, UNIQUE or EXCLUDE constraint the index backs (they share a name); replay keeps such an index on `DROP INDEX`, as PostgreSQL rejects it, and PGM027 reports the statement
+- `constraint_backed_by(&self, index_name: &str) -> Option<&ConstraintState>` - the PRIMARY KEY, UNIQUE or EXCLUDE constraint the index backs (they share a name); replay keeps such an index on `DROP INDEX`, as PostgreSQL rejects it
 
 The catalog tracks:
 - Table creation/deletion
 - Column additions/modifications/deletions (including type changes)
-- Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
+- Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`; replay prints a `CREATE INDEX ... skipped` warning on stderr for it (`apply_create_index`)
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
@@ -159,14 +159,13 @@ pub struct LintContext<'a> {
     pub catalog_after: &'a Catalog,   // State AFTER applying current unit
     pub tables_created_in_change: &'a HashSet<RelationName>,  // For "new table" detection
     pub run_in_transaction: bool,     // From MigrationUnit metadata
-    pub pgm027_enabled: bool,         // PGM027 is in the active rule set (LintPipeline::lint sets it)
     pub file: &'a Path,
 }
 ```
 
 Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). The two-catalog approach enables single-pass replay without needing separate replay runs.
 
-A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011; a constraint the statement itself drops by name is not reported), PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage, and `src/rules/rejected_statements.rs` to find the statements PostgreSQL rejects: PGM027 reports them, and rules that would report what such a statement does skip it through `RejectedStatements::contains` (PGM002, PGM003, PGM401, PGM402, PGM501, PGM504), or, for an index of another table, through `UsingIndex::for_rule_deferring_to_pgm027` (PGM016, PGM017, PGM107). They skip only while `unit_is_judged(ctx)` holds, which is `ctx.pgm027_enabled`. Otherwise PGM027 reports nothing and no rule skips a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. Suppressing PGM027 with a comment does not count, as suppressions are applied after the rules run.
+A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011; a constraint the statement itself drops by name is not reported), and PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage. No rule skips a statement because PostgreSQL rejects it: replay leaves such a statement out where the catalog shows the rejection (a rename or `CREATE INDEX` onto a taken name, `DROP INDEX` of a constraint's index, `USING INDEX` of another table's index), and each rule reports it as it would a statement PostgreSQL accepts. `UsingIndex::in_catalog` takes an index of another table for the altered table's own.
 
 A rule that needs to know which statements run in the same transaction (locks held together until it ends) or inside a transaction block (where `CONCURRENTLY` fails) calls `ctx.transaction_windows(statements)` (`src/rules/transaction_window.rs`). It splits the unit into `TransactionWindow`s, each a contiguous `statement_range()` of statement indices with a `kind()`: `Autocommit` (one SQL statement on its own; the nodes of `DROP TABLE a, b` share it), `BeginBlock` (`BEGIN` through `COMMIT`/`ROLLBACK`, or to the end of the unit when nothing ends it) or `ToolTransaction` (a transaction `run_in_transaction` opens: from the first statement, or from the statement after a `COMMIT`/`ROLLBACK` in the file, to the next `COMMIT`/`ROLLBACK` or the end of the unit). With `run_in_transaction` every window is a `ToolTransaction`, because the statements after the file's `COMMIT` run in a new transaction: golang-migrate's default single `Exec` runs them as a new implicit transaction (`verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), and JDBC runners with autocommit off (Flyway, Liquibase) send a fresh `BEGIN` (not measured). A `BEGIN` in the file does nothing there, because a transaction, the tool's, is always open. `psql --single-transaction` would run them as autocommit statements instead; the windows do not model that. Every node, `TransactionControl` included, is in exactly one window; a `BEGIN` inside a transaction and a `COMMIT`/`ROLLBACK` outside one do nothing, as in PostgreSQL. Look a statement's window up by index with `window_of(index)`, not by span: the two nodes of `COMMIT AND CHAIN` share a span but not a window. The windows are built on each call, not cached on the context. Do not use them to decide whether a table is new; `tables_created_in_change` does that.
 
@@ -180,9 +179,9 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 - **MINOR**: Potentially unintended behavior
 - **INFO**: Informational findings
 
-#### Rules (50 total)
+#### Rules (49 total)
 
-**0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together), statements that fail against the schema from earlier migrations.
+**0xx — Unsafe DDL** (PGM001–PGM024): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together).
 **1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point. PGM108 (varchar(n)) is opt-in.
 **2xx — Destructive Operations** (PGM201–PGM205): DROP TABLE, DROP TABLE CASCADE, TRUNCATE, TRUNCATE CASCADE, DROP SCHEMA CASCADE.
 **3xx — DML in Migrations** (PGM302–PGM303): UPDATE, DELETE on existing tables.
@@ -237,7 +236,6 @@ impl LintPipeline {
         apply_statements(&mut self.catalog, unit);
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog
-                                                          // pgm027_enabled = rules.contains(&RuleId::Pgm027)
         end_session(&mut self.catalog);                   // the unit's temporary tables go
     }
 }
@@ -274,7 +272,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
-- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
+- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations, which replay takes without a warning; `V005` and `V006` are statements PostgreSQL rejects and replay leaves out (`V006` prints the `CREATE INDEX ... skipped` warning)
 - `clean/` - All migrations correct when every file is changed, expect 0 findings (`V003` indexes a table `V001` created without `CONCURRENTLY`)
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it

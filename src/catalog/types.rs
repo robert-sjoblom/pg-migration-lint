@@ -149,26 +149,25 @@ impl Catalog {
             .then_some(RenameClash::Constraint)
     }
 
-    /// The relation `relation` names, as far as the catalog records
+    /// True when `relation` names a relation, as far as the catalog records
     /// relations: a table, a registered index, or the index behind an
     /// index-backed constraint, which Postgres always gives the constraint's
     /// name (the catalog registers none for EXCLUDE).
-    pub(crate) fn relation_named(&self, relation: &RelationName) -> Option<NamedRelation<'_>> {
-        if let Some(table) = self.tables.get(relation) {
-            return Some(NamedRelation::Table(table));
+    pub(crate) fn has_relation_named(&self, relation: &RelationName) -> bool {
+        if self.tables.contains_key(relation) {
+            return true;
         }
-        if let Some(table) = self
+        if self
             .index_to_table
             .get(relation)
-            .and_then(|table| self.tables.get(table))
+            .is_some_and(|table| self.tables.contains_key(table))
         {
-            return Some(NamedRelation::Index { table });
+            return true;
         }
         self.tables
             .values()
             .filter(|table| table.name.schema == relation.schema)
-            .find(|table| table.constraint_backed_by(&relation.name).is_some())
-            .map(|table| NamedRelation::Index { table })
+            .any(|table| table.constraint_backed_by(&relation.name).is_some())
     }
 
     /// Why `ALTER TABLE table RENAME CONSTRAINT constraint TO new_name`
@@ -201,7 +200,7 @@ impl Catalog {
     /// KEY` or `ADD UNIQUE ... USING INDEX index_name` then fails with 55000
     /// and changes nothing: PostgreSQL looks the index up in the altered
     /// table's schema and requires it to be one of that table's
-    /// (`verify/tests/other/pgm027_using_index_of_another_table.sql`).
+    /// (`verify/tests/other/using_index_of_another_table.sql`).
     /// `None` when the catalog has no index of that name there, or it is
     /// `table`'s. `table` itself need not be in the catalog.
     pub(crate) fn other_table_owning_index(
@@ -252,16 +251,6 @@ pub enum RenameClash {
     Constraint,
 }
 
-/// A relation the catalog records under a name, from
-/// [`Catalog::relation_named`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum NamedRelation<'a> {
-    /// The table of that name.
-    Table(&'a TableState),
-    /// An index of that name, on `table`.
-    Index { table: &'a TableState },
-}
-
 /// The constraint and relation names one schema uses, as far as the catalog
 /// records them. Sequences, views and composite types are `pg_class`
 /// relations too, but the catalog does not record them.
@@ -290,8 +279,7 @@ impl TakenNames for SchemaNames<'_> {
     /// name, and the catalog registers none for EXCLUDE.
     fn relation_taken(&self, name: &str) -> bool {
         self.catalog
-            .relation_named(&RelationName::new(self.schema, name))
-            .is_some()
+            .has_relation_named(&RelationName::new(self.schema, name))
     }
 }
 
@@ -336,7 +324,7 @@ impl TableState {
     /// The PRIMARY KEY, UNIQUE or EXCLUDE constraint backed by this table's
     /// index `index_name`: the one of the same name, which Postgres always
     /// gives the index. `DROP INDEX` of that index fails with 2BP01
-    /// (`verify/tests/other/pgm027_drop_constraint_index.sql`).
+    /// (`verify/tests/other/drop_constraint_index.sql`).
     pub fn constraint_backed_by(&self, index_name: &str) -> Option<&ConstraintState> {
         self.constraints
             .iter()

@@ -4,7 +4,6 @@ use std::collections::HashSet;
 
 use crate::names::RelationName;
 use crate::parser::ir::{IrNode, Located};
-use crate::rules::rejected_statements::RejectedStatements;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "RENAME TABLE on existing table";
@@ -30,7 +29,6 @@ pub(super) fn check(
 
     // Pass 2: find RenameTable on existing tables.
     let mut findings = Vec::new();
-    let rejected = RejectedStatements::new(ctx, statements);
 
     for stmt in statements {
         if let IrNode::RenameTable {
@@ -48,13 +46,6 @@ pub(super) fn check(
             // Replacement detection: if a CREATE TABLE in this unit re-creates
             // the old name, the rename is part of a safe swap pattern.
             if created_in_unit.contains(table_key) {
-                continue;
-            }
-
-            // Postgres rejects a rename onto a taken name, so nothing is
-            // renamed and nothing breaks; while PGM027 is enabled, it reports
-            // the failure.
-            if rejected.contains(&stmt.span) {
                 continue;
             }
 
@@ -168,16 +159,22 @@ mod tests {
     }
 
     #[rstest]
-    #[case::onto_a_table("ALTER TABLE orders RENAME TO purchases;")]
-    #[case::onto_an_index("ALTER TABLE orders RENAME TO purchases_pkey;")]
-    #[case::onto_its_own_name("ALTER TABLE orders RENAME TO orders;")]
-    fn test_rename_onto_a_taken_name_is_left_to_pgm027(#[case] change: &str) {
+    #[case::onto_a_table("purchases")]
+    #[case::onto_an_index("purchases_pkey")]
+    #[case::onto_its_own_name("orders")]
+    fn test_rename_onto_a_taken_name_fires(#[case] new_name: &str) {
         let messages = messages_for_change(
             "CREATE TABLE orders (id int PRIMARY KEY);
              CREATE TABLE purchases (id int PRIMARY KEY);",
-            change,
+            &format!("ALTER TABLE orders RENAME TO {new_name};"),
         );
-        assert!(messages.is_empty(), "got {messages:?}");
+        assert_eq!(
+            messages,
+            [format!(
+                "Renaming existing table 'orders' to '{new_name}' will break all \
+                 queries, views, and functions referencing the old name."
+            )]
+        );
     }
 
     #[test]
@@ -192,12 +189,18 @@ mod tests {
     }
 
     #[test]
-    fn test_rename_onto_a_name_taken_earlier_in_the_unit_is_left_to_pgm027() {
+    fn test_rename_onto_a_name_taken_earlier_in_the_unit_fires() {
         let messages = messages_for_change(
             "CREATE TABLE orders (id int PRIMARY KEY);",
             "CREATE TABLE purchases (id int PRIMARY KEY);
              ALTER TABLE orders RENAME TO purchases;",
         );
-        assert!(messages.is_empty(), "got {messages:?}");
+        assert_eq!(
+            messages,
+            [
+                "Renaming existing table 'orders' to 'purchases' will break all \
+              queries, views, and functions referencing the old name."
+            ]
+        );
     }
 }
