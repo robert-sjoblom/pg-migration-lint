@@ -182,8 +182,6 @@ mod tests {
     const INDEX_USERS_EMAIL: &str = "CREATE INDEX idx_users_email ON users (email);";
     const DROP_USERS_CREATE_AUDIT: &str =
         "DROP TABLE users; CREATE TABLE audit (id bigint PRIMARY KEY);";
-    const STAGE_ORDERS: &str = "CREATE TEMPORARY TABLE staged_orders (id bigint); \
-         CREATE INDEX staged_orders_idx ON staged_orders (id);";
 
     fn unit(file: &str, sql: &str, is_down: bool) -> MigrationUnit {
         let parsed = MigrationUnit {
@@ -346,6 +344,11 @@ mod tests {
         pipeline.catalog.assert_no_table("users");
     }
 
+    const STAGE_ORDERS: &str = "CREATE TEMPORARY TABLE staged_orders (id bigint); \
+         CREATE INDEX staged_orders_idx ON staged_orders (id);";
+    const STAGE_INVOICES_REUSING_THE_INDEX_NAME: &str = "CREATE TEMPORARY TABLE staged_invoices (id bigint); \
+         CREATE INDEX staged_orders_idx ON staged_invoices (id);";
+
     #[test]
     fn linting_an_up_removes_its_temporary_tables_from_the_catalog() {
         let mut pipeline = LintPipeline::new();
@@ -363,8 +366,7 @@ mod tests {
         let findings = pipeline.lint(
             &up(
                 "V002__stage_invoices.sql",
-                "CREATE TEMPORARY TABLE staged_invoices (id bigint); \
-                 CREATE INDEX staged_orders_idx ON staged_invoices (id);",
+                STAGE_INVOICES_REUSING_THE_INDEX_NAME,
             ),
             &[RuleId::Pgm027],
         );
