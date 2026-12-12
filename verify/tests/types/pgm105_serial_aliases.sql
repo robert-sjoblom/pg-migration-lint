@@ -11,11 +11,11 @@ SELECT assert_eq(
     'serial2, serial4 and serial8 have the types of smallserial, serial and bigserial');
 
 SELECT assert_eq(
-    (SELECT count(*) FROM pg_attrdef
+    (SELECT count(DISTINCT pg_get_expr(adbin, adrelid)) FROM pg_attrdef
       WHERE adrelid = 'serial_aliases'::regclass
         AND pg_get_expr(adbin, adrelid) LIKE 'nextval(%'),
     6::bigint,
-    'every serial column, alias or not, has a nextval() default');
+    'every serial column, alias or not, has a nextval() default from a sequence of its own');
 
 SELECT assert_true(
     (SELECT bool_and(attnotnull) FROM pg_attribute

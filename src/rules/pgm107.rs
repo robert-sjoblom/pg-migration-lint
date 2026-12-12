@@ -194,7 +194,7 @@ fn small_int_columns<'a>(
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
-    use crate::catalog::builder::CatalogBuilder;
+    use crate::catalog::builder::{CatalogAssertions, CatalogBuilder};
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
@@ -302,8 +302,17 @@ mod tests {
     }
 
     #[test]
-    fn test_serial8_primary_key_is_bigint() {
-        let messages = messages_for_change("", "CREATE TABLE accounts (id serial8 PRIMARY KEY);");
+    fn test_serial8_primary_key_is_an_int8_column_and_does_not_fire() {
+        let change = "CREATE TABLE accounts (id serial8 PRIMARY KEY);";
+
+        let catalog = catalog_from_sql(change);
+        let id_type = catalog
+            .table("accounts")
+            .get_column("id")
+            .map(|column| column.type_name.name.as_str());
+        assert_eq!(id_type, Some("int8"));
+
+        let messages = messages_for_change("", change);
         assert!(messages.is_empty(), "got {messages:?}");
     }
 

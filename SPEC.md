@@ -916,9 +916,9 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 | `char(n)` / `character(n)` | `"bpchar"` | NOT `"char"` — pg_query canonical form |
 | `char` / `character` (no length) | `"bpchar"` | Implicit modifier `[1]` |
 | `money` | `"money"` | |
-| `serial` | `"int4"` + `nextval()` default | Parser maps and synthesizes |
-| `bigserial` | `"int8"` + `nextval()` default | Parser maps and synthesizes |
-| `smallserial` | `"int2"` + `nextval()` default | Parser maps and synthesizes |
+| `serial` / `serial4` | `"int4"` + `nextval()` default | Parser maps and synthesizes |
+| `bigserial` / `serial8` | `"int8"` + `nextval()` default | Parser maps and synthesizes |
+| `smallserial` / `serial2` | `"int2"` + `nextval()` default | Parser maps and synthesizes |
 | `float` / `double precision` | `"float8"` | |
 | `real` | `"float4"` | |
 | `varchar(n)` / `character varying(n)` | `"varchar"` | Modifiers: `[n]` |
