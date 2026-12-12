@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="010-require-loans-due-on" author="fixture">
+        <sql>
+            SET LOCAL lock_timeout = '5s';
+            ALTER TABLE loans VALIDATE CONSTRAINT ck_loans_due_on_not_null;
+            ALTER TABLE loans ALTER COLUMN due_on SET NOT NULL;
+            ALTER TABLE loans DROP CONSTRAINT ck_loans_due_on_not_null;
+        </sql>
+    </changeSet>
+
+    <changeSet id="010-swap-copies-primary-key" author="fixture">
+        <sql>
+            SET LOCAL lock_timeout = '5s';
+            ALTER TABLE copies DROP CONSTRAINT copies_pkey, ADD CONSTRAINT copies_pkey PRIMARY KEY USING INDEX uq_copies_branch_barcode;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

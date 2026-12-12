@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="005-create-waitlist" author="fixture">
+        <createTable tableName="waitlist">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints nullable="false" primaryKey="true"/>
+            </column>
+            <column name="member_id" type="uuid"/>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableName="waitlist"
+                                 baseColumnNames="member_id"
+                                 constraintName="fk_waitlist_member"
+                                 referencedTableName="members"
+                                 referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+    </changeSet>
+
+    <changeSet id="005-index-waitlist-member" author="fixture">
+        <createIndex tableName="waitlist" indexName="ix_waitlist_member_id">
+            <column name="member_id"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

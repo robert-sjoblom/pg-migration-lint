@@ -1,0 +1,7 @@
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS loan_notes_p2024_pkey ON "loan_notes_p2024" (id);
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS loan_notes_p2025_pkey ON "loan_notes_p2025" (id);
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS loan_notes_p2026_pkey ON "loan_notes_p2026" (id);
+
+ALTER TABLE loan_notes_p2024 ADD PRIMARY KEY USING INDEX loan_notes_p2024_pkey;
+ALTER TABLE loan_notes_p2025 ADD PRIMARY KEY USING INDEX loan_notes_p2025_pkey;
+ALTER TABLE loan_notes_p2026 ADD PRIMARY KEY USING INDEX loan_notes_p2026_pkey;

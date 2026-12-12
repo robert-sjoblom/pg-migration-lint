@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="011-add-fines-reviewed-on" author="fixture">
+        <sql>
+            ALTER TABLE fines ADD reviewed_on date;
+            UPDATE fines SET reviewed_on = issued_on WHERE reviewed_on IS NULL;
+            ALTER TABLE fines ADD CONSTRAINT fines_reviewed_on_not_null CHECK (reviewed_on IS NOT NULL) NOT VALID;
+            ALTER TABLE fines VALIDATE CONSTRAINT fines_reviewed_on_not_null;
+            ALTER TABLE fines ALTER COLUMN reviewed_on SET NOT NULL;
+            ALTER TABLE fines DROP CONSTRAINT fines_reviewed_on_not_null;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

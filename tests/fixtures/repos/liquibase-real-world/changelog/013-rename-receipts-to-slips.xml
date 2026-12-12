@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="013-rename-receipts-to-slips" author="fixture">
+        <sql>
+            ALTER TABLE receipts RENAME TO slips;
+            ALTER TABLE slips RENAME CONSTRAINT receipts_pkey TO slips_pkey;
+            CREATE TABLE receipts (id uuid NOT NULL, printed_on date NOT NULL, CONSTRAINT receipts_pkey PRIMARY KEY (id));
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

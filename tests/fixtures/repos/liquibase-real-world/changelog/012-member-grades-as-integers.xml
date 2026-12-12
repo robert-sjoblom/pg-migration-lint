@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="012-member-grades-as-integers" author="fixture">
+        <sql>
+            ALTER TABLE members RENAME COLUMN grade_name TO grade;
+            ALTER TABLE members ALTER COLUMN grade TYPE INT USING CASE grade WHEN 'basic' THEN 1 WHEN 'plus' THEN 2 ELSE 0 END;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

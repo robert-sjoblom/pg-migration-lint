@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="003-index-books-shelf-code" author="fixture">
+        <createIndex indexName="ix_shelf_code" tableName="books">
+            <column name="shelf_code"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

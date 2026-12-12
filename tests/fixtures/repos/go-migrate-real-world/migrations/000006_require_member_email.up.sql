@@ -1,0 +1,7 @@
+BEGIN;
+
+ALTER TABLE members
+ALTER COLUMN email
+SET NOT NULL;
+
+COMMIT;

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="008-create-fee-bands" author="fixture">
+        <createTable tableName="fee_bands">
+            <column name="band_year" type="SMALLINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="member_grade" type="SMALLINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="min_days" type="INT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="max_days" type="INT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="cents" type="INT"/>
+        </createTable>
+        <addPrimaryKey tableName="fee_bands"
+                       columnNames="band_year, member_grade, min_days, max_days"
+                       constraintName="pk_fee_bands"/>
+    </changeSet>
+
+</databaseChangeLog>

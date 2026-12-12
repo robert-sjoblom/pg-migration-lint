@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="009-check-loans-due-on" author="fixture">
+        <sql>
+            SET LOCAL lock_timeout = '5s';
+            ALTER TABLE loans ADD CONSTRAINT ck_loans_due_on_not_null CHECK (due_on IS NOT NULL) NOT VALID;
+        </sql>
+    </changeSet>
+
+    <changeSet id="009-index-copies-branch-barcode" author="fixture" runInTransaction="false">
+        <sql>
+            CREATE UNIQUE INDEX CONCURRENTLY uq_copies_branch_barcode ON copies (branch_id, barcode);
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

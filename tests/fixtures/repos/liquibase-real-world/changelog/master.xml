@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <include file="001-base-tables.xml"/>
+    <include file="002-add-scans-ordinal.xml"/>
+    <include file="003-index-books-shelf-code.xml"/>
+    <include file="004-index-copies-shelf-code.xml"/>
+    <include file="005-create-waitlist.xml"/>
+    <include file="006-add-branch-contact-columns.xml"/>
+    <include file="007-replace-loan-state-enum.xml"/>
+    <include file="008-create-fee-bands.xml"/>
+    <include file="009-prepare-due-on-and-copies-key.xml"/>
+    <include file="010-require-due-on-and-swap-copies-key.xml"/>
+    <include file="011-add-fines-reviewed-on.xml"/>
+    <include file="012-member-grades-as-integers.xml"/>
+    <include file="013-rename-receipts-to-slips.xml"/>
+    <include file="014-drop-returns-receipt-id.xml"/>
+    <include file="015-reset-enrolment-of-idle-members.xml"/>
+    <include file="016-snapshot-fines.xml"/>
+    <include file="017-drop-retired-tables.xml"/>
+    <include file="018-index-lost-loans.xml"/>
+    <include file="019-drop-stamps-primary-key.xml"/>
+    <include file="020-drop-stamps-slot-id.xml"/>
+    <include file="021-index-members-email.xml"/>
+    <include file="022-create-late-fees.xml"/>
+    <include file="023-create-notices.xml"/>
+    <include file="024-delete-closed-branch.xml"/>
+    <include file="023-create-notices.xml"/>
+    <include file="025-index-loans.sql"/>
+
+</databaseChangeLog>
