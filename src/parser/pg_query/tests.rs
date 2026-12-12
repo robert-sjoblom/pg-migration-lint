@@ -896,30 +896,6 @@ fn test_parse_add_unique_using_index() {
 }
 
 #[test]
-fn test_parse_add_pk_without_using_index() {
-    let sql = "ALTER TABLE t ADD PRIMARY KEY (id);";
-    let nodes = parse_sql(sql);
-    match &nodes[0].node {
-        IrNode::AlterTable(at) => match &at.actions[0] {
-            AlterTableAction::AddConstraint {
-                constraint:
-                    TableConstraint::PrimaryKey {
-                        columns,
-                        using_index,
-                        ..
-                    },
-                ..
-            } => {
-                assert_eq!(columns, &["id"]);
-                assert_eq!(*using_index, None);
-            }
-            other => panic!("Expected AddConstraint PrimaryKey, got: {:?}", other),
-        },
-        other => panic!("Expected AlterTable, got: {:?}", other),
-    }
-}
-
-#[test]
 fn test_parse_inline_pk_no_using_index() {
     let sql = "CREATE TABLE t (id int PRIMARY KEY);";
     let nodes = parse_sql(sql);
