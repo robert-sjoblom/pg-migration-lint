@@ -80,7 +80,8 @@ struct Args {
     #[arg(long)]
     fail_on: Option<String>,
 
-    /// Validate configuration and check that paths and tools exist, then exit
+    /// Validate configuration and check that the migration paths and, for the
+    /// Liquibase strategy, its tools exist, then exit
     #[arg(long)]
     validate_config: bool,
 
@@ -679,23 +680,76 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     }
 }
 
+/// Runs `--validate-config`: prints whether each `migrations.paths` entry
+/// exists and, for the Liquibase strategy, whether its tools can be found.
+/// The Liquibase loaders hand each entry to Liquibase as the changelog file,
+/// so a directory is an error there.
+///
+/// # Errors
+///
+/// Returns an error (exit 2) when a migrations path or a required tool is
+/// missing.
 fn print_config_validation(config: &Config) -> Result<bool> {
-    use std::process::Command;
-
     println!("pg-migration-lint: configuration validation");
     println!("  strategy: {}", config.migrations.strategy);
+    let mut errors = Vec::new();
 
-    if config.migrations.strategy != "liquibase" {
+    if config.migrations.paths.is_empty() {
+        println!("  migrations paths: none configured");
+    }
+    let needs_changelog_files = config.migrations.strategy == "liquibase";
+    for path in &config.migrations.paths {
+        if !path.exists() {
+            println!("  migrations path: NOT found ({})", path.display());
+            errors.push(format!("migrations path not found: {}", path.display()));
+        } else if needs_changelog_files && path.is_dir() {
+            println!(
+                "  migrations path: NOT a changelog file ({})",
+                path.display()
+            );
+            errors.push(format!(
+                "migrations path is a directory, but the liquibase strategy takes each path as a changelog file: {}",
+                path.display()
+            ));
+        } else {
+            println!("  migrations path: found ({})", path.display());
+        }
+    }
+
+    if config.migrations.strategy == "liquibase" {
+        check_liquibase_tools(&config.liquibase, &mut errors);
+    } else {
         println!(
             "\n  No Liquibase checks needed for strategy \"{}\".",
             config.migrations.strategy
         );
+    }
+
+    println!();
+    if errors.is_empty() {
+        println!("Validation passed.");
         return Ok(false);
     }
 
-    let lb = &config.liquibase;
+    for err in &errors {
+        eprintln!("Error: {err}");
+    }
+    anyhow::bail!(
+        "configuration validation failed with {} error(s)",
+        errors.len()
+    );
+}
+
+/// Prints whether the bridge JAR, the Liquibase binary and the properties
+/// file can be found, and adds to `errors` each one the configured
+/// sub-strategy cannot do without.
+fn check_liquibase_tools(
+    lb: &pg_migration_lint::config::LiquibaseConfig,
+    errors: &mut Vec<String>,
+) {
+    use std::process::Command;
+
     println!("  liquibase sub-strategy: {}", lb.strategy);
-    let mut errors = Vec::new();
 
     // Bridge JAR
     match lb.bridge_jar_path {
@@ -763,20 +817,6 @@ fn print_config_validation(config: &Config) -> Result<bool> {
             errors.push(msg);
         }
     }
-
-    println!();
-    if errors.is_empty() {
-        println!("Validation passed.");
-        return Ok(false);
-    }
-
-    for err in &errors {
-        eprintln!("Error: {err}");
-    }
-    anyhow::bail!(
-        "configuration validation failed with {} error(s)",
-        errors.len()
-    );
 }
 
 #[cfg(test)]
