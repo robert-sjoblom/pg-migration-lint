@@ -1207,7 +1207,7 @@ fn test_full_pipeline_clean_repo_no_output_content() {
 }
 
 #[test]
-fn every_warning_on_stderr_starts_with_the_same_prefix() {
+fn suppression_and_replay_warnings_start_with_warning_prefix() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations = tmp.path().join("migrations");
     std::fs::create_dir_all(&migrations).expect("create migrations dir");
@@ -1234,24 +1234,48 @@ fn every_warning_on_stderr_starts_with_the_same_prefix() {
     let output = run_lint(&["--config", &config_path.to_string_lossy()]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let warnings: Vec<&str> = stderr
-        .lines()
-        .filter(|line| line.to_lowercase().starts_with("warning"))
-        .collect();
     for expected in [
         "unknown rule 'PGM9999'",
         "unknown rule 'PGM8888'",
         "meta rule 'PGM901'",
         "overwrites existing table",
     ] {
-        assert!(
-            warnings.iter().any(|line| line.contains(expected)),
-            "no warning about {expected}. stderr: {stderr}"
-        );
+        let line = stderr
+            .lines()
+            .find(|line| line.contains(expected))
+            .unwrap_or_else(|| panic!("no warning about {expected}. stderr: {stderr}"));
+        assert!(line.starts_with("Warning: "), "stderr: {stderr}");
     }
-    for warning in warnings {
-        assert!(warning.starts_with("Warning: "), "stderr: {stderr}");
-    }
+}
+
+#[cfg(unix)]
+#[test]
+fn liquibase_duplicate_changeset_hint_starts_with_warning_prefix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let changelog = tmp.path().join("changelog.xml");
+    std::fs::write(&changelog, "<databaseChangeLog/>\n").expect("write changelog");
+    let fake_liquibase = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake-liquibase/rejects-duplicate-changesets.sh");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\nstrategy = \"liquibase\"\n\n\
+             [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"{}\"\n",
+            changelog.display(),
+            fake_liquibase.display()
+        ),
+    )
+    .expect("write config");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let hint = stderr
+        .lines()
+        .find(|line| line.contains("known limitation of update-sql"))
+        .unwrap_or_else(|| panic!("no duplicate changeset hint. stderr: {stderr}"));
+    assert!(hint.starts_with("Warning: "), "stderr: {stderr}");
 }
 
 #[test]
