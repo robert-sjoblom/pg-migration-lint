@@ -111,6 +111,48 @@ impl Catalog {
         self.tables.values()
     }
 
+    /// Move every foreign key that references `old` to `new`, the name a
+    /// table rename gave the referenced table: PostgreSQL keeps the key on
+    /// the renamed table
+    /// (`verify/tests/fk/referenced_table_renamed_or_dropped.sql`). A
+    /// reference written with its schema keeps it in messages.
+    pub(crate) fn retarget_foreign_keys(&mut self, old: &RelationName, new: &RelationName) {
+        for constraint in self.tables.values_mut().flat_map(|t| &mut t.constraints) {
+            if let ConstraintState::ForeignKey {
+                ref_table,
+                ref_table_display,
+                ..
+            } = constraint
+                && ref_table == old
+            {
+                *ref_table_display = if *ref_table_display == old.name {
+                    new.name.clone()
+                } else {
+                    format!("{}.{}", new.schema, new.name)
+                };
+                *ref_table = new.clone();
+            }
+        }
+    }
+
+    /// Remove every foreign key that references one of `dropped`, tables no
+    /// longer in the catalog. The referencing tables and their columns stay,
+    /// as after `DROP TABLE ... CASCADE`
+    /// (`verify/tests/fk/referenced_table_renamed_or_dropped.sql`).
+    pub(crate) fn remove_foreign_keys_referencing(&mut self, dropped: &[RelationName]) {
+        if dropped.is_empty() {
+            return;
+        }
+        for table in self.tables.values_mut() {
+            table.constraints.retain(|constraint| {
+                !matches!(
+                    constraint,
+                    ConstraintState::ForeignKey { ref_table, .. } if dropped.contains(ref_table)
+                )
+            });
+        }
+    }
+
     /// The names `schema` already uses, for choosing a generated name in it.
     pub(crate) fn names_in_schema<'a>(&'a self, schema: &'a str) -> SchemaNames<'a> {
         SchemaNames {
