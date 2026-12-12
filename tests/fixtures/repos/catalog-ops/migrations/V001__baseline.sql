@@ -15,7 +15,7 @@ CREATE INDEX idx_orders_customer_id ON orders (customer_id);
 ALTER TABLE orders ADD CONSTRAINT chk_status
     CHECK (status IN ('pending', 'shipped')) NOT VALID;
 
--- Table with UNIQUE NOT NULL but no PK (PGM503 candidate)
+-- Table with UNIQUE NOT NULL but no PK
 CREATE TABLE settings (
     key text NOT NULL,
     value text,

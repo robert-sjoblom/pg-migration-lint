@@ -1,13 +1,74 @@
 mod common;
 
+use pg_migration_lint::rules::Finding;
+
+fn rule_line_message(findings: &[Finding]) -> Vec<(&str, usize, &str)> {
+    findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.start_line, f.message.as_str()))
+        .collect()
+}
+
+fn rule_and_line(findings: &[Finding]) -> Vec<(&str, usize)> {
+    findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.start_line))
+        .collect()
+}
+
 #[test]
-fn dropping_a_foreign_key_and_its_covering_index_together_reports_no_lost_coverage() {
-    let findings =
-        common::lint_fixture_rules("catalog-ops", &["V002__catalog_ops.sql"], &["PGM501"]);
-    assert!(
-        findings.is_empty(),
-        "DROP CONSTRAINT removed fk_customer, so DROP INDEX idx_orders_customer_id leaves \
-         no foreign key uncovered. Got:\n  {}",
+fn dropping_a_foreign_key_and_then_its_covering_index_reports_the_index_drop_but_no_lost_coverage()
+{
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V002__catalog_ops.sql"],
+        &["PGM002", "PGM027", "PGM501"],
+    );
+    assert_eq!(
+        rule_line_message(&findings),
+        [(
+            "PGM002",
+            10,
+            "DROP INDEX 'idx_orders_customer_id' on existing table 'orders' should use \
+             CONCURRENTLY to avoid holding an exclusive lock."
+        )]
+    );
+}
+
+#[test]
+fn all_rules_over_validate_drop_constraint_and_drop_not_null_report_exactly_these_lines() {
+    let findings = common::lint_fixture("catalog-ops", &["V002__catalog_ops.sql"]);
+    assert_eq!(
+        rule_and_line(&findings),
+        [
+            ("PGM002", 10),
+            ("PGM023", 5),
+            ("PGM023", 13),
+            ("PGM401", 10),
+            ("PGM402", 20),
+            ("PGM502", 20),
+            ("PGM507", 13),
+            ("PGM507", 16),
+        ],
+        "Got:\n  {}",
+        common::format_findings(&findings)
+    );
+}
+
+#[test]
+fn all_rules_over_set_default_drop_default_and_a_hash_index_report_exactly_these_lines() {
+    let findings = common::lint_fixture("catalog-ops", &["V003__defaults_and_hash.sql"]);
+    assert_eq!(
+        rule_and_line(&findings),
+        [
+            ("PGM001", 16),
+            ("PGM023", 5),
+            ("PGM023", 8),
+            ("PGM023", 11),
+            ("PGM109", 8),
+            ("PGM402", 16),
+        ],
+        "Got:\n  {}",
         common::format_findings(&findings)
     );
 }
@@ -130,6 +191,29 @@ fn create_index_onto_another_tables_index_name_is_rejected_and_builds_nothing() 
                  index 'customers_id_idx' on table 'customers' already has that name."
             ),
             ("PGM502", "Table 'invoices' has no primary key."),
+        ]
+    );
+}
+
+#[test]
+fn earlier_migration_creates_the_temporary_tables_and_indexes_whose_names_the_next_one_reuses() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V008__temporary_staging_table.sql"],
+        &["PGM402"],
+    );
+    let reported: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        reported,
+        [
+            "CREATE TABLE 'staged_orders' without IF NOT EXISTS will fail if the table \
+             already exists.",
+            "CREATE INDEX 'staged_orders_idx' without IF NOT EXISTS will fail if the index \
+             already exists.",
+            "CREATE TABLE 'staged_customers' without IF NOT EXISTS will fail if the table \
+             already exists.",
+            "CREATE INDEX 'staged_lookup_idx' without IF NOT EXISTS will fail if the index \
+             already exists.",
         ]
     );
 }
