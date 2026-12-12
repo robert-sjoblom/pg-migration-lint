@@ -8,9 +8,10 @@ use thiserror::Error;
 
 /// Why a config file could not be loaded.
 ///
-/// A variant that wraps another error returns it from `source()` and leaves
-/// it out of its own message, so printing the whole chain (as `main` does
-/// with `{:#}`) shows each cause once.
+/// Printing the whole chain (as `main` does with `{:#}`) shows each cause
+/// once. `Io` leaves the wrapped error out of its own message and returns it
+/// from `source()`. `Parse` is transparent: its message is the `toml` error's
+/// message, and it adds no link of its own to the chain.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("IO error reading config file")]
