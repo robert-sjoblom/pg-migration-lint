@@ -3,7 +3,7 @@
 Static analyzer for PostgreSQL migration files.
 
 ![CI](https://github.com/robert-sjoblom/pg-migration-lint/actions/workflows/ci.yml/badge.svg)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![codecov](https://codecov.io/gh/robert-sjoblom/pg-migration-lint/graph/badge.svg?token=NBOA6Y7GB2)](https://codecov.io/gh/robert-sjoblom/pg-migration-lint)
 
 ## What it does
@@ -367,7 +367,7 @@ Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments
 ## CLI Reference
 
 ```
-pg-migration-lint [OPTIONS]
+pg-migration-lint [OPTIONS] [COMMAND]
 
 OPTIONS:
   -c, --config <path>              Path to configuration file
@@ -385,7 +385,41 @@ OPTIONS:
   --list-rules [filter]            List rules with severity and enabled-by-
                                    default status, and exit. Omit filter to
                                    list all; valid filters: enabled, disabled
+  --validate-config                Load the configuration, check the
+                                   Liquibase tools it names, and exit
   -V, --version                    Print version and exit
+  -h, --help                       Print help
+
+COMMANDS:
+  github-review                    Lint a pull request's changed files and
+                                   post the findings on it (what the GitHub
+                                   Action runs)
+  help                             Print help for the tool or for a subcommand
+```
+
+`--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse. Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
+
+With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liquibase` binary and a configured `properties_file` can be found. It exits 2 when:
+
+- `[liquibase] strategy = "bridge"` and the JAR is missing
+- `[liquibase] strategy = "update-sql"` and the binary cannot be found
+- a configured `properties_file` is missing, whatever the `[liquibase]` strategy
+
+With the default `[liquibase] strategy = "auto"`, a missing JAR or binary is only reported, and the exit code is 0 even when both are missing. It does not check that `migrations.paths` exist.
+
+`github-review` is the subcommand behind the [GitHub Action](#github-action). It reads the pull request from the GitHub Actions environment, or from its own options:
+
+```
+pg-migration-lint github-review [OPTIONS]
+
+OPTIONS:
+  --pr <number>                    Pull request number (default: read from
+                                   the event file at $GITHUB_EVENT_PATH)
+  --repo <owner/repo>              Repository (default: $GITHUB_REPOSITORY)
+  --github-token <token>           Token for the GitHub API (default:
+                                   $GITHUB_TOKEN, then $GH_TOKEN)
+  -c, --config <path>              Path to configuration file
+  --fail-on <severity>             Override exit code threshold
   -h, --help                       Print help
 ```
 
@@ -405,7 +439,7 @@ When `--format` is provided, it overrides the `[output].formats` setting from th
 
 ## Building from Source
 
-Requires Rust 1.70+ and a C compiler (for the `pg_query` native bindings).
+Requires a recent stable Rust toolchain and a C compiler (for the `pg_query` native bindings). A default build needs Rust 1.91 or later, as required by the locked dependencies (`Cargo.lock`); the crate's own code needs 1.88 (2024 edition with let chains). No minimum version is declared in `Cargo.toml`, so a dependency update can raise it; CI builds with the current stable release.
 
 ```bash
 # Install system dependencies (Debian/Ubuntu)
@@ -428,7 +462,13 @@ To build the Liquibase bridge JAR (requires Docker or a local Maven + JDK 21 ins
 ```bash
 cd bridge
 docker run --rm -v "$PWD:/build" -w /build maven:3.9-eclipse-temurin-21 mvn package -q -DskipTests
-# JAR is at bridge/target/liquibase-bridge.jar
+
+# Still in bridge/: the JAR is at target/liquibase-bridge-1.0.0.jar. Copy it to
+# the configured bridge_jar_path. The default is tools/liquibase-bridge.jar,
+# relative to the directory of the config file; with the config file in the
+# repository root that is:
+mkdir -p ../tools
+cp target/liquibase-bridge-1.0.0.jar ../tools/liquibase-bridge.jar
 ```
 
 ## License
