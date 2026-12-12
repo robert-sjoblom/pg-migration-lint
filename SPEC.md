@@ -1026,7 +1026,7 @@ A directive is a whole-line `--` comment (or a single-line `<!-- ... -->` commen
 - A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
 - A `/* pgm-lint:suppress PGM001 */` block comment.
 - A space after the colon (`-- pgm-lint: suppress PGM001`).
-- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- An uppercase directive (`-- PGM-LINT:SUPPRESS PGM001`). Only the rule IDs are read in any letter case: `-- pgm-lint:suppress pgm001` suppresses PGM001.
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 Multiple rules in one comment: `-- pgm-lint:suppress PGM001,PGM501`
@@ -1081,6 +1081,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2).
+# Rule IDs in `disabled` and `enabled` are read in any letter case (§4.4).
 disabled = []
 
 # Rule IDs to force-enable, overriding a rule's default-enabled state.

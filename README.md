@@ -272,7 +272,8 @@ group_threshold = 5
 
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
-# Invalid rule IDs cause a config-load error (exit 2).
+# Invalid rule IDs cause a config-load error (exit 2). Rule IDs in `disabled`
+# and `enabled` are read in any letter case.
 # Default: []
 disabled = []
 
@@ -325,7 +326,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
 - A `/* pgm-lint:suppress PGM001 */` block comment.
 - A space after the colon (`-- pgm-lint: suppress PGM001`).
-- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- An uppercase directive (`-- PGM-LINT:SUPPRESS PGM001`). Only the rule IDs are read in any letter case: `-- pgm-lint:suppress pgm001` suppresses PGM001.
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.

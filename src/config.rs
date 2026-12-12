@@ -579,7 +579,13 @@ mod tests {
     #[test]
     fn the_same_rule_in_enabled_and_disabled_is_rejected_across_letter_case() {
         let toml = "[rules]\nenabled = [\"pgm401\"]\ndisabled = [\"PGM401\"]";
-        assert!(parse_and_validate(toml).is_err());
+        let err = parse_and_validate(toml).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("PGM401 appear in both rules.enabled and rules.disabled"),
+            "Expected the enabled/disabled overlap error, got: {}",
+            err
+        );
     }
 
     #[test]
