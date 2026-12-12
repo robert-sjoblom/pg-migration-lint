@@ -10,7 +10,7 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 56 lint rules across seven categories:
+`pg-migration-lint` ships with 55 lint rules across seven categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
@@ -26,7 +26,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-3 of the 56 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+3 of the 55 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -717,47 +717,6 @@ The `CONCURRENTLY` option (PostgreSQL 12+) rebuilds the index without holding an
 `REINDEX ... CONCURRENTLY` cannot run inside a transaction block, so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] run_in_transaction` for all of them: while that is true, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).
-
----
-
-### PGM023 — Multiple ALTER TABLE statements on the same table can be combined
-{: #pgm023}
-
-**Severity**: Minor
-
-Detects multiple separate `ALTER TABLE` statements targeting the same table within a single migration file, where all statements operate at the same lock level. Each separate statement acquires and releases the table lock independently, increasing the total lock contention window unnecessarily.
-
-**Example** (bad, two lock acquisitions):
-```sql
-ALTER TABLE authors ADD COLUMN bio text;
-ALTER TABLE authors ADD COLUMN website text;
-```
-
-**Fix** (one lock acquisition):
-```sql
-ALTER TABLE authors
-  ADD COLUMN bio text,
-  ADD COLUMN website text;
-```
-
-Chains are broken by any intervening statement that references the same table (e.g., `CREATE INDEX CONCURRENTLY`). Statements with different lock levels (e.g., `VALIDATE CONSTRAINT` vs `SET NOT NULL`) are tracked independently and do not trigger this rule against each other.
-
-A statement with a `DROP CONSTRAINT` is not combined with an earlier statement that has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`). PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in one statement the drop could remove the valid CHECK that lets the `SET NOT NULL` skip its full table scan (see [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013)). The rule does not look at which constraint is dropped. The `DROP CONSTRAINT` statement starts a new chain instead, so later statements can still be combined with it.
-
-**Example** (the `SET DEFAULT` is reported, the `DROP CONSTRAINT` is not):
-```sql
-ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
--- Not reported: keep the drop out of the SET NOT NULL statement
-ALTER TABLE orders DROP CONSTRAINT orders_status_nn;
--- Reported: can be combined with the DROP CONSTRAINT above
-ALTER TABLE orders ALTER COLUMN status SET DEFAULT 'new';
-```
-
-A `DROP CONSTRAINT` written before the `SET NOT NULL` is reported as usual: the drop runs first either way, so combining the two changes nothing.
-
-`ATTACH PARTITION` and `DETACH PARTITION` are never reported by this rule. PostgreSQL's grammar makes `partition_cmd` occupy the entire `ALTER TABLE` statement, so these actions can never be combined with anything else, and "combine them" is not applicable advice for this pair.
-
-Tables created within the same set of changed files are exempt — lock contention for brand-new tables is harmless.
 
 ---
 
@@ -1721,7 +1680,6 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM020](#pgm020) | Minor | On | DISABLE TRIGGER on table suppresses FK enforcement |
 | [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
 | [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
-| [PGM023](#pgm023) | Minor | On | Multiple ALTER TABLE statements on the same table can be combined |
 | [PGM024](#pgm024) | Critical | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
 | [PGM025](#pgm025) | Minor | On | DROP COLUMN silently removes EXCLUDE constraint |
 | [PGM026](#pgm026) | Critical | On | One transaction locks several partitioned parent tables |

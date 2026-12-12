@@ -1219,10 +1219,9 @@ fn test_reserved_word_as_quoted_identifier() {
 
 /// Investigates whether `ATTACH`/`DETACH PARTITION` can be combined with each
 /// other or with other `ALTER TABLE` actions in one comma-separated statement.
-/// PGM023 (multiple ALTER TABLE -> combine them) assumes they never can,
-/// because PostgreSQL's `partition_cmd` grammar production is a standalone
-/// alternative to `alter_table_cmds`, not a member of that list -- even
-/// though the protobuf `AlterTableType` enum lists `AT_AttachPartition` /
+/// They never can, because PostgreSQL's `partition_cmd` grammar production is
+/// a standalone alternative to `alter_table_cmds`, not a member of that list,
+/// even though the protobuf `AlterTableType` enum lists `AT_AttachPartition` /
 /// `AT_DetachPartition` as ordinary subtypes alongside `AT_AddColumn` etc.,
 /// which could misleadingly suggest they're combinable at the AST level.
 #[test]

@@ -266,6 +266,8 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM5xx**: Schema design & informational rules
 - **PGM9xx**: Meta-behaviors that modify how other rules operate (not standalone rules)
 
+**Removed rules**: PGM023 (removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+
 ### 4.2 v1 Rules
 
 Rule sections define behaviour: severity, what triggers the rule, what does not, and the finding message. The rationale, worked examples and recommended fix for each rule live in exactly one place, `src/rules/docs/pgmXXX.md`, which is the rule's module doc, the body that `--explain` prints, and the source of its section in `docs/rules.md`. Each heading title here must equal the rule's `DESCRIPTION` and each Severity bullet must start with its `DEFAULT_SEVERITY`; `cargo test --features docgen` checks both.
@@ -569,24 +571,6 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **IR**: `IrNode::Reindex(Reindex { kind: ReindexObjectKind, target: ReindexTarget, concurrent: bool })`.
 - **Note**: `REINDEX CONCURRENTLY` cannot run inside a transaction block. See PGM003.
 - **Message**: `REINDEX {kind} '{target}' should use CONCURRENTLY to avoid holding an ACCESS EXCLUSIVE lock. Use REINDEX {kind} CONCURRENTLY '{target}' (PostgreSQL 12+).`
-
-#### PGM023 — Multiple `ALTER TABLE` statements on the same table can be combined
-
-- **Severity**: MINOR
-- **Triggers**: Two or more `ALTER TABLE` statements targeting the same pre-existing table within a single migration file, where all statements operate at the same lock level.
-- **Lock level classification**:
-  - All actions are `VALIDATE CONSTRAINT` → `SHARE UPDATE EXCLUSIVE`
-  - Any other action → `ACCESS EXCLUSIVE`
-  - Statements with different lock levels are tracked independently.
-- **Chain breaking**: Any intervening statement that references the same table and is not an `ALTER TABLE` action list (e.g., `CREATE INDEX`, `INSERT INTO`, or an `ALTER TABLE ... RENAME TO`, `RENAME COLUMN` or `RENAME CONSTRAINT`, none of which can join an action list) breaks the chain for that table.
-- **Does not fire when**:
-  - Single `ALTER TABLE` per table
-  - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
-  - Two `ALTER TABLE` statements with different lock levels
-  - Statements on the same table are separated by a chain-breaking statement
-  - The statement has a `DROP CONSTRAINT` and an earlier statement of its chain has a `SET NOT NULL` (or PostgreSQL 18's `ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`), whichever constraint is dropped. PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, so combined the drop could remove the valid CHECK that lets `SET NOT NULL` skip its scan (PGM013). The statement starts a new chain instead: later statements are reported against it, not against the statements before it. A `DROP CONSTRAINT` before the `SET NOT NULL` does not split the chain.
-- **Message**: `Table '{table}' has multiple ALTER TABLE statements with the same lock level in this migration (preceding statement at line {line}). Combine them into a single ALTER TABLE to reduce lock contention.`
 
 #### PGM024 — `DROP TABLE` or `CREATE TABLE PARTITION OF` locks the parent partitioned table
 
@@ -1080,7 +1064,9 @@ strategy = "auto"
 
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
-# Invalid rule IDs cause a config-load error (exit 2).
+# Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
+# rule (PGM023, removed in 3.0) is ignored, here and in enabled, with one
+# warning on stderr per list that names it.
 disabled = []
 
 # Rule IDs to force-enable, overriding a rule's default-enabled state.
@@ -1309,3 +1295,4 @@ pg-migration-lint/
 | 1.30    | 2026-12-09 | PGM501 documentation only, no behaviour change: the claim that an index holding an FK column in any position avoids the sequential scan was measured on PostgreSQL 14 to 19 (`verify/tests/fk/pgm501_fk_nonleading_index_column.sql`) and is false for a non-leading FK column. Such an index (`(c, b)` for an FK on `b`, `(c, a, b)` for one on `(a, b)`, a bridge table's `PRIMARY KEY (x_id, y_id)` for the FK on `y_id`) leaves a Seq Scan on PostgreSQL 14 to 17, and on 18 and 19 unless the leading column has few distinct values, where the skip scan serves it. The rule still accepts these indexes; the Column matching bullet now claims the avoided scan only for an index that leads with an FK column, and a known limitation records the false negative. |
 | 1.31    | 2026-12-10 | PGM008 no longer reports `ADD COLUMN ... NOT NULL` for identity and generated columns, which PostgreSQL fills in for existing rows. `ColumnDef` gains `generated` (`Identity` or `Expression`). Measured on PostgreSQL 14 to 19 in `verify/tests/other/pgm008_add_column_generated.sql` (18 and 19: `pgm008_add_column_generated_virtual.sql`). |
 | 1.32    | 2026-12-12 | Removed the SonarQube Generic Issue Import output format, its per-rule metadata and §5.2 (3.0, breaking). `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) that names the remaining formats, `sarif` and `text`. §7.2 to §7.5 are renumbered §7.1 to §7.4; earlier rows of this table use the old numbers. |
+| 1.33    | 2026-12-12 | Removed PGM023 (multiple `ALTER TABLE` statements on the same table can be combined) (3.0, breaking). Its claim holds only when each statement runs in its own transaction, which neither golang-migrate nor Liquibase does by default. §4.1 lists removed rules: their IDs are still accepted and do nothing: silently in suppression comments, with one warning per list in `[rules]`. |

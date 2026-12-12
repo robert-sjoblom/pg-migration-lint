@@ -13,7 +13,7 @@ use std::{
     str::FromStr,
 };
 
-use crate::rules::RuleId;
+use crate::rules::{RemovedRule, RuleId};
 
 /// Parsed suppression directives from a single file.
 #[derive(Debug, Default)]
@@ -251,7 +251,7 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
                         let rule_id = rule_id.trim();
                         if let Ok(rule_id) = RuleId::from_str(rule_id) {
                             suppressions.file_level.insert(rule_id);
-                        } else {
+                        } else if RemovedRule::find(rule_id).is_none() {
                             eprintln!(
                                 "Warning: unknown rule '{rule_id}' in suppress-file comment, ignoring"
                             );
@@ -279,7 +279,7 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
                                 let rule_id = rule_id.trim();
                                 if let Ok(rule_id) = RuleId::from_str(rule_id) {
                                     rule_set.insert(rule_id);
-                                } else {
+                                } else if RemovedRule::find(rule_id).is_none() {
                                     eprintln!(
                                         "Warning: unknown rule '{rule_id}' in suppression comment, ignoring"
                                     );
@@ -552,6 +552,45 @@ ALTER TABLE foo ADD COLUMN baz int;
             ids.contains(&RuleId::Pgm002),
             "should contain line-level PGM002"
         );
+    }
+
+    #[test]
+    fn a_removed_rule_in_sql_directives_leaves_their_other_rules_suppressed() {
+        let source = "-- pgm-lint:suppress-file PGM023,PGM001\n\
+                      -- pgm-lint:suppress PGM002,PGM023\n\
+                      DROP INDEX idx;";
+        let suppressions = parse_suppressions(source);
+
+        assert_eq!(
+            suppressions.rule_ids(),
+            HashSet::from([RuleId::Pgm001, RuleId::Pgm002])
+        );
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm002, 3));
+    }
+
+    #[test]
+    fn a_removed_rule_in_xml_directives_leaves_their_other_rules_suppressed() {
+        let source = "<!-- pgm-lint:suppress-file PGM023,PGM001 -->\n\
+                      <!-- pgm-lint:suppress PGM002,PGM023 -->\n\
+                      <changeSet id=\"1\" author=\"dev\">";
+        let suppressions = parse_suppressions(source);
+
+        assert_eq!(
+            suppressions.rule_ids(),
+            HashSet::from([RuleId::Pgm001, RuleId::Pgm002])
+        );
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm002, 3));
+    }
+
+    #[test]
+    fn a_directive_that_names_only_a_removed_rule_suppresses_nothing() {
+        let sql = parse_suppressions("-- pgm-lint:suppress PGM023\nDROP INDEX idx;");
+        let xml = parse_suppressions("<!-- pgm-lint:suppress-file PGM023 -->\n<changeSet/>");
+
+        assert!(sql.rule_ids().is_empty());
+        assert!(xml.rule_ids().is_empty());
     }
 
     #[test]

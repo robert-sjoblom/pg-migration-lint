@@ -82,9 +82,6 @@ pub enum RuleId {
     /// `REINDEX` without `CONCURRENTLY` (ACCESS EXCLUSIVE lock).
     #[strum(serialize = "PGM022")]
     Pgm022,
-    /// Multiple `ALTER TABLE` statements on the same table can be combined.
-    #[strum(serialize = "PGM023")]
-    Pgm023,
     /// `DROP TABLE` or `CREATE TABLE ... PARTITION OF` locking a pre-existing parent.
     #[strum(serialize = "PGM024")]
     Pgm024,
@@ -342,7 +339,6 @@ dispatch_rules! {
     Pgm020 => pgm020,
     Pgm021 => pgm021,
     Pgm022 => pgm022,
-    Pgm023 => pgm023,
     Pgm024 => pgm024,
     Pgm025 => pgm025,
     Pgm026 => pgm026,

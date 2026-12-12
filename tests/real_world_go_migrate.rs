@@ -344,12 +344,8 @@ fn timestamp_to_timestamptz_using_at_time_zone_is_reported_only_at_info_though_i
 }
 
 #[test]
-fn alter_table_statements_on_either_side_of_create_hypertable_are_advised_to_be_combined_though_the_second_needs_the_hypertable()
- {
-    assert_eq!(
-        reported("000023_door_counts_hypertable.up.sql"),
-        [(RuleId::Pgm023, 7)]
-    );
+fn alter_table_statements_on_either_side_of_create_hypertable_get_no_finding() {
+    assert_eq!(reported("000023_door_counts_hypertable.up.sql"), []);
 }
 
 #[test]

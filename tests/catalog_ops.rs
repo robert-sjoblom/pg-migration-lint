@@ -42,8 +42,6 @@ fn all_rules_over_validate_drop_constraint_and_drop_not_null_report_exactly_thes
         rule_and_line(&findings),
         [
             ("PGM002", 10),
-            ("PGM023", 5),
-            ("PGM023", 13),
             ("PGM401", 10),
             ("PGM402", 20),
             ("PGM502", 20),
@@ -60,14 +58,7 @@ fn all_rules_over_set_default_drop_default_and_a_hash_index_report_exactly_these
     let findings = common::lint_fixture("catalog-ops", &["V003__defaults_and_hash.sql"]);
     assert_eq!(
         rule_and_line(&findings),
-        [
-            ("PGM001", 16),
-            ("PGM023", 5),
-            ("PGM023", 8),
-            ("PGM023", 11),
-            ("PGM109", 8),
-            ("PGM402", 16),
-        ],
+        [("PGM001", 16), ("PGM109", 8), ("PGM402", 16),],
         "Got:\n  {}",
         common::format_findings(&findings)
     );
