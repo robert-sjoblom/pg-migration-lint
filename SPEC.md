@@ -1051,6 +1051,8 @@ Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `li
 paths = ["db/migrations", "db/changelog.xml"]
 
 # Ordering strategy: "liquibase" | "filename_lexicographic"
+# Any other value is a config error (exit 2). The same holds for the
+# [liquibase] strategy below.
 strategy = "liquibase"
 
 # File patterns to include

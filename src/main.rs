@@ -28,6 +28,7 @@ use std::path::PathBuf;
 mod github;
 mod paths;
 
+use pg_migration_lint::config::{MIGRATION_STRATEGIES, unknown_value_message};
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
@@ -596,6 +597,12 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 ///
 /// For the Liquibase strategy, the sub-strategy is controlled by `config.liquibase.strategy`
 /// (`"auto"`, `"bridge"`, `"update-sql"`).
+///
+/// # Errors
+///
+/// Returns an error when loading fails, or when the strategy is none of the
+/// above. `Config::from_file` rejects such a value already; this covers a
+/// `Config` built in code.
 fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     match config.migrations.strategy.as_str() {
         "liquibase" => {
@@ -625,17 +632,11 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .context("Failed to load migrations")?;
             Ok(history)
         }
-        other => {
-            eprintln!(
-                "pg-migration-lint: unknown strategy '{other}', falling back to filename_lexicographic",
-            );
-            let run_in_tx = config.migrations.run_in_transaction.unwrap_or(true);
-            let loader = SqlLoader::new(run_in_tx);
-            let history = loader
-                .load(&config.migrations.paths)
-                .context("Failed to load migrations")?;
-            Ok(history)
-        }
+        other => anyhow::bail!(unknown_value_message(
+            "migrations.strategy",
+            other,
+            &MIGRATION_STRATEGIES
+        )),
     }
 }
 
@@ -737,6 +738,24 @@ fn print_config_validation(config: &Config) -> Result<bool> {
         "configuration validation failed with {} error(s)",
         errors.len()
     );
+}
+
+#[cfg(test)]
+mod load_migrations_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_strategy_in_a_config_built_in_code_is_an_error() {
+        let mut config = Config::default();
+        config.migrations.strategy = "flyway".to_string();
+
+        let error = load_migrations(&config).expect_err("an unknown strategy should not load");
+
+        assert_eq!(
+            error.to_string(),
+            "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase"
+        );
+    }
 }
 
 #[cfg(test)]

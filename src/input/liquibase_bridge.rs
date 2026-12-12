@@ -6,7 +6,7 @@
 //! The bridge jar is a small Java program that embeds Liquibase and produces
 //! JSON with exact changeset-to-SQL-to-line mapping.
 
-use crate::config::LiquibaseConfig;
+use crate::config::{LIQUIBASE_STRATEGIES, LiquibaseConfig, unknown_value_message};
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use serde::Deserialize;
@@ -148,7 +148,7 @@ pub fn load_liquibase(
         "update-sql" => load_with_updatesql(config, paths),
         "auto" => load_auto(config, paths),
         other => Err(LoadError::Config {
-            message: format!("Unknown liquibase strategy: '{}'", other),
+            message: unknown_value_message("liquibase.strategy", other, &LIQUIBASE_STRATEGIES),
         }),
     }
 }
@@ -329,18 +329,13 @@ mod tests {
             strategy: "invalid-strategy".to_string(),
         };
 
-        let result = load_liquibase(&config, &[]);
-        assert!(result.is_err());
-        match result {
-            Err(LoadError::Config { message }) => {
-                assert!(
-                    message.contains("Unknown liquibase strategy"),
-                    "Expected config error, got: {}",
-                    message
-                );
-            }
-            other => panic!("Expected Config error, got: {:?}", other),
-        }
+        let error = load_liquibase(&config, &[]).expect_err("an unknown strategy should not load");
+
+        assert_eq!(
+            error.to_string(),
+            "Configuration error: unknown liquibase.strategy 'invalid-strategy'. \
+             Valid values: auto, bridge, update-sql"
+        );
     }
 
     #[test]
