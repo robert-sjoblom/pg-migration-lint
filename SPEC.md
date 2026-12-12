@@ -26,7 +26,11 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
-A directory in `migrations.paths` is scanned with all its subdirectories, at any depth, for files with the `.sql` extension (in any letter case). A subdirectory whose name starts with `.` (such as `.git`) is not scanned, and a symbolic link to a directory is not followed. A symbolic link to a file is loaded. The files of all directories are ordered together (§2.3). A path in `migrations.paths` that names a file loads that file.
+A directory in `migrations.paths` is scanned with all its subdirectories, at any depth, for files with the `.sql` extension (in any letter case). A subdirectory whose name starts with `.` (such as `.git`) is not scanned, and a symbolic link to a directory is not followed. A symbolic link to a file is loaded. The files of all directories are ordered together by filename only (§2.3): directory names take no part in the order, so `v2/001_add_index.sql` is replayed before `v1/002_orders.sql`. A path in `migrations.paths` that names a file loads that file.
+
+- Nothing excludes a subdirectory. One that holds scripts that are not forward migrations (for example a `rollback/` directory) must not sit under a migrations path: its files are replayed as forward migrations and change the schema later files are linted against.
+- A subdirectory that cannot be read (for example a database volume owned by another user) is skipped: a warning on stderr names it, and the run continues without its files. A configured path that cannot be read is an error (exit 2).
+- A file reached through more than one entry of `migrations.paths` (a directory listed together with its parent) is loaded once.
 
 Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 

@@ -179,8 +179,15 @@ You can also view this reference from the CLI with `--explain-config`:
 ```toml
 [migrations]
 # Paths to migration sources. Scanned in order.
-# For filename_lexicographic: directories containing .sql files. Their
-#   subdirectories are scanned too, except those whose name starts with ".".
+# For filename_lexicographic: directories containing .sql files. Every
+#   subdirectory is scanned too, at any depth, except those whose name starts
+#   with ".". The files of all directories are ordered together by filename
+#   only: directory names take no part in the order. Nothing excludes a
+#   subdirectory, so one that holds scripts that are not forward migrations
+#   (for example rollback/) must not sit under a migrations path. A
+#   subdirectory that cannot be read is skipped with a warning on stderr. A
+#   file reached through two paths (a directory listed with its parent) is
+#   loaded once.
 # For liquibase: the root changelog file (e.g. "db/changelog/migrations.xml").
 # Default: ["db/migrations"]
 paths = ["db/migrations"]

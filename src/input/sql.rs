@@ -35,10 +35,15 @@ impl SqlLoader {
     /// within it and its subdirectories are loaded, sorted lexicographically
     /// by filename) or a direct path to a `.sql` file.
     ///
-    /// Files that fail to read or parse are reported as errors. The loader
-    /// collects all SQL files across all paths, sorts them, moves each down
-    /// migration to directly follow its up migration, and returns the
-    /// complete migration history. A down migration without an up migration
+    /// Files that fail to read or parse are reported as errors. A
+    /// subdirectory that cannot be read is skipped with a warning on stderr;
+    /// a configured path that cannot be read is an error. A file reached
+    /// through more than one path (a directory listed with its parent) is
+    /// loaded once.
+    ///
+    /// The loader collects all SQL files across all paths, sorts them, moves
+    /// each down migration to directly follow its up migration, and returns
+    /// the complete migration history. A down migration without an up migration
     /// keeps its sort position and is listed in
     /// `MigrationHistory::unpaired_downs`.
     pub fn load(&self, paths: &[PathBuf]) -> Result<MigrationHistory, LoadError> {
@@ -46,8 +51,11 @@ impl SqlLoader {
 
         for path in paths {
             if path.is_dir() {
-                let entries = collect_sql_files(path)?;
-                sql_files.extend(entries);
+                let collected = collect_sql_files(path)?;
+                for unreadable in &collected.unreadable_subdirectories {
+                    eprintln!("Warning: {}", unreadable_subdirectory_warning(unreadable));
+                }
+                sql_files.extend(collected.sql_files);
             } else if path.is_file() {
                 if is_sql_file(path) {
                     sql_files.push(path.clone());
@@ -63,6 +71,7 @@ impl SqlLoader {
             }
         }
 
+        let mut sql_files = without_repeated_files(sql_files);
         sort_by_file_name(&mut sql_files);
         let ReplayOrder {
             files,
@@ -119,28 +128,77 @@ impl Default for SqlLoader {
     }
 }
 
+/// The `.sql` files under a directory, and the subdirectories that were
+/// skipped because they could not be read.
+struct CollectedFiles {
+    sql_files: Vec<PathBuf>,
+    unreadable_subdirectories: Vec<UnreadableDirectory>,
+}
+
+struct UnreadableDirectory {
+    path: PathBuf,
+    error: std::io::Error,
+}
+
 /// Collect all `.sql` files from a directory and its subdirectories.
 ///
 /// The files of a directory come first, in name order, then those of its
 /// subdirectories, in name order. A subdirectory whose name starts with `.`
 /// is skipped, and so is a symbolic link to a directory, which could lead
 /// back into the tree. A symbolic link to a file is loaded.
-fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut directories_to_scan: Vec<PathBuf> = vec![dir.to_path_buf()];
+///
+/// A subdirectory that cannot be read is skipped and returned in
+/// `unreadable_subdirectories`. Failing to read `dir` itself is an error.
+fn collect_sql_files(dir: &Path) -> Result<CollectedFiles, LoadError> {
+    walk_sql_files(dir, list_directory)
+}
 
-    while let Some(directory) = directories_to_scan.pop() {
-        let DirectoryListing {
-            mut sql_files,
-            mut subdirectories,
-        } = list_directory(&directory)?;
+/// `collect_sql_files` with the reading of one directory passed in as `list`.
+fn walk_sql_files(
+    dir: &Path,
+    list: impl Fn(&Path) -> std::io::Result<DirectoryListing>,
+) -> Result<CollectedFiles, LoadError> {
+    let root = list(dir).map_err(|source| LoadError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut collected = CollectedFiles {
+        sql_files: Vec::new(),
+        unreadable_subdirectories: Vec::new(),
+    };
+    let mut listings_to_add: Vec<DirectoryListing> = vec![root];
+
+    while let Some(DirectoryListing {
+        mut sql_files,
+        mut subdirectories,
+    }) = listings_to_add.pop()
+    {
         sql_files.sort();
-        files.extend(sql_files);
+        collected.sql_files.extend(sql_files);
         subdirectories.sort();
-        directories_to_scan.extend(subdirectories.into_iter().rev());
+        for subdirectory in subdirectories.into_iter().rev() {
+            match list(&subdirectory) {
+                Ok(listing) => listings_to_add.push(listing),
+                Err(error) => collected
+                    .unreadable_subdirectories
+                    .push(UnreadableDirectory {
+                        path: subdirectory,
+                        error,
+                    }),
+            }
+        }
     }
 
-    Ok(files)
+    Ok(collected)
+}
+
+fn unreadable_subdirectory_warning(unreadable: &UnreadableDirectory) -> String {
+    format!(
+        "cannot read directory '{}', skipping it: {}. Migrations in it are neither replayed \
+         nor linted.",
+        unreadable.path.display(),
+        unreadable.error
+    )
 }
 
 struct DirectoryListing {
@@ -148,29 +206,36 @@ struct DirectoryListing {
     subdirectories: Vec<PathBuf>,
 }
 
-fn list_directory(dir: &Path) -> Result<DirectoryListing, LoadError> {
-    let io_error = |source: std::io::Error| LoadError::Io {
-        path: dir.to_path_buf(),
-        source,
-    };
+fn list_directory(dir: &Path) -> std::io::Result<DirectoryListing> {
     let mut listing = DirectoryListing {
         sql_files: Vec::new(),
         subdirectories: Vec::new(),
     };
 
-    for entry in std::fs::read_dir(dir).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
         let path = entry.path();
-        if entry.file_type().map_err(io_error)?.is_dir() {
+        if entry.file_type()?.is_dir() {
             if !is_hidden(&path) {
                 listing.subdirectories.push(path);
             }
-        } else if path.is_file() && is_sql_file(&path) {
+        } else if is_sql_file(&path) && path.is_file() {
             listing.sql_files.push(path);
         }
     }
 
     Ok(listing)
+}
+
+/// Drop every file that an earlier entry already names, so that a directory
+/// listed together with its parent contributes each file once. Two paths
+/// name the same file when they canonicalize to the same path.
+fn without_repeated_files(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    files
+        .into_iter()
+        .filter(|file| seen.insert(std::fs::canonicalize(file).unwrap_or_else(|_| file.clone())))
+        .collect()
 }
 
 fn is_hidden(path: &Path) -> bool {
@@ -895,6 +960,7 @@ mod tests {
     fn collected_relative_to(root: &Path) -> Vec<PathBuf> {
         collect_sql_files(root)
             .expect("collect failed")
+            .sql_files
             .into_iter()
             .map(|file| {
                 file.strip_prefix(root)
@@ -1031,6 +1097,151 @@ mod tests {
         );
     }
 
+    fn loaded_relative_to(root: &Path, configured_paths: &[PathBuf]) -> Vec<PathBuf> {
+        SqlLoader::default()
+            .load(configured_paths)
+            .expect("Failed to load migrations")
+            .units
+            .iter()
+            .map(|unit| {
+                unit.source_file
+                    .strip_prefix(root)
+                    .expect("a file under the root")
+                    .to_path_buf()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_directory_listed_with_its_parent_has_each_file_loaded_once() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(dir.path(), "2024/V002__b.sql");
+
+        let parent_then_child = [dir.path().to_path_buf(), dir.path().join("2024")];
+        let child_then_parent = [dir.path().join("2024"), dir.path().to_path_buf()];
+
+        let once = paths(&["V001__a.sql", "2024/V002__b.sql"]);
+        assert_eq!(loaded_relative_to(dir.path(), &parent_then_child), once);
+        assert_eq!(loaded_relative_to(dir.path(), &child_then_parent), once);
+    }
+
+    #[test]
+    fn a_file_listed_with_its_directory_spelled_differently_is_loaded_once() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "2024/V002__b.sql");
+
+        let configured = [
+            dir.path().to_path_buf(),
+            dir.path().join("2024/../2024/V002__b.sql"),
+        ];
+
+        assert_eq!(
+            loaded_relative_to(dir.path(), &configured),
+            paths(&["2024/V002__b.sql"])
+        );
+    }
+
+    #[test]
+    fn files_with_the_same_name_in_two_directories_are_both_loaded() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "a/V001__same.sql");
+        write_migration(dir.path(), "b/V001__same.sql");
+
+        assert_eq!(
+            loaded_relative_to(dir.path(), &[dir.path().to_path_buf()]),
+            paths(&["a/V001__same.sql", "b/V001__same.sql"])
+        );
+    }
+
+    fn permission_denied() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Permission denied")
+    }
+
+    #[test]
+    fn a_subdirectory_that_cannot_be_read_is_skipped_and_the_rest_is_collected() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(dir.path(), "pgdata/V002__b.sql");
+        write_migration(dir.path(), "z/V003__c.sql");
+        let pgdata = dir.path().join("pgdata");
+
+        let collected = walk_sql_files(dir.path(), |directory| {
+            if directory == pgdata {
+                Err(permission_denied())
+            } else {
+                list_directory(directory)
+            }
+        })
+        .expect("an unreadable subdirectory is not an error");
+
+        assert_eq!(
+            collected.sql_files,
+            [
+                dir.path().join("V001__a.sql"),
+                dir.path().join("z/V003__c.sql")
+            ]
+        );
+        let unreadable: Vec<&Path> = collected
+            .unreadable_subdirectories
+            .iter()
+            .map(|unreadable| unreadable.path.as_path())
+            .collect();
+        assert_eq!(unreadable, [pgdata.as_path()]);
+    }
+
+    #[test]
+    fn a_configured_directory_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+
+        let result = walk_sql_files(dir.path(), |_| Err(permission_denied()));
+
+        assert!(
+            matches!(result, Err(LoadError::Io { ref path, .. }) if path == dir.path()),
+            "expected an IO error naming the configured directory"
+        );
+    }
+
+    #[test]
+    fn the_unreadable_subdirectory_warning_names_the_directory_and_the_error() {
+        let warning = unreadable_subdirectory_warning(&UnreadableDirectory {
+            path: PathBuf::from("db/migrations/pgdata"),
+            error: permission_denied(),
+        });
+
+        assert_eq!(
+            warning,
+            "cannot read directory 'db/migrations/pgdata', skipping it: Permission denied. \
+             Migrations in it are neither replayed nor linted."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_loader_skips_a_subdirectory_without_read_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        write_migration(dir.path(), "V001__a.sql");
+        write_migration(dir.path(), "pgdata/V002__b.sql");
+        let pgdata = dir.path().join("pgdata");
+        fs::set_permissions(&pgdata, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let runs_with_permission_checks = fs::read_dir(&pgdata).is_err();
+
+        let loaded = SqlLoader::default().load(&[dir.path().to_path_buf()]);
+
+        fs::set_permissions(&pgdata, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let loaded_files: Vec<PathBuf> = loaded
+            .expect("an unreadable subdirectory is not an error")
+            .units
+            .into_iter()
+            .map(|unit| unit.source_file)
+            .collect();
+        if runs_with_permission_checks {
+            assert_eq!(loaded_files, [dir.path().join("V001__a.sql")]);
+        }
+    }
+
     #[test]
     fn test_collect_sql_files_ignores_non_sql() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
@@ -1038,7 +1249,9 @@ mod tests {
         fs::write(dir.path().join("changelog.xml"), "<xml/>").expect("write");
         fs::write(dir.path().join("notes.txt"), "notes").expect("write");
 
-        let files = collect_sql_files(dir.path()).expect("collect failed");
+        let files = collect_sql_files(dir.path())
+            .expect("collect failed")
+            .sql_files;
         assert_eq!(files.len(), 1);
         assert!(files[0].to_string_lossy().contains("migration.sql"));
     }

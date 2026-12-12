@@ -301,6 +301,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `liquibase-rollback/` - Liquibase changesets with `<rollback>` blocks (inline SQL, nested changes, `<sqlFile>`, a `changeSetId` reference, empty, rollback only) and a derived rollback; both loaders must emit only the forward SQL
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation
+- `nested-directories/` - Migrations in subdirectories of the migrations path (`2024/`, `2024/q4/`); `tests/e2e.rs` lints the nested `V003` through `--changed-files` and lists the subdirectories next to their parent in `paths`
 - `paired-downs/` - Down pairing: go-migrate `.down.sql` files that sort before their `.up.sql` and are linted right after it, and `000003_scale_down.sql`, a forward migration named like a down, which has no up and gets the stderr warning when linted
 - `partition-lock-hazard/` - PGM024 and PGM026: a repartition of 5 partitioned parents in one transaction (PGM024: one finding per parent; PGM026: one finding naming all five), the safe DETACH CONCURRENTLY then DROP, and two whole hierarchies dropped partitions first in `V004__drop_whole_hierarchies.sql` (neither rule fires)
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`

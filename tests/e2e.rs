@@ -2081,3 +2081,90 @@ fn a_changed_down_with_an_up_is_not_warned_about() {
         "stderr: {stderr}"
     );
 }
+
+const NESTED_INDEX_MIGRATION: &str = "2024/q4/V003__index_orders_customer.sql";
+
+fn lint_nested_directories_as_text(paths_toml: &str, extra_args: &[&str]) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!("[migrations]\npaths = {paths_toml}\n\n[cli]\nfail_on = \"critical\"\n"),
+    )
+    .expect("write config");
+    let config_arg = config_path.to_string_lossy().to_string();
+    let mut args = vec!["--config", config_arg.as_str(), "--format", "text"];
+    args.extend(extra_args);
+
+    run_lint(&args)
+}
+
+fn finding_headers(output: &Output) -> Vec<String> {
+    let migrations_dir = fixture_path("nested-directories").join("migrations");
+    let prefix = format!("{}/", migrations_dir.to_string_lossy());
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(" PGM"))
+        .map(|line| line.replace(&prefix, ""))
+        .collect()
+}
+
+#[test]
+fn a_changed_file_in_a_nested_directory_is_linted_against_the_files_of_every_directory() {
+    let migrations_dir = fixture_path("nested-directories").join("migrations");
+    let changed_file = migrations_dir.join(NESTED_INDEX_MIGRATION);
+
+    let output = lint_nested_directories_as_text(
+        &format!("[\"{}\"]", migrations_dir.to_string_lossy()),
+        &["--changed-files", &changed_file.to_string_lossy()],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        finding_headers(&output),
+        [format!("CRITICAL PGM001 {NESTED_INDEX_MIGRATION}:1")],
+        "stderr: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+}
+
+#[test]
+fn linting_every_file_reports_the_files_of_nested_directories() {
+    let migrations_dir = fixture_path("nested-directories").join("migrations");
+
+    let output = lint_nested_directories_as_text(
+        &format!("[\"{}\"]", migrations_dir.to_string_lossy()),
+        &[],
+    );
+
+    assert_eq!(
+        finding_headers(&output),
+        ["MAJOR PGM502 2024/V002__create_shipments.sql:1"],
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_directory_listed_with_its_parent_reports_each_finding_once_and_warns_of_no_overwrite() {
+    let migrations_dir = fixture_path("nested-directories").join("migrations");
+    let parent = migrations_dir.to_string_lossy().to_string();
+
+    let listed_with_its_parent = lint_nested_directories_as_text(
+        &format!("[\"{parent}\", \"{parent}/2024\", \"{parent}/2024/q4\"]"),
+        &[],
+    );
+    let parent_alone = lint_nested_directories_as_text(&format!("[\"{parent}\"]"), &[]);
+
+    let stderr = String::from_utf8_lossy(&listed_with_its_parent.stderr);
+    assert_eq!(
+        finding_headers(&listed_with_its_parent),
+        finding_headers(&parent_alone),
+        "stderr: {stderr}"
+    );
+    assert_eq!(finding_headers(&parent_alone).len(), 1);
+    assert!(
+        !stderr.contains("overwrites existing table"),
+        "stderr: {stderr}"
+    );
+}

@@ -249,8 +249,14 @@ const SECTION_MIGRATIONS: &str = "\
 
   paths = [\"db/migrations\"]
     Paths to migration directories or changelog files. A directory is
-    scanned for .sql files with its subdirectories, except those whose
-    name starts with \".\".
+    scanned for .sql files with every subdirectory, at any depth, except
+    those whose name starts with \".\". The files of all directories are
+    ordered together by filename only: directory names take no part in
+    the order. Nothing excludes a subdirectory, so one that holds scripts
+    that are not forward migrations (for example rollback/) must not sit
+    under a migrations path. A subdirectory that cannot be read is
+    skipped with a warning on stderr. A file reached through two paths
+    (a directory listed with its parent) is loaded once.
     Type: list of paths
     Default: [\"db/migrations\"]
 
