@@ -14,6 +14,7 @@ pub use crate::rules::severity::Severity;
 pub use crate::rules::transaction_window::{
     TransactionWindow, TransactionWindowKind, TransactionWindows,
 };
+pub use crate::rules::written_rule_id::{UnknownRuleId, WrittenRuleId};
 
 /// Base URL of the hosted rule reference (GitHub Pages).
 ///
@@ -47,6 +48,7 @@ mod transaction_window;
 #[cfg(test)]
 mod unseen_table_tests;
 mod using_index;
+mod written_rule_id;
 
 // 0xx — Unsafe DDL
 mod pgm001;
@@ -212,7 +214,12 @@ mod tests {
         assert!("PGM000".parse::<RuleId>().is_err());
         assert!("PGM999".parse::<RuleId>().is_err());
         assert!("garbage".parse::<RuleId>().is_err());
-        assert!("pgm001".parse::<RuleId>().is_err()); // case-sensitive
+    }
+
+    #[test]
+    fn rule_id_from_str_reads_the_canonical_upper_case_form_only() {
+        assert!("pgm001".parse::<RuleId>().is_err());
+        assert!("Pgm001".parse::<RuleId>().is_err());
     }
 
     #[test]

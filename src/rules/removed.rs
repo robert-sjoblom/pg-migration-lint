@@ -33,7 +33,10 @@ impl RemovedRule {
         Self { id, removed_in }
     }
 
-    /// The removed rule with exactly this ID, if there is one.
+    /// The removed rule with exactly this ID, if there is one. The match is
+    /// on the canonical upper-case form: an ID that a user wrote is read
+    /// through [`WrittenRuleId`](crate::rules::WrittenRuleId), which ignores
+    /// letter case.
     pub fn find(id: &str) -> Option<&'static RemovedRule> {
         REMOVED_RULES.iter().find(|removed| removed.id == id)
     }
@@ -189,7 +192,12 @@ mod tests {
         assert_eq!(RemovedRule::find("PGM001"), None);
         assert_eq!(RemovedRule::find("PGM999"), None);
         assert_eq!(RemovedRule::find("PGM028"), None);
+    }
+
+    #[test]
+    fn find_matches_the_canonical_upper_case_id_only() {
         assert_eq!(RemovedRule::find("pgm023"), None);
+        assert_eq!(RemovedRule::find("Pgm023"), None);
     }
 
     #[test]

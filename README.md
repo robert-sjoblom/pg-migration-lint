@@ -162,7 +162,7 @@ Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is 
 - **Schema Design (PGM501-PGM509)** -- Major/Minor/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
 - **Meta-behavior (PGM902)** -- Critical. A statement that fails to parse, which the linter could not check.
 
-Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why it is dangerous and how to fix it:
+Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why it is dangerous and how to fix it. The rule ID is read in any letter case, so `--explain pgm001` works too:
 
 ```bash
 ./pg-migration-lint --explain PGM001
@@ -333,7 +333,8 @@ group_threshold = 5
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
 # rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
-# warning on stderr per list that names it.
+# warning on stderr per list that names it. Rule IDs in `disabled` and
+# `enabled` are read in any letter case.
 # Default: []
 disabled = []
 
@@ -390,10 +391,10 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - A comment after a statement on the same line (`CREATE INDEX ...; -- pgm-lint:suppress PGM001`).
 - A `/* pgm-lint:suppress PGM001 */` block comment.
 - A space after the colon (`-- pgm-lint: suppress PGM001`).
-- Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
+- An uppercase directive (`-- PGM-LINT:SUPPRESS PGM001`). Only the rule IDs are read in any letter case: `-- pgm-lint:suppress pgm001` suppresses PGM001.
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
-The ID of a removed rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed. PGM202 was merged into PGM201, PGM204 into PGM203 and PGM303 into PGM302, so a suppression that names PGM202, PGM204 or PGM303 no longer suppresses anything: a `DROP TABLE ... CASCADE` finding is suppressed as PGM201, a `TRUNCATE ... CASCADE` finding as PGM203 and a `DELETE` finding as PGM302. The same holds in the configuration: disabling PGM201 or PGM203 now also silences the `CASCADE` finding, which PGM202 and PGM204 used to report on their own, and a configuration that disabled PGM202 or PGM204 now gets the `CASCADE` finding under PGM201 or PGM203.
+The ID of a removed rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901, removed in 3.0), in any letter case, is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed. PGM202 was merged into PGM201, PGM204 into PGM203 and PGM303 into PGM302, so a suppression that names PGM202, PGM204 or PGM303 no longer suppresses anything: a `DROP TABLE ... CASCADE` finding is suppressed as PGM201, a `TRUNCATE ... CASCADE` finding as PGM203 and a `DELETE` finding as PGM302. The same holds in the configuration: disabling PGM201 or PGM203 now also silences the `CASCADE` finding, which PGM202 and PGM204 used to report on their own, and a configuration that disabled PGM202 or PGM204 now gets the `CASCADE` finding under PGM201 or PGM203.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.
 

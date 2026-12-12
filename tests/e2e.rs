@@ -1696,6 +1696,20 @@ fn test_explain_known_rule() {
 }
 
 #[test]
+fn explain_accepts_a_lower_case_rule_id() {
+    let output = run_lint(&["--explain", "pgm001"]);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("Rule: PGM001\n"), "stdout: {stdout}");
+}
+
+#[test]
 fn test_explain_unknown_rule() {
     let output = run_lint(&["--explain", "PGM999"]);
 
@@ -1743,6 +1757,29 @@ fn explain_of_a_removed_rule_exits_2_and_says_when_it_was_removed() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "Error: rule PGM023 was removed in 3.0\n"
+    );
+}
+
+#[test]
+fn explain_of_a_removed_rule_in_lower_case_gives_the_same_error_with_the_canonical_id() {
+    let output = run_lint(&["--explain", "pgm023"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: rule PGM023 was removed in 3.0\n"
+    );
+}
+
+#[test]
+fn explain_of_an_unknown_rule_echoes_the_id_as_written() {
+    let output = run_lint(&["--explain", "pgm999"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: Unknown rule: pgm999\n"
     );
 }
 
@@ -1796,6 +1833,75 @@ fn a_removed_rule_in_rules_enabled_is_accepted_with_a_warning() {
         removed_rule_warnings(&output),
         ["Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored"]
     );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_lower_case_in_a_rules_list_gets_the_warning_with_the_canonical_id() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"pgm023\"]\nenabled = [\"Pgm023\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        removed_rule_warnings(&output),
+        [
+            "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored",
+            "Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored",
+        ]
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_written_in_two_letter_cases_in_one_rules_list_is_warned_about_once() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"PGM023\", \"pgm023\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        removed_rule_warnings(&output),
+        ["Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored"]
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_lower_case_opt_in_rule_in_rules_enabled_turns_the_rule_on() {
+    let output = lint_orders_migrations(
+        "\n[rules]\nenabled = [\"pgm402\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM402"), "stdout: {stdout}");
+}
+
+#[test]
+fn explain_of_an_empty_rule_id_is_an_unknown_rule() {
+    let output = run_lint(&["--explain", ""]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: Unknown rule:\n"
+    );
+}
+
+#[test]
+fn a_lower_case_rule_in_rules_disabled_turns_the_rule_off() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"pgm502\"]\n",
+        &[(
+            "V001__create_orders.sql",
+            "CREATE TABLE orders (id bigint);\n",
+        )],
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("PGM502"), "stdout: {stdout}");
     assert_eq!(output.status.code(), Some(0));
 }
 
@@ -1865,6 +1971,58 @@ fn a_removed_rule_in_a_next_statement_comment_leaves_the_other_rules_of_the_comm
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("PGM502"), "stdout: {stdout}");
     assert_eq!(output.status.code(), Some(0));
+}
+
+#[rstest::rstest]
+#[case::suppress_file("-- pgm-lint:suppress-file pgm023,pgm502")]
+#[case::next_statement("-- pgm-lint:suppress Pgm023,pgm502")]
+fn a_lower_case_removed_rule_in_a_suppression_comment_is_accepted_silently(
+    #[case] directive: &str,
+) {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            &format!("{directive}\nCREATE TABLE orders (id bigint);\n"),
+        )],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("Warning:")),
+        "stderr: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("PGM502"), "stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[rstest::rstest]
+#[case::suppress_file(
+    "-- pgm-lint:suppress-file pgm9999",
+    "Warning: unknown rule 'pgm9999' in suppress-file comment, ignoring"
+)]
+#[case::next_statement(
+    "-- pgm-lint:suppress pgm9999",
+    "Warning: unknown rule 'pgm9999' in suppression comment, ignoring"
+)]
+fn an_unknown_rule_in_a_suppression_comment_is_warned_about_as_written(
+    #[case] directive: &str,
+    #[case] warning: &str,
+) {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            &format!("{directive}\nCREATE TABLE orders (id bigint PRIMARY KEY);\n"),
+        )],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line == warning),
+        "stderr: {stderr}"
+    );
 }
 
 fn lint_a_changed_migration_after_the_one_creating_orders(changed_sql: &str) -> Output {

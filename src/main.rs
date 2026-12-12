@@ -34,7 +34,7 @@ use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
-use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
+use pg_migration_lint::rules::{Rule, RuleId, WrittenRuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
 use pg_migration_lint::{Config, Finding, LintPipeline, Severity};
@@ -58,7 +58,7 @@ struct Args {
     #[arg(long)]
     changed_files_from: Option<PathBuf>,
 
-    /// Explain a specific rule (e.g., --explain PGM001)
+    /// Explain a specific rule (e.g., --explain PGM001). Rule IDs are not case-sensitive
     #[arg(long)]
     explain: Option<String>,
 
@@ -585,12 +585,11 @@ fn read_config_file(path: &PathBuf) -> Result<pg_migration_lint::Config> {
 }
 
 fn explain_rule(rule_id: &str) -> Result<()> {
-    if let Some(removed) = RemovedRule::find(rule_id) {
-        anyhow::bail!("{}", removed.notice());
-    }
-    let parsed: RuleId = rule_id
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Unknown rule: {}", rule_id))?;
+    let parsed = match rule_id.parse::<WrittenRuleId>() {
+        Ok(WrittenRuleId::Existing(rule)) => rule,
+        Ok(WrittenRuleId::Removed(removed)) => anyhow::bail!("{}", removed.notice()),
+        Err(_) => anyhow::bail!("Unknown rule: {}", rule_id),
+    };
 
     println!("Rule: {}", parsed);
     println!("Severity: {}", parsed.default_severity());
