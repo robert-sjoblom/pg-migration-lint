@@ -211,7 +211,7 @@ Finding::new(rule.id(), Severity::Info, message, ctx.file, &stmt.span)
 
 ### `alter_table_check::check_alter_actions`
 
-For rules that inspect ALTER TABLE actions on existing tables. PGM004, PGM005, PGM007–PGM009, PGM013–PGM015, PGM019 and PGM507 call it directly. PGM010 and PGM011 call it through `drop_column_check::check_drop_column_constraints`, which passes on only `DROP COLUMN` actions, along with the table's state in `catalog_before`. It handles the boilerplate of iterating statements, filtering to `AlterTable`, checking table scope, and iterating actions:
+For rules that inspect ALTER TABLE actions on existing tables. PGM004, PGM005, PGM007–PGM009, PGM013–PGM015 and PGM019 call it directly. PGM010 and PGM011 call it through `drop_column_check::check_drop_column_constraints`, which passes on only `DROP COLUMN` actions, along with the table's state in `catalog_before`. It handles the boilerplate of iterating statements, filtering to `AlterTable`, checking table scope, and iterating actions:
 
 ```rust
 pub fn check_alter_actions<F>(
