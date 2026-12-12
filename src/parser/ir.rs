@@ -17,6 +17,10 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrNode<N = ResolvedName> {
     CreateTable(CreateTable<N>),
+    /// `CREATE TABLE ... AS` or `SELECT ... INTO`: a table made from a query.
+    /// It is not a [`IrNode::CreateTable`], so the rules that judge a
+    /// `CREATE TABLE` statement do not see it; replay registers the table.
+    CreateTableAs(CreateTableAs<N>),
     AlterTable(AlterTable<N>),
     CreateIndex(CreateIndex<N>),
     DropIndex(DropIndex<N>),
@@ -146,6 +150,18 @@ pub struct CreateTable<N = ResolvedName> {
     pub partition_by: Option<PartitionBy>,
     /// Parent table for `CREATE TABLE child PARTITION OF parent ...`.
     pub partition_of: Option<N>,
+}
+
+/// The table of a `CREATE TABLE ... AS` or `SELECT ... INTO`. Its columns
+/// come from the query and are not known. It starts without constraints and
+/// indexes (`verify/tests/other/create_table_as.sql`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateTableAs<N = ResolvedName> {
+    pub name: N,
+    pub persistence: TablePersistence,
+    /// `CREATE TABLE IF NOT EXISTS ... AS`. `SELECT ... INTO` has no such
+    /// form.
+    pub if_not_exists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

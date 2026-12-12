@@ -138,6 +138,7 @@ IR node types (non-exhaustive):
 | IR Node | Source AST |
 |---|---|
 | `CreateTable { name, columns, constraints, persistence, partition_by, partition_of }` | `CreateStmt` |
+| `CreateTableAs { name, persistence, if_not_exists }` | `CreateTableAsStmt` (objtype = ObjectTable: `CREATE TABLE ... AS`), `SelectStmt` with an `INTO` clause (`SELECT ... INTO`) |
 | `AlterTable { name, actions[] }` | `AlterTableStmt` (objtype = ObjectTable) |
 | `CreateIndex { index_name, table_name, columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
 | `DropIndex { index_name, concurrent, if_exists }` | `DropStmt(OBJECT_INDEX)` |
@@ -219,6 +220,7 @@ IndexState {
 ```
 
 - `CREATE TABLE` → insert into catalog; if `PARTITION OF`, record parent relationship
+- `CREATE TABLE ... AS` and `SELECT ... INTO` → insert the table without columns, constraints or indexes: the columns come from a query and are not known, and PostgreSQL gives such a table no constraint or index (`verify/tests/other/create_table_as.sql`). Later migrations see an existing table, and later files of the same change a table created in the change. A table already in the catalog is kept as it is, with a warning on stderr, and is not a table created in the change: PostgreSQL skips the statement with `IF NOT EXISTS` and rejects it otherwise (42P07). A rule that reads a column's type or nullability from the catalog finds no column on such a table and reports nothing: PGM007 on `ALTER COLUMN ... TYPE` of a column that came from the query, and the nullable-column check of PGM016 and the column type check of PGM107 on `ADD PRIMARY KEY USING INDEX`, though every column of such a table is nullable. The node is not a `CreateTable`, so the rules on `CREATE TABLE` statements (PGM402, PGM502, PGM503, PGM506, PGM509 and the type rules) do not judge it. A temporary one goes to `pg_temp` like any temporary table. `CREATE MATERIALIZED VIEW` is not registered
 - `CREATE TEMPORARY TABLE` → insert under the schema `pg_temp` (§3.2), where its indexes are registered too, so a temporary relation and a permanent one of the same name are separate entries and neither takes the other's name. At the end of the unit every table in `pg_temp` is removed with its indexes: PostgreSQL drops a temporary table at the end of its session, or of its transaction with `ON COMMIT DROP` (PostgreSQL documentation, `CREATE TABLE`; not measured in `verify/`), and replay takes each unit to run in a session of its own. `catalog_after` of a linted unit still has the unit's temporary tables; `catalog_before` of the next unit does not. An unlogged table is a permanent relation and stays
 - `DROP TABLE` → remove from catalog entirely; dropping a partitioned parent recursively removes its partitions, with or without CASCADE, as PostgreSQL does
 - `DROP SCHEMA ... CASCADE` → remove every table in the schema; without CASCADE → no change, as PostgreSQL rejects dropping a non-empty schema
@@ -362,6 +364,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `varbit(n)` → `varbit(m)` where `m > n`
   - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
 - Safe casts produce no finding. All other type changes fire as CRITICAL.
+- **Does not fire when** the catalog has the table but not the column, so the old type is not known and neither is whether the change rewrites the table. That is every column of a table made with `CREATE TABLE ... AS` or `SELECT ... INTO` (§3.3) or copied with `LIKE`, unless a later `ADD COLUMN` added it.
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table
@@ -659,7 +662,6 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Known limitation**: temporary tables are modelled per unit, from the `CREATE TEMPORARY TABLE` statement alone (§3.2, §3.3). What that leaves out:
   - A temporary table without `ON COMMIT DROP` lives until its session ends. A tool that applies several migrations over one connection leaves it, and its indexes, in place for the next migration, where a second `CREATE TEMPORARY TABLE` or `CREATE INDEX` of the same name fails with 42P07. Which tools do that is not measured, and it depends on which migrations one run applies, so this rule does not report it.
   - Within a unit a temporary table stays to the end of the unit: a `COMMIT` that drops an `ON COMMIT DROP` table and a `ROLLBACK` that undoes its creation are not modelled, so an unqualified name after either still resolves to the temporary table.
-  - `CREATE TEMPORARY TABLE ... AS` and `SELECT ... INTO TEMPORARY` are not `CreateTable` nodes, so the table they create is not known to be temporary: its names resolve into `default_schema`, and a `CREATE INDEX` on it whose name a permanent relation has is reported though PostgreSQL accepts it.
   - An unqualified index name resolves into `pg_temp` only when a `CREATE INDEX` or `ALTER INDEX ... RENAME TO` of the unit wrote it. The generated name of an unnamed index and the name of a constraint's index need the catalog, which normalization does not have, so `DROP INDEX` or `ALTER INDEX` of such an index of a temporary table resolves into `default_schema`: it is judged, and replayed, as a statement about the permanent index of that name, if there is one.
 - **Not yet reported**: `ALTER TABLE ... ADD CONSTRAINT` and `CREATE TABLE` with a PRIMARY KEY, UNIQUE or EXCLUDE constraint whose name a relation in the schema already has also fail with 42P07, but replay still applies them (#322). They are where the catalog can still register a table's index under a name another table's index has.
 - **One finding per statement**: `DROP INDEX a, b` reports only the first index that fails, as PostgreSQL stops there.
@@ -831,7 +833,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 - **Severity**: INFO
 - **Triggers**: `ALTER TABLE ... RENAME TO ...` on a table that exists in `catalog_before`.
-- **Replacement detection**: Does **not** fire if, within the same migration unit, a `CREATE TABLE` with the old name appears after the rename. This is a common pattern (rename old table away, create replacement with the original name).
+- **Replacement detection**: Does **not** fire if, within the same migration unit, a `CREATE TABLE`, `CREATE TABLE ... AS` or `SELECT ... INTO` creates a table with the old name. This is a common pattern (rename old table away, create replacement with the original name).
 - **Does not fire when**:
   - The table does not exist in `catalog_before`
   - A replacement table with the old name is created in the same migration unit

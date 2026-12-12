@@ -131,13 +131,20 @@ impl TablesCreatedByUnit {
     }
 
     /// Record what `node` does, given the catalog just before it. `CREATE TABLE IF NOT
-    /// EXISTS` on a table the catalog has creates nothing, and a rename PostgreSQL rejects
+    /// EXISTS` on a table the catalog has creates nothing, nor does `CREATE TABLE ... AS`
+    /// or `SELECT ... INTO` onto one, and a rename PostgreSQL rejects
     /// ([`Catalog::table_rename_clash`]) moves nothing, as in replay.
     fn record(&mut self, state_before: &Catalog, node: &IrNode) {
         match node {
             IrNode::CreateTable(ct) => {
                 let table = ct.name.relation();
                 if !(ct.if_not_exists && state_before.has_table(table)) {
+                    self.0.insert(table.clone());
+                }
+            }
+            IrNode::CreateTableAs(ctas) => {
+                let table = ctas.name.relation();
+                if !state_before.has_table(table) {
                     self.0.insert(table.clone());
                 }
             }

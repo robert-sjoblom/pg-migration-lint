@@ -157,6 +157,7 @@ fn combinable_lock_level(actions: &[AlterTableAction]) -> Option<LockLevel> {
 fn table_key_of(node: &IrNode) -> Option<&RelationName> {
     match node {
         IrNode::CreateTable(ct) => Some(ct.name.relation()),
+        IrNode::CreateTableAs(ctas) => Some(ctas.name.relation()),
         IrNode::CreateIndex(ci) => Some(ci.table_name.relation()),
         IrNode::DropTable(dt) => Some(dt.name.relation()),
         IrNode::TruncateTable(tt) => Some(tt.name.relation()),
@@ -423,6 +424,29 @@ mod tests {
                     where_clause: None,
                     only: false,
                     access_method: "btree".to_string(),
+                }),
+                3,
+            ),
+            located_at(alter_set_not_null("authors", "email"), 5),
+        ];
+
+        let findings = RuleId::Pgm023.check(&stmts, &ctx);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn alters_broken_by_create_table_as_of_same_table() {
+        let before = existing_catalog();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = vec![
+            located_at(alter_set_not_null("authors", "name"), 1),
+            located_at(
+                IrNode::CreateTableAs(CreateTableAs {
+                    name: QualifiedName::unqualified("authors"),
+                    persistence: TablePersistence::Permanent,
+                    if_not_exists: true,
                 }),
                 3,
             ),

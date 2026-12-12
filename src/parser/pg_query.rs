@@ -7,11 +7,11 @@
 use crate::catalog::generated_names::MAX_IDENTIFIER_BYTES;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
-    AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, CreateTableAs,
+    DefaultExpr, DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -146,6 +146,22 @@ fn byte_offset_to_line(source: &str, offset: usize) -> usize {
 fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
     match node {
         NodeEnum::CreateStmt(create) => vec![convert_create_table(create, raw_sql)],
+        NodeEnum::CreateTableAsStmt(create)
+            if create.objtype() == pg_query::protobuf::ObjectType::ObjectTable =>
+        {
+            match create.into.as_ref().and_then(|into| into.rel.as_ref()) {
+                Some(table) => vec![create_table_as(table, create.if_not_exists)],
+                None => vec![IrNode::Ignored {
+                    raw_sql: raw_sql.to_string(),
+                }],
+            }
+        }
+        NodeEnum::SelectStmt(select) => match select_into_target(select) {
+            Some(table) => vec![create_table_as(table, false)],
+            None => vec![IrNode::Ignored {
+                raw_sql: raw_sql.to_string(),
+            }],
+        },
         NodeEnum::AlterTableStmt(alter) => {
             if alter.objtype() == pg_query::protobuf::ObjectType::ObjectIndex {
                 convert_alter_index(alter, raw_sql)
@@ -172,6 +188,34 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
             raw_sql: raw_sql.to_string(),
         }],
     }
+}
+
+/// The `IrNode::CreateTableAs` for a table made from a query: `table` is
+/// the target of `CREATE TABLE ... AS` or of `SELECT ... INTO`.
+fn create_table_as(
+    table: &pg_query::protobuf::RangeVar,
+    if_not_exists: bool,
+) -> IrNode<QualifiedName> {
+    IrNode::CreateTableAs(CreateTableAs {
+        name: relation_to_qualified_name(Some(table)),
+        persistence: relation_persistence(Some(table)),
+        if_not_exists,
+    })
+}
+
+/// The table a `SELECT ... INTO` creates, or `None` for a plain `SELECT`.
+/// In a set operation the `INTO` is written in the first `SELECT`, which is
+/// the leftmost leaf of the tree (see
+/// `spike_create_table_as_and_select_into_shapes` in
+/// `tests/pg_query_spike.rs`).
+fn select_into_target(
+    select: &pg_query::protobuf::SelectStmt,
+) -> Option<&pg_query::protobuf::RangeVar> {
+    let mut leftmost = select;
+    while let Some(left) = leftmost.larg.as_deref() {
+        leftmost = left;
+    }
+    leftmost.into_clause.as_ref()?.rel.as_ref()
 }
 
 /// Convert a pg_query `TransactionStmt` to `IrNode::TransactionControl`.

@@ -2106,3 +2106,64 @@ fn spike_pg18_constraint_syntax_shapes() {
         assert_eq!(alter.alter_inheritability, inheritability, "{sql}");
     }
 }
+
+/// `CREATE TABLE ... AS` and `SELECT ... INTO`: where the new table's name,
+/// persistence and `IF NOT EXISTS` are in the raw tree.
+#[test]
+fn spike_create_table_as_and_select_into_shapes() {
+    for sql in [
+        "CREATE TABLE a AS SELECT 1 AS x",
+        "CREATE TABLE IF NOT EXISTS s.a AS SELECT 1 AS x WITH NO DATA",
+        "CREATE TEMP TABLE a AS SELECT 1 AS x",
+        "CREATE UNLOGGED TABLE a (x) AS VALUES (1)",
+        "CREATE TABLE a AS TABLE b",
+        "CREATE TABLE a AS EXECUTE q(1)",
+        "CREATE MATERIALIZED VIEW a AS SELECT 1 AS x",
+        "SELECT 1 AS x INTO a",
+        "SELECT * INTO TEMP a FROM b",
+        "SELECT * INTO UNLOGGED s.a FROM b",
+        "WITH w AS (SELECT 1 AS x) SELECT * INTO a FROM w",
+        "SELECT 1 AS x INTO a UNION SELECT 2",
+        "(SELECT 1 AS x INTO a)",
+    ] {
+        let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("should parse");
+        let node = result.protobuf.stmts[0]
+            .stmt
+            .as_ref()
+            .and_then(|s| s.node.as_ref())
+            .expect("statement node");
+        match node {
+            pg_query::NodeEnum::CreateTableAsStmt(ctas) => {
+                let into = ctas.into.as_ref().expect("into clause");
+                let rel = into.rel.as_ref().expect("target relation");
+                println!(
+                    "{sql}\n  CreateTableAsStmt objtype={:?} if_not_exists={} is_select_into={} \
+                     schema={:?} name={:?} persistence={:?}",
+                    ctas.objtype(),
+                    ctas.if_not_exists,
+                    ctas.is_select_into,
+                    rel.schemaname,
+                    rel.relname,
+                    rel.relpersistence
+                );
+            }
+            pg_query::NodeEnum::SelectStmt(select) => {
+                let rel = select
+                    .into_clause
+                    .as_ref()
+                    .and_then(|into| into.rel.as_ref());
+                println!(
+                    "{sql}\n  SelectStmt into={:?} larg_into={:?}",
+                    rel.map(|r| (&r.schemaname, &r.relname, &r.relpersistence)),
+                    select
+                        .larg
+                        .as_ref()
+                        .and_then(|l| l.into_clause.as_ref())
+                        .and_then(|into| into.rel.as_ref())
+                        .map(|r| (&r.schemaname, &r.relname, &r.relpersistence)),
+                );
+            }
+            other => println!("{sql}\n  other: {other:?}"),
+        }
+    }
+}

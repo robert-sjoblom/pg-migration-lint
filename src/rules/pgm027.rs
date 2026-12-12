@@ -810,6 +810,14 @@ mod tests {
          CREATE INDEX orders_pkey ON stage2 (id);
          DROP INDEX orders_pkey;"
     )]
+    #[case::index_on_a_temporary_table_made_from_a_query_named_as_a_permanent_index(
+        "CREATE TEMP TABLE stage2 AS SELECT a FROM orders;
+         CREATE INDEX orders_a_idx ON stage2 (a);"
+    )]
+    #[case::index_on_a_select_into_temp_table_named_as_a_permanent_index(
+        "SELECT a INTO TEMP stage2 FROM orders;
+         CREATE INDEX orders_a_idx ON stage2 (a);"
+    )]
     fn name_shared_between_a_temporary_and_another_relation_is_silent(#[case] change: &str) {
         let messages =
             messages_for_last_migration(RuleId::Pgm027, &[ORDERS_AND_A_TEMPORARY_STAGE, change]);
