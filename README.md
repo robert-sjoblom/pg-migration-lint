@@ -100,7 +100,7 @@ jobs:
           fail-on: major
 ```
 
-Six details matter here:
+Seven details matter here:
 
 - **The action requires a Linux x86_64 runner, such as `ubuntu-latest`.** It installs the Linux x86_64 release binary, so on a macOS, Windows or ARM runner it stops with an error before downloading anything.
 
@@ -108,12 +108,14 @@ Six details matter here:
 - **Pinning the action to a commit SHA does not pin the binary. Set `version` too.** A commit SHA names no release, so without the `version` input every run installs the newest release, and a new release can add findings, or be a new major version, with no change on your side. With `version` the action installs exactly that release and fails when it does not exist:
 
   ```yaml
-  - uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v2.16.2 tag>
+  - uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v2.17.0 tag>
     with:
-      version: v2.16.2
+      version: v2.17.0
   ```
 
   `version` works with every ref and always wins over it: `@v2` with `version: v2.16.2` runs the newest v2 action code with the v2.16.2 binary. The action code and the binary then come from different releases, so keep them on the same major version, and bump `version` together with the SHA.
+
+  The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit does not know it: the run only warns about an unexpected input and installs the release its ref leads to, for a commit SHA the newest one. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
 
 - **`permissions:` needs both `pull-requests: write` and `contents: read`.** Posting PR review comments needs `pull-requests: write` on `GITHUB_TOKEN`. Many orgs default `GITHUB_TOKEN` to read-only repository permissions, so omitting this block is the single most common way to get a silent 403 the first time you wire this action up. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed too, or `actions/checkout` cannot read a private repository.
 - **The `concurrency:` group cancels a run that a newer push to the same pull request has superseded**, so two quick pushes do not race each other and leave a duplicate summary comment.
@@ -128,7 +130,7 @@ Six details matter here:
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the consumer repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `blocker`, `critical`, `major`, `minor`, `info`, `none`. |
-| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, is an error. Without it the release follows the ref the action is pinned to. Set it when you pin the action to a commit SHA. |
+| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
 

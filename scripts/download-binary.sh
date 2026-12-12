@@ -54,9 +54,12 @@
 #                             It replaces ACTION_REF as the source of the
 #                             release tag and is treated like an exact
 #                             release tag ref: that release and no other.
-#                             Anything of another shape is an error before
-#                             any `gh` call. Empty or unset means "derive the
-#                             release from ACTION_REF". action.yml forwards
+#                             Anything of another shape, and any version
+#                             older than v2.16.0 (the first release with the
+#                             `github-review` subcommand the action runs), is
+#                             an error before any `gh` call. Empty or unset
+#                             means "derive the release from ACTION_REF".
+#                             action.yml forwards
 #                             it through the step's `env:` block, never by
 #                             interpolating it into the `run:` script.
 #   RUNNER_TEMP               Preferred scratch directory. Falls back to
@@ -73,8 +76,8 @@
 # release without it is an error.
 # A major-version ref such as `v2`, and a ref that is no release tag at all,
 # only resolve to a release that has both assets, so the unverified install
-# applies only to an exact release tag older than v2.16.0, named by the ref
-# or by BINARY_VERSION.
+# applies only to an exact release tag ref older than v2.16.0. BINARY_VERSION
+# never installs unverified: it accepts no release older than v2.16.0.
 
 set -euo pipefail
 
@@ -87,6 +90,9 @@ readonly BINARY_VERSION_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+$'
 # v2.16.0 is the first release of robert-sjoblom/pg-migration-lint that
 # published a .sha256 asset; v2.15.0 and everything older has none.
 readonly FIRST_RELEASE_WITH_CHECKSUM='v2.16.0'
+# v2.16.0 is the first release whose binary has the `github-review`
+# subcommand that action.yml runs.
+readonly MINIMUM_BINARY_VERSION='v2.16.0'
 
 : "${ACTION_REPOSITORY:?ACTION_REPOSITORY is required — see header comment}"
 : "${ACTION_REF:?ACTION_REF is required — see header comment}"
@@ -119,16 +125,27 @@ newest_verifiable_release() {
   { grep -E "$tag_regex" <<<"$release_tags" || true; } | sort -V | tail -n 1
 }
 
+is_at_least() {
+  local version="$1" minimum="$2"
+
+  [[ "$(printf '%s\n' "$version" "$minimum" | sort -V | head -n 1)" == "$minimum" ]]
+}
+
 # %q keeps a value with newlines on one line, so it cannot start a line with
 # a `::` workflow command in the job log.
 release_tag_for_version() {
-  local version="$1"
+  local version="$1" tag
 
   if [[ ! "$version" =~ $BINARY_VERSION_REGEX ]]; then
     printf "ERROR: the 'version' input of the %s action must be a release version such as v2.16.2 or 2.16.2, but it is %q. Leave it out to derive the release from the ref the action is pinned to.\n" "$BINARY_NAME" "$version" >&2
     return 1
   fi
-  printf 'v%s\n' "${version#v}"
+  tag="v${version#v}"
+  if ! is_at_least "$tag" "$MINIMUM_BINARY_VERSION"; then
+    echo "ERROR: the 'version' input of the ${BINARY_NAME} action is ${version}, but the action cannot run a release older than ${MINIMUM_BINARY_VERSION}: older binaries have no github-review subcommand. Set 'version' to ${MINIMUM_BINARY_VERSION} or newer." >&2
+    return 1
+  fi
+  printf '%s\n' "$tag"
 }
 
 # Resolve the release tag to download from the ref the action was pinned to:
@@ -176,24 +193,20 @@ resolve_tag() {
   printf '%s\n' "$tag"
 }
 
-is_at_least() {
-  local version="$1" minimum="$2"
-
-  [[ "$(printf '%s\n' "$version" "$minimum" | sort -V | head -n 1)" == "$minimum" ]]
-}
-
 if [[ -n "${BINARY_VERSION:-}" ]]; then
   tag="$(release_tag_for_version "$BINARY_VERSION")"
   readonly CHOOSE_ANOTHER_RELEASE="set the action's 'version' input to a release that has the asset"
+  readonly TAG_SOURCE=" (from the action's 'version' input, '${BINARY_VERSION}')"
 else
   tag="$(resolve_tag "$ACTION_REPOSITORY" "$ACTION_REF")"
   readonly CHOOSE_ANOTHER_RELEASE="pin the action to a release that has the asset"
+  readonly TAG_SOURCE=""
 fi
 
 # 2>&1 so a failure message can quote what gh said. On success a stray
 # stderr line is harmless: asset names are only ever matched as whole lines.
 if ! release_assets="$(gh release view "$tag" --repo "$ACTION_REPOSITORY" --json assets --jq '.assets[].name' 2>&1)"; then
-  echo "ERROR: could not look up release ${tag} of ${ACTION_REPOSITORY}, so nothing was installed. gh reported: ${release_assets}" >&2
+  echo "ERROR: could not look up release ${tag}${TAG_SOURCE} of ${ACTION_REPOSITORY}, so nothing was installed. gh reported: ${release_assets}" >&2
   exit 1
 fi
 

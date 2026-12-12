@@ -26,7 +26,8 @@
 #   7. the action's `version` input (BINARY_VERSION) chooses the release
 #      whatever the ref is, written `vX.Y.Z` or `X.Y.Z`, and behaves like an
 #      exact release tag: that release or a failure, never a release listing.
-#      A value of any other shape fails before any `gh` call and runs nothing.
+#      A value of any other shape, or a version older than v2.16.0, fails
+#      before any `gh` call and runs nothing.
 #
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 #
@@ -130,7 +131,7 @@ run_scenario() {
   set +e
   PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GH_STUB_LOG="$GH_LOG" \
-    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.2 v2.17.0 v9.9.9" \
+    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v9.9.9" \
     GH_STUB_SHA256_MODE="$sha256_mode" \
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
@@ -674,8 +675,8 @@ echo
 echo "Scenario AE: version names a release that does not exist (v2.99.0); ACTION_REF is a commit SHA"
 SCENARIO_VERSION="v2.99.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
 
-assert_contains "$SANDBOX/stderr.log" "could not look up release v2.99.0 of test-owner/test-repo" \
-  "says the requested release could not be looked up"
+assert_contains "$SANDBOX/stderr.log" "could not look up release v2.99.0 (from the action's 'version' input, 'v2.99.0') of test-owner/test-repo" \
+  "says the release named by the version input could not be looked up"
 assert_not_contains "$GH_LOG" "gh api" \
   "does not list releases to find another one"
 assert_not_contains "$GH_LOG" "gh release download" \
@@ -697,22 +698,25 @@ assert_not_contains "$GH_LOG" "gh release download" \
 assert_failed_without_installing
 
 echo
-echo "Scenario AG: version names a release older than checksum publishing (v2.15.0)"
-SCENARIO_VERSION="v2.15.0" run_scenario "$commit_sha_ref" "unlisted"
+echo "Scenario AG: version is the oldest release the action can run (v2.16.0)"
+SCENARIO_VERSION="v2.16.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
 
-if [[ "$RUN_EXIT" -eq 0 ]]; then
-  pass "script exits 0"
-else
-  fail "script exits 0 (got $RUN_EXIT)"
-  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
-fi
-assert_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
-  "warns that this release predates checksum publishing"
-assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
-  "downloads v2.15.0"
+assert_installed_exactly "v2.16.0"
+
+for unsupported_version in "v2.15.0" "2.15.9" "v1.0.0" "v0.0.1"; do
+  echo
+  echo "Scenario AH: version is older than the oldest release the action can run ($unsupported_version)"
+  SCENARIO_VERSION="$unsupported_version" run_scenario "$commit_sha_ref" "unlisted"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action is $unsupported_version, but the action cannot run a release older than v2.16.0" \
+    "says the version input is below the minimum"
+  assert_not_contains "$SANDBOX/stderr.log" "Installing pg-migration-lint without verification" \
+    "does not install without verification"
+  assert_stopped_before_any_gh_call
+done
 
 echo
-echo "Scenario AH: version names a release from v2.16.0 on whose .sha256 is not listed"
+echo "Scenario AI: version names a release from v2.16.0 on whose .sha256 is not listed"
 SCENARIO_VERSION="v2.17.0" run_scenario "$commit_sha_ref" "unlisted"
 
 assert_contains "$SANDBOX/stderr.log" "which every release from v2.16.0 on must have" \
@@ -742,7 +746,7 @@ malformed_versions=(
 )
 for malformed_version in "${malformed_versions[@]}"; do
   echo
-  printf 'Scenario AI: version is malformed (%q)\n' "$malformed_version"
+  printf 'Scenario AJ: version is malformed (%q)\n' "$malformed_version"
   SCENARIO_VERSION="$malformed_version" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
 
   assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action must be a release version such as v2.16.2 or 2.16.2" \
