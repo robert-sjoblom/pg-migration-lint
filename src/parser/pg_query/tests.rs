@@ -63,8 +63,7 @@ fn test_line_at_second_line() {
 }
 
 #[test]
-fn test_line_at_a_newline() {
-    // Offset at the newline character itself: still line 1
+fn test_line_at_a_newline_is_the_line_it_ends() {
     assert_eq!(LineIndex::new("hello\nworld").line_at(5), 1);
 }
 
@@ -78,9 +77,9 @@ fn test_line_at_multi_line() {
 }
 
 #[test]
-fn test_line_at_beyond_end() {
-    // Should clamp to source length
+fn test_line_at_past_the_end_is_the_last_line() {
     assert_eq!(LineIndex::new("hello").line_at(999), 1);
+    assert_eq!(LineIndex::new("hello\nworld").line_at(999), 2);
 }
 
 #[test]
