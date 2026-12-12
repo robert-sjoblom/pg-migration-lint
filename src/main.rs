@@ -283,32 +283,22 @@ fn run(args: Args) -> Result<bool> {
 ///
 /// # Errors
 ///
-/// Returns an error when a name is not a known format. `--format` takes a
-/// single name, so a comma-separated list is an unknown format too.
+/// Returns an error when `--format` names no known format. It takes a
+/// single name, so a comma-separated list is an unknown format too. The
+/// names in the config are checked by `OutputConfig::report_formats`.
 fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<OutputFormat>> {
-    let valid_values = OutputFormat::NAMES.join(", ");
-    if let Some(name) = format_arg {
-        let format = OutputFormat::parse(name).ok_or_else(|| {
-            anyhow::anyhow!(
-                "unknown output format '{name}' for --format. Valid values: {valid_values}. \
-                 --format takes one format; to write several reports, \
-                 list them under [output] formats in the config file"
-            )
-        })?;
-        return Ok(vec![format]);
-    }
-    config
-        .output
-        .formats
-        .iter()
-        .map(|name| {
-            OutputFormat::parse(name).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "unknown output format '{name}' in output.formats. Valid values: {valid_values}"
-                )
-            })
-        })
-        .collect()
+    let Some(name) = format_arg else {
+        return Ok(config.output.report_formats()?);
+    };
+    let format = OutputFormat::parse(name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown output format '{name}' for --format. Valid values: {}. \
+             --format takes one format; to write several reports, \
+             list them under [output] formats in the config file",
+            OutputFormat::NAMES.join(", ")
+        )
+    })?;
+    Ok(vec![format])
 }
 
 /// Drives the single-pass replay+lint loop over `history`'s units: resolves

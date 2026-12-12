@@ -360,7 +360,8 @@ OPTIONS:
   --changed-files <list>           Comma-separated list of changed files to lint
   --changed-files-from <path>      Path to file containing changed file paths
                                    (one per line)
-  --format <format>                Override output format: sarif, sonarqube, text
+  --format <format>                Override output format with one of
+                                   sarif, sonarqube, text (in any letter case)
   --fail-on <severity>             Override exit code threshold:
                                    blocker, critical, major, minor, info, none
   --explain <rule>                 Print detailed explanation of a rule and exit

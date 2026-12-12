@@ -170,6 +170,28 @@ pub struct OutputConfig {
     pub group_threshold: usize,
 }
 
+impl OutputConfig {
+    /// The report formats that `formats` names, in the order written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Validation`] naming the first entry that is not
+    /// a format.
+    pub fn report_formats(&self) -> Result<Vec<OutputFormat>, ConfigError> {
+        self.formats
+            .iter()
+            .map(|name| {
+                OutputFormat::parse(name).ok_or_else(|| {
+                    ConfigError::Validation(format!(
+                        "unknown output format '{name}' in output.formats. Valid values: {}",
+                        OutputFormat::NAMES.join(", ")
+                    ))
+                })
+            })
+            .collect()
+    }
+}
+
 impl Default for OutputConfig {
     fn default() -> Self {
         Self {
@@ -512,17 +534,7 @@ impl Config {
             )));
         }
 
-        if let Some(unknown) = self
-            .output
-            .formats
-            .iter()
-            .find(|name| OutputFormat::parse(name).is_none())
-        {
-            return Err(ConfigError::Validation(format!(
-                "unknown output format '{unknown}' in output.formats. Valid values: {}",
-                OutputFormat::NAMES.join(", ")
-            )));
-        }
+        self.output.report_formats()?;
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
         let mut conflicting: Vec<String> = self
@@ -617,7 +629,10 @@ mod tests {
     #[test]
     fn config_output_formats_are_accepted_in_any_letter_case() {
         let config = parse_and_validate("[output]\nformats = [\"SARIF\", \"text\"]").unwrap();
-        assert_eq!(config.output.formats, ["SARIF", "text"]);
+        assert_eq!(
+            config.output.report_formats().unwrap(),
+            [OutputFormat::Sarif, OutputFormat::Text]
+        );
     }
 
     #[test]
