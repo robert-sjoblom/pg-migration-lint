@@ -6,7 +6,7 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 54 lint rules across seven categories:
+`pg-migration-lint` ships with 53 lint rules across seven categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
@@ -22,7 +22,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-3 of the 54 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+3 of the 53 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -368,7 +368,7 @@ ALTER TABLE users DROP COLUMN email;
 
 **Fix**: Verify that the uniqueness guarantee is no longer needed before dropping the column.
 
-See also [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm011), [PGM025](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm025).
+See also [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm011).
 
 ---
 
@@ -388,7 +388,7 @@ ALTER TABLE orders DROP COLUMN id;
 
 **Fix**: Add a new primary key on remaining columns before or after dropping the column.
 
-See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm010), [PGM025](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm025).
+See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm010).
 
 ---
 
@@ -743,28 +743,6 @@ ALTER TABLE measurements_2025 VALIDATE CONSTRAINT measurements_2025_bound;
 ALTER TABLE measurements ATTACH PARTITION measurements_2025
     FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
 ```
-
----
-
-### PGM025 — DROP COLUMN silently removes EXCLUDE constraint
-{: #pgm025}
-
-**Severity**: Minor
-
-Detects `ALTER TABLE ... DROP COLUMN` where the dropped column participates in an EXCLUDE constraint. PostgreSQL automatically drops the whole EXCLUDE constraint, silently removing the exclusion guarantee.
-
-**Example** (bad):
-```sql
--- Table has EXCLUDE USING gist (room WITH =, period WITH &&)
-ALTER TABLE bookings DROP COLUMN room;
--- The EXCLUDE constraint is silently removed.
-```
-
-**Fix**: Verify that the exclusion guarantee is no longer needed before dropping the column.
-
-When the column appears only inside an expression element of the constraint, such as `EXCLUDE USING btree (lower(email) WITH =)`, PostgreSQL does not drop the constraint: it rejects the `DROP COLUMN` unless it says `CASCADE`. The rule still reports that statement as a silent removal.
-
-See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm010), [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm011).
 
 ---
 
@@ -1656,7 +1634,6 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
 | [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
 | [PGM024](#pgm024) | Critical | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM025](#pgm025) | Minor | On | DROP COLUMN silently removes EXCLUDE constraint |
 | [PGM026](#pgm026) | Critical | On | One transaction locks several partitioned parent tables |
 | [PGM027](#pgm027) | Major | On | Statement fails against the schema from earlier migrations |
 | [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |

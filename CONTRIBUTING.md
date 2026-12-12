@@ -211,7 +211,7 @@ Finding::new(rule.id(), Severity::Info, message, ctx.file, &stmt.span)
 
 ### `alter_table_check::check_alter_actions`
 
-For rules that inspect ALTER TABLE actions on existing tables. PGM004, PGM005, PGM007–PGM009, PGM013–PGM015, PGM019 and PGM507 call it directly. PGM010, PGM011 and PGM025 call it through `drop_column_check::check_drop_column_constraints`, which passes on only `DROP COLUMN` actions, along with the table's state in `catalog_before`. It handles the boilerplate of iterating statements, filtering to `AlterTable`, checking table scope, and iterating actions:
+For rules that inspect ALTER TABLE actions on existing tables. PGM004, PGM005, PGM007–PGM009, PGM013–PGM015, PGM019 and PGM507 call it directly. PGM010 and PGM011 call it through `drop_column_check::check_drop_column_constraints`, which passes on only `DROP COLUMN` actions, along with the table's state in `catalog_before`. It handles the boilerplate of iterating statements, filtering to `AlterTable`, checking table scope, and iterating actions:
 
 ```rust
 pub fn check_alter_actions<F>(
@@ -226,7 +226,7 @@ where
 
 ### `drop_column_check::check_drop_column_constraints`
 
-For rules that report what `ALTER TABLE ... DROP COLUMN` silently removes along with the column (PGM010, PGM011 and PGM025). It calls `check` for each `DROP COLUMN` on a table in `catalog_before` (`TableScope::AnyPreExisting`), with the dropped column's name and the table's state before the unit:
+For rules that report what `ALTER TABLE ... DROP COLUMN` silently removes along with the column (PGM010 and PGM011). It calls `check` for each `DROP COLUMN` on a table in `catalog_before` (`TableScope::AnyPreExisting`), with the dropped column's name and the table's state before the unit:
 
 ```rust
 pub fn check_drop_column_constraints<F>(

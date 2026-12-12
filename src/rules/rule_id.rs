@@ -82,9 +82,6 @@ pub enum RuleId {
     /// `DROP TABLE` or `CREATE TABLE ... PARTITION OF` locking a pre-existing parent.
     #[strum(serialize = "PGM024")]
     Pgm024,
-    /// Dropping a column that participates in an EXCLUDE constraint.
-    #[strum(serialize = "PGM025")]
-    Pgm025,
     /// One transaction locking several pre-existing partitioned parents.
     #[strum(serialize = "PGM026")]
     Pgm026,
@@ -336,7 +333,6 @@ dispatch_rules! {
     Pgm021 => pgm021,
     Pgm022 => pgm022,
     Pgm024 => pgm024,
-    Pgm025 => pgm025,
     Pgm026 => pgm026,
     Pgm027 => pgm027,
     // 1xx — Type anti-patterns
