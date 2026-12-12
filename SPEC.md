@@ -369,7 +369,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Severity**: CRITICAL
 - **Triggers**: `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a `DEFAULT` clause, where the table exists in the catalog. A column with an inline `PRIMARY KEY` counts as `NOT NULL`, and a `serial` column has a `DEFAULT`.
 - **Does not fire when**:
-  - The column is an identity column (`GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`): PostgreSQL gives every existing row a value, so the statement does not fail
+  - The column is an identity column (`GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`): PostgreSQL gives every existing row a value, so on an ordinary table the statement does not fail because the table has rows
   - The column is a generated column (`GENERATED ALWAYS AS (expr)`, `STORED` or `VIRTUAL`): PostgreSQL computes the value for every existing row. The statement still fails when the expression is NULL for some row, which the rule cannot know and does not report
 - **Note**: On PG 11+, `ADD COLUMN ... NOT NULL DEFAULT <value>` is safe (no rewrite for non-volatile defaults). Without a default, the command fails outright if any rows exist. This is almost always a bug. Adding an identity or stored generated column rewrites the table under its ACCESS EXCLUSIVE lock; no rule reports that rewrite (#399; PGM006 reports the one a `serial` column causes). Measured on PostgreSQL 14 to 19 in `verify/tests/other/pgm008_add_column_generated.sql`.
 - **Message**: `Adding NOT NULL column '{col}' to existing table '{table}' without a DEFAULT will fail if the table has any rows. Add a DEFAULT value, or add the column as nullable and backfill.`

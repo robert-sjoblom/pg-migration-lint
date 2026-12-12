@@ -689,11 +689,6 @@ impl ColumnDef {
         }
     }
 
-    pub fn with_generated(mut self, generated: GeneratedColumn) -> Self {
-        self.generated = Some(generated);
-        self
-    }
-
     pub fn with_nullable(mut self, nullable: bool) -> Self {
         self.nullable = nullable;
         self
