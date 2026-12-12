@@ -2071,6 +2071,22 @@ fn a_changed_list_that_names_no_migration_says_no_file_was_linted() {
 }
 
 #[test]
+fn the_linted_files_summary_comes_before_the_count_of_findings() {
+    let stderr = stderr_of_linting_paired_downs(None);
+
+    let lines: Vec<&str> = stderr.lines().collect();
+    let linted_files_summary = lines
+        .iter()
+        .position(|line| line.contains("migration file(s)"));
+    let count_of_findings = lines.iter().position(|line| line.contains("finding(s)"));
+
+    assert!(
+        linted_files_summary.is_some() && linted_files_summary < count_of_findings,
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn the_linted_files_summary_is_not_written_to_stdout() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
