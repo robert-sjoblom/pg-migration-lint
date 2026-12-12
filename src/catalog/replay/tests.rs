@@ -3697,6 +3697,16 @@ fn drop_not_null_after_the_primary_key_is_dropped_makes_the_column_nullable() {
 }
 
 #[test]
+fn drop_not_null_in_the_statement_that_drops_the_primary_key_makes_the_column_nullable() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE t (a int, b int, PRIMARY KEY (a, b));",
+        "ALTER TABLE t DROP CONSTRAINT t_pkey, ALTER COLUMN a DROP NOT NULL;",
+    ]);
+
+    assert_eq!(nullable_columns(&catalog, "t"), ["a"]);
+}
+
+#[test]
 fn stored_generated_column_stays_nullable() {
     let catalog =
         replay_sql(&["CREATE TABLE t (a int, g int GENERATED ALWAYS AS (a + 1) STORED);"]);

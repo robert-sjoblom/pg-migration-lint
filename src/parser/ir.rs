@@ -471,8 +471,7 @@ pub struct ColumnDef {
     /// True if this column was declared as `serial`, `bigserial`, or `smallserial`.
     pub is_serial: bool,
     /// How PostgreSQL computes the column's value, when the column is
-    /// declared `GENERATED`. Such a column needs no `DEFAULT` to be filled
-    /// in for the rows a table already has.
+    /// declared `GENERATED`.
     pub generated: Option<GeneratedColumn>,
 }
 
@@ -687,11 +686,6 @@ impl ColumnDef {
             is_serial: false,
             generated: None,
         }
-    }
-
-    pub fn with_generated(mut self, generated: GeneratedColumn) -> Self {
-        self.generated = Some(generated);
-        self
     }
 
     pub fn with_nullable(mut self, nullable: bool) -> Self {
