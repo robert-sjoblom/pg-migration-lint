@@ -78,7 +78,7 @@ Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
 - `ResolvedName` (`src/names.rs`) - a resolved name: `relation()` is its catalog key, `name()` the bare name, `display_name()` the name for messages (bare when the schema came from `default_schema`, `schema.name` when the SQL wrote one)
 - `RelationName { schema, name }` (`src/names.rs`) - the catalog key; the schema is never optional, and there is no `Display` impl, so a key can't leak `public.` into messages
-- `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial }`
+- `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial, generated }` - `generated` is `Some(GeneratedColumn::Identity)` or `Some(GeneratedColumn::Expression)` for a `GENERATED` column
 - `TypeName { name, modifiers }` - e.g., `varchar(100)` has modifiers `[100]`
 - `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }`, `Other`
 - `TableConstraint` - enum: `PrimaryKey`, `ForeignKey`, `Unique`, `Check`, `Exclude`
@@ -123,6 +123,7 @@ The catalog tracks:
 - Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
+- Column nullability: `SET NOT NULL` / `DROP NOT NULL`; serial and identity columns are NOT NULL; a primary key makes its columns NOT NULL however it is written (table level, `ADD PRIMARY KEY`, `USING INDEX`). They stay NOT NULL when the key is dropped, and `DROP NOT NULL` on a primary key column changes nothing, as PostgreSQL rejects it
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
 - Table, column and index renames. A renamed table stays in its schema and its partitions' `parent_table` follows it. A renamed column is renamed in its table's indexes, constraints and partition key. A table or index rename PostgreSQL rejects because the new name is taken changes nothing
 - Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. `CREATE TEMPORARY TABLE ... AS` is not a `CreateTable` node and is not tracked

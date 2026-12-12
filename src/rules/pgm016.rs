@@ -475,6 +475,24 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::table_level_key("CREATE TABLE pair (a bigint, b bigint, PRIMARY KEY (a, b));")]
+    #[case::added_key(
+        "CREATE TABLE pair (a bigint, b bigint);
+         ALTER TABLE pair ADD CONSTRAINT pair_pkey PRIMARY KEY (a, b);"
+    )]
+    fn test_swapping_the_primary_key_index_no_finding(#[case] history: &str) {
+        let findings = findings_for_change(
+            history,
+            "CREATE UNIQUE INDEX CONCURRENTLY pair_pkey_new ON pair (a, b);
+             ALTER TABLE pair DROP CONSTRAINT pair_pkey,
+                 ADD CONSTRAINT pair_pkey PRIMARY KEY USING INDEX pair_pkey_new;",
+            false,
+        );
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
     #[test]
     fn test_add_pk_using_index_after_set_not_null_earlier_in_the_unit_no_finding() {
         let messages = messages_for_change(
