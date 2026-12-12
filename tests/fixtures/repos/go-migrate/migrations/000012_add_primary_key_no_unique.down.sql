@@ -1,4 +1,3 @@
 -- Down migration: undo the primary key addition.
--- Linted against the schema after 000012's up, where audit_log.id is the
--- primary key, so PGM009 and PGM011 fire, capped to INFO (PGM901).
+-- Down files are ignored, so dropping the primary key column reports nothing.
 ALTER TABLE audit_log DROP COLUMN id;

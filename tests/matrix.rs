@@ -9,7 +9,7 @@ use pg_migration_lint::catalog::builder::{CatalogBuilder, rel};
 use pg_migration_lint::parser::ir::*;
 use pg_migration_lint::{RelationName, rules::*};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn make_ctx<'a>(
     before: &'a Catalog,
@@ -22,7 +22,6 @@ fn make_ctx<'a>(
         catalog_after: after,
         tables_created_in_change: created,
         run_in_transaction: true,
-        is_down: false,
         pgm027_enabled: true,
         file,
     }
@@ -431,39 +430,6 @@ fn test_matrix_set_not_null_on_existing() {
     }))];
 
     let findings = run_selected_rules(&stmts, &ctx, &["PGM013"]);
-    insta::assert_yaml_snapshot!(findings);
-}
-
-#[test]
-fn test_matrix_down_migration_caps_severity() {
-    let mut findings = vec![
-        Finding::new(
-            RuleId::Pgm001,
-            Severity::Critical,
-            "Missing CONCURRENTLY on CREATE INDEX".to_string(),
-            Path::new("migrations/002.down.sql"),
-            &SourceSpan::at(1, 1),
-        ),
-        Finding::new(
-            RuleId::Pgm501,
-            Severity::Major,
-            "FK without covering index".to_string(),
-            Path::new("migrations/002.down.sql"),
-            &SourceSpan::at(3, 3),
-        ),
-        Finding::new(
-            RuleId::Pgm006,
-            Severity::Minor,
-            "Volatile default on column".to_string(),
-            Path::new("migrations/002.down.sql"),
-            &SourceSpan::at(5, 5),
-        ),
-    ];
-
-    cap_for_down_migration(&mut findings);
-
-    // Sort by rule_id for stable snapshot
-    findings.sort_by_key(|a| a.rule_id);
     insta::assert_yaml_snapshot!(findings);
 }
 

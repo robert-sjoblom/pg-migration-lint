@@ -21,12 +21,12 @@ fn test_clean_repo_no_findings() {
 fn test_all_rules_trigger() {
     // All migration files except V001 (baseline) are changed.
     // V001 is just replayed so its tables appear in catalog_before.
-    // Every registered non-meta rule must fire at least once.
+    // Every registered rule must fire at least once.
     let changed = common::changed_files_for("all-rules");
     let findings = common::lint_fixture("all-rules", &changed);
     let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
 
-    // Every registered non-meta rule must fire at least once.
+    // Every registered rule must fire at least once.
     for id in RuleId::lint_rules() {
         assert!(
             rule_ids.contains(id.as_str()),
@@ -41,7 +41,7 @@ fn test_all_rules_trigger() {
 fn test_suppressed_repo_no_findings() {
     let changed = common::changed_files_for("suppressed");
 
-    // First: verify every non-meta rule fires before suppression.
+    // First: verify every rule fires before suppression.
     // This ensures the suppressed fixture stays in sync with new rules.
     let raw_findings = common::lint_fixture_no_suppress("suppressed", &changed);
     let raw_rule_ids: HashSet<&str> = raw_findings.iter().map(|f| f.rule_id.as_str()).collect();

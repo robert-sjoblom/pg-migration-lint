@@ -24,7 +24,6 @@ fn make_unit(nodes: Vec<IrNode<QualifiedName>>) -> MigrationUnit {
         source_file: PathBuf::from("test.sql"),
         source_line_offset: 1,
         run_in_transaction: true,
-        is_down: false,
     }
 }
 
@@ -40,7 +39,6 @@ fn steps_from_sql(sql_steps: &[&str], default_schema: &str) -> Vec<MigrationUnit
             source_file: PathBuf::from(format!("step_{i}.sql")),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         })
         .collect();
     resolve_units(units, default_schema)

@@ -147,7 +147,7 @@ Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax su
 
 ## Rules
 
-pg-migration-lint ships with 50 rules across seven categories. 46 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 50 rules across six categories. 46 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
 - **Unsafe DDL (PGM001-PGM027)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
 `VACUUM FULL`, `CLUSTER`, statements that fail against the schema from earlier migrations.
@@ -157,7 +157,6 @@ Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is 
 - **DML in Migrations (PGM302-PGM303)** -- Minor. `UPDATE`, `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
 - **Schema Design (PGM501-PGM509)** -- Major/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
-- **Meta-behavior (PGM901)** -- Down migrations cap all findings to Info.
 
 Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why it is dangerous and how to fix it:
 
@@ -166,6 +165,14 @@ Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why 
 ```
 
 See the [full rule reference](https://robert-sjoblom.github.io/pg-migration-lint/rules) for every rule with examples and fixes.
+
+### Down migrations are ignored
+
+A file whose name ends in `.down.sql` is a down migration, as in golang-migrate (`000001_create_users.down.sql`). The suffix matches in any letter case, so `X.DOWN.sql` is one too. Down migrations are ignored: they are not linted, they get no findings when they are among the changed files, and they change nothing in the schema later migrations are linted against. Until 3.0 they were linted with every finding capped to Info (PGM901).
+
+Every other `.sql` file is a forward migration and is never skipped. That includes names ending in `_down.sql`, such as `V012__scale_down.sql`, which 2.x treated as down migrations. If your project names its down migrations `X_down.sql`, rename them to `X.down.sql` or keep them outside `migrations.paths`; otherwise they are replayed and linted as forward migrations.
+
+Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never read.
 
 ## Integrations
 
@@ -294,7 +301,7 @@ group_threshold = 5
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025, PGM026, PGM301 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM026, PGM301, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 # Default: []
 disabled = []
@@ -351,7 +358,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
-The ID of a removed rule (PGM012, PGM023, PGM025, PGM026, PGM301 and PGM507, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
+The ID of a removed rule (PGM012, PGM023, PGM025, PGM026, PGM301, PGM507 and PGM901, removed in 3.0) is accepted silently: it suppresses nothing, prints no warning, and the other IDs in the same comment still apply. A migration that has already been applied never needs editing because a rule was removed.
 
 Suppressions apply before repeated findings are grouped (`group_threshold`): suppressing one statement removes only that statement from its group.
 

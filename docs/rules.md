@@ -6,7 +6,7 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 50 lint rules across seven categories:
+`pg-migration-lint` ships with 50 lint rules across six categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
@@ -14,7 +14,6 @@ title: Rule Reference
 - **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
-- **Meta-behavior** (PGM901) — cross-cutting behavior modifiers (not standalone lint rules).
 
 ## How to use
 
@@ -758,8 +757,6 @@ Each statement is checked against the schema as it stands just before it, so a n
 The statements after a rejected one are still checked, by this rule and by the others, as if the migration went on past it, in or out of a transaction. Once the failing statement is fixed and the migration runs again, they run too, so their findings still apply.
 
 Temporary tables and their indexes live in a schema of their own and are gone when the migration ends, so a name one of them has is free for permanent tables and indexes, and for the temporary tables of later migrations. A table made with `CREATE TEMPORARY TABLE ... AS` or `SELECT ... INTO TEMPORARY` is not recognised as temporary yet: an index on it that reuses the name of a permanent table or index is reported though PostgreSQL accepts it.
-
-Down migrations (`.down.sql`, `_down.sql`) are not checked. This dates from when a down file was linted against the schema at its place in the filename order, which for a go-migrate `000001_create_users.down.sql` is the schema before its up migration ran. A down migration is now linted against the schema right after its up migration, and checking it is planned as the last step of [#328](https://github.com/robert-sjoblom/pg-migration-lint/issues/328). The rules that leave a statement this rule reports to it (listed below) report a down migration's statements as usual.
 
 It currently detects:
 
@@ -1506,32 +1503,6 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 
 ---
 
-## 9xx — Meta-behavior Rules
-
-### PGM901 — Down migration severity cap
-{: #pgm901}
-
-**Severity**: Info
-
-Not a standalone lint rule. When a migration file is identified as a down migration, all findings from other rules are capped to INFO severity. Down migrations are informational only — they represent the undo path and are not expected to follow the same safety rules as forward migrations.
-
-A down migration never changes the schema that later migrations are linted against, as it undoes a migration rather than following it. It is linted against the schema right after its up migration, the file in the same directory with the matching name: `X.up.sql` or `X.sql` for `X.down.sql`, and `X_up.sql` or `X.sql` for `X_down.sql`. Where the down file sorts does not matter: a go-migrate `.down.sql` sorts before its own `.up.sql` and is still linted after it.
-
-A down migration with no up migration is linted against the schema at its place in the filename order, and linting it prints a warning to stderr.
-
-Detection is by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Examples:
-- `000001_create_users.down.sql` — detected (go-migrate convention)
-- `V001__create_users_down.sql` — detected (underscore convention)
-- `downtown_orders.sql` — **not** detected (contains "down" but not as a suffix)
-
-A forward migration whose stem ends in `_down` or `.down`, such as `V012__scale_down.sql`, is detected too: its findings are capped, and its changes are left out of the schema later migrations are linted against. It has no up migration, so the warning above names it. Rename such a file so its stem no longer ends that way.
-
-Liquibase changesets are never down migrations: the Liquibase loaders take only the SQL a changeset runs on `update`, so the SQL of `<rollback>` blocks is never linted.
-
-This rule cannot be suppressed (it is applied automatically by the pipeline).
-
----
-
 ## Quick reference table
 
 | Rule | Severity | Default | Description |
@@ -1586,4 +1557,3 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
 | [PGM508](#pgm508) | Info | On | Duplicate or redundant index detected (prefix of another index) |
 | [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
-| [PGM901](#pgm901) | Info | Always applied | Down migration severity cap |

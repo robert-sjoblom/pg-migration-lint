@@ -130,7 +130,7 @@ pub trait Rule: Send + Sync {
     ///
     /// Returns findings, typically with severity from `default_severity()`.
     /// Some rules (e.g. PGM006, PGM007) may use per-finding severity.
-    /// The caller handles down-migration severity capping and suppression filtering.
+    /// The caller handles suppression filtering.
     fn check(&self, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>;
 
     /// Convenience method to construct a Finding with this rule's ID and default severity.
@@ -151,54 +151,17 @@ pub enum TableScope {
     AnyPreExisting,
 }
 
-/// Cap all finding severities to INFO for down/rollback migrations (PGM901).
-///
-/// Down migrations are informational only. This function mutates the
-/// findings in place, setting every severity to `Severity::Info`.
-pub fn cap_for_down_migration(findings: &mut [Finding]) {
-    for f in findings {
-        f.severity = Severity::Info;
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use strum::IntoEnumIterator;
 
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::TransactionControl;
-    use crate::rules::finding::Finding;
     use crate::rules::rule_id::RuleId;
     use crate::rules::severity::Severity;
     use crate::rules::test_helpers::{lint_ctx, located};
 
     use super::*;
-
-    #[test]
-    fn test_cap_for_down_migration() {
-        let mut findings = vec![
-            Finding::new(
-                RuleId::Pgm001,
-                Severity::Critical,
-                "test".to_string(),
-                Path::new("test.sql"),
-                &SourceSpan::at(1, 1),
-            ),
-            Finding::new(
-                RuleId::Pgm502,
-                Severity::Major,
-                "test".to_string(),
-                Path::new("test.sql"),
-                &SourceSpan::at(2, 2),
-            ),
-        ];
-
-        cap_for_down_migration(&mut findings);
-
-        assert_eq!(findings[0].severity, Severity::Info);
-        assert_eq!(findings[1].severity, Severity::Info);
-    }
 
     #[test]
     fn test_severity_ordering() {
@@ -240,7 +203,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 51);
+        assert_eq!(RuleId::iter().count(), 50);
     }
 
     #[test]
@@ -259,7 +222,6 @@ mod tests {
         assert!(RuleId::Pgm201 < RuleId::Pgm302);
         assert!(RuleId::Pgm303 < RuleId::Pgm401);
         assert!(RuleId::Pgm402 < RuleId::Pgm501);
-        assert!(RuleId::Pgm509 < RuleId::Pgm901);
         // Within a family
         assert!(RuleId::Pgm001 < RuleId::Pgm017);
     }
@@ -299,21 +261,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn meta_rule_pgm901_description_names_the_behaviour() {
-        assert_eq!(RuleId::Pgm901.description(), "Down migration severity cap");
-    }
-
-    #[test]
-    fn meta_rule_pgm901_explain_is_non_empty() {
-        let rule_id = RuleId::Pgm901;
-        let explain = rule_id.explain();
-        assert!(!explain.is_empty(), "PGM901 explain should not be empty");
-        assert!(
-            explain.contains("INFO"),
-            "PGM901 explain should mention INFO"
-        );
     }
 }

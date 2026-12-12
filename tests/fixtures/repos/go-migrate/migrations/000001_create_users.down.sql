@@ -1,3 +1,2 @@
 -- Down migration placeholder: in go-migrate, down files pair with up files.
--- This file sorts before its up file and is linted right after it. It has no
--- statements, so it reports nothing.
+-- Down files are ignored: never replayed, never linted.

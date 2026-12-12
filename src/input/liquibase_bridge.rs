@@ -115,7 +115,6 @@ pub fn parse_bridge_json(json_str: &str) -> Result<Vec<RawMigrationUnit>, LoadEr
             source_file: PathBuf::from(cs.xml_file),
             source_line_offset: cs.xml_line,
             run_in_transaction: cs.run_in_transaction,
-            is_down: false,
         })
         .collect();
 
@@ -353,7 +352,6 @@ mod tests {
         );
         assert_eq!(units[0].source_line_offset, 5);
         assert!(units[0].run_in_transaction);
-        assert!(!units[0].is_down);
 
         assert_eq!(units[1].id, "20240316-1");
         assert!(!units[1].run_in_transaction);
@@ -465,7 +463,6 @@ mod tests {
                 source_file: PathBuf::from("migrations/foo.xml"),
                 source_line_offset: 1,
                 run_in_transaction: true,
-                is_down: false,
             },
             RawMigrationUnit {
                 id: "2".into(),
@@ -473,7 +470,6 @@ mod tests {
                 source_file: PathBuf::from("/absolute/bar.xml"),
                 source_line_offset: 1,
                 run_in_transaction: true,
-                is_down: false,
             },
         ];
         resolve_source_paths(&mut units, Path::new("db/changelog"));
@@ -493,7 +489,6 @@ mod tests {
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         }];
         // Empty base dir (changelog at repo root) should leave path unchanged
         resolve_source_paths(&mut units, Path::new(""));
@@ -508,7 +503,6 @@ mod tests {
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
             run_in_transaction: true,
-            is_down: false,
         }];
         resolve_source_paths(&mut units, Path::new("."));
         assert_eq!(units[0].source_file, PathBuf::from("./foo.xml"));

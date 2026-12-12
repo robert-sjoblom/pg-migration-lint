@@ -176,11 +176,6 @@ pub enum RuleId {
     /// Mixed-case identifier or reserved word requires double-quoting.
     #[strum(serialize = "PGM509")]
     Pgm509,
-
-    // 9xx — Meta-behavior
-    /// Down-migration severity capping (not a standalone rule).
-    #[strum(serialize = "PGM901")]
-    Pgm901,
 }
 
 impl RuleId {
@@ -192,14 +187,9 @@ impl RuleId {
         self.into()
     }
 
-    /// Whether this is a meta-behavior rule (not a standalone lint rule).
-    pub fn is_meta(&self) -> bool {
-        matches!(self, Self::Pgm901)
-    }
-
-    /// Iterator over all non-meta rule IDs (rules that produce findings).
+    /// Iterator over every rule ID, in declaration order.
     pub fn lint_rules() -> impl Iterator<Item = Self> {
-        Self::iter().filter(|r| !r.is_meta())
+        Self::iter()
     }
 
     /// Whether this rule runs without an explicit opt-in.
@@ -264,8 +254,6 @@ impl<'de> serde::Deserialize<'de> for RuleId {
 
 /// Generate the `impl Rule for RuleId` by dispatching each variant to
 /// its module's `DEFAULT_SEVERITY`, `DESCRIPTION`, `EXPLAIN`, and `check`.
-///
-/// PGM901 is a meta-rule with no module — it's handled inline.
 macro_rules! dispatch_rules {
     ( $( $variant:ident => $module:ident ),+ $(,)? ) => {
         impl Rule for RuleId {
@@ -276,21 +264,18 @@ macro_rules! dispatch_rules {
             fn default_severity(&self) -> Severity {
                 match self {
                     $( Self::$variant => super::$module::DEFAULT_SEVERITY, )+
-                    Self::Pgm901 => Severity::Info,
                 }
             }
 
             fn description(&self) -> &'static str {
                 match self {
                     $( Self::$variant => super::$module::DESCRIPTION, )+
-                    Self::Pgm901 => "Down migration severity cap",
                 }
             }
 
             fn explain(&self) -> &'static str {
                 match self {
                     $( Self::$variant => super::$module::EXPLAIN, )+
-                    Self::Pgm901 => include_str!("docs/pgm901.md"),
                 }
             }
 
@@ -301,7 +286,6 @@ macro_rules! dispatch_rules {
             ) -> Vec<Finding> {
                 match self {
                     $( Self::$variant => super::$module::check(*self, statements, ctx), )+
-                    Self::Pgm901 => vec![],
                 }
             }
         }

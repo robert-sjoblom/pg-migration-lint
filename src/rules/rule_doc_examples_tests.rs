@@ -414,11 +414,10 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             "blocks that are not sql: {other_languages:?}, but BLOCKS_NOT_LINTED lists {expected_languages:?}"
         ));
     }
-    if !rule.is_meta()
-        && !parsed
-            .examples
-            .iter()
-            .any(|example| example.kind == ExampleKind::Flagged)
+    if !parsed
+        .examples
+        .iter()
+        .any(|example| example.kind == ExampleKind::Flagged)
     {
         check
             .problems

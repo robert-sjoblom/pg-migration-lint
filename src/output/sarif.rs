@@ -71,7 +71,7 @@ struct SarifHelp {
 }
 
 /// A rule's default level, from its default severity. A result carries its
-/// own level, which a severity override or a down migration's cap changes.
+/// own level, which a severity override changes.
 #[derive(Serialize)]
 struct SarifDefaultConfiguration {
     level: &'static str,

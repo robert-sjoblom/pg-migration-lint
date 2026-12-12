@@ -1365,6 +1365,26 @@ fn test_explain_unknown_rule() {
 }
 
 #[test]
+fn the_removed_down_migration_cap_in_a_suppression_comment_is_accepted_silently() {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress PGM901\nCREATE TABLE orders (id bigint PRIMARY KEY);\n",
+        )],
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .matches("PGM901")
+            .count(),
+        0
+    );
+    assert!(removed_rule_warnings(&output).is_empty());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn explain_of_a_removed_rule_exits_2_and_says_when_it_was_removed() {
     let output = run_lint(&["--explain", "PGM023"]);
 
@@ -2027,7 +2047,7 @@ fn test_full_pipeline_with_findings() {
         .map(|r| r["ruleId"].as_str().expect("ruleId"))
         .collect();
 
-    // Build expected set from all lint rules, excluding meta rules.
+    // Build expected set from all lint rules.
     for id in RuleId::lint_rules() {
         assert!(
             sarif_rule_ids.contains(id.as_str()),
@@ -2097,7 +2117,7 @@ fn suppression_and_replay_warnings_start_with_warning_prefix() {
     std::fs::write(
         migrations.join("V002__create_orders_again.sql"),
         "-- pgm-lint:suppress-file PGM9999\n\
-         -- pgm-lint:suppress PGM8888,PGM901\n\
+         -- pgm-lint:suppress PGM8888\n\
          CREATE TABLE orders (id bigint PRIMARY KEY);\n",
     )
     .expect("write migration");
@@ -2115,7 +2135,6 @@ fn suppression_and_replay_warnings_start_with_warning_prefix() {
     for expected in [
         "unknown rule 'PGM9999'",
         "unknown rule 'PGM8888'",
-        "meta rule 'PGM901'",
         "overwrites existing table",
     ] {
         let line = stderr
@@ -2238,7 +2257,7 @@ fn test_enterprise_fixture_via_binary() {
 #[test]
 fn test_go_migrate_fixture_via_binary() {
     // Run the go-migrate fixture through the binary. It includes both .up.sql
-    // and .down.sql files. Down migrations should produce INFO-level findings.
+    // and .down.sql files; the down files are ignored.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("go-migrate").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -3000,6 +3019,14 @@ fn test_grouped_finding_keeps_its_severity_for_fail_on() {
 }
 
 fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String {
+    let output = lint_paired_downs(changed_file_names, "blocker");
+
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    stderr
+}
+
+fn lint_paired_downs(changed_file_names: Option<&[&str]>, fail_on: &str) -> Output {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("paired-downs").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -3007,8 +3034,8 @@ fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
-        &["sarif"],
-        "blocker",
+        &["text"],
+        fail_on,
     );
     let config_arg = config_path.to_string_lossy().to_string();
     let mut args = vec!["--config", config_arg.as_str()];
@@ -3020,11 +3047,7 @@ fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String
         args.extend(["--changed-files", changed_files.as_str()]);
     }
 
-    let output = run_lint(&args);
-
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    stderr
+    run_lint(&args)
 }
 
 fn linted_files_summaries(stderr: &str) -> Vec<&str> {
@@ -3040,21 +3063,18 @@ fn linting_every_file_says_all_migration_files_were_linted() {
 
     assert_eq!(
         linted_files_summaries(&stderr),
-        ["pg-migration-lint: linted 5 of 5 migration file(s)"],
+        ["pg-migration-lint: linted 3 of 3 migration file(s)"],
         "stderr: {stderr}"
     );
 }
 
 #[test]
 fn linting_changed_files_says_how_many_of_the_loaded_files_were_linted() {
-    let stderr = stderr_of_linting_paired_downs(Some(&[
-        "000001_create_users.up.sql",
-        "000002_index_users_email.up.sql",
-    ]));
+    let stderr = stderr_of_linting_paired_downs(Some(&["000002_index_users_email.up.sql"]));
 
     assert_eq!(
         linted_files_summaries(&stderr),
-        ["pg-migration-lint: linted 2 of 5 migration file(s)"],
+        ["pg-migration-lint: linted 1 of 3 migration file(s)"],
         "stderr: {stderr}"
     );
 }
@@ -3065,7 +3085,7 @@ fn a_changed_list_that_names_no_migration_says_no_file_was_linted() {
 
     assert_eq!(
         linted_files_summaries(&stderr),
-        ["pg-migration-lint: linted 0 of 5 migration file(s)"],
+        ["pg-migration-lint: linted 0 of 3 migration file(s)"],
         "stderr: {stderr}"
     );
 }
@@ -3105,59 +3125,102 @@ fn the_linted_files_summary_is_not_written_to_stdout() {
     assert!(!stdout.contains("migration file(s)"), "stdout: {stdout}");
 }
 
-const UNPAIRED_DOWN_WARNING: &str = "is treated as a down migration, but no up migration";
-
-fn unpaired_down_warnings(stderr: &str) -> Vec<&str> {
-    stderr
-        .lines()
-        .filter(|line| line.contains(UNPAIRED_DOWN_WARNING))
-        .collect()
-}
-
 #[test]
-fn linting_every_file_warns_once_about_the_down_without_an_up() {
-    let stderr = stderr_of_linting_paired_downs(None);
-
-    let warnings = unpaired_down_warnings(&stderr);
-    assert_eq!(warnings.len(), 1, "stderr: {stderr}");
-    assert!(
-        warnings[0].starts_with("Warning: '") && warnings[0].contains("000003_scale_down.sql'"),
-        "stderr: {stderr}"
+fn changed_downs_that_drop_a_table_and_an_index_exit_0_without_a_finding() {
+    let output = lint_paired_downs(
+        Some(&[
+            "000001_create_users.down.sql",
+            "000002_index_users_email.down.sql",
+        ]),
+        "info",
     );
-    assert!(
-        warnings[0].contains("rename it so that its name does not end in `_down` or `.down`"),
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(!stdout.contains("PGM"), "stdout: {stdout}");
+    assert!(!stderr.contains("Warning"), "stderr: {stderr}");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 3 migration file(s)"],
         "stderr: {stderr}"
     );
 }
 
 #[test]
-fn a_changed_down_without_an_up_is_warned_about() {
-    let stderr = stderr_of_linting_paired_downs(Some(&["000003_scale_down.sql"]));
+fn a_changed_forward_migration_whose_name_ends_in_underscore_down_is_linted_and_fails() {
+    let output = lint_paired_downs(Some(&["000003_scale_down.sql"]), "critical");
 
-    assert_eq!(unpaired_down_warnings(&stderr).len(), 1, "stderr: {stderr}");
-}
-
-#[test]
-fn a_down_without_an_up_that_is_not_linted_is_not_warned_about() {
-    let stderr = stderr_of_linting_paired_downs(Some(&["000002_index_users_email.down.sql"]));
-
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stdout: {stdout}");
     assert!(
-        unpaired_down_warnings(&stderr).is_empty(),
+        stdout.contains("PGM008") && stdout.contains("000003_scale_down.sql"),
+        "stdout: {stdout}"
+    );
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 1 of 3 migration file(s)"],
         "stderr: {stderr}"
     );
 }
 
 #[test]
-fn a_changed_down_with_an_up_is_not_warned_about() {
-    let stderr = stderr_of_linting_paired_downs(Some(&[
-        "000001_create_users.down.sql",
-        "000002_index_users_email.down.sql",
-    ]));
-
-    assert!(
-        unpaired_down_warnings(&stderr).is_empty(),
-        "stderr: {stderr}"
+fn a_migration_after_an_unchanged_underscore_down_file_sees_the_schema_it_leaves() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    for (file_name, sql) in [
+        (
+            "V001__create_users.sql",
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text);\n",
+        ),
+        ("V002__wind_down.sql", "DROP TABLE users;\n"),
+        (
+            "V003__index_users.sql",
+            "CREATE INDEX idx_users_email ON users (email);\n",
+        ),
+    ] {
+        std::fs::write(migrations.join(file_name), sql).expect("write migration");
+    }
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
     );
+    let changed = migrations.join("V003__index_users.sql");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &changed.to_string_lossy(),
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("PGM001"),
+        "users was dropped by V002__wind_down.sql, so the index is not on an existing table. \
+         stdout: {stdout}"
+    );
+}
+
+#[test]
+fn a_migration_after_a_changed_down_that_drops_its_table_still_sees_the_table() {
+    let output = lint_paired_downs(
+        Some(&[
+            "000001_create_users.down.sql",
+            "000002_index_users_email.up.sql",
+        ]),
+        "critical",
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "stdout: {stdout}");
+    assert!(stdout.contains("PGM001"), "stdout: {stdout}");
+    assert!(!stdout.contains(".down.sql"), "stdout: {stdout}");
 }
 
 /// The `RULE file:line` of each finding the binary reports, in text format,

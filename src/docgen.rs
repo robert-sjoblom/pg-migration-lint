@@ -66,8 +66,6 @@ pub struct RuleEntry {
     pub body: String,
     /// Whether the rule is off unless `rules.enabled` lists it.
     pub opt_in: bool,
-    /// Whether it is a meta-behavior rather than a lint rule.
-    pub is_meta: bool,
 }
 
 /// Family metadata: heading text and optional intro paragraph.
@@ -111,11 +109,6 @@ const FAMILIES: &[FamilyMeta] = &[
         heading: "5xx — Schema Design Rules",
         intro: None,
     },
-    FamilyMeta {
-        prefix: "9xx",
-        heading: "9xx — Meta-behavior Rules",
-        intro: None,
-    },
 ];
 
 /// Build the template context from all rule IDs and their markdown bodies.
@@ -130,7 +123,6 @@ pub fn build_context() -> DocsContext {
                 severity: id.default_severity().title_case().to_string(),
                 body: id.explain().trim_end().to_string(),
                 opt_in: !id.default_enabled(),
-                is_meta: id.is_meta(),
             }
         })
         .collect();
@@ -157,8 +149,7 @@ pub fn build_context() -> DocsContext {
         }
     }
 
-    // PGM901 is a meta-behavior, not a standalone rule — exclude from count
-    let rule_count = all_rules.iter().filter(|r| r.id != "PGM901").count();
+    let rule_count = all_rules.len();
     let opt_in_rules = all_rules.iter().filter(|r| r.opt_in).cloned().collect();
 
     DocsContext {
@@ -277,11 +268,6 @@ mod tests {
                     "{id}: SPEC heading {plain_title:?} != DESCRIPTION {:?}",
                     id.description()
                 ));
-            }
-
-            if id.is_meta() {
-                // A meta-behaviour has no severity of its own.
-                continue;
             }
 
             match body
