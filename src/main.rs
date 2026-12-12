@@ -160,7 +160,7 @@ fn main() {
         let exit_code = match run_github_review(gh_args) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("Error: {err:#}",);
+                eprintln!("Error: {}", format!("{err:#}").trim_end());
                 2
             }
         };
@@ -175,7 +175,7 @@ fn main() {
             // exit 0 is implicit
         }
         Err(err) => {
-            eprintln!("Error: {err:#}",);
+            eprintln!("Error: {}", format!("{err:#}").trim_end());
             std::process::exit(2);
         }
     }

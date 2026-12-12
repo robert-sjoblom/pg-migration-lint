@@ -259,6 +259,103 @@ fn test_exit_2_invalid_config_content() {
     );
 }
 
+#[test]
+fn an_unreadable_config_file_is_reported_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = run_lint(&["--config", &tmp.path().to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let error_line = stderr
+        .lines()
+        .find(|line| {
+            line.starts_with("Error: Failed to load configuration: IO error reading config file: ")
+        })
+        .unwrap_or_else(|| panic!("no config error. stderr: {stderr}"));
+    let cause = error_line
+        .rsplit(": ")
+        .next()
+        .expect("rsplit yields at least one part");
+    assert_eq!(error_line.matches(cause).count(), 1, "stderr: {stderr}");
+}
+
+#[test]
+fn a_toml_syntax_error_is_reported_once_with_no_empty_line_after_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("bad.toml");
+    std::fs::write(&config_path, "[migrations").expect("write bad config");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(stderr.matches("TOML parse error").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("unclosed table").count(), 1, "{stderr}");
+    assert!(
+        stderr.ends_with("unclosed table, expected `]`\n"),
+        "stderr: {stderr:?}"
+    );
+}
+
+#[test]
+fn a_missing_migrations_path_is_reported_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("no-such-dir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &missing.to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: Failed to load migrations: IO error reading {}: path does not exist",
+        missing.display()
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn an_unwritable_report_directory_is_reported_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    let report_dir_that_is_a_file = tmp.path().join("out");
+    std::fs::write(&report_dir_that_is_a_file, "").expect("write file");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &report_dir_that_is_a_file.to_string_lossy(),
+        &["sarif"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let error_line = stderr
+        .lines()
+        .find(|line| {
+            line.starts_with("Error: Failed to write sarif report: IO error writing report: ")
+        })
+        .unwrap_or_else(|| panic!("no report error. stderr: {stderr}"));
+    let cause = error_line
+        .rsplit(": ")
+        .next()
+        .expect("rsplit yields at least one part");
+    assert_eq!(error_line.matches(cause).count(), 1, "stderr: {stderr}");
+}
+
 // ===========================================================================
 // Output file tests
 // ===========================================================================

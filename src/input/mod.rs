@@ -273,9 +273,13 @@ mod tests {
     }
 }
 
+/// Why migrations could not be loaded.
+///
+/// `Io` returns the wrapped error from `source()` and leaves it out of its
+/// own message, so printing the whole chain shows the cause once.
 #[derive(Debug, Error)]
 pub enum LoadError {
-    #[error("IO error reading {path}: {source}")]
+    #[error("IO error reading {path}")]
     Io {
         path: PathBuf,
         #[source]

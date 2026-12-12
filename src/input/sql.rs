@@ -59,7 +59,7 @@ impl SqlLoader {
                     path: path.clone(),
                     source: std::io::Error::new(
                         std::io::ErrorKind::NotFound,
-                        format!("Path does not exist: {}", path.display()),
+                        "path does not exist",
                     ),
                 });
             }
@@ -901,6 +901,18 @@ mod tests {
         assert_eq!(
             history.unpaired_downs,
             HashSet::from([dir.path().join("000002_scale_down.sql")])
+        );
+    }
+
+    #[test]
+    fn a_missing_migrations_path_is_named_once_in_the_error_chain() {
+        let error = SqlLoader::default()
+            .load(&[PathBuf::from("no/such/dir")])
+            .expect_err("a missing path is an error");
+
+        assert_eq!(
+            format!("{:#}", anyhow::Error::new(error)),
+            "IO error reading no/such/dir: path does not exist"
         );
     }
 

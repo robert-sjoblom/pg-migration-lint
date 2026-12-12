@@ -7,9 +7,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use thiserror::Error;
 
+/// Why a report could not be written.
+///
+/// `Io` returns the wrapped error from `source()` and leaves it out of its
+/// own message, so printing the whole chain shows the cause once.
 #[derive(Debug, Error)]
 pub enum ReportError {
-    #[error("IO error writing report: {0}")]
+    #[error("IO error writing report")]
     Io(#[from] std::io::Error),
 
     #[error("Serialization error: {0}")]
