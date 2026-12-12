@@ -144,4 +144,18 @@ mod tests {
         let findings = RuleId::Pgm105.check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
     }
+
+    #[rstest::rstest]
+    #[case::serial2("serial2")]
+    #[case::serial4("serial4")]
+    #[case::serial8("serial8")]
+    fn test_serial_alias_fires(#[case] written_type: &str) {
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm105,
+            "",
+            &format!("CREATE TABLE orders (id {written_type});"),
+        );
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(messages[0].starts_with("Column 'id' on 'orders' uses a sequence default"));
+    }
 }

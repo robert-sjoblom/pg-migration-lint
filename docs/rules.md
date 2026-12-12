@@ -1013,7 +1013,7 @@ CREATE TABLE orders (id bigint PRIMARY KEY, total numeric(12,2) NOT NULL);
 
 **Severity**: Info
 
-Detects columns declared as `serial`, `bigserial`, or `smallserial`. Since PostgreSQL 10, identity columns (`GENERATED ALWAYS AS IDENTITY`) provide the same auto-incrementing behavior with tighter ownership, better permission handling, and SQL standard compliance.
+Detects columns declared as `serial`, `bigserial`, or `smallserial`, or as their aliases `serial4`, `serial8` and `serial2`. Since PostgreSQL 10, identity columns (`GENERATED ALWAYS AS IDENTITY`) provide the same auto-incrementing behavior with tighter ownership, better permission handling, and SQL standard compliance.
 
 **Example** (flagged):
 ```sql

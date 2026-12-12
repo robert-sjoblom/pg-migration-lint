@@ -1574,6 +1574,22 @@ fn test_parse_delete() {
     }
 }
 
+#[rstest]
+#[case::serial2("serial2", "int2")]
+#[case::serial4("serial4", "int4")]
+#[case::serial8("serial8", "int8")]
+fn serial_aliases_are_serial_columns_of_their_integer_type(
+    #[case] written: &str,
+    #[case] type_name: &str,
+) {
+    let nodes = parse_sql(&format!("CREATE TABLE t (id {written});"));
+    let IrNode::CreateTable(ct) = &nodes[0].node else {
+        panic!("expected CreateTable, got {:?}", nodes[0].node);
+    };
+    assert_eq!(ct.columns[0].type_name.name, type_name);
+    assert!(ct.columns[0].is_serial);
+}
+
 #[test]
 fn test_parse_alter_table_enable_trigger_as_other() {
     // ALTER TABLE with an unrecognized subtype produces AlterTable with Other actions, not Ignored
