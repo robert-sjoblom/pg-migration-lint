@@ -963,11 +963,11 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 #### PGM107 — Primary key column uses `integer` or `smallint` instead of `bigint`
 
 - **Severity**: MAJOR
-- **Triggers**: A primary key column with `TypeName.name` in `("int4", "int2")` — i.e., `integer`, `smallint`, or their aliases. Detected in `CREATE TABLE` (inline PK or table-level `PRIMARY KEY` constraint), whose own column definitions give the types, and `ALTER TABLE ... ADD PRIMARY KEY`, which reads the types from the table as it stands just before the statement (`catalog_before` with the earlier statements of the unit replayed on top), so a column added or retyped earlier in the unit counts with its new type. For `ADD PRIMARY KEY USING INDEX`, resolves PK columns from the referenced index as it stands then too.
+- **Triggers**: A primary key column with `TypeName.name` in `("int4", "int2")` — i.e., `integer`, `smallint`, or their aliases. Detected in `CREATE TABLE` (inline PK or table-level `PRIMARY KEY` constraint), whose own column definitions give the types, and `ALTER TABLE ... ADD PRIMARY KEY`, which reads the types from the table as it stands just before the statement (`catalog_before` with the earlier statements of the unit replayed on top), so a column added or retyped earlier in the unit counts with its new type. A column the statement itself adds (`ADD COLUMN id int, ADD PRIMARY KEY (id)`, `ADD COLUMN id int PRIMARY KEY`) or retypes (`ALTER COLUMN ... TYPE`) counts with the type the statement gives it, wherever in the statement the key is written. For `ADD PRIMARY KEY USING INDEX`, resolves PK columns from the referenced index as it stands then too.
 - **Does not fire when**:
   - The PK column type is `int8` / `bigint`
   - The column is not part of a primary key
-  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement
+  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement, unless the statement itself adds or retypes the column
   - `ALTER TABLE ... ADD PRIMARY KEY (cols)` after an earlier statement of the unit changed the columns to `bigint`
   - `ADD PRIMARY KEY USING INDEX` names an index that is missing just before the statement, or, while PGM027 is enabled, one that belongs to another table (PostgreSQL rejects the statement; PGM027 reports it). While PGM027 is disabled, the rule reads the columns of another table's index as the table's own.
 - **Message**: `Primary key column '{col}' on '{table}' uses {type}. Consider using bigint to avoid exhausting the integer range on high-write tables.`

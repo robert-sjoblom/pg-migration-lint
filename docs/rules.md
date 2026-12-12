@@ -1067,7 +1067,7 @@ CREATE TABLE orders (
 );
 ```
 
-`ALTER TABLE ... ADD PRIMARY KEY` reads the column types as they stand just before the statement, so a column added or retyped earlier in the same migration counts with its new type.
+`ALTER TABLE ... ADD PRIMARY KEY` reads the column types as they stand just before the statement, so a column added or retyped earlier in the same migration counts with its new type. A column the statement itself adds (`ADD COLUMN id int, ADD PRIMARY KEY (id)` or `ADD COLUMN id int PRIMARY KEY`) or retypes (`ALTER COLUMN ... TYPE`) counts with the type the statement gives it, wherever in the statement the key is written: PostgreSQL adds and retypes columns before it builds the key.
 
 ---
 

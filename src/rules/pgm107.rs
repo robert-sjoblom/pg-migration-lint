@@ -111,7 +111,7 @@ fn statement_findings(
 }
 
 /// A column of a primary key that `ALTER TABLE ... ADD PRIMARY KEY` adds,
-/// with the name of its type as the table holds it just before the statement.
+/// with the name of the type it has once the statement has run.
 struct AddedPkColumn<'a> {
     name: &'a str,
     type_name: &'a str,
@@ -142,14 +142,17 @@ fn added_primary_keys(at: &AlterTable) -> impl Iterator<Item = (&[String], Optio
 }
 
 /// The columns of the primary keys `at` adds that have a small integer type
-/// in `state`, the catalog just before `at`: `catalog_before` with the
-/// earlier statements of the unit replayed on top, so a column added or
-/// retyped earlier in the unit counts. With `USING INDEX` they are the
-/// referenced index's columns. While PGM027 judges the unit of `ctx`, only an
-/// index of the altered table has them: Postgres rejects another table's
-/// index, and PGM027 reports it. While it does not, another table's index
-/// counts as the altered table's own, and its columns are looked up on the
-/// altered table ([`UsingIndex::for_rule_deferring_to_pgm027`]).
+/// once `at` has run. `state` is the catalog just before `at`:
+/// `catalog_before` with the earlier statements of the unit replayed on top,
+/// so a column added or retyped earlier in the unit counts. A column `at`
+/// itself adds or retypes has the type `at` gives it, as PostgreSQL adds and
+/// retypes columns before it builds the statement's constraints. With
+/// `USING INDEX` the columns are the referenced index's. While PGM027 judges
+/// the unit of `ctx`, only an index of the altered table has them: Postgres
+/// rejects another table's index, and PGM027 reports it. While it does not,
+/// another table's index counts as the altered table's own, and its columns
+/// are looked up on the altered table
+/// ([`UsingIndex::for_rule_deferring_to_pgm027`]).
 fn small_int_pk_columns<'a>(
     ctx: &LintContext<'_>,
     state: &'a Catalog,
@@ -161,33 +164,61 @@ fn small_int_pk_columns<'a>(
             Some(index_name) => {
                 match UsingIndex::for_rule_deferring_to_pgm027(ctx, state, table_key, index_name) {
                     UsingIndex::OfTable { index, table } => {
-                        small_int_columns(table, index.column_names())
+                        small_int_columns(at, Some(table), index.column_names())
                     }
                     UsingIndex::OfAnotherTable { .. } | UsingIndex::Missing => Vec::new(),
                 }
             }
-            None => state.get_table(table_key).map_or_else(Vec::new, |table| {
-                small_int_columns(table, columns.iter().map(String::as_str))
-            }),
+            None => small_int_columns(
+                at,
+                state.get_table(table_key),
+                columns.iter().map(String::as_str),
+            ),
         })
         .collect()
 }
 
-/// The columns of `table` named in `column_names` that have a small integer
-/// type, in that order.
+/// The columns named in `column_names` that have a small integer type once
+/// `at` has run on `table`, in that order.
 fn small_int_columns<'a>(
-    table: &'a TableState,
+    at: &'a AlterTable,
+    table: Option<&'a TableState>,
     column_names: impl Iterator<Item = &'a str>,
 ) -> Vec<AddedPkColumn<'a>> {
     column_names
         .filter_map(|name| {
-            let column = table.get_column(name)?;
-            is_small_int_type(&column.type_name.name).then_some(AddedPkColumn {
-                name,
-                type_name: &column.type_name.name,
-            })
+            let type_name = type_name_after(at, table, name)?;
+            is_small_int_type(type_name).then_some(AddedPkColumn { name, type_name })
         })
         .collect()
+}
+
+/// The name of the type column `column` has once `at` has run on `table`:
+/// the type of the statement's `ALTER COLUMN ... TYPE` of it, else of its
+/// `ADD COLUMN`, else the type the table holds.
+fn type_name_after<'a>(
+    at: &'a AlterTable,
+    table: Option<&'a TableState>,
+    column: &str,
+) -> Option<&'a str> {
+    let retyped = at.actions.iter().find_map(|action| match action {
+        AlterTableAction::AlterColumnType {
+            column_name,
+            new_type,
+            ..
+        } if column_name == column => Some(new_type.name.as_str()),
+        _ => None,
+    });
+    let added = || {
+        at.actions.iter().find_map(|action| match action {
+            AlterTableAction::AddColumn(added) if added.name == column => {
+                Some(added.type_name.name.as_str())
+            }
+            _ => None,
+        })
+    };
+    let held = || Some(table?.get_column(column)?.type_name.name.as_str());
+    retyped.or_else(added).or_else(held)
 }
 
 #[cfg(test)]
@@ -280,6 +311,75 @@ mod tests {
              ALTER TABLE orders ADD CONSTRAINT orders_pkey PRIMARY KEY USING INDEX orders_id_idx;",
         );
         assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[rstest]
+    #[case::separate_add_primary_key(
+        "ALTER TABLE accounts ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (id);",
+        &["Primary key column 'id' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::inline_primary_key(
+        "ALTER TABLE accounts ADD COLUMN id smallint PRIMARY KEY;",
+        &["Primary key column 'id' on 'accounts' uses smallint. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::bigint_column("ALTER TABLE accounts ADD COLUMN id bigint, ADD PRIMARY KEY (id);", &[])]
+    #[case::existing_column_widened_in_the_statement(
+        "ALTER TABLE accounts ALTER COLUMN code TYPE bigint, ADD PRIMARY KEY (code);",
+        &[]
+    )]
+    #[case::existing_column_narrowed_in_the_statement(
+        "ALTER TABLE accounts ALTER COLUMN big_code TYPE int, ADD PRIMARY KEY (big_code);",
+        &["Primary key column 'big_code' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    fn test_add_pk_reads_a_column_as_its_own_statement_leaves_it(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        let messages = messages_for_change(
+            "CREATE TABLE accounts (name text, code int NOT NULL, big_code bigint NOT NULL);",
+            change,
+        );
+        assert_eq!(messages, expected);
+    }
+
+    #[rstest]
+    #[case::column_added_after_the_key(
+        "ALTER TABLE accounts ADD PRIMARY KEY (id), ADD COLUMN id int NOT NULL;",
+        &["Primary key column 'id' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_widened_after_the_key(
+        "ALTER TABLE accounts ADD PRIMARY KEY (code), ALTER COLUMN code TYPE bigint;",
+        &[]
+    )]
+    fn test_add_pk_reads_a_column_its_statement_changes_after_the_key_clause(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        let messages = messages_for_change(
+            "CREATE TABLE accounts (name text, code int NOT NULL, big_code bigint NOT NULL);",
+            change,
+        );
+        assert_eq!(messages, expected);
+    }
+
+    #[rstest]
+    #[case::column_added_in_the_statement(
+        "ALTER TABLE accounts ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (id);",
+        &["Primary key column 'id' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_retyped_in_the_statement(
+        "ALTER TABLE accounts ALTER COLUMN code TYPE int, ADD PRIMARY KEY (code);",
+        &["Primary key column 'code' on 'accounts' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."]
+    )]
+    #[case::column_untouched_by_the_statement(
+        "ALTER TABLE accounts ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (code);",
+        &[]
+    )]
+    fn test_add_pk_on_a_table_not_in_the_catalog_reads_only_the_columns_its_statement_changes(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        assert_eq!(messages_for_change("", change), expected);
     }
 
     #[test]
