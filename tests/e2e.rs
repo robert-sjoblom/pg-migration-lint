@@ -582,6 +582,77 @@ fn test_idempotency_rules_enabled_via_config() {
     }
 }
 
+/// The binary's text output for the all-rules fixture's
+/// `V004__dont_do_this_types.sql`, which adds a `varchar(255)` column, with
+/// `rules_toml` appended to the config.
+fn text_output_for_a_varchar_column(rules_toml: &str) -> String {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = fixture_path("all-rules").join("migrations");
+    let output_dir = tmp.path().join("output");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations_dir.to_string_lossy(),
+        &output_dir.to_string_lossy(),
+        &["text"],
+        "info",
+    );
+    append_to_config(&config_path, rules_toml);
+    let changed = migrations_dir.join("V004__dont_do_this_types.sql");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &changed.to_string_lossy(),
+        "--format",
+        "text",
+    ]);
+
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn pgm108_does_not_run_under_the_default_config() {
+    let stdout = text_output_for_a_varchar_column("");
+
+    assert!(
+        stdout.contains("PGM101"),
+        "the other type rules should still report the file. stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains("PGM108"),
+        "PGM108 should be off by default. stdout: {stdout}"
+    );
+}
+
+#[test]
+fn pgm108_runs_when_listed_in_rules_enabled() {
+    let stdout = text_output_for_a_varchar_column("\n[rules]\nenabled = [\"PGM108\"]\n");
+
+    assert!(
+        stdout.contains("PGM108"),
+        "PGM108 should report the varchar(255) column once enabled. stdout: {stdout}"
+    );
+}
+
+#[test]
+fn a_suppress_file_comment_naming_pgm108_gets_no_warning_while_the_rule_is_off() {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress-file PGM108\nCREATE TABLE orders (id bigint PRIMARY KEY, reference varchar(64));\n",
+        )],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("Warning:")),
+        "stderr: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
 /// The rule IDs the binary reports, in text format, for the all-rules
 /// fixture's `V024__statement_fails.sql`, a table rename onto a name an
 /// earlier migration took, with `rules_toml` appended to the config.

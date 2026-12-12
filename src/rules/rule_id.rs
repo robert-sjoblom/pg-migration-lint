@@ -213,7 +213,10 @@ impl RuleId {
     /// config -- see the match arms below, or a rule's `--explain` output,
     /// for which rules that currently applies to.
     pub fn default_enabled(&self) -> bool {
-        !matches!(self, Self::Pgm401 | Self::Pgm402 | Self::Pgm403)
+        !matches!(
+            self,
+            Self::Pgm108 | Self::Pgm401 | Self::Pgm402 | Self::Pgm403
+        )
     }
 }
 
@@ -226,6 +229,11 @@ mod tests {
         assert!(!RuleId::Pgm401.default_enabled());
         assert!(!RuleId::Pgm402.default_enabled());
         assert!(!RuleId::Pgm403.default_enabled());
+    }
+
+    #[test]
+    fn test_varchar_length_rule_default_disabled() {
+        assert!(!RuleId::Pgm108.default_enabled());
     }
 
     #[test]

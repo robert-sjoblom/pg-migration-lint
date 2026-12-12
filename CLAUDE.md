@@ -185,10 +185,10 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 #### Rules (51 total, plus PGM901)
 
 **0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations, several partitioned parents locked in one transaction, statements that fail against the schema from earlier migrations.
-**1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point.
+**1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point. PGM108 (varchar(n)) is opt-in.
 **2xx — Destructive Operations** (PGM201–PGM205): DROP TABLE, DROP TABLE CASCADE, TRUNCATE, TRUNCATE CASCADE, DROP SCHEMA CASCADE.
 **3xx — DML in Migrations** (PGM302–PGM303): UPDATE, DELETE on existing tables.
-**4xx — Idempotency Guards** (PGM401–PGM403): Missing IF EXISTS / IF NOT EXISTS, misleading IF NOT EXISTS no-ops.
+**4xx — Idempotency Guards** (PGM401–PGM403): Missing IF EXISTS / IF NOT EXISTS, misleading IF NOT EXISTS no-ops. Opt-in.
 **5xx — Schema Design** (PGM501–PGM509): Missing FK index, no PK, UNIQUE NOT NULL instead of PK, renames, unlogged tables, redundant indexes, mixed-case/reserved-word identifiers.
 **9xx — Meta-behavior** (PGM901): Down migrations cap all findings to INFO.
 

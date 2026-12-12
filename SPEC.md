@@ -918,6 +918,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 #### PGM108 — Column uses `varchar(n)` instead of `text`
 
 - **Severity**: INFO
+- **Enabled by default**: no. Opt-in: runs only when listed in `[rules] enabled` (`RuleId::default_enabled`).
 - **Triggers**: Column type with `TypeName.name == "varchar"` and non-empty `TypeName.modifiers` (i.e., `varchar(n)` with a length) in `CREATE TABLE`, `ADD COLUMN`, or `ALTER COLUMN TYPE`. Bare `varchar` without a length is not flagged.
 - **Message**: `Column '{col}' on '{table}' uses varchar({n}). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes.`
 
@@ -1025,8 +1026,8 @@ strategy = "auto"
 disabled = []
 
 # Rule IDs to force-enable, overriding a rule's default-enabled state.
-# Some rules are opt-in and only run when listed here (PGM401, PGM402 and
-# PGM403 today) -- run `--list-rules disabled` to list them.
+# Some rules are opt-in and only run when listed here (PGM108, PGM401, PGM402
+# and PGM403 today) -- run `--list-rules disabled` to list them.
 # Listing the same rule in both `enabled` and `disabled` is a config error.
 enabled = []
 
@@ -1255,3 +1256,4 @@ pg-migration-lint/
 | 1.35    | 2026-12-12 | Removed PGM025 (`DROP COLUMN` silently removes EXCLUDE constraint) (3.0, breaking). The rule was correct, but it never fired on real histories (690 SQL files, 2,528 Liquibase changesets). Reporting the case from PGM010 is tracked in #525; until then a `DROP COLUMN` that removes an EXCLUDE constraint is reported only by PGM009. Replay still removes the constraint with the column. The ID is listed with the removed rules in §4.1. |
 | 1.36    | 2026-12-12 | Removed PGM507 (`DROP NOT NULL` on existing table allows NULL values) (3.0, breaking). The statement is safe to run, as it changes only the catalog, nobody writes it by accident, and the risk it points at is in application code the linter cannot see. On real histories all 8 sampled findings were intended. Replay still makes the column nullable. The ID is listed with the removed rules in §4.1. |
 | 1.37    | 2026-12-12 | Removed PGM301 (`INSERT INTO` existing table in migration) (3.0, breaking). It reported every `INSERT INTO` an existing table, and on real histories most findings were seed rows and lookup values (17 of 24 sampled were noise), a normal use of a migration. PGM302 and PGM303 stay. The `InsertInto` IR node stays, though no rule reads it. The ID is listed with the removed rules in §4.1. |
+| 1.38    | 2026-12-12 | PGM108 (column uses `varchar(n)` instead of `text`) is opt-in (3.0, breaking): it runs only when listed in `rules.enabled`. A length limit is often a deliberate constraint, and `varchar(255)` is how a string column is usually written in Liquibase; on real histories it was the largest style rule (594 findings) and 17 of 17 sampled were noise. Its triggers, severity and message are unchanged. |

@@ -703,6 +703,12 @@ mod tests {
     }
 
     #[test]
+    fn pgm108_runs_when_listed_in_rules_enabled() {
+        let config = parse_and_validate("[rules]\nenabled = [\"PGM108\"]").unwrap();
+        assert!(config.rules.is_enabled(crate::rules::RuleId::Pgm108));
+    }
+
+    #[test]
     fn test_is_enabled_true_when_explicitly_enabled() {
         let toml = "[rules]\nenabled = [\"PGM401\"]";
         let config = parse_and_validate(toml).unwrap();

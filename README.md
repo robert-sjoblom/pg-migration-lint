@@ -21,7 +21,7 @@ Three active static analyzers exist for PostgreSQL migrations. This is how their
 | Unsafe DDL (missing `CONCURRENTLY`, table rewrites, unsafe constraint additions) | Yes | Yes | Yes |
 | Lock safety — statements holding `AccessExclusiveLock` unnecessarily | Partial | Partial | Yes — static analysis plus dynamic lock tracing against a live Postgres instance |
 | Missing lock timeout | No | Yes (`require-timeout-settings`) | Yes (E9) |
-| Type anti-patterns (`char`, `money`, `serial`, `json`, `timestamp` without tz, `varchar(n)`, floating-point) | Yes (9 rules) | Partial (prefer-text, prefer-timestamptz, prefer-bigint, prefer-identity) | No |
+| Type anti-patterns (`char`, `money`, `serial`, `json`, `timestamp` without tz, `varchar(n)`, floating-point) | Yes (9 rules, `varchar(n)` opt-in) | Partial (prefer-text, prefer-timestamptz, prefer-bigint, prefer-identity) | No |
 | Missing FK index | Yes — catalog-aware, detects across migration boundaries | No | Trace-only (E15) |
 | Destructive operations (`DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`) | Yes | Partial (`ban-drop-table`, `ban-truncate-cascade`) | No |
 | DML in migrations (`UPDATE`/`DELETE` on existing tables) | Yes | No | No |
@@ -147,12 +147,12 @@ Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax su
 
 ## Rules
 
-pg-migration-lint ships with 51 rules across seven categories. 48 run by default; the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 51 rules across seven categories. 47 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
 - **Unsafe DDL (PGM001-PGM027)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
 `VACUUM FULL`, `CLUSTER`, statements that fail against the schema from earlier migrations.
 - **Type Anti-patterns (PGM101-PGM109)** -- mostly Minor/Info (PGM107 is Major). `timestamp` without time zone, `char(n)`, `money`, `serial`, `json`, `integer` primary keys, `varchar(n)`, floating-point columns.
-Derived from the PostgreSQL wiki "Don't Do This" page.
+Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is opt-in (off by default), as a length limit is often a deliberate constraint. Enable it with `enabled = ["PGM108"]` under `[rules]`.
 - **Destructive Operations (PGM201-PGM205)** -- Minor/Major/Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
 - **DML in Migrations (PGM302-PGM303)** -- Minor. `UPDATE`, `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
@@ -293,7 +293,7 @@ group_threshold = 5
 disabled = []
 
 # Rule IDs to force-enable. Some rules are opt-in and only run when listed
-# here: PGM401, PGM402 and PGM403 today. Run `--list-rules disabled` to
+# here: PGM108, PGM401, PGM402 and PGM403 today. Run `--list-rules disabled` to
 # list them, or `--explain <RULE>` to check one rule. Listing the same rule in both `enabled` and `disabled` is a
 # config error.
 # Default: []

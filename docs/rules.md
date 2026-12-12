@@ -9,7 +9,7 @@ title: Rule Reference
 `pg-migration-lint` ships with 51 lint rules across seven categories:
 
 - **Unsafe DDL** (PGM001-PGM027) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
-- **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice.
+- **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
 - **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
@@ -22,11 +22,11 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-3 of the 51 rules are opt-in: [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+4 of the 51 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
-enabled = ["PGM401", "PGM402", "PGM403"]
+enabled = ["PGM108", "PGM401", "PGM402", "PGM403"]
 ```
 
 `pg-migration-lint --list-rules disabled` lists them from the CLI.
@@ -995,9 +995,11 @@ CREATE TABLE orders (
 ### PGM108 — Column uses varchar(n) instead of text
 {: #pgm108}
 
-**Severity**: Info
+**Severity**: Info · **Opt-in** (off by default)
 
 Detects columns declared as `varchar(n)` or `character varying(n)`. In PostgreSQL, `varchar(n)` has zero performance benefit over `text` — they share identical `varlena` storage. The length constraint adds an artificial limit that may require future schema changes.
+
+This rule is opt-in: it is off by default, because a length limit is often a deliberate constraint. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM108"]`.
 
 **Example** (bad):
 ```sql
@@ -1603,7 +1605,7 @@ This rule cannot be suppressed (it is applied automatically by the pipeline).
 | [PGM105](#pgm105) | Info | On | Column uses serial/bigserial instead of identity column |
 | [PGM106](#pgm106) | Minor | On | Column uses json type instead of jsonb |
 | [PGM107](#pgm107) | Major | On | Primary key column uses integer or smallint instead of bigint |
-| [PGM108](#pgm108) | Info | On | Column uses varchar(n) instead of text |
+| [PGM108](#pgm108) | Info | Off (opt-in) | Column uses varchar(n) instead of text |
 | [PGM109](#pgm109) | Minor | On | Column uses floating-point type instead of numeric |
 | [PGM201](#pgm201) | Minor | On | DROP TABLE on existing table |
 | [PGM202](#pgm202) | Major | On | DROP TABLE CASCADE on existing table |
