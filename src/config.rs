@@ -18,6 +18,42 @@ pub enum ConfigError {
     Validation(String),
 }
 
+/// A report format, as named by `--format` and `[output] formats`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// SARIF 2.1.0, for GitHub Code Scanning.
+    Sarif,
+    /// SonarQube Generic Issue Import JSON.
+    SonarQube,
+    /// Human-readable text on stdout.
+    Text,
+}
+
+impl OutputFormat {
+    /// The names of all formats, as [`OutputFormat::name`] returns them.
+    pub const NAMES: [&'static str; 3] = ["sarif", "sonarqube", "text"];
+
+    /// Reads a format name, ignoring ASCII case. Whitespace and separators
+    /// are not trimmed, so `"text,sarif"` is no format.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "sarif" => Some(Self::Sarif),
+            "sonarqube" => Some(Self::SonarQube),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+
+    /// The lower-case name of the format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sarif => "sarif",
+            Self::SonarQube => "sonarqube",
+            Self::Text => "text",
+        }
+    }
+}
+
 /// Main configuration structure
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Config {
@@ -132,6 +168,28 @@ pub struct OutputConfig {
     /// severity and file; 0 turns grouping off.
     #[serde(default = "default_group_threshold")]
     pub group_threshold: usize,
+}
+
+impl OutputConfig {
+    /// The report formats that `formats` names, in the order written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Validation`] naming the first entry that is not
+    /// a format.
+    pub fn report_formats(&self) -> Result<Vec<OutputFormat>, ConfigError> {
+        self.formats
+            .iter()
+            .map(|name| {
+                OutputFormat::parse(name).ok_or_else(|| {
+                    ConfigError::Validation(format!(
+                        "unknown output format '{name}' in output.formats. Valid values: {}",
+                        OutputFormat::NAMES.join(", ")
+                    ))
+                })
+            })
+            .collect()
+    }
 }
 
 impl Default for OutputConfig {
@@ -309,7 +367,8 @@ const SECTION_OUTPUT: &str = "\
 [output]
 
   formats = [\"sarif\"]
-    Output report formats to generate.
+    Output report formats to generate. Names are read in any letter case.
+    An unknown name is a config error.
     Type: list of strings
     Values: \"sarif\", \"sonarqube\", \"text\"
     Default: [\"sarif\"]
@@ -475,6 +534,8 @@ impl Config {
             )));
         }
 
+        self.output.report_formats()?;
+
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
         let mut conflicting: Vec<String> = self
             .rules
@@ -532,6 +593,56 @@ mod tests {
     fn empty_section_equals_the_default_config(#[case] toml: &str) {
         let config = parse_and_validate(toml).unwrap();
         assert_eq!(format!("{config:?}"), format!("{:?}", Config::default()));
+    }
+
+    #[rstest::rstest]
+    #[case("sarif", OutputFormat::Sarif)]
+    #[case("SARIF", OutputFormat::Sarif)]
+    #[case("SonarQube", OutputFormat::SonarQube)]
+    #[case("Text", OutputFormat::Text)]
+    fn output_format_names_are_read_in_any_letter_case(
+        #[case] name: &str,
+        #[case] expected: OutputFormat,
+    ) {
+        assert_eq!(OutputFormat::parse(name), Some(expected));
+    }
+
+    #[test]
+    fn every_listed_output_format_name_parses_to_the_format_with_that_name() {
+        for name in OutputFormat::NAMES {
+            assert_eq!(
+                OutputFormat::parse(name).map(OutputFormat::name),
+                Some(name)
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::comma_list("text,sarif")]
+    #[case::padded(" sarif")]
+    #[case::empty("")]
+    #[case::unknown("junit")]
+    fn other_output_format_names_are_no_format(#[case] name: &str) {
+        assert_eq!(OutputFormat::parse(name), None);
+    }
+
+    #[test]
+    fn config_output_formats_are_accepted_in_any_letter_case() {
+        let config = parse_and_validate("[output]\nformats = [\"SARIF\", \"text\"]").unwrap();
+        assert_eq!(
+            config.output.report_formats().unwrap(),
+            [OutputFormat::Sarif, OutputFormat::Text]
+        );
+    }
+
+    #[test]
+    fn an_unknown_config_output_format_is_a_validation_error_naming_it() {
+        let error = parse_and_validate("[output]\nformats = [\"sarif\", \"junit\"]").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: unknown output format 'junit' in output.formats. \
+             Valid values: sarif, sonarqube, text"
+        );
     }
 
     #[test]

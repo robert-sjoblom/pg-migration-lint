@@ -1092,7 +1092,9 @@ enabled = []
 # severity = "MAJOR"
 
 [output]
-# Formats to produce: "sarif", "sonarqube", "text"
+# Formats to produce: "sarif", "sonarqube", "text", in any letter case.
+# An unknown name is a config error (exit 2), as is an unknown --format value.
+# --format takes one format.
 formats = ["sarif", "sonarqube"]
 
 # Output directory
@@ -1208,7 +1210,8 @@ OPTIONS:
   --config <path>              Config file (default: ./pg-migration-lint.toml)
   --changed-files <list>       Comma-separated list of changed files
   --changed-files-from <path>  File containing changed file paths (one per line)
-  --format <fmt>               Override output format (sarif|sonarqube|text)
+  --format <fmt>               Override output format with one of
+                               sarif|sonarqube|text (in any letter case)
   --fail-on <severity>         Override exit code threshold
   --explain <rule>             Print rule explanation and exit
 
