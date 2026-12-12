@@ -100,7 +100,7 @@ mod pure_body_tests {
         );
         assert!(
             !body.contains("CRITICAL"),
-            "must not use SonarQube's severity vocabulary"
+            "must not use the severity names"
         );
         assert!(
             body.contains("PGM001 test finding"),
@@ -166,7 +166,7 @@ mod pure_body_tests {
     }
 
     #[test]
-    fn summary_body_per_entry_badges_use_sarif_vocabulary_not_sonarqube() {
+    fn summary_body_per_entry_badges_use_sarif_vocabulary_not_severity_names() {
         let summary = vec![
             SummaryEntry {
                 finding: finding(RuleId::Pgm001, Severity::Blocker, "a.sql", 1, 1),
@@ -189,7 +189,7 @@ mod pure_body_tests {
         assert!(body.contains("**note**"), "Info maps to SARIF note");
         assert!(
             !body.contains("BLOCKER") && !body.contains("MAJOR") && !body.contains("INFO"),
-            "must not leak SonarQube's severity vocabulary into the PR comment"
+            "must not leak the severity names into the PR comment"
         );
     }
 

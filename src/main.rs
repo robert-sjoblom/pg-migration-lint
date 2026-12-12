@@ -32,9 +32,7 @@ use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
 use pg_migration_lint::normalize;
-use pg_migration_lint::output::{
-    Reporter, RuleInfo, SarifReporter, SonarQubeReporter, TextReporter,
-};
+use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter};
 use pg_migration_lint::rules::{Rule, RuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
@@ -63,7 +61,7 @@ struct Args {
     #[arg(long)]
     explain: Option<String>,
 
-    /// Override output format (text, sarif, sonarqube)
+    /// Override output format (text, sarif)
     #[arg(long)]
     format: Option<String>,
 
@@ -235,6 +233,9 @@ fn run(args: Args) -> Result<bool> {
     // If --config is explicitly provided and the file doesn't exist, that's a tool error.
     // If using the default path and it doesn't exist, warn and use defaults.
     let config = load_config(&args.config)?;
+    if let Some(format) = &args.format {
+        pg_migration_lint::config::reject_removed_output_format(format)?;
+    }
 
     // Handle --validate-config early exit
     if args.validate_config {
@@ -250,7 +251,7 @@ fn run(args: Args) -> Result<bool> {
     // Selective mode: if the user passed --changed-files or --changed-files-from,
     // we only lint the files they named even if the resulting set is empty.
     // An empty set in selective mode means "lint nothing, but still write reports"
-    // so that CI consumers (e.g. SonarQube) always find the expected report file.
+    // so that CI consumers always find the expected report file.
     let selective_mode = args.changed_files.is_some() || args.changed_files_from.is_some();
     let changed_files_arg: Option<&[PathBuf]> = if selective_mode {
         Some(&changed_files)
@@ -271,7 +272,6 @@ fn run(args: Args) -> Result<bool> {
         let reporter: Box<dyn Reporter> = match format.as_str() {
             "text" => Box::new(TextReporter::new(true)),
             "sarif" => Box::new(SarifReporter::new()),
-            "sonarqube" => Box::new(SonarQubeReporter::new(RuleInfo::all())),
             other => {
                 eprintln!("Warning: Unknown output format '{other}', skipping",);
                 continue;

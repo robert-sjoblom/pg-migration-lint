@@ -288,7 +288,7 @@ async fn post_inline_review(
 /// unique rule.
 ///
 /// The severity badge is [`sarif_level`], not `finding.severity`'s own
-/// `Display` (SonarQube's `CRITICAL`/`MAJOR`/... vocabulary) -- PR comments
+/// `Display` (the `CRITICAL`/`MAJOR`/... vocabulary) -- PR comments
 /// must show the same `error`/`warning`/`note` badges
 /// [`super::filter::count_by_severity`]'s aggregate table uses, so the two
 /// never disagree on what counts as an "error".

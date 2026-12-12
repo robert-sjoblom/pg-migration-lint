@@ -63,7 +63,7 @@ dispatch_rules! {
 
 The `#[strum(serialize)]` attribute handles `as_str()`, `FromStr`, and `Display` automatically via strum derives.
 
-Every other exhaustive `match` on `RuleId` needs an arm for the new variant too: `sonarqube_meta()` and `effort_minutes()` in `src/output/sonarqube.rs`. If the rule should be opt-in, also add it to the `matches!` in `RuleId::default_enabled()`.
+If the rule should be opt-in, also add it to the `matches!` in `RuleId::default_enabled()`.
 
 ### 3. Add the module declaration
 
@@ -140,7 +140,7 @@ The rule count and the family ranges are written by hand in a few places. Bump t
 cargo test --features docgen
 ```
 
-New insta snapshots will be created automatically. Review them with `cargo insta review` or inspect the files in `src/rules/snapshots/`. The docgen `rules_md` snapshot and the SonarQube `all_rules_metadata_snapshot` (in `src/output/snapshots/`) change too.
+New insta snapshots will be created automatically. Review them with `cargo insta review` or inspect the files in `src/rules/snapshots/`. The docgen `rules_md` snapshot changes too.
 
 After accepting snapshots, sync the generated docs:
 

@@ -10,8 +10,7 @@ use crate::{
 /// Strongly-typed rule identifier.
 ///
 /// A flat enum covering all rule families. Match statements are exhaustive:
-/// adding a new variant forces updates in `sonarqube_meta()`, `effort_minutes()`,
-/// and everywhere else a rule ID is dispatched on.
+/// adding a new variant forces updates everywhere a rule ID is dispatched on.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter, EnumString, IntoStaticStr,
 )]

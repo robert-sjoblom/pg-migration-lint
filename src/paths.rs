@@ -17,7 +17,7 @@
 //! first.
 //!
 //! [`report_path`] is the one rule for the path a report names a finding's
-//! file by (SPEC §7.5). It runs after the matching above, which never sees
+//! file by (SPEC §7.4). It runs after the matching above, which never sees
 //! its result.
 
 use std::path::{Component, Path, PathBuf};

@@ -2,11 +2,10 @@
 
 ## 1. Overview
 
-A Rust CLI tool that statically analyzes PostgreSQL migration files for common safety and correctness issues. It builds an internal table catalog by replaying the full migration history, then lints only new/changed files. Output is consumed by SonarQube (Generic Issue Import JSON) and GitHub Code Scanning (SARIF).
+A Rust CLI tool that statically analyzes PostgreSQL migration files for common safety and correctness issues. It builds an internal table catalog by replaying the full migration history, then lints only new/changed files. Output is consumed by GitHub Code Scanning (SARIF), or read as text.
 
 ### Non-goals for v1
 
-- SonarQube native plugin (deferred; external tool + import format)
 - Jenkins integration (deferred)
 - Multiple independent migration sets / monorepo support (deferred)
 - Declarative rule DSL / user-authored rules (deferred)
@@ -121,12 +120,12 @@ Input Files
      │
      ▼
 ┌──────────────┐
-│   Grouping   │  Merges repeated findings per rule and file (§7.4)
+│   Grouping   │  Merges repeated findings per rule and file (§7.3)
 └────┬─────────┘
      │
      ▼
 ┌──────────┐
-│ Reporter │  SARIF, SonarQube JSON, text, --explain
+│ Reporter │  SARIF, text, --explain
 └──────────┘
 ```
 
@@ -1036,13 +1035,9 @@ Multiple rules in one comment: `-- pgm-lint:suppress PGM001,PGM501`
 
 In a Liquibase XML changelog the scope of `pgm-lint:suppress` is the changeset, not one statement. A changeset's findings are numbered from its `<changeSet>` line by the SQL statements Liquibase generates, which are not lines of the XML, so a directive cannot pick one of them. A directive whose next non-comment line is the `<changeSet>` line, or any line of the changeset through its `</changeSet>` line, covers every finding of that changeset and none of another changeset. Comments between the directive and that line are skipped, multi-line XML comments included. This needs the changeset's line, which only the bridge strategy reports: with `update-sql`, use `pgm-lint:suppress-file`. The bridge reports the first line of the file that contains `id="<changeset id>"`; when the `<changeSet` tag is wrapped and that line is a later line of the tag, the scope is still the whole changeset. Known limit: the bridge does not find an `id` written with single quotes or with spaces around `=`, reports line 1 for that changeset, and a `pgm-lint:suppress` directive then does not cover it.
 
-Suppressions apply before grouping (§7.4). A next-statement suppression removes that one statement from its group and from the count that decides whether the rule's findings are grouped; a file-level suppression removes the whole group.
+Suppressions apply before grouping (§7.3). A next-statement suppression removes that one statement from its group and from the count that decides whether the rule's findings are grouped; a file-level suppression removes the whole group.
 
 Suppressions apply after every rule has run, so suppressing one rule's findings never changes what another rule reports. In particular, the rules that leave a statement PostgreSQL rejects to PGM027 still skip it when PGM027's finding is suppressed; only disabling PGM027 in the configuration stops them skipping it (see PGM027).
-
-### 5.2 SonarQube suppression
-
-SonarQube's built-in "Won't Fix" / "False Positive" workflow applies to imported findings. No special handling needed from the tool.
 
 ---
 
@@ -1099,13 +1094,13 @@ enabled = []
 # severity = "MAJOR"
 
 [output]
-# Formats to produce: "sarif", "sonarqube", "text"
-formats = ["sarif", "sonarqube"]
+# Formats to produce: "sarif", "text"
+formats = ["sarif", "text"]
 
 # Output directory
 dir = "build/reports/migration-lint"
 
-# Group repeated findings (§7.4): once one rule reports at least this many
+# Group repeated findings (§7.3): once one rule reports at least this many
 # findings at one severity in one file, report them as one finding.
 # 1 = one finding per rule, severity and file; 0 = never group. Default: 5.
 group_threshold = 5
@@ -1120,61 +1115,17 @@ fail_on = "critical"
 
 ## 7. Output Formats
 
-### 7.1 SonarQube Generic Issue Import
+The formats are `sarif` and `text`. The `sonarqube` format was removed in 3.0: `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) whose message says so and names the remaining formats.
 
-SonarQube 10.3+ format: rule metadata (`cleanCodeAttribute`, `type`, `impacts`) lives in a top-level `rules` array that lists only the rules that fired, and each issue carries `ruleId`, `effortMinutes` and `primaryLocation`. A grouped finding (§7.4) is one issue: its lowest-line finding is the `primaryLocation` and the other findings are `secondaryLocations`, each with its own message (several can share a line when the rule fires per column). Its `effortMinutes` is the rule's effort times the number of findings in the group, so grouping does not lower the technical debt SonarQube adds up.
-
-```json
-{
-  "rules": [
-    {
-      "id": "PGM401",
-      "name": "Missing IF EXISTS on DROP TABLE / DROP INDEX",
-      "description": "Missing IF EXISTS on DROP TABLE / DROP INDEX. See https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm401",
-      "engineId": "pg-migration-lint",
-      "cleanCodeAttribute": "COMPLETE",
-      "type": "CODE_SMELL",
-      "severity": "MINOR",
-      "impacts": [{ "softwareQuality": "MAINTAINABILITY", "severity": "MEDIUM" }]
-    }
-  ],
-  "issues": [
-    {
-      "ruleId": "PGM401",
-      "effortMinutes": 30,
-      "primaryLocation": {
-        "message": "DROP TABLE 'report_a' without IF EXISTS will fail if the table does not exist.",
-        "filePath": "db/migrations/V043__drop_reports.sql",
-        "textRange": { "startLine": 1, "endLine": 1 }
-      },
-      "secondaryLocations": [
-        {
-          "message": "DROP TABLE 'report_b' without IF EXISTS will fail if the table does not exist.",
-          "filePath": "db/migrations/V043__drop_reports.sql",
-          "textRange": { "startLine": 2, "endLine": 2 }
-        },
-        {
-          "message": "DROP TABLE 'report_c' without IF EXISTS will fail if the table does not exist.",
-          "filePath": "db/migrations/V043__drop_reports.sql",
-          "textRange": { "startLine": 3, "endLine": 3 }
-        }
-      ]
-    }
-  ]
-}
-```
-
-An ungrouped finding has no `secondaryLocations`.
-
-### 7.2 SARIF
+### 7.1 SARIF
 
 Standard SARIF 2.1.0 schema. Upload to GitHub via `github/codeql-action/upload-sarif@v4`. This produces inline PR annotations with no API integration needed.
 
-`artifactLocation.uri` is the finding's report path (§7.5) as a URI reference: forward slashes, and every character RFC 3986 does not allow in a path segment percent-encoded as UTF-8 (`db/my migrations/003 no#pk.sql` becomes `db/my%20migrations/003%20no%23pk.sql`). A path that is still absolute, a file outside the working directory, becomes a `file:///` URI.
+`artifactLocation.uri` is the finding's report path (§7.4) as a URI reference: forward slashes, and every character RFC 3986 does not allow in a path segment percent-encoded as UTF-8 (`db/my migrations/003 no#pk.sql` becomes `db/my%20migrations/003%20no%23pk.sql`). A path that is still absolute, a file outside the working directory, becomes a `file:///` URI.
 
-A grouped finding (§7.4) is one result. Its `locations` hold one location per finding, lowest line first, and each location carries that finding's own `message`. GitHub Code Scanning shows only the first location, so the result message is the first finding's message followed by the other lines (§7.4), for example `Also at lines 2, 3.` GitHub rejects an upload in which one result has more than 1,000 locations, so a group of more than 1,000 findings becomes one result per 1,000 findings, each built the same way.
+A grouped finding (§7.3) is one result. Its `locations` hold one location per finding, lowest line first, and each location carries that finding's own `message`. GitHub Code Scanning shows only the first location, so the result message is the first finding's message followed by the other lines (§7.3), for example `Also at lines 2, 3.` GitHub rejects an upload in which one result has more than 1,000 locations, so a group of more than 1,000 findings becomes one result per 1,000 findings, each built the same way.
 
-### 7.3 Text
+### 7.2 Text
 
 Human-readable for local development:
 
@@ -1186,7 +1137,7 @@ MAJOR PGM501 db/migrations/V042__add_order_index.sql:7
   Foreign key on 'order_items(order_id)' has no covering index.
 ```
 
-A grouped finding (§7.4) is reported at its lowest line, with one more line naming the other lines (§7.4):
+A grouped finding (§7.3) is reported at its lowest line, with one more line naming the other lines (§7.3):
 
 ```
 MINOR PGM401 db/migrations/V043__drop_reports.sql:1
@@ -1194,7 +1145,7 @@ MINOR PGM401 db/migrations/V043__drop_reports.sql:1
   Also at lines 2, 3.
 ```
 
-### 7.4 Grouped findings
+### 7.3 Grouped findings
 
 When one rule fires many times in one file (for example 192 `DROP TABLE` statements without `IF EXISTS`, each a PGM401 finding), the tool reports one finding for them that lists every location.
 
@@ -1203,10 +1154,10 @@ When one rule fires many times in one file (for example 192 `DROP TABLE` stateme
 - **Shape**: the group's lowest-line finding is its primary location, with that finding's message. The other findings are its additional locations, ordered by line, each with the message the rule gave it. A rule that fires per column (PGM101, PGM105, PGM108) can put several findings on one statement, so several locations can share a line. The group takes the place of the first of its findings in the output order; other findings keep their order.
 - **Naming the other lines**: where a reporter shows one location per finding (text, the SARIF result message, `github-review`), it follows the message with the start lines of the group's other locations, each named once and leaving out the line the finding is shown at: `Also at lines 15, 22.` When the group has more findings than the lines named, the sentence counts them: `Also at lines 15, 22 (5 more findings).`, or `Also 2 more findings at this line.` when they all share the shown line.
 - **Counting**: a group is one finding everywhere findings are counted: the `pg-migration-lint: N finding(s)` summary, the `github-review` severity table and `findings-count` output. `--fail-on` compares each finding's severity with the threshold, and a group keeps the severity of its members, so grouping never changes the exit code.
-- **Reporters**: SARIF (§7.2), SonarQube (§7.1) and text (§7.3) as described above. `github-review` posts one inline comment for the group, anchored at its lowest-line location that lies in the pull request's diff. The comment shows that location's message and names the other lines, earlier ones included, in a second paragraph. In a modified file the group's lowest line can be old code outside the diff while a later member is new, so only a group with no location in the diff is listed in the summary comment ("outside this pull request's diff"), with the other lines named after its message.
-- **Single-file changelogs**: Code Scanning and SonarQube track an alert or issue by its primary location. When one file keeps growing (a single-file Liquibase changelog, or a long-lived file edited in place), a new violation of a rule that already has a group in that file joins the existing group instead of showing up as a new alert or issue. Such layouts may want `group_threshold = 0`.
+- **Reporters**: SARIF (§7.1) and text (§7.2) as described above. `github-review` posts one inline comment for the group, anchored at its lowest-line location that lies in the pull request's diff. The comment shows that location's message and names the other lines, earlier ones included, in a second paragraph. In a modified file the group's lowest line can be old code outside the diff while a later member is new, so only a group with no location in the diff is listed in the summary comment ("outside this pull request's diff"), with the other lines named after its message.
+- **Single-file changelogs**: Code Scanning tracks an alert by its primary location. When one file keeps growing (a single-file Liquibase changelog, or a long-lived file edited in place), a new violation of a rule that already has a group in that file joins the existing group instead of showing up as a new alert. Such layouts may want `group_threshold = 0`.
 
-### 7.5 Report paths
+### 7.4 Report paths
 
 Every reporter names a finding's file by the same path, worked out once before the reports are written:
 
@@ -1227,7 +1178,7 @@ OPTIONS:
   --config <path>              Config file (default: ./pg-migration-lint.toml)
   --changed-files <list>       Comma-separated list of changed files
   --changed-files-from <path>  File containing changed file paths (one per line)
-  --format <fmt>               Override output format (sarif|sonarqube|text)
+  --format <fmt>               Override output format (sarif|text)
   --fail-on <severity>         Override exit code threshold
   --explain <rule>             Print rule explanation and exit
 
@@ -1293,7 +1244,6 @@ pg-migration-lint/
 │   └── output/
 │       ├── mod.rs
 │       ├── sarif.rs
-│       ├── sonarqube.rs
 │       └── text.rs
 ├── bridge/                   # Java subproject
 │   ├── pom.xml              # Maven build, shaded jar with Liquibase dependency
@@ -1311,11 +1261,9 @@ pg-migration-lint/
 
 ## 12. Future Work (Explicitly Deferred)
 
-- **Upgrade SonarQube output to 10.3+ Generic Issue Import format.** The current reporter emits the deprecated pre-10.3 format where each issue carries `engineId`, `ruleId`, `severity`, and `type`. The 10.3+ format moves rule metadata to a top-level `rules` array (with `cleanCodeAttribute`, `type`, `impacts`) and slims issues down to `ruleId` + `primaryLocation`. Upgrading gives proper control over clean-code attributes and software-quality impacts in the SonarQube UI. Requires injecting `RuleInfo` into `SonarQubeReporter` at construction time. See `PLAN_SONARQUBE_UPGRADE.md` for full implementation plan.
 - Make meta-behavior rules (PGM9xx) disablable via `rules.disabled` config, so e.g. ignoring PGM901 skips the down-migration severity cap
 - Severity overrides in config
 - Config parsing unit tests (TOML validation, error paths, default handling)
-- Native SonarQube plugin (Java, Plugin API)
 - Jenkins PR comment integration
 - Multiple independent migration sets (monorepo)
 - Declarative rule DSL for user-authored rules
@@ -1360,3 +1308,4 @@ pg-migration-lint/
 | 1.29    | 2026-12-07 | PGM024 and PGM026 no longer count a lock on a partitioned parent that the same migration unit drops (`DROP TABLE` of the parent or of a partitioned table above it, or `DROP SCHEMA ... CASCADE` of its schema, anywhere in the unit): tearing down a whole partitioned table, partitions first, reports only PGM201. `partition_parent_lock::ParentLocks::taken_by` applies it for both rules. PGM024 documents that its safe alternatives assume no `DEFAULT` partition, which the linter does not track. |
 | 1.30    | 2026-12-09 | PGM501 documentation only, no behaviour change: the claim that an index holding an FK column in any position avoids the sequential scan was measured on PostgreSQL 14 to 19 (`verify/tests/fk/pgm501_fk_nonleading_index_column.sql`) and is false for a non-leading FK column. Such an index (`(c, b)` for an FK on `b`, `(c, a, b)` for one on `(a, b)`, a bridge table's `PRIMARY KEY (x_id, y_id)` for the FK on `y_id`) leaves a Seq Scan on PostgreSQL 14 to 17, and on 18 and 19 unless the leading column has few distinct values, where the skip scan serves it. The rule still accepts these indexes; the Column matching bullet now claims the avoided scan only for an index that leads with an FK column, and a known limitation records the false negative. |
 | 1.31    | 2026-12-10 | PGM008 no longer reports `ADD COLUMN ... NOT NULL` for identity and generated columns, which PostgreSQL fills in for existing rows. `ColumnDef` gains `generated` (`Identity` or `Expression`). Measured on PostgreSQL 14 to 19 in `verify/tests/other/pgm008_add_column_generated.sql` (18 and 19: `pgm008_add_column_generated_virtual.sql`). |
+| 1.32    | 2026-12-12 | Removed the SonarQube Generic Issue Import output format, its per-rule metadata and §5.2 (3.0, breaking). `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) that names the remaining formats, `sarif` and `text`. §7.2 to §7.5 are renumbered §7.1 to §7.4; earlier rows of this table use the old numbers. |
