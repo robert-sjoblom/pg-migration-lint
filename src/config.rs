@@ -150,14 +150,6 @@ pub struct MigrationsConfig {
     #[serde(default = "default_strategy")]
     pub strategy: String,
 
-    /// File patterns to include
-    #[serde(default = "default_include")]
-    pub include: Vec<String>,
-
-    /// File patterns to exclude
-    #[serde(default)]
-    pub exclude: Vec<String>,
-
     /// Default schema for unqualified table names (default: "public").
     /// Used to normalize unqualified references so that `orders` and
     /// `public.orders` resolve to the same catalog entry.
@@ -176,8 +168,6 @@ impl Default for MigrationsConfig {
         Self {
             paths: default_paths(),
             strategy: default_strategy(),
-            include: default_include(),
-            exclude: vec![],
             default_schema: default_schema(),
             run_in_transaction: None,
         }
@@ -414,10 +404,6 @@ fn default_strategy() -> String {
     "filename_lexicographic".to_string()
 }
 
-fn default_include() -> Vec<String> {
-    vec!["*.sql".to_string(), "*.xml".to_string()]
-}
-
 fn default_bridge_jar_path() -> Option<PathBuf> {
     Some(PathBuf::from("tools/liquibase-bridge.jar"))
 }
@@ -475,14 +461,7 @@ struct ConfigSection {
 const CONFIG_SECTIONS: &[ConfigSection] = &[
     ConfigSection {
         name: "migrations",
-        keys: &[
-            "paths",
-            "strategy",
-            "include",
-            "exclude",
-            "default_schema",
-            "run_in_transaction",
-        ],
+        keys: &["paths", "strategy", "default_schema", "run_in_transaction"],
         reference: SECTION_MIGRATIONS,
     },
     ConfigSection {
@@ -511,6 +490,28 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
         reference: SECTION_RULES,
     },
 ];
+
+/// The keys 2.x read and documented and never applied, as (section, key).
+/// None is a key of its section any more.
+const KEYS_REMOVED_IN_3_0: &[(&str, &str)] =
+    &[("migrations", "include"), ("migrations", "exclude")];
+
+/// What to tell the writer of `key` in `[section]`.
+fn message_for_key_not_in_section(section: &ConfigSection, key: &str) -> String {
+    if KEYS_REMOVED_IN_3_0.contains(&(section.name, key)) {
+        return format!(
+            "{}.{key} was removed in 3.0. It never had any effect; \
+             delete it from the configuration file",
+            section.name
+        );
+    }
+    format!(
+        "unknown key '{key}' in [{}]. Valid keys: {}{}",
+        section.name,
+        section.keys.join(", "),
+        pointer_to_sections_with_key(key)
+    )
+}
 
 fn section_names() -> impl Iterator<Item = &'static str> {
     CONFIG_SECTIONS.iter().map(|section| section.name)
@@ -581,12 +582,7 @@ fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String>
         {
             unknown.push((
                 key.span().start,
-                format!(
-                    "unknown key '{}' in [{name}]. Valid keys: {}{}",
-                    key.get_ref(),
-                    known.keys.join(", "),
-                    pointer_to_sections_with_key(key.get_ref())
-                ),
+                message_for_key_not_in_section(known, key.get_ref()),
             ));
         }
     }
@@ -619,16 +615,6 @@ const SECTION_MIGRATIONS: &str = "\
     Type: string
     Values: \"filename_lexicographic\", \"liquibase\"
     Default: \"filename_lexicographic\"
-
-  include = [\"*.sql\", \"*.xml\"]
-    Glob patterns for files to include.
-    Type: list of strings
-    Default: [\"*.sql\", \"*.xml\"]
-
-  exclude = []
-    Glob patterns for files to exclude.
-    Type: list of strings
-    Default: []
 
   default_schema = \"public\"
     Schema applied to unqualified table names so that `orders` and
@@ -1018,7 +1004,7 @@ mod tests {
             ),
             [
                 "line 2: unknown key 'path' in [migrations]. Valid keys: paths, strategy, \
-                 include, exclude, default_schema, run_in_transaction",
+                 default_schema, run_in_transaction",
                 "line 4: unknown key 'format' in [output]. Valid keys: formats, dir, \
                  strip_prefix, group_threshold",
                 "line 6: unknown key 'failon' in [cli]. Valid keys: fail_on",
@@ -1040,6 +1026,94 @@ mod tests {
             only_unknown_key_message("[rules]\nremoved = []\n"),
             "line 2: unknown key 'removed' in [rules]. Valid keys: disabled, enabled"
         );
+    }
+
+    const INCLUDE_WAS_REMOVED: &str = "migrations.include was removed in 3.0. \
+        It never had any effect; delete it from the configuration file";
+    const EXCLUDE_WAS_REMOVED: &str = "migrations.exclude was removed in 3.0. \
+        It never had any effect; delete it from the configuration file";
+
+    #[rstest::rstest]
+    #[case::include("[migrations]\ninclude = [\"*.sql\"]\n", 2, INCLUDE_WAS_REMOVED)]
+    #[case::exclude(
+        "[migrations]\npaths = [\"db\"]\nexclude = [\"**/test/**\"]\n",
+        3,
+        EXCLUDE_WAS_REMOVED
+    )]
+    #[case::dotted_key("migrations.exclude = []\n", 1, EXCLUDE_WAS_REMOVED)]
+    #[case::inline_table("migrations = { include = [\"*.sql\"] }\n", 1, INCLUDE_WAS_REMOVED)]
+    fn a_removed_migrations_key_is_rejected_as_never_having_had_an_effect(
+        #[case] toml_str: &str,
+        #[case] line: usize,
+        #[case] removed: &str,
+    ) {
+        let error = parse_and_validate(toml_str).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid configuration: line {line}: {removed}")
+        );
+    }
+
+    #[test]
+    fn both_removed_migrations_keys_are_reported_each_on_its_line() {
+        assert_eq!(
+            unknown_key_messages(
+                "[migrations]\npaths = [\"db\"]\nexclude = [\"**/test/**\"]\ninclude = [\"*.sql\"]\n"
+            ),
+            [
+                format!("line 3: {EXCLUDE_WAS_REMOVED}"),
+                format!("line 4: {INCLUDE_WAS_REMOVED}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_removed_key_and_an_unknown_key_are_reported_in_the_same_run() {
+        assert_eq!(
+            unknown_key_messages(
+                "[migrations]\npaths = [\"db\"]\n\ninclude = [\"*.sql\"]\n\n[output]\nformats = [\"text\"]\n\ngroup_treshold = 3\n"
+            ),
+            [
+                format!("line 4: {INCLUDE_WAS_REMOVED}"),
+                "line 9: unknown key 'group_treshold' in [output]. Valid keys: formats, dir, \
+                 strip_prefix, group_threshold"
+                    .to_string(),
+            ]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::include_in_another_section(
+        "[output]\ninclude = []\n",
+        "line 2: unknown key 'include' in [output]. Valid keys: formats, dir, strip_prefix, \
+         group_threshold"
+    )]
+    #[case::exclude_in_another_section(
+        "[rules]\nexclude = []\n",
+        "line 2: unknown key 'exclude' in [rules]. Valid keys: disabled, enabled"
+    )]
+    #[case::outside_any_section(
+        "exclude = []\n",
+        "line 1: unknown key 'exclude' outside any section. Every key belongs to one of \
+         [migrations], [liquibase], [output], [cli], [rules]"
+    )]
+    fn include_and_exclude_outside_migrations_are_ordinary_unknown_keys(
+        #[case] toml_str: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(only_unknown_key_message(toml_str), expected);
+    }
+
+    #[test]
+    fn no_removed_key_is_a_key_of_its_section() {
+        for (section_name, key) in KEYS_REMOVED_IN_3_0 {
+            let section = CONFIG_SECTIONS
+                .iter()
+                .find(|section| section.name == *section_name)
+                .unwrap_or_else(|| panic!("[{section_name}] is not a section"));
+            assert!(!section.keys.contains(key), "{section_name}.{key}");
+        }
     }
 
     #[rstest::rstest]
@@ -1114,8 +1188,6 @@ mod tests {
             migrations: MigrationsConfig {
                 paths: default_paths(),
                 strategy: default_strategy(),
-                include: default_include(),
-                exclude: vec![],
                 default_schema: default_schema(),
                 run_in_transaction: Some(true),
             },
@@ -1165,8 +1237,6 @@ mod tests {
             [migrations]\n\
             paths = [\"db\"]\n\
             strategy = \"liquibase\"\n\
-            include = [\"*.sql\"]\n\
-            exclude = []\n\
             default_schema = \"app\"\n\
             run_in_transaction = false\n\
             [liquibase]\n\
@@ -1693,15 +1763,6 @@ mod tests {
         assert_eq!(
             config.migrations.strategy, "filename_lexicographic",
             "migrations.strategy"
-        );
-        assert_eq!(
-            config.migrations.include,
-            vec!["*.sql".to_string(), "*.xml".to_string()],
-            "migrations.include"
-        );
-        assert!(
-            config.migrations.exclude.is_empty(),
-            "migrations.exclude should be empty"
         );
         assert_eq!(
             config.migrations.default_schema, "public",

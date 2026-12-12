@@ -1004,6 +1004,76 @@ fn unknown_config_keys_and_sections_are_all_reported_with_the_config_file_path()
     );
 }
 
+const MIGRATIONS_INCLUDE_WAS_REMOVED: &str = "migrations.include was removed in 3.0. \
+    It never had any effect; delete it from the configuration file";
+const MIGRATIONS_EXCLUDE_WAS_REMOVED: &str = "migrations.exclude was removed in 3.0. \
+    It never had any effect; delete it from the configuration file";
+
+fn removed_on_line_3(removed: &str) -> String {
+    format!(" line 3: {removed}\n")
+}
+
+fn both_removed_keys_on_lines_3_and_4() -> String {
+    format!(
+        "\nline 3: {MIGRATIONS_INCLUDE_WAS_REMOVED}\nline 4: {MIGRATIONS_EXCLUDE_WAS_REMOVED}\n"
+    )
+}
+
+fn removed_key_on_line_3_and_typo_on_line_8() -> String {
+    format!(
+        "\nline 3: {MIGRATIONS_INCLUDE_WAS_REMOVED}\n\
+         line 8: unknown key 'group_treshold' in [output]. Valid keys: formats, dir, \
+         strip_prefix, group_threshold\n"
+    )
+}
+
+#[rstest::rstest]
+#[case::include(
+    "include = [\"*.sql\"]\n",
+    removed_on_line_3(MIGRATIONS_INCLUDE_WAS_REMOVED)
+)]
+#[case::exclude(
+    "exclude = [\"**/test/**\"]\n",
+    removed_on_line_3(MIGRATIONS_EXCLUDE_WAS_REMOVED)
+)]
+#[case::both(
+    "include = [\"*.sql\"]\nexclude = [\"**/test/**\"]\n",
+    both_removed_keys_on_lines_3_and_4()
+)]
+#[case::next_to_an_unknown_key(
+    "include = [\"*.sql\"]\n\n[output]\nformats = [\"text\"]\n\ngroup_treshold = 3\n",
+    removed_key_on_line_3_and_typo_on_line_8()
+)]
+fn a_removed_migrations_key_exits_2_saying_it_never_had_any_effect(
+    #[case] below_migrations_paths: &str,
+    #[case] messages: String,
+    #[values(&[], &["--validate-config"])] flags: &[&str],
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(tmp.path().join("migrations")).expect("create migrations dir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!("[migrations]\npaths = [\"migrations\"]\n{below_migrations_paths}"),
+    )
+    .expect("write config");
+
+    let config = config_path.to_string_lossy();
+    let mut args = vec!["--config", &*config];
+    args.extend_from_slice(flags);
+    let output = run_lint(&args);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "Error: Failed to load configuration from {}: Invalid configuration:{messages}",
+            config_path.display()
+        )
+    );
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn a_config_error_in_the_default_config_file_names_that_file() {
     let tmp = tempfile::tempdir().expect("tempdir");

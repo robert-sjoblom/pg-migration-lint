@@ -989,6 +989,8 @@ Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `li
 
 A section or key that the file format does not have is a config error (exit 2). The message names each unknown key with its line and its section, in the order they appear in the file, and lists the keys that section accepts. When another section has the key, the message names that section (`'fail_on' is a key of [cli]`), also for a key written outside any section. An unknown array of tables is reported as an unknown section, `[[name]]`. One message follows `Invalid configuration:` on the same line; several are printed one to a line below it.
 
+`migrations.include` and `migrations.exclude` were removed in 3.0. Both were read and documented in 2.x and never applied: the SQL loader takes every `*.sql` file under `paths`. A configuration that still has one under `[migrations]` is a config error (exit 2), also under `--validate-config`. It is reported with the unknown sections and keys, in the same run and on its own line, with its own message in place of the unknown-key one: `line 4: migrations.include was removed in 3.0. It never had any effect; delete it from the configuration file`. Neither key is listed among the valid keys of `[migrations]` or named by the pointer to another section, and `include` or `exclude` in any other place is an unknown key like any other. An exclusion that works is tracked in [#527](https://github.com/robert-sjoblom/pg-migration-lint/issues/527).
+
 Every error from loading the config file (unreadable file, TOML syntax, unknown section or key, invalid value) is printed as `Error: Failed to load configuration from {path}: {cause}`, where `{path}` is the `--config` value as given, or `pg-migration-lint.toml` for the default lookup. The exception is a `--config` path that does not exist, which is reported as `Error: Config file not found: {path}`.
 
 ```text
@@ -1006,12 +1008,6 @@ paths = ["db/migrations", "db/changelog.xml"]
 # Any other value is a config error (exit 2). The same holds for the
 # [liquibase] strategy below.
 strategy = "liquibase"
-
-# File patterns to include
-include = ["*.sql", "*.xml"]
-
-# File patterns to exclude
-exclude = ["**/test/**"]
 
 # Default schema for unqualified table names (default: "public").
 # Unqualified names resolve to the schema <default_schema> for catalog lookups.
@@ -1275,5 +1271,6 @@ pg-migration-lint/
 | 1.37    | 2026-12-12 | Removed PGM301 (`INSERT INTO` existing table in migration) (3.0, breaking). It reported every `INSERT INTO` an existing table, and on real histories most findings were seed rows and lookup values (17 of 24 sampled were noise), a normal use of a migration. PGM302 and PGM303 stay. The `InsertInto` IR node stays, though no rule reads it. The ID is listed with the removed rules in §4.1. |
 | 1.38    | 2026-12-12 | PGM108 (column uses `varchar(n)` instead of `text`) is opt-in (3.0, breaking): it runs only when listed in `rules.enabled`. A length limit is often a deliberate constraint, and `varchar(255)` is how a string column is usually written in Liquibase; on real histories it was the largest style rule (594 findings) and 17 of 17 sampled were noise. Its triggers, severity and message are unchanged. |
 | 1.39    | 2026-12-12 | An unknown `[migrations] strategy` is a config error (exit 2) that names the valid values (3.0, breaking). It printed a note and loaded the paths as plain SQL files. An unknown `[liquibase] strategy` is the same error when the config is loaded, whatever `[migrations] strategy` is; it was an error only when the Liquibase loader ran. Names are matched exactly. |
-| 1.40    | 2026-12-12 | A section or key the config file format does not have is a config error (exit 2) (3.0, breaking); it was read as if the key were not there. The message names every unknown section and key with its line and its section, in file order, and lists what is valid there (§6). `migrations.include` and `migrations.exclude` stay valid keys. Every error from loading the config file now names the file: `Failed to load configuration from {path}: ...`. |
+| 1.40    | 2026-12-12 | A section or key the config file format does not have is a config error (exit 2) (3.0, breaking); it was read as if the key were not there. The message names every unknown section and key with its line and its section, in file order, and lists what is valid there (§6). Every error from loading the config file now names the file: `Failed to load configuration from {path}: ...`. |
 | 1.41    | 2026-12-12 | An unknown output format is an error (3.0, breaking). A name other than `sarif` or `text` in `output.formats` is a config error (exit 2), and so is one given as `--format` (exit 2, before any migration is read); the message names the valid formats. Before, the tool warned, wrote no report for that name and exited as if it had. Format names are read in any letter case, so `--format SARIF` now writes the SARIF report. `--format` takes one format, and a comma-separated list is an unknown name. `sonarqube` keeps its own message saying the format was removed in 3.0. |
+| 1.42    | 2026-12-12 | `migrations.include` and `migrations.exclude` are removed (3.0, breaking). Both were documented throughout 2.x and never applied: the SQL loader takes every `*.sql` file under `paths`, so setting `exclude` excluded nothing and said nothing. A configuration that still has one is a config error (exit 2), reported with its line next to any unknown key, whose message names the key and says it never had any effect and can be deleted. An exclusion that works is tracked in #527. |
