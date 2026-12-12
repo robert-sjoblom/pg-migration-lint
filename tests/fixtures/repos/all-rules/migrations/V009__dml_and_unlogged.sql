@@ -1,6 +1,3 @@
--- PGM301: INSERT INTO existing table
-INSERT INTO products (id, sku) VALUES (100, 'SKU-TEST');
-
 -- PGM302: UPDATE on existing table
 UPDATE products SET sku = 'SKU-UPDATED' WHERE id = 100;
 

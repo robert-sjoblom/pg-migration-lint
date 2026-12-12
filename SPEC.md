@@ -261,12 +261,12 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM0xx**: Unsafe DDL rules — locking, rewrites, runtime failures, silent side effects
 - **PGM1xx**: Type anti-pattern rules ("Don't Do This")
 - **PGM2xx**: Destructive operation rules — data loss
-- **PGM3xx**: DML in migrations rules — INSERT, UPDATE, DELETE on existing tables
+- **PGM3xx**: DML in migrations rules — UPDATE, DELETE on existing tables
 - **PGM4xx**: Idempotency guard rules
 - **PGM5xx**: Schema design & informational rules
 - **PGM9xx**: Meta-behaviors that modify how other rules operate (not standalone rules)
 
-**Removed rules**: PGM012, PGM023, PGM025 and PGM507 (all removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+**Removed rules**: PGM012, PGM023, PGM025, PGM301 and PGM507 (all removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
 ### 4.2 v1 Rules
 
@@ -682,15 +682,6 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Message (no known tables)**: `DROP SCHEMA '{schema}' CASCADE drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible.`
 - **Message (with known tables)**: `DROP SCHEMA '{schema}' CASCADE drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible. Known affected tables: {table_list}.`
 
-#### PGM301 — `INSERT INTO` existing table in migration
-
-- **Severity**: INFO
-- **Triggers**: `INSERT INTO` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
-- **Does not fire when**:
-  - The target table is created in the same set of changed files.
-  - The table does not exist in `catalog_before`.
-- **Message**: `INSERT INTO existing table '{table}' in a migration. Ensure this is intentional seed data and that row volume is bounded.`
-
 #### PGM302 — `UPDATE` on existing table in migration
 
 - **Severity**: MINOR
@@ -1029,7 +1020,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM301 and PGM507, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 disabled = []
 
@@ -1263,3 +1254,4 @@ pg-migration-lint/
 | 1.34    | 2026-12-12 | Removed PGM012 (`DROP COLUMN` silently removes foreign key) (3.0, breaking). For a single-column key the finding says nothing the statement does not, as the referencing column is gone, and on real histories every sampled finding was the intended effect. PGM010, PGM011 and PGM025 stay. The ID is listed with the removed rules in §4.1. |
 | 1.35    | 2026-12-12 | Removed PGM025 (`DROP COLUMN` silently removes EXCLUDE constraint) (3.0, breaking). The rule was correct, but it never fired on real histories (690 SQL files, 2,528 Liquibase changesets). Reporting the case from PGM010 is tracked in #525; until then a `DROP COLUMN` that removes an EXCLUDE constraint is reported only by PGM009. Replay still removes the constraint with the column. The ID is listed with the removed rules in §4.1. |
 | 1.36    | 2026-12-12 | Removed PGM507 (`DROP NOT NULL` on existing table allows NULL values) (3.0, breaking). The statement is safe to run, as it changes only the catalog, nobody writes it by accident, and the risk it points at is in application code the linter cannot see. On real histories all 8 sampled findings were intended. Replay still makes the column nullable. The ID is listed with the removed rules in §4.1. |
+| 1.37    | 2026-12-12 | Removed PGM301 (`INSERT INTO` existing table in migration) (3.0, breaking). It reported every `INSERT INTO` an existing table, and on real histories most findings were seed rows and lookup values (17 of 24 sampled were noise), a normal use of a migration. PGM302 and PGM303 stay. The `InsertInto` IR node stays, though no rule reads it. The ID is listed with the removed rules in §4.1. |

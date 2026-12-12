@@ -32,7 +32,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 2. **Parser** (`src/parser/`): Converts SQL to Intermediate Representation (IR) using `pg_query` bindings
 3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
-5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM301-PGM303, PGM401-PGM403, PGM501-PGM509)
+5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM027, PGM101-PGM109, PGM201-PGM205, PGM302-PGM303, PGM401-PGM403, PGM501-PGM509)
 6. **Output** (`src/output/`): Emits SARIF or text
 
 Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit, then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations. Before the reports are written, `normalize_report_paths` (`src/main.rs`, `paths::report_path`) makes every finding's path relative to the working directory, without `./`, and applies `output.strip_prefix`; the SARIF reporter percent-encodes it into `artifactLocation.uri`. A next-statement suppression covers one statement in a SQL file and the whole changeset in a Liquibase XML changelog (`SuppressionScope` in `src/suppress.rs`).
@@ -182,12 +182,12 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 - **MINOR**: Potentially unintended behavior
 - **INFO**: Informational findings
 
-#### Rules (52 total, plus PGM901)
+#### Rules (51 total, plus PGM901)
 
 **0xx — Unsafe DDL** (PGM001–PGM027): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations, several partitioned parents locked in one transaction, statements that fail against the schema from earlier migrations.
 **1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point.
 **2xx — Destructive Operations** (PGM201–PGM205): DROP TABLE, DROP TABLE CASCADE, TRUNCATE, TRUNCATE CASCADE, DROP SCHEMA CASCADE.
-**3xx — DML in Migrations** (PGM301–PGM303): INSERT, UPDATE, DELETE on existing tables.
+**3xx — DML in Migrations** (PGM302–PGM303): UPDATE, DELETE on existing tables.
 **4xx — Idempotency Guards** (PGM401–PGM403): Missing IF EXISTS / IF NOT EXISTS, misleading IF NOT EXISTS no-ops.
 **5xx — Schema Design** (PGM501–PGM509): Missing FK index, no PK, UNIQUE NOT NULL instead of PK, renames, unlogged tables, redundant indexes, mixed-case/reserved-word identifiers.
 **9xx — Meta-behavior** (PGM901): Down migrations cap all findings to INFO.

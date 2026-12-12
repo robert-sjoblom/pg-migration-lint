@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn dedup_different_rules_same_table_keeps_both() {
         let mut findings = vec![
-            make_finding(RuleId::Pgm301, Some("public.orders"), 2),
+            make_finding(RuleId::Pgm303, Some("public.orders"), 2),
             make_finding(RuleId::Pgm302, Some("public.orders"), 5),
         ];
         dedup_findings(&mut findings);

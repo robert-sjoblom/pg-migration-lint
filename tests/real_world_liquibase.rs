@@ -190,11 +190,21 @@ mod bridge {
     }
 
     #[test]
-    fn an_update_inside_with_gets_no_finding_and_only_the_insert_it_feeds_is_reported() {
-        assert_eq!(
-            reported("015-reset-enrolment-of-idle-members.xml"),
-            [(RuleId::Pgm301, 6)]
+    fn an_update_inside_the_with_of_an_insert_is_parsed_as_one_insert_and_gets_no_finding() {
+        let changeset = load_changesets()
+            .into_iter()
+            .find(|changeset| changeset.id == "015-reset-enrolment-of-idle-members")
+            .expect("015-reset-enrolment-of-idle-members is emitted by the bridge");
+        let statements = changeset.into_migration_unit().statements;
+
+        assert!(
+            matches!(
+                statements.as_slice(),
+                [statement] if matches!(statement.node, IrNode::InsertInto(_))
+            ),
+            "Got: {statements:#?}"
         );
+        assert_eq!(reported("015-reset-enrolment-of-idle-members.xml"), []);
     }
 
     #[test]

@@ -92,7 +92,6 @@ mod pgm204;
 mod pgm205;
 
 // 3xx — DML in migrations
-mod pgm301;
 mod pgm302;
 mod pgm303;
 
@@ -242,7 +241,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 53);
+        assert_eq!(RuleId::iter().count(), 52);
     }
 
     #[test]
@@ -258,7 +257,7 @@ mod tests {
         // Variants are ordered by declaration order
         assert!(RuleId::Pgm017 < RuleId::Pgm101);
         assert!(RuleId::Pgm106 < RuleId::Pgm201);
-        assert!(RuleId::Pgm201 < RuleId::Pgm301);
+        assert!(RuleId::Pgm201 < RuleId::Pgm302);
         assert!(RuleId::Pgm303 < RuleId::Pgm401);
         assert!(RuleId::Pgm402 < RuleId::Pgm501);
         assert!(RuleId::Pgm509 < RuleId::Pgm901);
