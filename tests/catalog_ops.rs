@@ -45,8 +45,6 @@ fn all_rules_over_validate_drop_constraint_and_drop_not_null_report_exactly_thes
             ("PGM401", 10),
             ("PGM402", 20),
             ("PGM502", 20),
-            ("PGM507", 13),
-            ("PGM507", 16),
         ],
         "Got:\n  {}",
         common::format_findings(&findings)

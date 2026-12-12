@@ -284,10 +284,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm504, SHOP),
     schema(RuleId::Pgm505, SHOP),
     schema(
-        RuleId::Pgm507,
-        "CREATE TABLE orders (id bigint PRIMARY KEY, status text NOT NULL);",
-    ),
-    schema(
         RuleId::Pgm508,
         "CREATE TABLE orders (
              id bigint PRIMARY KEY, customer_id bigint, created_at timestamptz

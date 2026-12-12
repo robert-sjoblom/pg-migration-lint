@@ -176,9 +176,6 @@ pub enum RuleId {
     /// `CREATE UNLOGGED TABLE`.
     #[strum(serialize = "PGM506")]
     Pgm506,
-    /// `DROP NOT NULL` on an existing table allows NULL values.
-    #[strum(serialize = "PGM507")]
-    Pgm507,
     /// Duplicate or redundant index (prefix of another index on the same table).
     #[strum(serialize = "PGM508")]
     Pgm508,
@@ -366,7 +363,6 @@ dispatch_rules! {
     Pgm504 => pgm504,
     Pgm505 => pgm505,
     Pgm506 => pgm506,
-    Pgm507 => pgm507,
     Pgm508 => pgm508,
     Pgm509 => pgm509,
 }
