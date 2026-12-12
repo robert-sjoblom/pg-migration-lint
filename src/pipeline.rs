@@ -344,6 +344,36 @@ mod tests {
         pipeline.catalog.assert_no_table("users");
     }
 
+    const STAGE_ORDERS: &str = "CREATE TEMPORARY TABLE staged_orders (id bigint); \
+         CREATE INDEX staged_orders_idx ON staged_orders (id);";
+    const STAGE_INVOICES_REUSING_THE_INDEX_NAME: &str = "CREATE TEMPORARY TABLE staged_invoices (id bigint); \
+         CREATE INDEX staged_orders_idx ON staged_invoices (id);";
+
+    #[test]
+    fn linting_an_up_removes_its_temporary_tables_from_the_catalog() {
+        let mut pipeline = LintPipeline::new();
+
+        pipeline.lint(&up("V001__stage_orders.sql", STAGE_ORDERS), &[]);
+
+        pipeline.catalog.assert_same_state_as(&Catalog::new());
+    }
+
+    #[test]
+    fn linting_an_up_frees_its_temporary_names_for_the_next_linted_unit() {
+        let mut pipeline = LintPipeline::new();
+        pipeline.lint(&up("V001__stage_orders.sql", STAGE_ORDERS), &[]);
+
+        let findings = pipeline.lint(
+            &up(
+                "V002__stage_invoices.sql",
+                STAGE_INVOICES_REUSING_THE_INDEX_NAME,
+            ),
+            &[RuleId::Pgm027],
+        );
+
+        assert_eq!(rule_ids(&findings), []);
+    }
+
     #[test]
     fn linting_an_up_on_a_replayed_table_reports_at_full_severity() {
         let findings = pipeline_with_users_replayed().lint(
