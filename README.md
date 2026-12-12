@@ -362,7 +362,9 @@ The same directives work inside XML comments:
 <!-- pgm-lint:suppress-file PGM001,PGM501 -->
 ```
 
-Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments spanning multiple lines are not parsed for directives.
+In an XML changelog, `pgm-lint:suppress` covers the whole changeset: put the comment directly above the `<changeSet>` line, or anywhere inside the changeset, and it suppresses the listed rules for every statement the changeset generates. It cannot pick one statement of a changeset, because findings are numbered by the generated SQL, not by XML lines. The `<changeSet` tag may be wrapped over several lines. This needs the bridge JAR, which reports where each changeset starts. It finds a changeset by the text `id="..."` with double quotes and no spaces around `=`: a changeset written `id='...'` or `id = "..."` is not found, and `pgm-lint:suppress` does nothing for it. For such a changeset, and with the `update-sql` strategy, use `pgm-lint:suppress-file`.
+
+Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments spanning multiple lines are not parsed for directives. Other comments, single-line or multi-line, may stand between a directive and the `<changeSet>` line.
 
 ## CLI Reference
 

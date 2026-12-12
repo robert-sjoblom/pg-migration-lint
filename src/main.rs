@@ -37,7 +37,7 @@ use pg_migration_lint::output::{
 };
 use pg_migration_lint::rules::{Rule, RuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
-use pg_migration_lint::suppress::parse_suppressions;
+use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
 use pg_migration_lint::{Config, Finding, LintPipeline, Severity};
 
 /// Default config file name used when --config is not explicitly provided.
@@ -429,7 +429,10 @@ fn lint_history_counting_files(
                 }
             }
 
-            unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
+            let suppression_scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
+            unit_findings.retain(|f| {
+                !suppressions.is_suppressed_in(f.rule_id, f.start_line, &suppression_scope)
+            });
             dedup_findings(&mut unit_findings);
 
             all_findings.append(&mut unit_findings);
@@ -942,6 +945,127 @@ mod repeated_findings_tests {
                 (Path::new("V002__events.up.sql"), Severity::Minor, 5),
                 (Path::new("V002__events.down.sql"), Severity::Info, 5),
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod liquibase_suppression_tests {
+    use super::*;
+    use pg_migration_lint::input::liquibase_bridge::{parse_bridge_json, resolve_source_paths};
+
+    const CHANGELOG: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <!-- pgm-lint:suppress PGM502 -->
+    <changeSet id="1" author="dev"><sqlFile path="three_tables.sql"/></changeSet>
+    <!-- pgm-lint:suppress PGM101 -->
+    <changeSet id="2" author="dev"><sqlFile path="two_tables.sql"/></changeSet>
+</databaseChangeLog>
+"#;
+
+    const BRIDGE_OUTPUT: &str = r#"[
+        {
+            "changeset_id": "1",
+            "sql": "CREATE TABLE a1 (at timestamp);\nCREATE TABLE a2 (at timestamp);\nCREATE TABLE a3 (at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 4
+        },
+        {
+            "changeset_id": "2",
+            "sql": "CREATE TABLE b1 (at timestamp);\nCREATE TABLE b2 (at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 6
+        }
+    ]"#;
+
+    fn lines_reported(findings: &[Finding], rule: RuleId) -> Vec<usize> {
+        let mut lines: Vec<usize> = findings
+            .iter()
+            .filter(|finding| finding.rule_id == rule)
+            .map(|finding| finding.start_line)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    fn lint_changelog(changelog: &str, bridge_output: &str) -> Vec<Finding> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("changelog.xml"), changelog).expect("write changelog");
+        let mut raw_units = parse_bridge_json(bridge_output).expect("bridge json");
+        resolve_source_paths(&mut raw_units, dir.path());
+        let history = MigrationHistory {
+            units: raw_units
+                .into_iter()
+                .map(|raw| raw.into_migration_unit())
+                .collect(),
+            unpaired_downs: HashSet::new(),
+        };
+
+        lint_history(history, &Config::default(), None)
+    }
+
+    #[test]
+    fn a_suppress_comment_covers_its_whole_changeset_and_no_other() {
+        let findings = lint_changelog(CHANGELOG, BRIDGE_OUTPUT);
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm502),
+            vec![6, 7],
+            "PGM502 is suppressed for changeset 1 only: {findings:?}"
+        );
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm101),
+            vec![4, 5, 6],
+            "PGM101 is suppressed for changeset 2 only: {findings:?}"
+        );
+    }
+
+    const CHANGELOG_WITH_WRAPPED_CHANGESET_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <!-- pgm-lint:suppress PGM101 -->
+    <!--
+        Two small tables.
+    -->
+    <changeSet
+        author="dev"
+        id="suppressed">
+        <sqlFile path="two_tables.sql"/>
+    </changeSet>
+    <changeSet
+        id="reported"
+        author="dev">
+        <sqlFile path="one_table.sql"/>
+    </changeSet>
+</databaseChangeLog>
+"#;
+
+    /// `xml_line` is the line of the `id` attribute, as the bridge reports it.
+    const BRIDGE_OUTPUT_FOR_WRAPPED_CHANGESET_TAGS: &str = r#"[
+        {
+            "changeset_id": "suppressed",
+            "sql": "CREATE TABLE a1 (id int PRIMARY KEY, at timestamp);\nCREATE TABLE a2 (id int PRIMARY KEY, at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 9
+        },
+        {
+            "changeset_id": "reported",
+            "sql": "CREATE TABLE b1 (id int PRIMARY KEY, at timestamp);",
+            "xml_file": "changelog.xml",
+            "xml_line": 13
+        }
+    ]"#;
+
+    #[test]
+    fn a_suppress_comment_covers_a_changeset_whose_id_is_not_on_the_changeset_line() {
+        let findings = lint_changelog(
+            CHANGELOG_WITH_WRAPPED_CHANGESET_TAGS,
+            BRIDGE_OUTPUT_FOR_WRAPPED_CHANGESET_TAGS,
+        );
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm101),
+            vec![13],
+            "PGM101 is suppressed for the first changeset only: {findings:?}"
         );
     }
 }
