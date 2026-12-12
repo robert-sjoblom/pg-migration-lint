@@ -384,7 +384,7 @@ ALTER TABLE orders DROP COLUMN id;
 -- The primary key is silently removed.
 ```
 
-**Fix**: Add a new primary key on remaining columns before or after dropping the column.
+**Fix**: Add a new primary key on remaining columns before or after dropping the column. On an existing table this is done through a unique index built `CONCURRENTLY` and `ADD PRIMARY KEY USING INDEX`, see [PGM016](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm016).
 
 See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm010).
 
@@ -496,7 +496,7 @@ See also [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 ### PGM016 — ADD PRIMARY KEY on existing table without USING INDEX
 {: #pgm016}
 
-**Severity**: Major
+**Severity**: Critical
 
 Detects `ALTER TABLE ... ADD PRIMARY KEY` on an existing table that doesn't use `USING INDEX`. Without `USING INDEX`, PostgreSQL builds a new index under ACCESS EXCLUSIVE lock, even if a matching unique index already exists.
 
@@ -1508,7 +1508,7 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM013](#pgm013) | Critical | On | SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock |
 | [PGM014](#pgm014) | Critical | On | ADD FOREIGN KEY on existing table without NOT VALID |
 | [PGM015](#pgm015) | Critical | On | ADD CHECK on existing table without NOT VALID |
-| [PGM016](#pgm016) | Major | On | ADD PRIMARY KEY on existing table without USING INDEX |
+| [PGM016](#pgm016) | Critical | On | ADD PRIMARY KEY on existing table without USING INDEX |
 | [PGM017](#pgm017) | Critical | On | ADD UNIQUE on existing table without USING INDEX |
 | [PGM018](#pgm018) | Critical | On | CLUSTER on existing table |
 | [PGM019](#pgm019) | Critical | On | ADD EXCLUDE constraint on existing table |
