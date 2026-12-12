@@ -1203,11 +1203,11 @@ When one rule fires many times in one file (for example 192 `DROP TABLE` stateme
 
 Every reporter names a finding's file by the same path, worked out once before the reports are written:
 
-1. `./` components are dropped, so the default config lookup (paths resolved against `.`) gives `db/migrations/V001.sql`, not `./db/migrations/V001.sql`.
-2. An absolute path under the working directory becomes relative to it, so `--config /abs/repo/pg-migration-lint.toml` gives the same paths as `--config pg-migration-lint.toml` run from `/abs/repo`. A file outside the working directory keeps its absolute path, and a relative path is never resolved (`../shared/V001.sql` stays).
+1. `./` components are dropped, so the default config lookup (paths resolved against `.`) gives `db/migrations/V001.sql`, not `./db/migrations/V001.sql`. A `..` component is removed together with the directory before it, so `--config ci/pg-migration-lint.toml` with `paths = ["../db/migrations"]` gives `db/migrations/V001.sql`, not `ci/../db/migrations/V001.sql`. This works on the text of the path alone: the filesystem is not read, so a symlinked directory before a `..` is not resolved.
+2. An absolute path under the working directory becomes relative to it, so `--config /abs/repo/pg-migration-lint.toml` gives the same paths as `--config pg-migration-lint.toml` run from `/abs/repo`. A file outside the working directory keeps its absolute path, and a relative path is never resolved against the working directory: one that climbs above it keeps its leading `..` components (`../shared/V001.sql` stays).
 3. `[output] strip_prefix`, when set, is removed from the front of that path. It matches whole path components (`db` matches `db/x.sql`, not `database/x.sql`), with or without a trailing `/` or a leading `./`. An absolute `strip_prefix` is matched against the absolute path from before step 2. A path that does not start with it is left alone.
 
-Changed-file matching (`--changed-files`) and `github-review` comment placement use the path before step 3.
+Changed-file matching (`--changed-files`) and `github-review` comment placement use the migration's own path, before any of these steps.
 
 ---
 

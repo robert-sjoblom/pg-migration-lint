@@ -160,7 +160,9 @@ fn path_to_uri(path: &std::path::Path) -> String {
 
 /// Percent-encodes what RFC 3986 does not allow in a path segment. A colon
 /// is allowed there, but in the first segment of a relative reference it
-/// would read as a scheme, so it is kept only when `keep_colon` is set.
+/// would read as a scheme. The caller sets `keep_colon` for a `file:` URI
+/// only, so a relative reference has the colon encoded in every segment,
+/// which is as valid.
 fn percent_encode_segment(segment: &str, keep_colon: bool) -> String {
     const ALLOWED_PUNCTUATION: &[u8] = b"-._~!$&'()*+,;=@";
 

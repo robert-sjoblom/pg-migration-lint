@@ -1,9 +1,10 @@
-//! Path-normalization helper shared by every changed-file/path-matching
-//! comparison in the binary: `main.rs`'s `lint_history` (matching
-//! `unit.source_file` against a `--changed-files`/`--changed-files-from`
-//! list, or the `github-review` subcommand's PR changed-files list) and
-//! `github::filter::PathNormalizer` (routing findings against GitHub's
-//! `hunks` map).
+//! Path helpers of the binary.
+//!
+//! [`without_curdir_components`] is shared by every changed-file/path-matching
+//! comparison: `main.rs`'s `lint_history` (matching `unit.source_file` against
+//! a `--changed-files`/`--changed-files-from` list, or the `github-review`
+//! subcommand's PR changed-files list) and `github::filter::PathNormalizer`
+//! (routing findings against GitHub's `hunks` map).
 //!
 //! All of these compare two spellings of what should be the same path, and
 //! one side is frequently `./`-prefixed: the default bare-filename config
@@ -14,6 +15,10 @@
 //! identical paths that differ only by a leading `./` never compare equal,
 //! and never satisfy `ends_with` in either direction, without stripping it
 //! first.
+//!
+//! [`report_path`] is the one rule for the path a report names a finding's
+//! file by (SPEC §7.5). It runs after the matching above, which never sees
+//! its result.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -36,22 +41,57 @@ pub fn without_curdir_components(path: &Path) -> PathBuf {
     }
 }
 
+/// `path` without its `.` components and with each `dir/..` pair removed,
+/// worked out from the text alone: the filesystem is not read, so a symlink
+/// is not resolved. `..` components that climb above the start of a relative
+/// path are kept, and those that climb above the root of an absolute path
+/// are dropped, as the root is its own parent.
+fn lexically_normalized(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    normalized.push(component);
+                }
+            },
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
+                normalized.push(component);
+            }
+        }
+    }
+
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
+}
+
 /// The path a report names a finding's file by.
 ///
-/// It has no `./` components and is relative to `working_dir` when the file
-/// is under it, so an absolute path (from an absolute `--config` path) and a
-/// `./`-prefixed one (from the default config lookup) come out as the same
-/// `db/001.sql`. A file outside `working_dir` keeps its path. `strip_prefix`
+/// It has no `./` components and no `dir/..` pairs (removed lexically, see
+/// [`lexically_normalized`]) and is relative to `working_dir` when the file
+/// is under it, so an absolute path (from an absolute `--config` path), a
+/// `./`-prefixed one (from the default config lookup) and `ci/../db/001.sql`
+/// (from a config file in `ci/` with `paths = ["../db"]`) come out as the
+/// same `db/001.sql`. A file outside `working_dir` keeps its path, with the
+/// leading `..` components of a relative one. `strip_prefix`
 /// (`[output] strip_prefix`) is then removed from the front when the path
 /// starts with it, compared by whole components. An absolute `strip_prefix`
 /// is compared with the path before it was made relative.
 pub fn report_path(file: &Path, working_dir: Option<&Path>, strip_prefix: Option<&str>) -> PathBuf {
-    let cleaned = without_curdir_components(file);
+    let cleaned = lexically_normalized(file);
     let relative = working_dir
         .and_then(|dir| relative_to(&cleaned, dir))
         .unwrap_or_else(|| cleaned.clone());
 
-    let prefix = strip_prefix.map(|prefix| without_curdir_components(Path::new(prefix)));
+    let prefix = strip_prefix.map(|prefix| lexically_normalized(Path::new(prefix)));
     let without_prefix = |path: &Path| {
         let stripped = path.strip_prefix(prefix.as_ref()?).ok()?;
         (!stripped.as_os_str().is_empty()).then(|| stripped.to_path_buf())
@@ -124,6 +164,70 @@ mod report_path_tests {
                 None
             ),
             PathBuf::from("../shared/001.sql")
+        );
+    }
+
+    #[test]
+    fn a_parent_dir_component_removes_the_directory_before_it() {
+        assert_eq!(
+            report_path(Path::new("ci/../db/migrations/001.sql"), None, None),
+            PathBuf::from("db/migrations/001.sql")
+        );
+    }
+
+    #[test]
+    fn a_dot_slash_between_a_directory_and_its_parent_dir_component_is_skipped() {
+        assert_eq!(
+            report_path(Path::new("./ci/./../db/001.sql"), None, None),
+            PathBuf::from("db/001.sql")
+        );
+    }
+
+    #[test]
+    fn parent_dir_components_above_the_start_of_a_relative_path_are_kept() {
+        assert_eq!(
+            report_path(Path::new("ci/../../shared/sub/../001.sql"), None, None),
+            PathBuf::from("../shared/001.sql")
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_with_a_parent_dir_component_becomes_relative() {
+        assert_eq!(
+            report_path(
+                Path::new("/repo/ci/../db/001.sql"),
+                Some(Path::new("/repo")),
+                None
+            ),
+            PathBuf::from("db/001.sql")
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_that_leaves_the_working_directory_through_parent_dirs_is_kept_absolute() {
+        assert_eq!(
+            report_path(
+                Path::new("/repo/ci/../../shared/001.sql"),
+                Some(Path::new("/repo")),
+                None
+            ),
+            PathBuf::from("/shared/001.sql")
+        );
+    }
+
+    #[test]
+    fn parent_dir_components_above_the_root_are_dropped() {
+        assert_eq!(
+            report_path(Path::new("/../db/001.sql"), None, None),
+            PathBuf::from("/db/001.sql")
+        );
+    }
+
+    #[test]
+    fn strip_prefix_applies_after_parent_dir_components_are_removed() {
+        assert_eq!(
+            report_path(Path::new("ci/../db/migrations/001.sql"), None, Some("db")),
+            PathBuf::from("migrations/001.sql")
         );
     }
 
