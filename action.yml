@@ -26,6 +26,17 @@ inputs:
     description: 'Severity threshold passed through as --fail-on (blocker/critical/major/minor/info/none). Optional; the tool defaults to critical when unset.'
     required: false
     default: ''
+  version:
+    description: >-
+      Release of pg-migration-lint whose binary to run, for example `v2.16.2`
+      or `2.16.2`. The action installs exactly that release and fails when it
+      does not exist or is older than v2.16.0, the first release the action
+      can run. Optional; without it the release follows the ref the
+      action is pinned to (`@v2`: the newest v2.x.y release, `@v2.16.2`: that
+      release, a branch or a commit SHA: the newest release of any major).
+      Set it when you pin the action to a commit SHA.
+    required: false
+    default: ''
 
 outputs:
   exit-code:
@@ -66,6 +77,11 @@ runs:
         # resolve to whatever repo is running the workflow, which is wrong.
         ACTION_REPOSITORY: ${{ github.action_repository }}
         ACTION_REF: ${{ github.action_ref }}
+        # Through `env:`, never interpolated into `run:`, so the value
+        # reaches the script as data. The script rejects anything that is
+        # not `vX.Y.Z` or `X.Y.Z`, or is older than v2.16.0, before it makes
+        # any `gh` call.
+        BINARY_VERSION: ${{ inputs.version }}
         GH_TOKEN: ${{ inputs.github-token }}
       # Quoted $GITHUB_ACTION_PATH rather than an interpolated
       # `${{ github.action_path }}`: on Windows that is a backslash path,

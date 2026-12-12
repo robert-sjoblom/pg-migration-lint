@@ -23,6 +23,11 @@
 #   5. a runner other than Linux x86_64, or a missing RUNNER_OS /
 #      RUNNER_ARCH, fails with a clear error before any `gh` call.
 #   6. a missing `gh` or `sha256sum` fails with an error naming the tool.
+#   7. the action's `version` input (BINARY_VERSION) chooses the release
+#      whatever the ref is, written `vX.Y.Z` or `X.Y.Z`, and behaves like an
+#      exact release tag: that release or a failure, never a release listing.
+#      A value of any other shape, or a version older than v2.16.0, fails
+#      before any `gh` call and runs nothing.
 #
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 #
@@ -101,7 +106,9 @@ releases_response() {
 # prefix the call with SCENARIO_TARBALL_MODE (GH_STUB_TARBALL_MODE),
 # SCENARIO_RELEASE_VIEW_ERROR (GH_STUB_RELEASE_VIEW_ERROR) or SCENARIO_PATH
 # (the whole PATH, instead of the stub directory in front of the caller's
-# PATH). Leaves behind (as globals for the caller to inspect):
+# PATH) or SCENARIO_VERSION (BINARY_VERSION, the action's `version` input;
+# empty without it, as action.yml passes an input that is not set). Leaves
+# behind (as globals for the caller to inspect):
 #   SANDBOX        sandbox root for this run
 #   GH_LOG         path to this run's gh-invocation log
 #   INSTALL_DIR    where download-binary.sh should have installed the binary
@@ -124,10 +131,11 @@ run_scenario() {
   set +e
   PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GH_STUB_LOG="$GH_LOG" \
-    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.2 v2.17.0 v9.9.9" \
+    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v9.9.9" \
     GH_STUB_SHA256_MODE="$sha256_mode" \
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
+    BINARY_VERSION="${SCENARIO_VERSION-}" \
     GH_TOKEN="fake-token-for-test" \
     GITHUB_PATH="$GITHUB_PATH_FILE" \
     RUNNER_TEMP="$SANDBOX/runner-temp" \
@@ -274,6 +282,8 @@ assert_not_contains "$GH_LOG" "gh release view main" \
   "does not look the branch name up as a release"
 assert_contains "$SANDBOX/stderr.log" "::notice::pg-migration-lint: the action ref 'main' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, v9.9.9, is installed." \
   "prints a notice naming the release it picked and why"
+assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input (for example 'version: v9.9.9')" \
+  "the notice says the version input chooses the release"
 
 echo
 echo "Scenario C: Linux x86_64 runner (ubuntu-latest); .sha256 asset present and matches (normal case going forward)"
@@ -526,6 +536,8 @@ assert_not_contains "$GH_LOG" "gh release download v2.17.0" \
   "does not download the release whose checksum is not uploaded yet"
 assert_contains "$SANDBOX/stderr.log" "so the newest published release, v2.16.2, is installed" \
   "prints a notice naming the release it picked"
+assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input (for example 'version: v2.16.2')" \
+  "the notice says the version input chooses the release"
 
 echo
 echo "Scenario U: ACTION_REF is a branch and listing the releases fails (API error)"
@@ -590,6 +602,170 @@ SCENARIO_PATH="$path_without_sha256sum" run_scenario "v2.16.2" "match"
 assert_contains "$SANDBOX/stderr.log" "ERROR: sha256sum is not installed or not on PATH." \
   "names sha256sum as the missing tool"
 assert_stopped_before_any_gh_call
+
+readonly commit_sha_ref="177bf30c259b67837a30ce9d0ac741df6f763d6b"
+readonly releases_with_a_newer_one="$(releases_response \
+  "$(release_entry v9.9.9)" \
+  "$(release_entry v2.17.0)" \
+  "$(release_entry v2.16.2)")"
+
+assert_installed_exactly() {
+  local expected_tag="$1"
+
+  if [[ "$RUN_EXIT" -eq 0 ]]; then
+    pass "script exits 0"
+  else
+    fail "script exits 0 (got $RUN_EXIT)"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  fi
+
+  assert_not_contains "$GH_LOG" "gh api" \
+    "does not list releases"
+  assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+    "does not announce a fallback to the newest release"
+  assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
+    "reads the asset list of $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+    "downloads $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+    "downloads the .sha256 of $expected_tag"
+
+  if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 2 ]]; then
+    pass "downloads from no other release"
+  else
+    fail "downloads from no other release"
+    sed 's/^/    gh log: /' "$GH_LOG"
+  fi
+
+  if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+    pass "extracted binary exists and is executable"
+  else
+    fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
+  fi
+
+  assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+    "adds the install directory to \$GITHUB_PATH"
+}
+
+echo
+echo "Scenario AA: ACTION_REF is a commit SHA and version is v2.16.2; newer releases exist"
+SCENARIO_VERSION="v2.16.2" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_installed_exactly "v2.16.2"
+
+echo
+echo "Scenario AB: version is written without the leading v (2.16.2); ACTION_REF is a branch"
+SCENARIO_VERSION="2.16.2" run_scenario "main" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_installed_exactly "v2.16.2"
+
+echo
+echo "Scenario AC: ACTION_REF is a major-version tag (v2) and version is an older v2 release"
+SCENARIO_VERSION="v2.16.2" run_scenario "v2" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_installed_exactly "v2.16.2"
+
+echo
+echo "Scenario AD: ACTION_REF is an exact release tag (v2.15.0) and version names another release"
+SCENARIO_VERSION="v2.17.0" run_scenario "v2.15.0" "match"
+
+assert_installed_exactly "v2.17.0"
+
+echo
+echo "Scenario AE: version names a release that does not exist (v2.99.0); ACTION_REF is a commit SHA"
+SCENARIO_VERSION="v2.99.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_contains "$SANDBOX/stderr.log" "could not look up release v2.99.0 (from the action's 'version' input, 'v2.99.0') of test-owner/test-repo" \
+  "says the release named by the version input could not be looked up"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario AF: version names a release whose tarball is not uploaded (yet); ACTION_REF is a branch"
+SCENARIO_VERSION="v2.17.0" SCENARIO_TARBALL_MODE="unlisted" run_scenario "main" "unlisted" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz asset" \
+  "says the release has no tarball"
+assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input to a release that has the asset" \
+  "points at the version input, not at the action ref"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario AG: version is the oldest release the action can run (v2.16.0)"
+SCENARIO_VERSION="v2.16.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+assert_installed_exactly "v2.16.0"
+
+for unsupported_version in "v2.15.0" "2.15.9" "v1.0.0" "v0.0.1"; do
+  echo
+  echo "Scenario AH: version is older than the oldest release the action can run ($unsupported_version)"
+  SCENARIO_VERSION="$unsupported_version" run_scenario "$commit_sha_ref" "unlisted"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action is $unsupported_version, but the action cannot run a release older than v2.16.0" \
+    "says the version input is below the minimum"
+  assert_not_contains "$SANDBOX/stderr.log" "Installing pg-migration-lint without verification" \
+    "does not install without verification"
+  assert_stopped_before_any_gh_call
+done
+
+echo
+echo "Scenario AI: version names a release from v2.16.0 on whose .sha256 is not listed"
+SCENARIO_VERSION="v2.17.0" run_scenario "$commit_sha_ref" "unlisted"
+
+assert_contains "$SANDBOX/stderr.log" "which every release from v2.16.0 on must have" \
+  "says the release must have a checksum"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+injection_marker="$(mktemp -d)/created-by-injected-command"
+malformed_versions=(
+  "v2"
+  "latest"
+  "2.16"
+  "v2.16.2.1"
+  "v2.16.2-rc.1"
+  "V2.16.2"
+  " v2.16.2"
+  "v2.16.2 "
+  "v2.16.x"
+  "refs/tags/v2.16.2"
+  "v2.16.2; touch $injection_marker"
+  "\$(touch $injection_marker)"
+  "\`touch $injection_marker\`"
+  "v2.16.2 --repo other-owner/other-repo"
+  "--help"
+  $'v2.16.2\n::error::injected workflow command'
+)
+for malformed_version in "${malformed_versions[@]}"; do
+  echo
+  printf 'Scenario AJ: version is malformed (%q)\n' "$malformed_version"
+  SCENARIO_VERSION="$malformed_version" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action must be a release version such as v2.16.2 or 2.16.2" \
+    "says what shape the version input must have"
+  assert_stopped_before_any_gh_call
+
+  if [[ -e "$injection_marker" ]]; then
+    fail "runs nothing from the version value (found $injection_marker)"
+  else
+    pass "runs nothing from the version value"
+  fi
+
+  if grep -q '^::' "$SANDBOX/stderr.log" "$SANDBOX/stdout.log"; then
+    fail "prints no line that starts a workflow command"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  else
+    pass "prints no line that starts a workflow command"
+  fi
+done
 
 echo
 if [[ "$failures" -eq 0 ]]; then
