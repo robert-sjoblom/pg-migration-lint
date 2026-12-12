@@ -2159,3 +2159,66 @@ fn a_changed_down_with_an_up_is_not_warned_about() {
         "stderr: {stderr}"
     );
 }
+
+/// The `RULE file:line` of each finding the binary reports, in text format,
+/// when `changed_file` is the changed file of a repository whose
+/// `V001__create_accounts.sql` starts with a UTF-8 byte order mark and whose
+/// `V002__index_accounts_email.sql` indexes the table it creates.
+fn findings_with_a_byte_order_mark_in_the_first_migration(changed_file: &str) -> Vec<String> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = tmp.path().join("migrations");
+    std::fs::create_dir(&migrations_dir).expect("create migrations dir");
+    std::fs::write(
+        migrations_dir.join("V001__create_accounts.sql"),
+        "\u{feff}CREATE TABLE accounts (id bigint, email text);\n",
+    )
+    .expect("write V001");
+    std::fs::write(
+        migrations_dir.join("V002__index_accounts_email.sql"),
+        "CREATE INDEX idx_accounts_email ON accounts (email);\n",
+    )
+    .expect("write V002");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations_dir.to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "info",
+    );
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &migrations_dir.join(changed_file).to_string_lossy(),
+        "--format",
+        "text",
+    ]);
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            let rule = words.next()?;
+            let location = Path::new(words.next()?).file_name()?.to_string_lossy();
+            Some(format!("{rule} {location}"))
+        })
+        .collect()
+}
+
+#[test]
+fn migration_starting_with_a_byte_order_mark_is_linted() {
+    assert_eq!(
+        findings_with_a_byte_order_mark_in_the_first_migration("V001__create_accounts.sql"),
+        ["PGM502 V001__create_accounts.sql:1"]
+    );
+}
+
+#[test]
+fn migration_starting_with_a_byte_order_mark_is_replayed_for_later_migrations() {
+    assert_eq!(
+        findings_with_a_byte_order_mark_in_the_first_migration("V002__index_accounts_email.sql"),
+        ["PGM001 V002__index_accounts_email.sql:1"]
+    );
+}

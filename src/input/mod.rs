@@ -12,6 +12,13 @@ pub mod liquibase_bridge;
 pub mod liquibase_updatesql;
 pub mod sql;
 
+/// The text of a source file without the UTF-8 byte order mark that some
+/// editors write at its start, which the SQL parser rejects. The mark holds
+/// no line break, so line numbers in the returned text are those of the file.
+pub fn without_byte_order_mark(source: &str) -> &str {
+    source.strip_prefix('\u{feff}').unwrap_or(source)
+}
+
 /// A single migration unit: one changeset (Liquibase) or one file (go-migrate).
 ///
 /// Generic over the IR's name type like [`IrNode`]: loaders produce
@@ -128,6 +135,25 @@ mod tests {
             run_in_transaction: true,
             is_down: false,
         }
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_removed() {
+        assert_eq!(without_byte_order_mark("\u{feff}SELECT 1;"), "SELECT 1;");
+    }
+
+    #[test]
+    fn text_without_a_byte_order_mark_is_returned_unchanged() {
+        assert_eq!(without_byte_order_mark("SELECT 1;"), "SELECT 1;");
+        assert_eq!(without_byte_order_mark(""), "");
+    }
+
+    #[test]
+    fn a_byte_order_mark_after_the_start_is_kept() {
+        assert_eq!(
+            without_byte_order_mark("SELECT '\u{feff}';"),
+            "SELECT '\u{feff}';"
+        );
     }
 
     /// With offset == 1 the parser's 1-based lines are already absolute,

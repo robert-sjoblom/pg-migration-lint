@@ -26,6 +26,8 @@ A Rust CLI tool that statically analyzes PostgreSQL migration files for common s
 - Single-file-with-many-statements (`;`-delimited)
 - Standalone `.sql` files
 
+Files are read as UTF-8. A UTF-8 byte order mark at the start of a file is skipped before the file is parsed and before its suppression comments are read, and line numbers are those of the file. The PostgreSQL server rejects a statement that starts with the mark, and `psql` strips it from the start of a script, so a migration file with the mark runs only under a migration runner that strips it. The linter reports nothing about the mark itself.
+
 Down migrations are detected by filename suffix: the stem (filename minus `.sql` extension) must end with `.down` or `_down`. Files that merely contain "down" elsewhere in the name (e.g., `downtown_orders.sql`) are not treated as down migrations.
 
 A down migration undoes a migration rather than following it, so it never changes the replayed schema (§3.3): every migration after it is linted against the schema the up migrations build. A changed down migration is linted against the schema right after its up migration: `catalog_before` is the catalog there, and `catalog_after` and `tables_created_in_change` add the down migration's own effect in copies that are dropped once its rules have run. Its findings are capped to INFO (PGM901).
