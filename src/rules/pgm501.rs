@@ -5,6 +5,7 @@ use crate::catalog::{Catalog, IndexState, TableState};
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan, TableConstraint};
 use crate::rules::rejected_statements::RejectedStatements;
+use crate::rules::tables_after_unit::TablesAfterUnit;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Foreign key without covering index on referencing columns";
@@ -22,7 +23,7 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let added_fks = fks_added_in(statements);
+    let added_fks = fks_added_in(statements, &TablesAfterUnit::new(ctx, statements));
     let mut findings = added_fks_without_coverage(&rule, &added_fks, ctx);
     findings.extend(fks_left_without_coverage_by_drops(
         &rule, statements, &added_fks, ctx,
@@ -33,15 +34,21 @@ pub(super) fn check(
 /// Every foreign key `statements` add, in `CREATE TABLE` or
 /// `ALTER TABLE ... ADD CONSTRAINT`. The parser promotes a column's inline
 /// `REFERENCES` to a table constraint, so those are included.
-fn fks_added_in(statements: &[Located<IrNode>]) -> Vec<FkInfo> {
+/// Each key's table is recorded under the name the unit's later renames
+/// leave it with, which is where `catalog_after` has it.
+fn fks_added_in(
+    statements: &[Located<IrNode>],
+    tables_after_unit: &TablesAfterUnit,
+) -> Vec<FkInfo> {
     let mut fks = Vec::new();
-    for stmt in statements {
+    for (statement_index, stmt) in statements.iter().enumerate() {
         match &stmt.node {
             IrNode::CreateTable(ct) => {
                 for constraint in &ct.constraints {
                     if let TableConstraint::ForeignKey { columns, .. } = constraint {
                         fks.push(FkInfo {
-                            table_name: ct.name.relation().clone(),
+                            table_after_unit: tables_after_unit
+                                .name_after_unit(statement_index, ct.name.relation()),
                             display_name: ct.name.display_name(),
                             columns: columns.clone(),
                             span: stmt.span.clone(),
@@ -57,7 +64,8 @@ fn fks_added_in(statements: &[Located<IrNode>]) -> Vec<FkInfo> {
                     } = action
                     {
                         fks.push(FkInfo {
-                            table_name: at.name.relation().clone(),
+                            table_after_unit: tables_after_unit
+                                .name_after_unit(statement_index, at.name.relation()),
                             display_name: at.name.display_name(),
                             columns: columns.clone(),
                             span: stmt.span.clone(),
@@ -81,7 +89,11 @@ fn added_fks_without_coverage(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for fk in added_fks {
-        let has_index = match ctx.catalog_after.get_table(&fk.table_name) {
+        let table_after_unit = fk
+            .table_after_unit
+            .as_ref()
+            .and_then(|table| ctx.catalog_after.get_table(table));
+        let has_index = match table_after_unit {
             Some(table) => match fk_coverage(ctx.catalog_after, table, &fk.columns) {
                 Some(covered) => covered,
                 None => continue,
@@ -200,9 +212,10 @@ fn fks_losing_coverage<'a>(
                 })
         })
         .filter(|fk| {
-            !added_fks
-                .iter()
-                .any(|added| added.table_name == fk.table.name && added.columns == fk.columns)
+            !added_fks.iter().any(|added| {
+                added.table_after_unit.as_ref() == Some(&fk.table.name)
+                    && added.columns == fk.columns
+            })
         })
         .filter(|fk| fk_coverage(ctx.catalog_after, fk.table, fk.columns) == Some(false))
         .filter(|fk| {
@@ -490,7 +503,9 @@ struct CoveringDrop<'s> {
 /// A foreign key added in the current migration unit, with enough context
 /// to report a finding.
 struct FkInfo {
-    table_name: RelationName,
+    /// The key's table under the name it has once the unit has run
+    /// ([`TablesAfterUnit::name_after_unit`]).
+    table_after_unit: Option<RelationName>,
     display_name: String,
     columns: Vec<String>,
     span: SourceSpan,

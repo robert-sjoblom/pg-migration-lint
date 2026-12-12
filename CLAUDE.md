@@ -166,7 +166,7 @@ pub struct LintContext<'a> {
 }
 ```
 
-Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). The two-catalog approach enables single-pass replay without needing separate replay runs.
+Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). A table the unit renames after the statement is in `catalog_after` under its last name; `TablesAfterUnit::name_after_unit` (`src/rules/tables_after_unit.rs`) gives that name, and PGM501, PGM502 and PGM503 look the table up under it, so a table swap (create `orders_new`, rename `orders` away, rename `orders_new` to `orders`) is judged as the new table stands. The two-catalog approach enables single-pass replay without needing separate replay runs.
 
 A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011, PGM012, PGM025; a constraint the statement itself drops by name is not reported), PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage, and `src/rules/rejected_statements.rs` to find the statements PostgreSQL rejects: PGM027 reports them, and rules that would report what such a statement does skip it through `RejectedStatements::contains` (PGM002, PGM003, PGM401, PGM402, PGM501, PGM504), or, for an index of another table, through `UsingIndex::for_rule_deferring_to_pgm027` (PGM016, PGM017, PGM107). They skip only while `unit_is_judged(ctx)` holds: `ctx.pgm027_enabled` and not `ctx.is_down`. Otherwise PGM027 reports nothing and no rule skips a statement because PGM027 would report it: each reports it as it would a statement PostgreSQL accepts, which may be nothing. Suppressing PGM027 with a comment does not count, as suppressions are applied after the rules run.
 
@@ -244,6 +244,7 @@ impl LintPipeline {
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog
                                                           // pgm027_enabled = rules.contains(&RuleId::Pgm027)
+        move tables_created_in_change entries to the names the unit's RENAME TOs give them;
         end_session(&mut self.catalog);                   // the unit's temporary tables go
     }
 

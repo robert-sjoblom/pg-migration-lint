@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm502.md")]
 
 use crate::parser::ir::{IrNode, Located, TablePersistence};
+use crate::rules::tables_after_unit::TablesAfterUnit;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Table without primary key";
@@ -15,23 +16,29 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let tables_after_unit = TablesAfterUnit::new(ctx, statements);
 
-    for stmt in statements {
+    for (statement_index, stmt) in statements.iter().enumerate() {
         if let IrNode::CreateTable(ref ct) = stmt.node {
             // Skip temporary tables.
             if ct.persistence == TablePersistence::Temporary {
                 continue;
             }
 
-            let table_key = ct.name.relation();
+            let name_after_unit =
+                tables_after_unit.name_after_unit(statement_index, ct.name.relation());
+            let table_key = name_after_unit.as_ref().unwrap_or(ct.name.relation());
 
             // Partition children inherit PK from their parent.
             if ctx.partition_child_inherits_pk(ct.partition_of.as_ref(), table_key) {
                 continue;
             }
 
-            // Post-file check: look at catalog_after to see if a PK was added.
-            let table_state = ctx.catalog_after.get_table(table_key);
+            // Post-file check: look at catalog_after to see if a PK was added,
+            // under the name the unit's later renames leave the table with.
+            let table_state = name_after_unit
+                .as_ref()
+                .and_then(|table| ctx.catalog_after.get_table(table));
             let has_pk = table_state.map(|t| t.has_primary_key).unwrap_or(false);
 
             if !has_pk {

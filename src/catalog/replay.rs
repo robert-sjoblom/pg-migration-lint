@@ -700,6 +700,24 @@ fn collect_partition_subtree(catalog: &Catalog, root_key: &RelationName) -> Vec<
     result
 }
 
+/// The table `node` renames and its name afterwards, when `node` is a
+/// `RENAME TO` that replay applies to `catalog`, the catalog just before it:
+/// the table is there, and PostgreSQL does not reject the rename because the
+/// new name is taken ([`Catalog::table_rename_clash`]).
+pub(crate) fn applied_table_rename(
+    catalog: &Catalog,
+    node: &IrNode,
+) -> Option<(RelationName, RelationName)> {
+    let IrNode::RenameTable { name, new_name } = node else {
+        return None;
+    };
+    let old_key = name.relation();
+    if !catalog.has_table(old_key) || catalog.table_rename_clash(old_key, new_name).is_some() {
+        return None;
+    }
+    Some((old_key.clone(), old_key.in_same_schema(new_name)))
+}
+
 /// Handle RENAME TABLE: move the table state to a new key in the same schema.
 ///
 /// Also updates partition tracking:

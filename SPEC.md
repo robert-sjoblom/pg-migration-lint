@@ -792,7 +792,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - From PostgreSQL 18, the B-tree skip scan turns the 3-distinct-values case into an Index Scan (`Index Searches: 4`). With a leading column unique per row, PostgreSQL 18 and 19 still use a Seq Scan.
   - With wide rows (index of 30 pages, heap of 909), every version plans an Index Scan on `(c, b)` that reads the whole index (29 pages) instead of the heap: no Seq Scan node, but still work that grows with the table.
   - The `bridge-table` fixture pins the rule's side of this: no finding for either FK of `xy`, though only the FK on `x_id` leads the PRIMARY KEY index.
-- **Catalog lookup**: checks indexes on the referencing table after the full file/changeset is processed (not at the point of FK creation). This avoids false positives when the index is created later in the same file/changeset. A `CREATE INDEX` whose name is already taken creates no index, as PostgreSQL rejects it and PGM027 reports it, so it covers nothing.
+- **Catalog lookup**: checks indexes on the referencing table after the full file/changeset is processed (not at the point of FK creation). The table is looked up under the name it has then: a `RENAME TO` later in the unit is followed, so a table created as `orders_new` and renamed to `orders` (a table swap) is judged as `orders` stands after the unit. This avoids false positives when the index is created later in the same file/changeset. A `CREATE INDEX` whose name is already taken creates no index, as PostgreSQL rejects it and PGM027 reports it, so it covers nothing.
 - **Index exclusions**: Partial indexes (with WHERE clause) and ON ONLY indexes (`only: true`) are excluded from coverage checks — partial indexes only cover a subset of rows, and ON ONLY indexes are invalid parent stubs that don't provide real FK coverage. Only B-tree and hash indexes count: GIN, GiST, BRIN and other access methods don't serve the equality lookups FK enforcement needs.
 - **Partition behavior**:
   - **Partitioned parent tables**: Checks `has_indexed_fk_column` normally. A recursive index (not ON ONLY) satisfies coverage. An ON ONLY index does not.
@@ -817,13 +817,13 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM502 — Table without primary key
 
 - **Severity**: MAJOR
-- **Triggers**: `CREATE TABLE` (non-temporary) with no `PRIMARY KEY` constraint, checked after the full file/changeset is processed (to allow `ALTER TABLE ... ADD PRIMARY KEY` later in the same file). An `ADD PRIMARY KEY USING INDEX` of another table's index adds no key, as PostgreSQL rejects it and PGM027 reports it; one of an index the catalog does not have counts.
+- **Triggers**: `CREATE TABLE` (non-temporary) with no `PRIMARY KEY` constraint, checked after the full file/changeset is processed (to allow `ALTER TABLE ... ADD PRIMARY KEY` later in the same file). A `RENAME TO` of the table later in the unit is followed, so a table created as `orders_new` and renamed to `orders` is judged as `orders` stands after the unit. An `ADD PRIMARY KEY USING INDEX` of another table's index adds no key, as PostgreSQL rejects it and PGM027 reports it; one of an index the catalog does not have counts.
 - **Message**: `Table '{table}' has no primary key.`
 
 #### PGM503 — `UNIQUE NOT NULL` used instead of `PRIMARY KEY`
 
 - **Severity**: INFO
-- **Triggers**: Table has no PK but has at least one `UNIQUE` constraint where all constituent columns are `NOT NULL`.
+- **Triggers**: Table has no PK but has at least one `UNIQUE` constraint where all constituent columns are `NOT NULL`. Checked after the full file/changeset is processed, under the name a `RENAME TO` later in the unit gives the table, as PGM502 does.
 - **Message**: `Table '{table}' uses UNIQUE NOT NULL instead of PRIMARY KEY. Functionally equivalent but PRIMARY KEY is conventional and more explicit.`
 
 #### PGM504 — `RENAME TABLE` on existing table
