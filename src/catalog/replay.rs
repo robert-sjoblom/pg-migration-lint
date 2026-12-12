@@ -11,6 +11,8 @@ use crate::input::MigrationUnit;
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::*;
 use statement_names::{alter_table_constraint_names, create_table_constraint_names};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 mod statement_names;
 #[cfg(test)]
@@ -178,7 +180,9 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
 /// replay follows the passes that change what a statement leaves behind:
 /// drops first, then column changes, then the added constraints, then
 /// VALIDATE CONSTRAINT. A name dropped anywhere in the statement is free for
-/// a constraint it adds (`verify/tests/naming/collision_order.sql`).
+/// a constraint it adds (`verify/tests/naming/collision_order.sql`). An
+/// `ADD COLUMN IF NOT EXISTS` of a column the table has once the drops are
+/// done adds nothing ([`without_skipped_add_columns`]).
 fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
     let table_key = at.name.relation();
 
@@ -205,8 +209,13 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
         }
     });
 
+    let actions = match catalog.get_table(table_key) {
+        Some(table) => without_skipped_add_columns(table, &at.actions),
+        None => return,
+    };
+
     update_table(catalog, table_key, |table, _| {
-        for action in &at.actions {
+        for action in actions.iter() {
             apply_column_change(table, action);
         }
     });
@@ -215,7 +224,7 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
     // `AddConstraint` actions of their own, with origin `AddColumn`.
     let named_constraints = alter_table_constraint_names(
         at.name.name(),
-        &at.actions,
+        &actions,
         catalog.names_in_schema(&table_key.schema),
     );
     update_table(catalog, table_key, |table, index_registry| {
@@ -247,6 +256,56 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
             _ => {}
         }
     }
+}
+
+/// `actions` without the `ADD COLUMN IF NOT EXISTS` subcommands PostgreSQL
+/// skips on `table`, the altered table as the statement's drops leave it: the
+/// `AddColumn` after an [`AlterTableAction::IfColumnNotExists`] whose column
+/// the table has, or an earlier `ADD COLUMN` of the statement adds, and the
+/// inline constraints that follow it. PostgreSQL skips such a subcommand as
+/// a whole and runs the others
+/// (`verify/tests/other/add_column_if_not_exists.sql`). Borrowed when
+/// nothing is skipped.
+fn without_skipped_add_columns<'a>(
+    table: &TableState,
+    actions: &'a [AlterTableAction],
+) -> Cow<'a, [AlterTableAction]> {
+    let has_guarded_add = actions
+        .iter()
+        .any(|action| matches!(action, AlterTableAction::IfColumnNotExists { .. }));
+    if !has_guarded_add {
+        return Cow::Borrowed(actions);
+    }
+
+    let mut columns: HashSet<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut kept = Vec::with_capacity(actions.len());
+    let mut next_add_is_skipped = false;
+    let mut in_skipped_add_column = false;
+    for action in actions {
+        match action {
+            AlterTableAction::IfColumnNotExists { column_name } => {
+                next_add_is_skipped = columns.contains(column_name.as_str());
+                in_skipped_add_column = false;
+            }
+            AlterTableAction::AddColumn(column) => {
+                in_skipped_add_column = next_add_is_skipped;
+                next_add_is_skipped = false;
+                if !in_skipped_add_column {
+                    columns.insert(column.name.as_str());
+                    kept.push(action.clone());
+                }
+            }
+            AlterTableAction::AddConstraint {
+                origin: ConstraintOrigin::AddColumn,
+                ..
+            } if in_skipped_add_column => {}
+            _ => {
+                in_skipped_add_column = false;
+                kept.push(action.clone());
+            }
+        }
+    }
+    Cow::Owned(kept)
 }
 
 /// True when an `ADD PRIMARY KEY` or `ADD UNIQUE ... USING INDEX` of `at`
@@ -320,7 +379,8 @@ fn apply_column_change(table: &mut TableState, action: &AlterTableAction) {
                 col.default_expr = None;
             }
         }
-        AlterTableAction::DropColumn { .. }
+        AlterTableAction::IfColumnNotExists { .. }
+        | AlterTableAction::DropColumn { .. }
         | AlterTableAction::DropConstraint { .. }
         | AlterTableAction::AddConstraint { .. }
         | AlterTableAction::ValidateConstraint { .. }

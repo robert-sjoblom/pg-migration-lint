@@ -183,6 +183,14 @@ impl<N> AlterTable<N> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlterTableAction<N = ResolvedName> {
     AddColumn(ColumnDef),
+    /// The `IF NOT EXISTS` of an `ADD COLUMN IF NOT EXISTS column_name`. It
+    /// directly precedes that subcommand's `AddColumn`. When the table has
+    /// the column, PostgreSQL skips the subcommand, inline constraints
+    /// included (`verify/tests/other/add_column_if_not_exists.sql`), and so
+    /// does replay. Rules judge the `AddColumn` as written.
+    IfColumnNotExists {
+        column_name: String,
+    },
     DropColumn {
         name: String,
     },

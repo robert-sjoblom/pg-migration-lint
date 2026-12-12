@@ -389,6 +389,51 @@ fn test_parse_alter_table_drop_column() {
     }
 }
 
+fn alter_table_action_kinds(sql: &str) -> Vec<String> {
+    let nodes = parse_sql(sql);
+    let [
+        Located {
+            node: IrNode::AlterTable(at),
+            ..
+        },
+    ] = nodes.as_slice()
+    else {
+        panic!("expected one ALTER TABLE, got: {nodes:?}");
+    };
+    at.actions
+        .iter()
+        .map(|action| match action {
+            AlterTableAction::AddColumn(column) => format!("AddColumn {}", column.name),
+            AlterTableAction::IfColumnNotExists { column_name } => {
+                format!("IfColumnNotExists {column_name}")
+            }
+            AlterTableAction::AddConstraint { origin, .. } => format!("AddConstraint {origin:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn add_column_if_not_exists_puts_the_guard_before_its_add_column() {
+    assert_eq!(
+        alter_table_action_kinds(
+            "ALTER TABLE orders
+                 ADD COLUMN a int UNIQUE,
+                 ADD COLUMN IF NOT EXISTS b int REFERENCES customers (id),
+                 ADD IF NOT EXISTS c int;"
+        ),
+        [
+            "AddColumn a",
+            "AddConstraint AddColumn",
+            "IfColumnNotExists b",
+            "AddColumn b",
+            "AddConstraint AddColumn",
+            "IfColumnNotExists c",
+            "AddColumn c",
+        ]
+    );
+}
+
 #[test]
 fn test_parse_alter_table_add_constraint() {
     let sql = "ALTER TABLE orders ADD CONSTRAINT fk_customer FOREIGN KEY (customer_id) REFERENCES customers(id);";

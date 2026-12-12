@@ -629,6 +629,8 @@ fn convert_alter_table(
 /// UNIQUE, CHECK) produces the column action *plus* constraint actions,
 /// which follow it with origin
 /// [`ConstraintOrigin::AddColumn`](crate::parser::ir::ConstraintOrigin::AddColumn).
+/// `ADD COLUMN IF NOT EXISTS` puts an
+/// [`AlterTableAction::IfColumnNotExists`] before the column action.
 fn convert_alter_table_cmd(
     cmd: &pg_query::protobuf::AlterTableCmd,
 ) -> Vec<AlterTableAction<QualifiedName>> {
@@ -637,7 +639,13 @@ fn convert_alter_table_cmd(
             match cmd.def.as_ref().and_then(|d| d.node.as_ref()) {
                 Some(NodeEnum::ColumnDef(col)) => {
                     let (col_def, inline_constraints) = convert_column_def(col);
-                    let mut result = vec![AlterTableAction::AddColumn(col_def)];
+                    let mut result = Vec::new();
+                    if cmd.missing_ok {
+                        result.push(AlterTableAction::IfColumnNotExists {
+                            column_name: col_def.name.clone(),
+                        });
+                    }
+                    result.push(AlterTableAction::AddColumn(col_def));
                     result.extend(
                         inline_constraints
                             .into_iter()
