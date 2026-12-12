@@ -63,7 +63,7 @@ dispatch_rules! {
 
 The `#[strum(serialize)]` attribute handles `as_str()`, `FromStr`, and `Display` automatically via strum derives.
 
-If the rule should be opt-in, also add it to the `matches!` in `RuleId::default_enabled()`.
+If the rule should be opt-in, also add it to the `matches!` in `RuleId::default_enabled()`, as PGM108 and PGM401-PGM403 are.
 
 ### 3. Add the module declaration
 

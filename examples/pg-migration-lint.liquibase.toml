@@ -62,4 +62,8 @@ fail_on = "critical"
 #   PGM403: CREATE TABLE IF NOT EXISTS for already-existing table (silent no-op)
 #
 # To turn them on: enabled = ["PGM401", "PGM402", "PGM403"]
+#
+# PGM108 (column uses varchar(n) instead of text) is opt-in too. varchar(255)
+# is how a string column is usually written in Liquibase, and a length limit is
+# often a deliberate constraint, so it is best left off here as well.
 enabled = []
