@@ -59,13 +59,15 @@ fn statement_findings(
             continue;
         };
 
-        let message = match using_index {
+        let target = using_index.as_deref().map(|idx_name| {
+            let relation = at.name.relation();
+            let target = UsingIndex::for_rule_deferring_to_pgm027(ctx, state, relation, idx_name);
+            (idx_name, target)
+        });
+        let message = match target {
+            Some((_, UsingIndex::OfAnotherTable { .. })) => None,
             _ if is_partitioned => partitioned_table_message(at, columns, using_index.as_deref()),
-            Some(idx_name) => using_index_message(
-                at,
-                idx_name,
-                UsingIndex::for_rule_deferring_to_pgm027(ctx, state, at.name.relation(), idx_name),
-            ),
+            Some((idx_name, target)) => using_index_message(at, idx_name, target),
             None => Some(format!(
                 "ADD UNIQUE on existing table '{table}' without USING INDEX \
                  on column(s) [{columns}]. Create a unique index CONCURRENTLY \
@@ -107,8 +109,9 @@ fn partitioned_table_message(
         None if at.only => None,
         None => Some(format!(
             "ADD UNIQUE on partitioned table '{table}' on column(s) [{columns}] \
-             builds an index on every partition under ACCESS EXCLUSIVE lock, and \
-             USING INDEX is not supported on a partitioned table. {ONLINE_PATH}",
+             holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
+             while it builds an index on each, and USING INDEX is not supported on a \
+             partitioned table. {ONLINE_PATH}",
             columns = columns.join(", "),
         )),
     }
@@ -209,6 +212,24 @@ mod tests {
             "got {}",
             findings[0].message
         );
+    }
+
+    #[test]
+    fn using_another_tables_index_on_a_partitioned_table_is_left_to_pgm027() {
+        let before = catalog_from_sql(&format!(
+            "{PARTITIONED_EVENTS}
+             CREATE TABLE customers (id bigint NOT NULL, at date NOT NULL);
+             CREATE UNIQUE INDEX customers_uq ON customers (id, at);"
+        ));
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE events ADD CONSTRAINT events_key UNIQUE USING INDEX customers_uq;",
+        ));
+
+        let findings = RuleId::Pgm017.check(&stmts, &ctx);
+        assert!(findings.is_empty(), "got {findings:?}");
     }
 
     #[test]
