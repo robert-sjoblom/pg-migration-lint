@@ -3,7 +3,9 @@ use std::{collections::HashSet, path::PathBuf};
 use pg_migration_lint::{Finding, input::sql::SqlLoader};
 use rstest::rstest;
 
-use crate::common::{changed_files_for, format_findings, lint_fixture, lint_fixture_rules};
+use crate::common::{
+    changed_files_for, format_findings, lint_fixture, lint_fixture_rules, location_count,
+};
 
 mod common;
 
@@ -45,7 +47,8 @@ fn test_enterprise_lint_all_finds_violations() {
 /// single changed file against one rule.
 ///
 /// `expected_count`:
-/// - `Some(n)` — assert exactly `n` findings
+/// - `Some(n)`: assert exactly `n` reported locations (a grouped finding counts once per
+///   location)
 /// - `None`    — assert at least one finding (non-empty)
 #[rstest]
 #[case::v007_create_index_no_concurrently(
@@ -66,7 +69,7 @@ fn test_enterprise_single_file_single_rule(
     match expected_count {
         Some(n) => {
             assert_eq!(
-                findings.len(),
+                location_count(&findings),
                 n,
                 "Expected {n} {rule_id} findings for {changed_file}. Got:\n  {}",
                 format_findings(&findings)

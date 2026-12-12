@@ -195,13 +195,24 @@ fn findings_before_suppression(
     all_findings
 }
 
-/// Helper: format findings for debug output in assertion messages.
+/// Helper: format findings for debug output in assertion messages. A grouped
+/// finding lists the line of every location it holds.
 pub fn format_findings(findings: &[Finding]) -> String {
     findings
         .iter()
-        .map(|f| format!("{} {} (line {})", f.rule_id, f.message, f.start_line))
+        .map(|f| {
+            let lines: Vec<String> = f.locations().map(|l| l.start_line.to_string()).collect();
+            let label = if lines.len() == 1 { "line" } else { "lines" };
+            format!("{} {} ({label} {})", f.rule_id, f.message, lines.join(", "))
+        })
         .collect::<Vec<_>>()
         .join("\n  ")
+}
+
+/// How many statements the findings report: a grouped finding counts once
+/// per location, so the count does not depend on `output.group_threshold`.
+pub fn location_count(findings: &[Finding]) -> usize {
+    findings.iter().map(|f| f.locations().count()).sum()
 }
 
 /// Normalize finding paths for snapshot stability across machines.
