@@ -255,9 +255,9 @@ Detects `ALTER TABLE ... ADD COLUMN` with a volatile function call as the DEFAUL
 Note: `now()` and `current_timestamp` are **STABLE** in PostgreSQL, not volatile. They are evaluated once at ALTER TABLE time and the single value is stored in the catalog — no table rewrite occurs.
 
 **Severity levels per finding**:
-- **Minor**: Known volatile functions (`random`, `gen_random_uuid`, `uuid_generate_v4`, `clock_timestamp`, `timeofday`, `txid_current`, `nextval`)
-- **Info**: Unknown function calls — developer should verify volatility
-- **No finding**: Stable functions (`now`, `current_timestamp`, `statement_timestamp`, etc.) and literal defaults
+- **Minor**: Known volatile functions (`random`, `gen_random_uuid`, `clock_timestamp`, `timeofday`, `nextval`)
+- **Info**: Unknown function calls: user-defined functions and extension functions such as `uuid_generate_v4` (uuid-ossp). The developer should verify volatility
+- **No finding**: Stable functions (`now`, `current_timestamp`, `statement_timestamp`, `txid_current`, etc.) and literal defaults
 
 **Example** (flagged):
 ```sql
@@ -283,12 +283,12 @@ Does not fire on `CREATE TABLE` (no existing rows to rewrite).
 Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most type changes require a full table rewrite under an ACCESS EXCLUSIVE lock.
 
 **Safe casts** (no finding):
-- `varchar(N)` → `varchar(M)` where M > N
+- `varchar(N)` → `varchar(M)` where M >= N
 - `varchar(N)` → `text`
-- `numeric(P,S)` → `numeric(P2,S)` where P2 > P and same scale
-- `varbit(N)` → `varbit(M)` where M > N
+- `numeric(P,S)` → `numeric(P2,S)` where P2 >= P and same scale
+- `varbit(N)` → `varbit(M)` where M >= N
 
-**Info cast**: `timestamp` → `timestamptz`. PostgreSQL skips the rewrite when the session `TimeZone` is `UTC` and rewrites the table otherwise, so check the time zone of the session that runs the migration.
+**Info cast**: `timestamp` → `timestamptz`. Without a `USING` clause and without a precision on the new type, PostgreSQL skips the table rewrite when the session `TimeZone` is `UTC` (or `GMT`, which has the same fixed zero offset) and rewrites the table otherwise, so check the time zone of the session that runs the migration. Indexes on the column are rebuilt even when the table is not rewritten, while the statement holds its ACCESS EXCLUSIVE lock. With a `USING` clause or a precision on the new type (`timestamptz(3)`), PostgreSQL rewrites the table in every time zone; the finding is INFO for these forms too.
 
 **Example** (bad):
 ```sql

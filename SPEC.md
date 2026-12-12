@@ -344,20 +344,20 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 #### PGM006 — Volatile default on column
 
-- **Severity**: MINOR for `ADD COLUMN` with a default that calls a function known to be volatile (`random()`, `gen_random_uuid()`, `uuid_generate_v4()`, `clock_timestamp()`, `timeofday()`, `txid_current()`, `nextval()` and the other functions `pg_proc` marks volatile). INFO for `ADD COLUMN` with a default that calls a function the rule does not know, and for every `SET DEFAULT` finding.
-- **Triggers**: `ALTER TABLE ... ADD COLUMN ... DEFAULT fn(...)` or `ALTER TABLE ... ALTER COLUMN ... SET DEFAULT fn(...)`, where the default is a function call and the function is volatile or unknown, on a table that is not created in the same set of changed files. Volatility comes from a table generated from PostgreSQL's `pg_proc` (`src/rules/fn_volatility.rs`, `verify/tests/rewrites/pgm006_fn_volatility.sql`); a function that is not in it, such as a user-defined or extension function, is unknown.
+- **Severity**: MINOR for `ADD COLUMN` with a default that calls a function known to be volatile (`random()`, `gen_random_uuid()`, `clock_timestamp()`, `timeofday()`, `nextval()` and the other functions `pg_proc` marks volatile). INFO for `ADD COLUMN` with a default that calls a function the rule does not know, such as `uuid_generate_v4()` from the `uuid-ossp` extension, and for every `SET DEFAULT` finding.
+- **Triggers**: `ALTER TABLE ... ADD COLUMN ... DEFAULT fn(...)` or `ALTER TABLE ... ALTER COLUMN ... SET DEFAULT fn(...)`, where the default is a function call and the function is volatile or unknown, on a table that is not created in the same set of changed files. Volatility comes from a table generated from PostgreSQL's `pg_proc` (`src/rules/fn_volatility.rs`, `verify/tests/volatility/pgm006_fn_volatility.sql`); a function that is not in it, such as a user-defined or extension function, is unknown.
 - **Does not fire when**:
   - The default is inline in `CREATE TABLE`: a new table has no rows to rewrite
   - The table is created in the same set of changed files
-  - The function is stable or immutable. `now()` is stable, not volatile: PostgreSQL evaluates it once and stores the value, without a rewrite
+  - The function is stable or immutable. `now()` is stable, not volatile: PostgreSQL evaluates it once and stores the value, without a rewrite. `txid_current()` is stable too
   - The default is not a function call: a literal, or an expression such as `CURRENT_TIMESTAMP`, a cast or an operator
 - **Note**: On PostgreSQL 11+, `ADD COLUMN` with a non-volatile default does not rewrite the table. A volatile default is evaluated for every existing row, which rewrites the table under an ACCESS EXCLUSIVE lock (`verify/tests/rewrites/pgm006_volatile_default_rewrite.sql`). `SET DEFAULT` never rewrites the table: it only changes the default of future inserts, and the finding says that existing rows are not backfilled.
 - **Message (ADD COLUMN, known volatile)**: `Column '{col}' on '{table}' uses '{fn}()' as default (known volatile). Unlike non-volatile defaults, this forces a full table rewrite under an ACCESS EXCLUSIVE lock — every existing row must be physically updated with a computed value. For large tables, this causes extended downtime. Consider adding the column without a default, then backfilling with batched UPDATEs.`
 - **Message (ADD COLUMN, nextval/serial)**: `Column '{col}' on '{table}' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite.`
 - **Message (ADD COLUMN, unknown function)**: `Column '{col}' on '{table}' uses function '{fn}()' as default. If this function is volatile (the default for user-defined functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead of a cheap catalog-only change. Verify the function's volatility classification.`
-- **Message (SET DEFAULT, known volatile)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' (known volatile). Note: SET DEFAULT only affects future INSERTs ...` (goes on to say that existing rows are not backfilled, and to use a batched UPDATE to populate them)
-- **Message (SET DEFAULT, nextval)**: `SET DEFAULT 'nextval()' on column '{col}' of '{table}' (serial/bigserial). This is standard usage ...` (goes on to say that existing rows are not backfilled)
-- **Message (SET DEFAULT, unknown function)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' uses a function default. If this function is volatile, note that SET DEFAULT only affects future INSERTs ...` (goes on to say that existing rows are not backfilled)
+- **Message (SET DEFAULT, known volatile)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' (known volatile). Note: SET DEFAULT only affects future INSERTs — existing rows are NOT backfilled. If you need to populate existing rows, use a batched UPDATE.`
+- **Message (SET DEFAULT, nextval)**: `SET DEFAULT 'nextval()' on column '{col}' of '{table}' (serial/bigserial). This is standard usage — suppress if intentional. Note: SET DEFAULT only affects future INSERTs — existing rows are NOT backfilled.`
+- **Message (SET DEFAULT, unknown function)**: `SET DEFAULT '{fn}()' on column '{col}' of '{table}' uses a function default. If this function is volatile, note that SET DEFAULT only affects future INSERTs — existing rows are NOT backfilled.`
 
 #### PGM007 — `ALTER COLUMN TYPE` on existing table causes table rewrite
 
@@ -369,7 +369,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `numeric(p,s)` → `numeric(p2,s)` where `p2 >= p` (same scale), or unconstrained `numeric`
   - `varbit(n)` → `varbit(m)` where `m >= n`, or unbounded `varbit`
 - Safe casts produce no finding. All other type changes fire as CRITICAL, with one exception:
-  - `timestamp` → `timestamptz` is reported as INFO instead of CRITICAL, with the same message. PostgreSQL skips the rewrite when the session `TimeZone` is `UTC` and rewrites the table otherwise (measured on PostgreSQL 14 to 19 in `verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`; the PostgreSQL 12 release notes list the change, and versions before 14 are not measured). The linter cannot see the session time zone.
+  - `timestamp` → `timestamptz` is reported as INFO instead of CRITICAL, with the same message. Without a `USING` clause and without a precision on the new type, PostgreSQL skips the table rewrite when the session `TimeZone` is `UTC` (or `GMT`, which has the same fixed zero offset) and rewrites the table otherwise. Indexes on the column are rebuilt even when the table is not rewritten, while the statement holds its ACCESS EXCLUSIVE lock. With a `USING` clause or a precision on the new type (`timestamptz(3)`), PostgreSQL rewrites the table in every time zone; the rule reports INFO for these forms too, as it compares only the type names. All of this is measured on PostgreSQL 14 to 19 in `verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`; the PostgreSQL 12 release notes list the change, and versions before 14 are not measured. The linter cannot see the session time zone.
 - `bit(n)` → `bit(m)` is not a safe cast: `bit(n)` is fixed-width, and PostgreSQL rejects the change without a `USING` clause (`verify/tests/rewrites/pgm007_alter_column_type_rewrite.sql`, which also measures the casts above).
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.` `{old_type}` is `unknown` when the catalog does not have the column.
 
@@ -951,7 +951,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 
 - **Severity**: MINOR
 - **Triggers**: Column type with `TypeName.name == "bpchar"` (pg_query canonical form for SQL `char`/`character`).
-- **Message**: `Column '{col}' on '{table}' uses '{type}'. The char(n) type pads with spaces, wastes storage, and is no faster than text or varchar in PostgreSQL. Use text or varchar instead.`, where `{type}` is `char({n})`, or `char` when the type has no length modifier.
+- **Message**: `Column '{col}' on '{table}' uses '{type}'. The char(n) type pads with spaces, wastes storage, and is no faster than text or varchar in PostgreSQL. Use text or varchar instead.`, where `{type}` is `char({n})`. `char` and `character` written without a length print `char(1)`; only a column written `bpchar` prints `char`.
 
 #### PGM104 — Column uses the `money` type
 
@@ -1077,8 +1077,9 @@ default_schema = "public"
 
 # Whether plain SQL files run inside a transaction the migration tool opens
 # (default: true when absent). Set to false when the tool runs each file
-# outside a transaction. Liquibase changesets carry their own
-# runInTransaction and ignore this. See PGM003 and PGM026.
+# outside a transaction. Liquibase ignores this: with the bridge a
+# changeset's own runInTransaction applies, and update-sql always assumes
+# true. See PGM003 and PGM026.
 run_in_transaction = true
 
 [liquibase]

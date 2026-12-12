@@ -92,10 +92,10 @@ pub enum CastSafety {
 /// cast, an INFO-level conditional cast, or an unsafe rewrite.
 ///
 /// Safe casts (no finding):
-/// - `varchar(N)` -> `varchar(M)` where M > N
+/// - `varchar(N)` -> `varchar(M)` where M >= N
 /// - `varchar(N)` -> `text` (text has no modifiers)
-/// - `numeric(P,S)` -> `numeric(P2,S)` where P2 > P and same scale
-/// - `varbit(N)` -> `varbit(M)` where M > N
+/// - `numeric(P,S)` -> `numeric(P2,S)` where P2 >= P and same scale
+/// - `varbit(N)` -> `varbit(M)` where M >= N
 ///
 /// INFO casts:
 /// - `timestamp` -> `timestamptz`
