@@ -268,8 +268,8 @@ binary_path = "/usr/local/bin/liquibase"
 strategy = "auto"
 
 [output]
-# Output formats to produce. One or more of: "sarif", "text"
-# ("sonarqube" was removed in 3.0 and is now a config error.)
+# Output formats to produce. One or more of: "sarif", "text", in any letter case.
+# Any other name is a config error. ("sonarqube" was removed in 3.0.)
 # Default: ["sarif"]
 formats = ["sarif"]
 
@@ -393,7 +393,8 @@ OPTIONS:
   --changed-files <list>           Comma-separated list of changed files to lint
   --changed-files-from <path>      Path to file containing changed file paths
                                    (one per line)
-  --format <format>                Override output format: sarif, text
+  --format <format>                Override output format with one of
+                                   sarif, text (in any letter case)
   --fail-on <severity>             Override exit code threshold:
                                    blocker, critical, major, minor, info, none
   --explain <rule>                 Print detailed explanation of a rule and exit
@@ -444,6 +445,8 @@ OPTIONS:
 When `--changed-files` is omitted, all migration files are linted.
 
 When `--format` is provided, it overrides the `[output].formats` setting from the config file with a single format. To produce multiple formats in one run, use the config file.
+
+Format names are read in any letter case, on the command line and in the config file. A name that is not a format, which includes a comma-separated list passed to `--format`, is an error: the tool exits 2 before it lints anything.
 
 ## Exit Codes
 
