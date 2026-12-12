@@ -306,6 +306,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
 - `schema-qualified/` - Schema-qualified names and cross-schema references
 - `suppressed/` - All violations suppressed, expect 0 findings
+- `unpadded-versions/` - File order: `V10__index_orders.sql` indexes without CONCURRENTLY the table `V2__create_orders.sql` creates, and gets PGM001 because `V2` is replayed before `V10`
 
 ## Important Constraints
 

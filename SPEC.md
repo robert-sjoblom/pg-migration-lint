@@ -81,7 +81,7 @@ strategy = "liquibase"  # or "filename_lexicographic"
 
 - `liquibase`: order derived from changelog include order
 - `filename_lexicographic`: sorted by filename (go-migrate convention), whatever the directory. Filenames are compared byte by byte, except that a run of ASCII digits compares as the number it writes: `V2__x.sql` comes before `V10__y.sql`, and `2_x.up.sql` before `10_y.up.sql`. Digit runs of equal width (zero-padded versions, timestamps) order as in a plain text comparison. Names that differ only in leading zeros (`V01__x.sql`, `V1__x.sql`) are ordered by the text comparison. Each down migration is then moved to follow its up migration (§2.1).
-  - **Limitation, dotted versions**: only digit runs are compared as numbers. A Flyway version with several parts is not read as one version, so `V1.1__x.sql` sorts before `V1__y.sql`, as `.` sorts before `_`.
+  - **Limitation, versions with several parts**: only digit runs are compared as numbers. A Flyway version with several parts, written with a dot (`V1.1`) or an underscore (`V1_1`), is not read as one version. `V1.1__x.sql` sorts before `V1__y.sql`, as `.` sorts before `_`, and `V1_1__x.sql` sorts before `V1__y.sql`, as `1` sorts before `_`. Flyway runs `V1` first. A rule that needs what `V1__y.sql` creates can then miss a finding in the later file.
 
 ---
 

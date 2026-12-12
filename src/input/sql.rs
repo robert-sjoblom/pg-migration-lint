@@ -904,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn test_loader_directory() {
+    fn the_loader_sorts_a_directory_by_filename_and_skips_other_files() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
 
         // Create files in non-alphabetical order
@@ -934,7 +934,6 @@ mod tests {
 
         assert_eq!(history.units.len(), 3);
 
-        // Should be sorted lexicographically
         assert_eq!(history.units[0].id, "V001__create_table.sql");
         assert_eq!(history.units[1].id, "V002__add_index.sql");
         assert_eq!(history.units[2].id, "V003__alter.sql");
