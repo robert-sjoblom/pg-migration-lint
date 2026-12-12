@@ -569,6 +569,26 @@ mod tests {
     }
 
     #[test]
+    fn rule_ids_in_the_rules_lists_are_read_in_any_letter_case() {
+        let config =
+            parse_and_validate("[rules]\nenabled = [\"pgm401\"]\ndisabled = [\"Pgm501\"]").unwrap();
+        assert_eq!(config.rules.enabled, vec![crate::rules::RuleId::Pgm401]);
+        assert_eq!(config.rules.disabled, vec![crate::rules::RuleId::Pgm501]);
+    }
+
+    #[test]
+    fn the_same_rule_in_enabled_and_disabled_is_rejected_across_letter_case() {
+        let toml = "[rules]\nenabled = [\"pgm401\"]\ndisabled = [\"PGM401\"]";
+        let err = parse_and_validate(toml).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("PGM401 appear in both rules.enabled and rules.disabled"),
+            "Expected the enabled/disabled overlap error, got: {}",
+            err
+        );
+    }
+
+    #[test]
     fn test_disjoint_enabled_and_disabled_is_valid() {
         let toml = "[rules]\nenabled = [\"PGM401\"]\ndisabled = [\"PGM501\"]";
         assert!(parse_and_validate(toml).is_ok());

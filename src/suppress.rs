@@ -176,6 +176,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lower_case_rule_ids_suppress_like_upper_case_ones() {
+        let source = "-- pgm-lint:suppress-file pgm001\n-- pgm-lint:suppress pgm501\nCREATE INDEX idx_foo ON foo(id);\n";
+
+        let suppressions = parse_suppressions(source);
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm501, 3));
+    }
+
+    #[test]
     fn test_file_level_suppression() {
         let source = r#"
 -- pgm-lint:suppress-file PGM001,PGM501
