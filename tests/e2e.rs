@@ -656,20 +656,86 @@ fn validate_config_exits_2_and_names_each_missing_migrations_path() {
 }
 
 #[test]
-fn validate_config_checks_the_changelog_path_of_the_liquibase_strategy() {
+fn validate_config_passes_when_no_migrations_paths_are_configured() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
+
+    let output = validate_config_with_migrations_paths(tmp.path(), "[]");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("migrations paths: none configured"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
+}
+
+fn validate_liquibase_config_with_changelog_path(tmp: &Path) -> Output {
+    let config_path = tmp.join("pg-migration-lint.toml");
     std::fs::write(
         &config_path,
         "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n",
     )
     .expect("write config");
-
-    let output = run_lint(&[
+    run_lint(&[
         "--config",
         &config_path.to_string_lossy(),
         "--validate-config",
-    ]);
+    ])
+}
+
+#[test]
+fn validate_config_passes_when_the_liquibase_changelog_is_a_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+
+    let output = validate_liquibase_config_with_changelog_path(tmp.path());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("migrations path: found ("),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("liquibase sub-strategy: auto"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
+}
+
+#[test]
+fn validate_config_exits_2_when_the_liquibase_changelog_path_is_a_directory() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let changelog_dir = tmp.path().join("changelog.xml");
+    std::fs::create_dir_all(&changelog_dir).expect("create directory");
+
+    let output = validate_liquibase_config_with_changelog_path(tmp.path());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stdout: {stdout}");
+    assert!(
+        stdout.contains("migrations path: NOT a changelog file ("),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("Validation passed."), "stdout: {stdout}");
+    let expected = format!(
+        "Error: migrations path is a directory, but the liquibase strategy takes each path as a changelog file: {}",
+        changelog_dir.display()
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_config_checks_the_changelog_path_of_the_liquibase_strategy() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = validate_liquibase_config_with_changelog_path(tmp.path());
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");

@@ -642,6 +642,8 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
 
 /// Runs `--validate-config`: prints whether each `migrations.paths` entry
 /// exists and, for the Liquibase strategy, whether its tools can be found.
+/// The Liquibase loaders hand each entry to Liquibase as the changelog file,
+/// so a directory is an error there.
 ///
 /// # Errors
 ///
@@ -655,12 +657,22 @@ fn print_config_validation(config: &Config) -> Result<bool> {
     if config.migrations.paths.is_empty() {
         println!("  migrations paths: none configured");
     }
+    let needs_changelog_files = config.migrations.strategy == "liquibase";
     for path in &config.migrations.paths {
-        if path.exists() {
-            println!("  migrations path: found ({})", path.display());
-        } else {
+        if !path.exists() {
             println!("  migrations path: NOT found ({})", path.display());
             errors.push(format!("migrations path not found: {}", path.display()));
+        } else if needs_changelog_files && path.is_dir() {
+            println!(
+                "  migrations path: NOT a changelog file ({})",
+                path.display()
+            );
+            errors.push(format!(
+                "migrations path is a directory, but the liquibase strategy takes each path as a changelog file: {}",
+                path.display()
+            ));
+        } else {
+            println!("  migrations path: found ({})", path.display());
         }
     }
 
