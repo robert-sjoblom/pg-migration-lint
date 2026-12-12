@@ -1973,4 +1973,24 @@ mod tests {
             )]
         );
     }
+
+    #[rstest]
+    #[case::dropped_with_cascade("DROP TABLE customers CASCADE;", 0)]
+    #[case::renamed("ALTER TABLE customers RENAME TO clients;", 1)]
+    fn dropping_the_index_reports_only_a_foreign_key_that_still_exists(
+        #[case] earlier_migration: &str,
+        #[case] expected_findings: usize,
+    ) {
+        let history = format!(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (id int PRIMARY KEY, customer_id int REFERENCES customers (id));
+             CREATE INDEX idx_orders_customer_id ON orders (customer_id);
+             {earlier_migration}"
+        );
+
+        let findings =
+            lines_and_messages_for_change(&history, "DROP INDEX idx_orders_customer_id;");
+
+        assert_eq!(findings.len(), expected_findings, "got {findings:?}");
+    }
 }
