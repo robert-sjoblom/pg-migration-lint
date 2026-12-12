@@ -362,7 +362,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `varbit(n)` → `varbit(m)` where `m > n`
   - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
 - Safe casts produce no finding. All other type changes fire as CRITICAL.
-- **Arrays**: the allowlist is for scalar types. When the old or the new type is an array (`text[]`, `varchar(20)[]`, `int ARRAY`), only a change to the identical array type is safe; `varchar(10)[]` → `varchar(20)[]` and `varchar(20)[]` → `text[]` rewrite the table and fire as CRITICAL (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`). Messages show an array type with `[]`.
+- **Arrays**: the allowlist is for scalar types. When the old or the new type is an array (`text[]`, `varchar(20)[]`, `int ARRAY`), only a change to the identical array type is safe (`numeric(10)[]` and `numeric(10,0)[]` are one type); `varchar(10)[]` → `varchar(20)[]` and `varchar(20)[]` → `text[]` rewrite the table and fire as CRITICAL (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`). Messages show an array type with `[]`.
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table

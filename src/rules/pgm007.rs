@@ -108,7 +108,7 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
     // as varchar(10)[] to varchar(20)[] or varchar(20)[] to text[]
     // (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`).
     if old.is_array || new.is_array {
-        return if old == new {
+        return if is_identical_array_type(old, new) {
             CastSafety::Safe
         } else {
             CastSafety::Unsafe
@@ -145,6 +145,20 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
     }
 
     CastSafety::Unsafe
+}
+
+/// Whether two array types are one type. `numeric(P)[]` and `numeric(P,0)[]`
+/// are the same type written two ways.
+fn is_identical_array_type(old: &TypeName, new: &TypeName) -> bool {
+    if old == new {
+        return true;
+    }
+    old.is_array
+        && new.is_array
+        && is_numeric_type(&old.name.to_lowercase())
+        && is_numeric_type(&new.name.to_lowercase())
+        && normalize_numeric_modifiers(&old.modifiers)
+            == normalize_numeric_modifiers(&new.modifiers)
 }
 
 /// Check if a type name is a varchar variant.
@@ -325,6 +339,16 @@ mod tests {
         "tags TYPE numeric(12,2)[]",
         "numeric(10,2)[] \u{2192} numeric(12,2)[]"
     )]
+    #[case::numeric_array_scale_change(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,2)[]",
+        "numeric(10)[] \u{2192} numeric(10,2)[]"
+    )]
+    #[case::numeric_array_to_scalar_of_the_same_precision(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,0) USING tags[1]",
+        "numeric(10)[] \u{2192} numeric(10,0)"
+    )]
     fn array_type_change_is_critical_and_names_the_array_types(
         #[case] existing_column: &str,
         #[case] alter_column: &str,
@@ -348,6 +372,8 @@ mod tests {
     #[case::bounded_element("tags varchar(20)[]", "tags TYPE varchar(20)[]")]
     #[case::unbounded_element("tags text[]", "tags TYPE text[]")]
     #[case::dimensions_are_not_part_of_the_type("tags text[]", "tags TYPE text[][]")]
+    #[case::numeric_scale_zero_written_out("tags numeric(10)[]", "tags TYPE numeric(10,0)[]")]
+    #[case::numeric_scale_zero_left_out("tags numeric(10,0)[]", "tags TYPE numeric(10)[]")]
     fn change_to_the_identical_array_type_is_not_reported(
         #[case] existing_column: &str,
         #[case] alter_column: &str,

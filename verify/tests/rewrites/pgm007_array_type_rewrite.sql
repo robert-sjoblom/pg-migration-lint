@@ -21,10 +21,11 @@ CREATE TABLE test_arr(
     tags varchar(10)[],
     scalar_tag varchar(10),
     amounts numeric(10,2)[],
+    counts numeric(10)[],
     note text,
     labels text[]
 );
-INSERT INTO test_arr VALUES (1, ARRAY['a'], 'a', ARRAY[1.5], 'n', ARRAY['x']);
+INSERT INTO test_arr VALUES (1, ARRAY['a'], 'a', ARRAY[1.5], ARRAY[2], 'n', ARRAY['x']);
 
 SELECT rewrite_trap_reset();
 ALTER TABLE test_arr ALTER COLUMN scalar_tag TYPE varchar(20);
@@ -58,6 +59,10 @@ SELECT assert_eq(
 SELECT rewrite_trap_reset();
 ALTER TABLE test_arr ALTER COLUMN amounts TYPE numeric(12,2)[];
 SELECT assert_true(rewrite_trap_fired(), 'numeric(10,2)[]->numeric(12,2)[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr ALTER COLUMN counts TYPE numeric(10,0)[];
+SELECT assert_false(rewrite_trap_fired(), 'numeric(10)[]->numeric(10,0)[] does NOT rewrite: one type written two ways');
 
 SELECT assert_eq(
     statement_error('ALTER TABLE test_arr ALTER COLUMN note TYPE text[]'),
