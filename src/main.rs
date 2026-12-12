@@ -109,6 +109,11 @@ enum RuleListFilter {
 enum Commands {
     /// Run the GitHub Action PR-review workflow: fetch a pull request's
     /// changed files, lint them, and post findings back as PR comments.
+    ///
+    /// The REST API base URL is read from `$GITHUB_API_URL` and has no
+    /// flag: set it to `https://<host>/api/v3` for GitHub Enterprise
+    /// Server. When it is unset or empty the API is
+    /// `https://api.github.com`.
     GithubReview(GithubReviewArgs),
 }
 

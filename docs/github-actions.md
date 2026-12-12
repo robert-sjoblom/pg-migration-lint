@@ -90,6 +90,14 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 
 A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.
 
+### GitHub Enterprise Server
+
+The `github-review` step calls the REST API at `GITHUB_API_URL`. GitHub documents that the runner sets it to `https://<your-host>/api/v3` on GitHub Enterprise Server, so that step needs no extra input. Outside Actions, set `GITHUB_API_URL` yourself when you run `pg-migration-lint github-review` against an Enterprise Server; when it is unset or empty the API is `https://api.github.com`.
+
+The step before it, which downloads the release binary, does not read `GITHUB_API_URL`. It runs the `gh` CLI with `GH_TOKEN` set to the `github-token` input and names no host, and it fetches the release assets of the repository the action was loaded from. The action sets neither `GH_HOST` nor `GH_ENTERPRISE_TOKEN` and has no input for either, so on Enterprise Server the download is not known to work.
+
+None of this has been tested against a real Enterprise Server installation.
+
 ## Uploading SARIF to Code Scanning
 
 This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. Upload it with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
