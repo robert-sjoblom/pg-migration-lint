@@ -3629,6 +3629,7 @@ mod drop_index_of_constraint;
 mod generated_names;
 mod implicit_index_names;
 mod inline_primary_key;
+mod like_clause;
 mod rename_constraint;
 mod rename_index;
 mod rename_onto_taken_name;

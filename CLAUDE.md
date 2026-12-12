@@ -72,7 +72,7 @@ The IR is generic over its relation-name type `N`, and so are `CreateTable`, `Al
 
 `TransactionControl` is `Begin` (`BEGIN`, `START TRANSACTION`), `Commit` (`COMMIT`, `END`) or `Rollback` (`ROLLBACK`, `ABORT`). `... AND CHAIN` becomes two nodes, the end then `Begin`. Savepoints, `ROLLBACK TO` and two-phase commit stay `Ignored`. Replay treats it as a no-op.
 
-`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field.
+`CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field. Its `like_clauses` hold each `LIKE source [INCLUDING ...]` element (`LikeClause { source, including_defaults, including_indexes }`).
 
 Supporting types:
 - `QualifiedName { schema: Option<String>, name }` - a relation name as written in the SQL (parser output); `resolve(default_schema)` turns it into a `ResolvedName`
@@ -120,6 +120,7 @@ Key methods on `TableState`:
 The catalog tracks:
 - Table creation/deletion
 - Column additions/modifications/deletions (including type changes)
+- `CREATE TABLE x (LIKE y ...)`: `x` gets `y`'s columns, and with `INCLUDING INDEXES` or `INCLUDING ALL` its indexes and PRIMARY KEY and UNIQUE constraints under generated names
 - Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together
 - Primary key existence
@@ -292,6 +293,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
 - `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations (PGM027 negative case)
 - `clean/` - All migrations correct, expect 0 findings
+- `create-table-like/` - `CREATE TABLE orders_new (LIKE orders INCLUDING ALL)` of a table with a primary key (PGM502 negative case), and a later file whose index duplicates a copied one (PGM508)
 - `down-migrations/` - A `_down.sql` that drops the table its up creates; the later `V002__index_users_email.sql` must still see the table (down migrations never change the replayed schema)
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it

@@ -773,6 +773,7 @@ mod repeated_findings_tests {
                 if_not_exists: false,
                 partition_by: None,
                 partition_of: None,
+                like_clauses: vec![],
             }),
             span: SourceSpan::at(line, line),
         }
@@ -900,6 +901,7 @@ mod strip_prefix_hunk_routing_tests {
             if_not_exists: false,
             partition_by: None,
             partition_of: None,
+            like_clauses: vec![],
         };
 
         let statement = Located {

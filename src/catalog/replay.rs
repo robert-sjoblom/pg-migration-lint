@@ -138,6 +138,21 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
         parent_table: parent_key.clone(),
     };
 
+    for like in &ct.like_clauses {
+        if let Some(source) = catalog.get_table(like.source.relation()) {
+            table.columns.extend(source.columns.iter().map(|column| {
+                ColumnState {
+                    has_default: column.has_default && like.including_defaults,
+                    default_expr: column
+                        .default_expr
+                        .clone()
+                        .filter(|_| like.including_defaults),
+                    ..column.clone()
+                }
+            }));
+        }
+    }
+
     // For PARTITION OF, inherit columns from the parent table if it exists.
     if let Some(ref pk) = parent_key
         && let Some(parent) = catalog.get_table(pk)
@@ -168,7 +183,99 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
     }
 
     catalog.insert_table(table);
+    for like in ct.like_clauses.iter().filter(|like| like.including_indexes) {
+        copy_indexes_of_like_source(catalog, &ct.name, like.source.relation());
+    }
     warning
+}
+
+/// Give `table` a copy of each index of `source`, as `LIKE source INCLUDING
+/// INDEXES` does: an unnamed PRIMARY KEY or UNIQUE constraint for an index
+/// that backs one, and an unnamed index for any other. PostgreSQL generates
+/// a name for each as for one written without a name
+/// (`verify/tests/naming/like_including_indexes.sql`), so they are replayed
+/// as the statements that would create them.
+///
+/// A partition has the indexes of its partitioned parent, which the catalog
+/// keeps on the parent only, so those are copied from there.
+fn copy_indexes_of_like_source(catalog: &mut Catalog, table: &ResolvedName, source: &RelationName) {
+    let Some(source) = catalog.get_table(source) else {
+        return;
+    };
+    let parent = source
+        .parent_table
+        .as_ref()
+        .and_then(|parent| catalog.get_table(parent));
+    let propagated_from_parent = |index: &&IndexState| {
+        !index.only
+            && !source.indexes.iter().any(|own| {
+                own.entries == index.entries
+                    && own.unique == index.unique
+                    && own.where_clause == index.where_clause
+                    && own.access_method == index.access_method
+            })
+    };
+    let indexes_with_owner: Vec<(&TableState, &IndexState)> = source
+        .indexes
+        .iter()
+        .map(|index| (source, index))
+        .chain(parent.into_iter().flat_map(|parent| {
+            parent
+                .indexes
+                .iter()
+                .filter(propagated_from_parent)
+                .map(move |index| (parent, index))
+        }))
+        .collect();
+
+    let copied_constraints: Vec<AlterTableAction> = indexes_with_owner
+        .iter()
+        .filter_map(
+            |(owner, index)| match owner.constraint_backed_by(&index.name)? {
+                ConstraintState::PrimaryKey { columns, .. } => Some(TableConstraint::PrimaryKey {
+                    name: None,
+                    columns: columns.clone(),
+                    include_columns: Vec::new(),
+                    using_index: None,
+                }),
+                ConstraintState::Unique { columns, .. } => Some(TableConstraint::Unique {
+                    name: None,
+                    columns: columns.clone(),
+                    include_columns: Vec::new(),
+                    using_index: None,
+                }),
+                _ => None,
+            },
+        )
+        .map(AlterTableAction::add_constraint)
+        .collect();
+    let copied_indexes: Vec<CreateIndex> = indexes_with_owner
+        .iter()
+        .filter(|(owner, index)| owner.constraint_backed_by(&index.name).is_none())
+        .map(|(_, index)| CreateIndex {
+            index_name: None,
+            table_name: table.clone(),
+            columns: index.entries.clone(),
+            include_columns: Vec::new(),
+            unique: index.unique,
+            concurrent: false,
+            if_not_exists: false,
+            where_clause: index.where_clause.clone(),
+            only: false,
+            access_method: index.access_method.clone(),
+        })
+        .collect();
+
+    apply_alter_table(
+        catalog,
+        &AlterTable {
+            name: table.clone(),
+            actions: copied_constraints,
+        },
+    );
+    for index in &copied_indexes {
+        let _warning = apply_create_index(catalog, index);
+    }
 }
 
 /// Handle ALTER TABLE: apply each action to the existing table.

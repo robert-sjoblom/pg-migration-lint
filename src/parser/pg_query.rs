@@ -8,10 +8,10 @@ use crate::catalog::generated_names::MAX_IDENTIFIER_BYTES;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, LikeClause,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -233,6 +233,7 @@ fn convert_create_table(
     let mut columns = Vec::new();
     let mut constraints = Vec::new();
     let mut not_null_columns = Vec::new();
+    let mut like_clauses = Vec::new();
 
     for elt in &create.table_elts {
         let node = match elt.node.as_ref() {
@@ -253,6 +254,7 @@ fn convert_create_table(
                     constraints.push(tc);
                 }
             }
+            NodeEnum::TableLikeClause(like) => like_clauses.push(convert_like_clause(like)),
             _ => {}
         }
     }
@@ -331,7 +333,22 @@ fn convert_create_table(
         if_not_exists: create.if_not_exists,
         partition_by,
         partition_of,
+        like_clauses,
     })
+}
+
+/// Convert a `LIKE source [INCLUDING ...]` element. `options` is PostgreSQL's
+/// `CREATE_TABLE_LIKE_*` bitmask, with every bit set for `INCLUDING ALL`
+/// (`spike_table_like_clause_option_bits` in `tests/pg_query_spike.rs`).
+fn convert_like_clause(like: &pg_query::protobuf::TableLikeClause) -> LikeClause<QualifiedName> {
+    const CREATE_TABLE_LIKE_DEFAULTS: u32 = 1 << 3;
+    const CREATE_TABLE_LIKE_INDEXES: u32 = 1 << 6;
+
+    LikeClause {
+        source: relation_to_qualified_name(like.relation.as_ref()),
+        including_defaults: like.options & CREATE_TABLE_LIKE_DEFAULTS != 0,
+        including_indexes: like.options & CREATE_TABLE_LIKE_INDEXES != 0,
+    }
 }
 
 /// Convert a constraint name to `Option<String>`, treating empty strings as `None`.

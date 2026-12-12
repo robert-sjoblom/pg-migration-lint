@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm502.md")]
 
-use crate::parser::ir::{IrNode, Located, TablePersistence};
+use crate::parser::ir::{CreateTable, IrNode, Located, TablePersistence};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Table without primary key";
@@ -30,6 +30,10 @@ pub(super) fn check(
                 continue;
             }
 
+            if copies_indexes_of_an_unknown_table(ct, ctx) {
+                continue;
+            }
+
             // Post-file check: look at catalog_after to see if a PK was added.
             let table_state = ctx.catalog_after.get_table(table_key);
             let has_pk = table_state.map(|t| t.has_primary_key).unwrap_or(false);
@@ -53,6 +57,19 @@ pub(super) fn check(
     }
 
     findings
+}
+
+/// True when `ct` has a `LIKE ... INCLUDING INDEXES` (or `ALL`) whose source
+/// table the catalog does not have, before or after the unit. Such a table
+/// may be created outside the tracked migrations, and whether it has a
+/// primary key to copy is then unknown.
+fn copies_indexes_of_an_unknown_table(ct: &CreateTable, ctx: &LintContext<'_>) -> bool {
+    ct.like_clauses.iter().any(|like| {
+        let source = like.source.relation();
+        like.including_indexes
+            && !ctx.catalog_before.has_table(source)
+            && !ctx.catalog_after.has_table(source)
+    })
 }
 
 #[cfg(test)]
@@ -547,5 +564,62 @@ mod tests {
             1,
             "Partial unique index should NOT suppress PGM502"
         );
+    }
+
+    #[rstest]
+    #[case::including_all("CREATE TABLE orders_copy (LIKE orders INCLUDING ALL);", &[])]
+    #[case::including_indexes("CREATE TABLE orders_copy (LIKE orders INCLUDING INDEXES);", &[])]
+    #[case::including_all_excluding_indexes(
+        "CREATE TABLE orders_copy (LIKE orders INCLUDING ALL EXCLUDING INDEXES);",
+        &["Table 'orders_copy' has no primary key."]
+    )]
+    #[case::plain_like(
+        "CREATE TABLE orders_copy (LIKE orders);",
+        &["Table 'orders_copy' has no primary key."]
+    )]
+    #[case::including_defaults_only(
+        "CREATE TABLE orders_copy (LIKE orders INCLUDING DEFAULTS);",
+        &["Table 'orders_copy' has no primary key."]
+    )]
+    #[case::source_without_a_primary_key(
+        "CREATE TABLE events_copy (LIKE events INCLUDING ALL);",
+        &["Table 'events_copy' has no primary key."]
+    )]
+    #[case::source_created_in_the_same_file(
+        "CREATE TABLE fresh (id bigint PRIMARY KEY);
+         CREATE TABLE fresh_copy (LIKE fresh INCLUDING ALL);",
+        &[]
+    )]
+    #[case::source_is_a_partition_of_a_parent_with_a_primary_key(
+        "CREATE TABLE measurements_staging (LIKE measurements_2026 INCLUDING ALL);",
+        &[]
+    )]
+    #[case::plain_like_of_a_partition_of_a_parent_with_a_primary_key(
+        "CREATE TABLE measurements_staging (LIKE measurements_2026);",
+        &["Table 'measurements_staging' has no primary key."]
+    )]
+    #[case::source_the_catalog_does_not_have(
+        "CREATE TABLE elsewhere_copy (LIKE elsewhere INCLUDING ALL);",
+        &[]
+    )]
+    #[case::plain_like_of_a_source_the_catalog_does_not_have(
+        "CREATE TABLE elsewhere_copy (LIKE elsewhere);",
+        &["Table 'elsewhere_copy' has no primary key."]
+    )]
+    fn like_copies_the_primary_key_only_with_including_indexes(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm502,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
+             CREATE TABLE events (kind text);
+             CREATE TABLE measurements (id bigint, taken_at timestamptz, PRIMARY KEY (id, taken_at))
+                 PARTITION BY RANGE (taken_at);
+             CREATE TABLE measurements_2026 PARTITION OF measurements
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+            change,
+        );
+        assert_eq!(messages, expected);
     }
 }
