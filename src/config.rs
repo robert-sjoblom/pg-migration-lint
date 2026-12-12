@@ -253,7 +253,8 @@ const SECTION_MIGRATIONS: &str = "\
     Default: [\"db/migrations\"]
 
   strategy = \"filename_lexicographic\"
-    Migration ordering strategy.
+    Migration ordering strategy. \"filename_lexicographic\" sorts by
+    filename, comparing a run of digits as a number (V2 before V10).
     Type: string
     Values: \"filename_lexicographic\", \"liquibase\"
     Default: \"filename_lexicographic\"
