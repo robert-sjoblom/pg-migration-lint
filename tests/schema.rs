@@ -236,7 +236,7 @@ fn test_multi_schema_custom_default_schema() {
     insta::assert_yaml_snapshot!(findings);
 }
 
-const PGM001_PGM027_PGM501: &[&str] = &["PGM001", "PGM027", "PGM501"];
+const PGM001_PGM002_PGM027_PGM501: &[&str] = &["PGM001", "PGM002", "PGM027", "PGM501"];
 
 fn default_schema_fixture_findings(default_schema: &str) -> Vec<(String, String, usize, String)> {
     let changed = changed_files_for("default-schema");
@@ -244,7 +244,7 @@ fn default_schema_fixture_findings(default_schema: &str) -> Vec<(String, String,
         "default-schema",
         &changed,
         default_schema,
-        PGM001_PGM027_PGM501,
+        PGM001_PGM002_PGM027_PGM501,
         &[],
         APPLY_SUPPRESSIONS,
     )
@@ -286,7 +286,7 @@ fn with_default_schema_public_a_bare_name_and_its_app_qualified_form_are_differe
         [
             finding(
                 "PGM501",
-                "V003__fk_between_bare_and_qualified.sql",
+                "V004__fk_between_bare_and_qualified.sql",
                 3,
                 "Foreign key on 'orders(customer_id)' has no covering index. Queries joining \
                  or filtering on these columns, and referential integrity checks, cause \
@@ -294,7 +294,7 @@ fn with_default_schema_public_a_bare_name_and_its_app_qualified_form_are_differe
             ),
             finding(
                 "PGM001",
-                "V004__index_name_taken_in_default_schema.sql",
+                "V005__index_name_taken_in_default_schema.sql",
                 4,
                 "CREATE INDEX on existing table 'app.invoices' should use CONCURRENTLY to \
                  avoid holding a SHARE lock that blocks writes."
@@ -324,24 +324,40 @@ fn with_default_schema_app_a_bare_name_and_its_app_qualified_form_are_the_same_t
             ),
             finding(
                 "PGM001",
-                "V002__qualified_name_of_bare_table.sql",
+                "V003__qualified_name_of_bare_table.sql",
                 3,
                 "CREATE INDEX on existing table 'app.orders' should use CONCURRENTLY to avoid \
                  holding a SHARE lock that blocks writes."
             ),
             finding(
                 "PGM001",
-                "V004__index_name_taken_in_default_schema.sql",
+                "V005__index_name_taken_in_default_schema.sql",
                 4,
                 "CREATE INDEX on existing table 'app.invoices' should use CONCURRENTLY to \
                  avoid holding a SHARE lock that blocks writes."
             ),
             finding(
                 "PGM027",
-                "V004__index_name_taken_in_default_schema.sql",
+                "V005__index_name_taken_in_default_schema.sql",
                 4,
                 "CREATE INDEX 'idx_customers_name' on table 'app.invoices' fails: index \
                  'idx_customers_name' on table 'customers' already has that name."
+            ),
+            finding(
+                "PGM002",
+                "V006__drop_index_by_bare_name.sql",
+                4,
+                "DROP INDEX 'idx_orders_customer_id' on existing table 'orders' should use \
+                 CONCURRENTLY to avoid holding an exclusive lock."
+            ),
+            finding(
+                "PGM501",
+                "V006__drop_index_by_bare_name.sql",
+                4,
+                "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                 'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                 Queries joining or filtering on these columns, and referential integrity \
+                 checks, cause sequential scans on the referencing table."
             ),
         ]
     );
