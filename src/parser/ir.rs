@@ -205,6 +205,12 @@ pub enum AlterTableAction<N = ResolvedName> {
         /// Only available if catalog provides it — not from the SQL itself.
         /// Rules that need old_type must look it up in the catalog.
         old_type: Option<TypeName>,
+        /// The `USING` expression, deparsed, when it computes a new value.
+        /// `None` without `USING`, and also when the expression is just the
+        /// column, alone or cast to the new type: PostgreSQL then converts
+        /// the column as it does without `USING`
+        /// (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
+        using: Option<String>,
     },
     /// SET NOT NULL on an existing column (requires ACCESS EXCLUSIVE lock).
     SetNotNull {

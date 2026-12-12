@@ -357,10 +357,12 @@ fn resolve_alter_table_action(
             column_name,
             new_type,
             old_type,
+            using,
         } => AlterTableAction::AlterColumnType {
             column_name,
             new_type,
             old_type,
+            using,
         },
         AlterTableAction::SetNotNull { column_name } => {
             AlterTableAction::SetNotNull { column_name }

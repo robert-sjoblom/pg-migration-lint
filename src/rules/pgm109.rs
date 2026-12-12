@@ -85,6 +85,7 @@ mod tests {
                 column_name: "reading".to_string(),
                 new_type: TypeName { name: "float4".to_string(), modifiers: vec![] },
                 old_type: None,
+                using: None,
             }],
         }))
     )]
