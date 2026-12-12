@@ -7,10 +7,10 @@
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, InsertSource, IrNode,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -155,9 +155,21 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
         NodeEnum::DropStmt(drop) => convert_drop_stmt(drop, raw_sql),
         NodeEnum::RenameStmt(rename) => vec![convert_rename_stmt(rename, raw_sql)],
         NodeEnum::TruncateStmt(trunc) => convert_truncate_stmt(trunc),
-        NodeEnum::InsertStmt(insert) => vec![convert_insert_stmt(insert)],
-        NodeEnum::UpdateStmt(update) => vec![convert_update_stmt(update)],
-        NodeEnum::DeleteStmt(delete) => vec![convert_delete_stmt(delete)],
+        NodeEnum::InsertStmt(_)
+        | NodeEnum::UpdateStmt(_)
+        | NodeEnum::DeleteStmt(_)
+        | NodeEnum::MergeStmt(_)
+        | NodeEnum::CopyStmt(_)
+        | NodeEnum::SelectStmt(_) => {
+            let row_changes = row_change_nodes(node);
+            if row_changes.is_empty() {
+                vec![IrNode::Ignored {
+                    raw_sql: raw_sql.to_string(),
+                }]
+            } else {
+                row_changes
+            }
+        }
         NodeEnum::ClusterStmt(cluster) => vec![convert_cluster_stmt(cluster)],
         NodeEnum::VacuumStmt(vacuum) => convert_vacuum_stmt(vacuum),
         NodeEnum::ReindexStmt(reindex) => vec![convert_reindex_stmt(reindex)],
@@ -1297,22 +1309,111 @@ fn convert_truncate_stmt(trunc: &pg_query::protobuf::TruncateStmt) -> Vec<IrNode
         .collect()
 }
 
-/// Convert an `InsertStmt` to `IrNode::InsertInto`.
-fn convert_insert_stmt(insert: &pg_query::protobuf::InsertStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(insert.relation.as_ref());
-    IrNode::InsertInto(InsertInto { table_name })
+/// The row-changing IR nodes of a statement: one per table it inserts into,
+/// updates or deletes from, in the order written. Empty for a statement that
+/// changes no rows (`SELECT`, `COPY ... TO`).
+///
+/// - The data-modifying statements of a `WITH` clause come first, each as the
+///   node it would be on its own. PostgreSQL allows them only in the
+///   statement's top-level `WITH`: it rejects one written on the `SELECT` of
+///   an `INSERT` (`verify/tests/other/pgm301_data_modifying_with_and_copy.sql`),
+///   so that one gives no node.
+/// - `MERGE` gives one node per kind of action among its `WHEN` clauses, all
+///   on the target table.
+/// - `COPY table FROM` inserts rows, so it gives an `InsertInto`.
+fn row_change_nodes(node: &NodeEnum) -> Vec<IrNode<QualifiedName>> {
+    let mut nodes = Vec::new();
+    match node {
+        NodeEnum::SelectStmt(select) => {
+            nodes.extend(with_clause_row_changes(select.with_clause.as_ref()));
+        }
+        NodeEnum::InsertStmt(insert) => {
+            nodes.extend(with_clause_row_changes(insert.with_clause.as_ref()));
+            nodes.push(IrNode::InsertInto(InsertInto {
+                table_name: relation_to_qualified_name(insert.relation.as_ref()),
+                source: InsertSource::Insert,
+            }));
+        }
+        NodeEnum::UpdateStmt(update) => {
+            nodes.extend(with_clause_row_changes(update.with_clause.as_ref()));
+            nodes.push(IrNode::UpdateTable(UpdateTable {
+                table_name: relation_to_qualified_name(update.relation.as_ref()),
+                in_merge: false,
+            }));
+        }
+        NodeEnum::DeleteStmt(delete) => {
+            nodes.extend(with_clause_row_changes(delete.with_clause.as_ref()));
+            nodes.push(IrNode::DeleteFrom(DeleteFrom {
+                table_name: relation_to_qualified_name(delete.relation.as_ref()),
+                in_merge: false,
+            }));
+        }
+        NodeEnum::MergeStmt(merge) => {
+            nodes.extend(with_clause_row_changes(merge.with_clause.as_ref()));
+            nodes.extend(merge_action_nodes(merge));
+        }
+        NodeEnum::CopyStmt(copy) if copy.is_from => {
+            if let Some(relation) = copy.relation.as_ref() {
+                nodes.push(IrNode::InsertInto(InsertInto {
+                    table_name: relation_to_qualified_name(Some(relation)),
+                    source: InsertSource::CopyFrom,
+                }));
+            }
+        }
+        _ => {}
+    }
+    nodes
 }
 
-/// Convert an `UpdateStmt` to `IrNode::UpdateTable`.
-fn convert_update_stmt(update: &pg_query::protobuf::UpdateStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(update.relation.as_ref());
-    IrNode::UpdateTable(UpdateTable { table_name })
+/// The row-changing nodes of the data-modifying statements in a `WITH` clause.
+fn with_clause_row_changes(
+    with_clause: Option<&pg_query::protobuf::WithClause>,
+) -> Vec<IrNode<QualifiedName>> {
+    with_clause
+        .into_iter()
+        .flat_map(|with| &with.ctes)
+        .filter_map(|cte| match cte.node.as_ref()? {
+            NodeEnum::CommonTableExpr(cte) => cte.ctequery.as_deref()?.node.as_ref(),
+            _ => None,
+        })
+        .flat_map(row_change_nodes)
+        .collect()
 }
 
-/// Convert a `DeleteStmt` to `IrNode::DeleteFrom`.
-fn convert_delete_stmt(delete: &pg_query::protobuf::DeleteStmt) -> IrNode<QualifiedName> {
-    let table_name = relation_to_qualified_name(delete.relation.as_ref());
-    IrNode::DeleteFrom(DeleteFrom { table_name })
+/// One node per kind of action among the `WHEN` clauses of a `MERGE`, in the
+/// order each kind first appears. `DO NOTHING` gives none.
+fn merge_action_nodes(merge: &pg_query::protobuf::MergeStmt) -> Vec<IrNode<QualifiedName>> {
+    use pg_query::protobuf::CmdType;
+
+    let target = || relation_to_qualified_name(merge.relation.as_ref());
+    let mut seen = Vec::new();
+    let mut nodes = Vec::new();
+    for clause in &merge.merge_when_clauses {
+        let Some(NodeEnum::MergeWhenClause(clause)) = clause.node.as_ref() else {
+            continue;
+        };
+        let command = clause.command_type();
+        if seen.contains(&command) {
+            continue;
+        }
+        seen.push(command);
+        match command {
+            CmdType::CmdInsert => nodes.push(IrNode::InsertInto(InsertInto {
+                table_name: target(),
+                source: InsertSource::Merge,
+            })),
+            CmdType::CmdUpdate => nodes.push(IrNode::UpdateTable(UpdateTable {
+                table_name: target(),
+                in_merge: true,
+            })),
+            CmdType::CmdDelete => nodes.push(IrNode::DeleteFrom(DeleteFrom {
+                table_name: target(),
+                in_merge: true,
+            })),
+            _ => {}
+        }
+    }
+    nodes
 }
 
 fn convert_cluster_stmt(cluster: &pg_query::protobuf::ClusterStmt) -> IrNode<QualifiedName> {

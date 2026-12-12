@@ -15,19 +15,23 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     existing_table_check::check_existing_table(statements, ctx, rule, |node| {
-        if let IrNode::DeleteFrom(df) = node {
-            Some((
-                &df.table_name,
-                format!(
-                    "DELETE FROM existing table '{}' in a migration. Unbatched deletes \
-                     hold row locks and generate significant WAL. Verify row volume \
-                     and consider batched execution.",
-                    df.table_name.display_name()
-                ),
-            ))
+        let IrNode::DeleteFrom(df) = node else {
+            return None;
+        };
+        let statement = if df.in_merge {
+            "MERGE with a DELETE action on"
         } else {
-            None
-        }
+            "DELETE FROM"
+        };
+        Some((
+            &df.table_name,
+            format!(
+                "{statement} existing table '{}' in a migration. Unbatched deletes \
+                 hold row locks and generate significant WAL. Verify row volume \
+                 and consider batched execution.",
+                df.table_name.display_name()
+            ),
+        ))
     })
 }
 
@@ -94,5 +98,28 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::merge_delete_action(
+        "MERGE INTO orders o USING staged s ON o.id = s.id WHEN MATCHED THEN DELETE;",
+        &["MERGE with a DELETE action on existing table 'orders' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution."]
+    )]
+    #[case::merge_without_delete_action(
+        "MERGE INTO orders o USING staged s ON o.id = s.id WHEN MATCHED THEN UPDATE SET status = s.status;",
+        &[]
+    )]
+    #[case::delete_in_with_of_insert(
+        "WITH gone AS (DELETE FROM orders RETURNING id) INSERT INTO staged SELECT id FROM gone;",
+        &["DELETE FROM existing table 'orders' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution."]
+    )]
+    fn test_other_statements_that_delete_rows(#[case] change: &str, #[case] expected: &[&str]) {
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm303,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
+             CREATE TABLE staged (id bigint PRIMARY KEY, status text);",
+            change,
+        );
+        assert_eq!(messages, expected);
     }
 }
