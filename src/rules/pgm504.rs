@@ -10,7 +10,7 @@ pub(super) const DESCRIPTION: &str = "RENAME TABLE on existing table";
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm504.md");
 
-pub(super) const DEFAULT_SEVERITY: Severity = Severity::Info;
+pub(super) const DEFAULT_SEVERITY: Severity = Severity::Major;
 
 pub(super) fn check(
     rule: impl Rule,

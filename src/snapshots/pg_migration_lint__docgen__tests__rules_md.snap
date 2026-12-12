@@ -294,12 +294,13 @@ A `USING` expression that computes a value (`USING upper(code)`) rewrites the ta
 ALTER TABLE orders ALTER COLUMN amount TYPE bigint;
 ```
 
-**Fix**:
+**Fix** (the swap ends in a column rename, which PGM505 reports. Nothing uses the name `amount_new` unless the application was pointed at it, so acknowledge the finding with a suppression comment):
 ```sql
 -- Create a new column, backfill, and swap:
 ALTER TABLE orders ADD COLUMN amount_new bigint;
 UPDATE orders SET amount_new = amount;
 ALTER TABLE orders DROP COLUMN amount;
+-- pgm-lint:suppress PGM505
 ALTER TABLE orders RENAME COLUMN amount_new TO amount;
 ```
 
@@ -1362,7 +1363,7 @@ When PGM503 fires, [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/r
 ### PGM504 — RENAME TABLE on existing table
 {: #pgm504}
 
-**Severity**: Info
+**Severity**: Major
 
 Detects `ALTER TABLE ... RENAME TO` on a pre-existing table. Renaming breaks all queries, views, and functions referencing the old name. The rename itself is instant DDL (metadata-only), but downstream breakage can be severe.
 
@@ -1386,7 +1387,7 @@ Does not fire when a replacement table with the old name is created in the same 
 ### PGM505 — RENAME COLUMN on existing table
 {: #pgm505}
 
-**Severity**: Info
+**Severity**: Major
 
 Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table, once per `RENAME COLUMN` statement. A column rename silently invalidates all queries, views, and application code referencing the old name.
 
@@ -1541,8 +1542,8 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM501](#pgm501) | Major | On | Foreign key without covering index on referencing columns |
 | [PGM502](#pgm502) | Major | On | Table without primary key |
 | [PGM503](#pgm503) | Info | On | UNIQUE NOT NULL used instead of PRIMARY KEY |
-| [PGM504](#pgm504) | Info | On | RENAME TABLE on existing table |
-| [PGM505](#pgm505) | Info | On | RENAME COLUMN on existing table |
+| [PGM504](#pgm504) | Major | On | RENAME TABLE on existing table |
+| [PGM505](#pgm505) | Major | On | RENAME COLUMN on existing table |
 | [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
 | [PGM508](#pgm508) | Info | On | Duplicate or redundant index detected (prefix of another index) |
 | [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
