@@ -122,27 +122,56 @@ impl Default for SqlLoader {
     }
 }
 
-/// Collect all `.sql` files from a directory (non-recursive).
+/// Collect all `.sql` files from a directory and its subdirectories.
+///
+/// Symbolic links to directories are not followed, so a link cycle cannot
+/// make the walk loop. A subdirectory that cannot be read is skipped with a
+/// warning on stderr; only the configured directory itself is fatal. The
+/// result is sorted by path, which only fixes the order of files with the
+/// same name; the caller sorts by filename.
 fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
-    let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io {
-        path: dir.to_path_buf(),
-        source: e,
-    })?;
-
     let mut files: Vec<PathBuf> = Vec::new();
+    let mut pending: Vec<PathBuf> = vec![dir.to_path_buf()];
 
-    for entry in entries {
-        let entry = entry.map_err(|e| LoadError::Io {
-            path: dir.to_path_buf(),
-            source: e,
-        })?;
+    while let Some(current) = pending.pop() {
+        let entries = match std::fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(e) if current != dir => {
+                eprintln!(
+                    "pg-migration-lint: skipping unreadable directory {}: {e}",
+                    current.display()
+                );
+                continue;
+            }
+            Err(e) => {
+                return Err(LoadError::Io {
+                    path: current.clone(),
+                    source: e,
+                });
+            }
+        };
 
-        let path = entry.path();
-        if path.is_file() && is_sql_file(&path) {
-            files.push(path);
+        for entry in entries {
+            let entry = entry.map_err(|e| LoadError::Io {
+                path: current.clone(),
+                source: e,
+            })?;
+
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|e| LoadError::Io {
+                path: path.clone(),
+                source: e,
+            })?;
+
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if path.is_file() && is_sql_file(&path) {
+                files.push(path);
+            }
         }
     }
 
+    files.sort();
     Ok(files)
 }
 
