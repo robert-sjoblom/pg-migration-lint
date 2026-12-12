@@ -254,7 +254,7 @@ fn run(args: Args) -> Result<bool> {
     };
 
     let mut all_findings = lint_history(history, &config, changed_files_arg);
-    strip_output_prefix(&mut all_findings, &config);
+    normalize_report_paths(&mut all_findings, &config);
 
     let formats: Vec<String> = if let Some(ref fmt) = args.format {
         vec![fmt.clone()]
@@ -299,7 +299,7 @@ fn run(args: Args) -> Result<bool> {
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
-/// See [`strip_output_prefix`] for why that step lives at each caller's
+/// See [`normalize_report_paths`] for why that step lives at each caller's
 /// report-writing site instead of here.
 ///
 /// Shared between the flat CLI mode (above) and the `github-review`
@@ -481,24 +481,25 @@ impl LintedFiles {
     }
 }
 
-/// Strips `config.output.strip_prefix` (if configured) from every finding's
-/// `file`, in place.
+/// Rewrites every finding's `file` to the path the reports name it by
+/// ([`paths::report_path`]): relative to the working directory, without a
+/// leading `./`, and with `config.output.strip_prefix` (if configured)
+/// removed.
 ///
-/// This is purely a report-display concern -- useful when running from a
-/// project root but a consumer (e.g. SonarQube) expects module-relative
-/// paths -- so it must only run at the point reports are actually written
-/// (the flat CLI mode's report-emission step, and `github::run`'s optional
-/// SARIF write), never before. `github::run` in particular must call this
-/// only after matching findings against its `hunks` map and posting PR
-/// comments: both need the raw, unstripped path GitHub's own API uses.
-fn strip_output_prefix(findings: &mut [Finding], config: &Config) {
-    let Some(ref prefix) = config.output.strip_prefix else {
-        return;
-    };
+/// This is purely a report-display concern, so it must only run at the
+/// point reports are actually written (the flat CLI mode's report-emission
+/// step, and `github::run`'s optional SARIF write), never before.
+/// `github::run` in particular must call this only after matching findings
+/// against its `hunks` map and posting PR comments: both need the path as
+/// `lint_history` returned it.
+fn normalize_report_paths(findings: &mut [Finding], config: &Config) {
+    let working_dir = std::env::current_dir().ok();
     for finding in findings {
-        if let Ok(stripped) = finding.file.strip_prefix(prefix) {
-            finding.file = stripped.to_path_buf();
-        }
+        finding.file = paths::report_path(
+            &finding.file,
+            working_dir.as_deref(),
+            config.output.strip_prefix.as_deref(),
+        );
     }
 }
 
@@ -945,7 +946,7 @@ mod repeated_findings_tests {
 /// same raw, GitHub-comparable path every finding started with to look it
 /// up in Task 3's `hunks` map (keyed by GitHub's own repo-root-relative
 /// `filename`s, never stripped). Stripping only happens afterward, at each
-/// caller's report-writing site (see [`strip_output_prefix`]).
+/// caller's report-writing site (see [`normalize_report_paths`]).
 #[cfg(all(test, feature = "github-review"))]
 mod strip_prefix_hunk_routing_tests {
     use super::*;
@@ -1090,12 +1091,12 @@ mod strip_prefix_hunk_routing_tests {
             "the PGM101 finding specifically must be among the inline entries"
         );
 
-        strip_output_prefix(&mut all_findings, &config);
+        normalize_report_paths(&mut all_findings, &config);
         assert!(
             all_findings
                 .iter()
                 .all(|f| f.file == Path::new("migrations/001-create-events.sql")),
-            "strip_output_prefix should still strip for report-writing purposes: {all_findings:?}"
+            "normalize_report_paths should still strip for report-writing purposes: {all_findings:?}"
         );
     }
 }

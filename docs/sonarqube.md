@@ -53,6 +53,10 @@ The changed file names come from the pull request, so the linter reads them from
 
 When using the config file, the `--format` flag is not needed -- the tool reads formats from `[output].formats` in the config.
 
+## File paths
+
+`filePath` is relative to the directory the linter runs in and has no leading `./`. Run the linter from the directory SonarQube uses as the project base directory, or set `strip_prefix` under `[output]` to remove a leading directory (`strip_prefix = "impl/"` turns `impl/db/V001.sql` into `db/V001.sql`).
+
 ## Repeated findings
 
 When one rule fires at least `group_threshold` times in one file (default 5, set under `[output]`), the findings are imported as one issue. The lowest-line finding is the primary location and the others are secondary locations, each with its own message. The issue's effort is the rule's effort times the number of findings in the group. Set `group_threshold = 0` to import one issue per finding.

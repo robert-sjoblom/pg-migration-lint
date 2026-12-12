@@ -186,7 +186,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let history = crate::load_migrations(&config)?;
     let mut all_findings = crate::lint_history(history, &config, Some(&changed_files));
 
-    // Must route findings against `hunks` before `crate::strip_output_prefix`
+    // Must route findings against `hunks` before `crate::normalize_report_paths`
     // runs below -- `hunks`' keys are never stripped.
     let paths = filter::PathNormalizer::from_env();
     let (inline, summary) = filter::split_findings(&all_findings, &hunks, &paths);
@@ -197,7 +197,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // feature, but lets consumers wire this into GitHub Code Scanning).
     // `strip_prefix` is applied now, for report display, since routing is
     // already decided.
-    crate::strip_output_prefix(&mut all_findings, &config);
+    crate::normalize_report_paths(&mut all_findings, &config);
     SarifReporter::new()
         .emit(&all_findings, &config.output.dir)
         .context("Failed to write SARIF report")?;
