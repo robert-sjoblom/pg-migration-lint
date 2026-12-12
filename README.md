@@ -187,6 +187,7 @@ paths = ["db/migrations"]
 # How to determine migration order.
 #   "filename_lexicographic" - sorted by filename (go-migrate, Flyway convention)
 #   "liquibase" - order derived from Liquibase changelog includes
+# Any other value is a config error (exit 2).
 # Default: "filename_lexicographic"
 strategy = "filename_lexicographic"
 
@@ -239,6 +240,7 @@ binary_path = "/usr/local/bin/liquibase"
 #   "auto" - tries bridge -> update-sql in order
 #   "bridge" - bridge JAR only
 #   "update-sql" - liquibase update-sql only
+# Any other value is a config error (exit 2), whatever [migrations] strategy is.
 # Default: "auto"
 strategy = "auto"
 

@@ -243,6 +243,14 @@ pub const MIGRATION_STRATEGIES: [&str; 2] = ["filename_lexicographic", "liquibas
 /// The values `[liquibase] strategy` accepts.
 pub const LIQUIBASE_STRATEGIES: [&str; 3] = ["auto", "bridge", "update-sql"];
 
+/// The message for a `key` whose `value` is none of the `valid` ones.
+pub fn unknown_value_message(key: &str, value: &str, valid: &[&str]) -> String {
+    format!(
+        "unknown {key} '{value}'. Valid values: {}",
+        valid.join(", ")
+    )
+}
+
 /// Valid section names for `--explain-config`.
 const VALID_SECTIONS: &[&str] = &["migrations", "liquibase", "output", "cli", "rules"];
 
@@ -475,9 +483,8 @@ impl Config {
         if valid.contains(&value) {
             return Ok(());
         }
-        Err(ConfigError::Validation(format!(
-            "unknown {key} '{value}'. Valid values: {}",
-            valid.join(", ")
+        Err(ConfigError::Validation(unknown_value_message(
+            key, value, valid,
         )))
     }
 
