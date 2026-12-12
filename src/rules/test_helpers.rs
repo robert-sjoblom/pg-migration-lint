@@ -248,12 +248,3 @@ pub fn fenced_blocks(rule_doc: &str) -> Vec<(&str, &str, &str)> {
     }
     blocks
 }
-
-/// The bodies of the `sql` blocks of a rule doc, in order.
-pub fn sql_blocks(rule_doc: &str) -> Vec<&str> {
-    fenced_blocks(rule_doc)
-        .into_iter()
-        .filter(|(_, language, _)| *language == "sql")
-        .map(|(_, _, body)| body)
-        .collect()
-}

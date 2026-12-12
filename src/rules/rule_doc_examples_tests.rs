@@ -249,16 +249,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm020, SHOP),
     schema(RuleId::Pgm021, SHOP),
     schema(RuleId::Pgm022, SHOP_WITH_INDEXES),
-    schema(
-        RuleId::Pgm023,
-        "CREATE TABLE authors (id bigint PRIMARY KEY, name text, email text);",
-    ),
-    schema_for_example(
-        RuleId::Pgm023,
-        "**Example** (the `SET DEFAULT` is reported",
-        "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
-         ALTER TABLE orders ADD CONSTRAINT orders_status_nn CHECK (status IS NOT NULL);",
-    ),
     schema(RuleId::Pgm024, PARTITIONED),
     schema(
         RuleId::Pgm025,

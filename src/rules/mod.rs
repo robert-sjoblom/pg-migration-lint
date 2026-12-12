@@ -8,6 +8,7 @@ pub use crate::rules::finding::{
     Finding, FindingLocation, dedup_findings, group_repeated_findings,
 };
 pub use crate::rules::lint_context::LintContext;
+pub use crate::rules::removed::RemovedRule;
 pub use crate::rules::rule_id::RuleId;
 pub use crate::rules::severity::Severity;
 pub use crate::rules::transaction_window::{
@@ -31,6 +32,7 @@ mod fn_volatility_tests;
 mod lint_context;
 mod partition_parent_lock;
 mod rejected_statements;
+mod removed;
 mod reserved_keywords;
 #[cfg(test)]
 mod reserved_keywords_tests;
@@ -68,7 +70,6 @@ mod pgm019;
 mod pgm020;
 mod pgm021;
 mod pgm022;
-mod pgm023;
 mod pgm024;
 mod pgm025;
 mod pgm026;
@@ -244,7 +245,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 57);
+        assert_eq!(RuleId::iter().count(), 56);
     }
 
     #[test]

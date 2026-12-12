@@ -33,7 +33,7 @@ use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::{SqlLoader, unpaired_down_warning};
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter};
-use pg_migration_lint::rules::{Rule, RuleId};
+use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
 use pg_migration_lint::{Config, Finding, LintPipeline, Severity};
@@ -548,14 +548,13 @@ fn load_config(config_path: &Option<PathBuf>) -> Result<pg_migration_lint::Confi
             if !path.exists() {
                 anyhow::bail!("Config file not found: {}", path.display());
             }
-            pg_migration_lint::Config::from_file(path).context("Failed to load configuration")
+            read_config_file(path)
         }
         None => {
             // Using default config path; missing file is OK.
             let default_path = PathBuf::from(DEFAULT_CONFIG_FILE);
             if default_path.exists() {
-                pg_migration_lint::Config::from_file(&default_path)
-                    .context("Failed to load configuration")
+                read_config_file(&default_path)
             } else {
                 eprintln!(
                     "Warning: Config file {} not found, using defaults",
@@ -567,7 +566,19 @@ fn load_config(config_path: &Option<PathBuf>) -> Result<pg_migration_lint::Confi
     }
 }
 
+fn read_config_file(path: &PathBuf) -> Result<pg_migration_lint::Config> {
+    let config =
+        pg_migration_lint::Config::from_file(path).context("Failed to load configuration")?;
+    for removed in &config.rules.removed {
+        eprintln!("{}", removed.warning());
+    }
+    Ok(config)
+}
+
 fn explain_rule(rule_id: &str) -> Result<()> {
+    if let Some(removed) = RemovedRule::find(rule_id) {
+        anyhow::bail!("{}", removed.notice());
+    }
     let parsed: RuleId = rule_id
         .parse()
         .map_err(|_| anyhow::anyhow!("Unknown rule: {}", rule_id))?;

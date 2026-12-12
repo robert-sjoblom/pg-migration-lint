@@ -188,11 +188,12 @@ impl Default for CliConfig {
 
 /// Configuration for rule selection.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(from = "WrittenRulesConfig")]
 pub struct RulesConfig {
     /// Rule IDs to disable globally (e.g., `["PGM006", "PGM101"]`).
     /// Findings from disabled rules are not emitted.
-    /// Invalid rule IDs cause a config-load error (exit 2).
-    #[serde(default)]
+    /// Invalid rule IDs cause a config-load error (exit 2). The ID of a
+    /// removed rule is left out and recorded in `removed`.
     pub disabled: Vec<crate::rules::RuleId>,
 
     /// Rule IDs to force-enable, overriding a rule's `default_enabled()`.
@@ -201,9 +202,89 @@ pub struct RulesConfig {
     /// to see which ones. Listing a rule here that is already enabled by
     /// default has no effect.
     /// Invalid rule IDs cause a config-load error (exit 2), as does listing
-    /// the same rule in both `enabled` and `disabled`.
-    #[serde(default)]
+    /// the same rule in both `enabled` and `disabled`. The ID of a removed
+    /// rule is left out and recorded in `removed`.
     pub enabled: Vec<crate::rules::RuleId>,
+
+    /// The removed rules that `disabled` and `enabled` named, one entry per
+    /// list and rule, `disabled` first.
+    #[serde(skip)]
+    pub removed: Vec<RemovedRuleSetting>,
+}
+
+/// A removed rule that a `[rules]` list names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedRuleSetting {
+    /// The list that names the rule: `rules.disabled` or `rules.enabled`.
+    pub setting: &'static str,
+    /// The rule it names.
+    pub rule: &'static crate::rules::RemovedRule,
+}
+
+impl RemovedRuleSetting {
+    /// The warning that tells the user the setting names a removed rule.
+    pub fn warning(&self) -> String {
+        self.rule.warning(self.setting)
+    }
+}
+
+#[derive(Deserialize)]
+struct WrittenRulesConfig {
+    #[serde(default)]
+    disabled: Vec<WrittenRuleId>,
+    #[serde(default)]
+    enabled: Vec<WrittenRuleId>,
+}
+
+enum WrittenRuleId {
+    Existing(crate::rules::RuleId),
+    Removed(&'static crate::rules::RemovedRule),
+}
+
+impl<'de> Deserialize<'de> for WrittenRuleId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id: String = Deserialize::deserialize(deserializer)?;
+        match crate::rules::RemovedRule::find(&id) {
+            Some(removed) => Ok(Self::Removed(removed)),
+            None => id
+                .parse()
+                .map(Self::Existing)
+                .map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl From<WrittenRulesConfig> for RulesConfig {
+    fn from(written: WrittenRulesConfig) -> Self {
+        let mut removed = Vec::new();
+        let disabled = existing_rule_ids(written.disabled, "rules.disabled", &mut removed);
+        let enabled = existing_rule_ids(written.enabled, "rules.enabled", &mut removed);
+        Self {
+            disabled,
+            enabled,
+            removed,
+        }
+    }
+}
+
+fn existing_rule_ids(
+    written: Vec<WrittenRuleId>,
+    setting: &'static str,
+    removed: &mut Vec<RemovedRuleSetting>,
+) -> Vec<crate::rules::RuleId> {
+    let mut existing = Vec::with_capacity(written.len());
+    for id in written {
+        match id {
+            WrittenRuleId::Existing(id) => existing.push(id),
+            WrittenRuleId::Removed(rule) => {
+                let mention = RemovedRuleSetting { setting, rule };
+                if !removed.contains(&mention) {
+                    removed.push(mention);
+                }
+            }
+        }
+    }
+    existing
 }
 
 impl RulesConfig {
@@ -384,6 +465,8 @@ const SECTION_RULES: &str = "\
   disabled = []
     Rule IDs to disable globally. Findings from disabled rules are not emitted.
     Example: [\"PGM006\", \"PGM101\"]
+    The ID of a removed rule is ignored, here and in enabled, with one
+    warning on stderr per list that names it.
     Type: list of strings
     Default: []
 
@@ -678,6 +761,52 @@ mod tests {
                 "PGM402".parse::<crate::rules::RuleId>().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn a_removed_rule_is_dropped_from_disabled_and_enabled() {
+        let toml =
+            "[rules]\ndisabled = [\"PGM023\", \"PGM101\"]\nenabled = [\"PGM401\", \"PGM023\"]";
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(config.rules.disabled, [crate::rules::RuleId::Pgm101]);
+        assert_eq!(config.rules.enabled, [crate::rules::RuleId::Pgm401]);
+    }
+
+    fn removed_rule_warnings(config: &Config) -> Vec<String> {
+        config
+            .rules
+            .removed
+            .iter()
+            .map(RemovedRuleSetting::warning)
+            .collect()
+    }
+
+    #[test]
+    fn a_removed_rule_in_disabled_and_enabled_is_recorded_once_per_list() {
+        let toml = "[rules]\nenabled = [\"PGM023\"]\ndisabled = [\"PGM023\", \"PGM023\"]";
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored",
+                "Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_without_removed_rules_records_none() {
+        let config = parse_and_validate("[rules]\ndisabled = [\"PGM101\"]").unwrap();
+        assert!(config.rules.removed.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_rule_next_to_a_removed_one_is_still_a_parse_error() {
+        let toml = "[rules]\ndisabled = [\"PGM023\", \"PGM999\"]";
+        assert!(matches!(
+            parse_and_validate(toml),
+            Err(ConfigError::Parse(_))
+        ));
     }
 
     #[test]

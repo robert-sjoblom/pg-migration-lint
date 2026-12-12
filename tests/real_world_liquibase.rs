@@ -114,12 +114,8 @@ mod bridge {
     }
 
     #[test]
-    fn one_add_column_tag_with_two_columns_is_advised_to_combine_its_alter_tables_though_liquibase_wrote_them()
-     {
-        assert_eq!(
-            reported("006-add-branch-contact-columns.xml"),
-            [(RuleId::Pgm023, 7)]
-        );
+    fn one_add_column_tag_with_two_columns_gets_no_finding() {
+        assert_eq!(reported("006-add-branch-contact-columns.xml"), []);
     }
 
     #[test]
@@ -132,7 +128,6 @@ mod bridge {
             [
                 (RuleId::Pgm007, 6),
                 (RuleId::Pgm007, 9),
-                (RuleId::Pgm023, 9),
                 (RuleId::Pgm108, 6),
             ]
         );
@@ -164,17 +159,10 @@ mod bridge {
     }
 
     #[test]
-    fn the_not_null_recipe_in_one_changeset_is_advised_to_combine_add_constraint_with_set_not_null_though_validate_runs_between_them()
-     {
-        let file_name = "011-add-fines-reviewed-on.xml";
-
+    fn the_not_null_recipe_in_one_changeset_is_reported_only_for_its_backfill_update() {
         assert_eq!(
-            reported(file_name),
-            [(RuleId::Pgm023, 10), (RuleId::Pgm302, 7)]
-        );
-        assert_one_contains(
-            &messages_of(RuleId::Pgm023, file_name),
-            "preceding statement at line 8",
+            reported("011-add-fines-reviewed-on.xml"),
+            [(RuleId::Pgm302, 7)]
         );
     }
 

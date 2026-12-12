@@ -901,6 +901,175 @@ fn test_explain_unknown_rule() {
 }
 
 #[test]
+fn explain_of_a_removed_rule_exits_2_and_says_when_it_was_removed() {
+    let output = run_lint(&["--explain", "PGM023"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: rule PGM023 was removed in 3.0\n"
+    );
+}
+
+fn lint_orders_migrations(rules_section: &str, migrations: &[(&str, &str)]) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations_dir).expect("create migrations dir");
+    for (file_name, sql) in migrations {
+        std::fs::write(migrations_dir.join(file_name), sql).expect("write migration");
+    }
+    let config_path = write_temp_config(tmp.path(), "migrations", "out", &["text"], "info");
+    let mut config = std::fs::read_to_string(&config_path).expect("read config");
+    config.push_str(rules_section);
+    std::fs::write(&config_path, config).expect("write config");
+
+    run_lint(&["--config", &config_path.to_string_lossy()])
+}
+
+fn removed_rule_warnings(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains("was removed in"))
+        .map(str::to_owned)
+        .collect()
+}
+
+const ORDERS_WITH_A_PRIMARY_KEY: &str = "CREATE TABLE orders (id bigint PRIMARY KEY);\n";
+
+#[test]
+fn a_removed_rule_in_rules_disabled_is_accepted_with_a_warning() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"PGM023\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        removed_rule_warnings(&output),
+        ["Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored"]
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_rules_enabled_is_accepted_with_a_warning() {
+    let output = lint_orders_migrations(
+        "\n[rules]\nenabled = [\"PGM023\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        removed_rule_warnings(&output),
+        ["Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored"]
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_both_rules_lists_is_warned_about_once_per_list() {
+    let output = lint_orders_migrations(
+        "\n[rules]\nenabled = [\"PGM023\"]\ndisabled = [\"PGM023\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        removed_rule_warnings(&output),
+        [
+            "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored",
+            "Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored",
+        ]
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+fn assert_stderr_says_nothing_about_the_removed_rule(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("PGM023"), "stderr: {stderr}");
+    assert!(!stderr.contains("was removed in"), "stderr: {stderr}");
+    assert!(!stderr.contains("unknown rule"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_removed_rule_in_a_suppress_file_comment_is_accepted_silently() {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress-file PGM023\nCREATE TABLE orders (id bigint PRIMARY KEY);\n",
+        )],
+    );
+
+    assert_stderr_says_nothing_about_the_removed_rule(&output);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_a_next_statement_comment_is_accepted_silently() {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress PGM023\nCREATE TABLE orders (id bigint PRIMARY KEY);\n",
+        )],
+    );
+
+    assert_stderr_says_nothing_about_the_removed_rule(&output);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_a_next_statement_comment_leaves_the_other_rules_of_the_comment_suppressed() {
+    let output = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress PGM023,PGM502\nCREATE TABLE orders (id bigint);\n",
+        )],
+    );
+
+    assert_stderr_says_nothing_about_the_removed_rule(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("PGM502"), "stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_removed_rule_in_a_comment_does_not_change_the_exit_code_of_a_failing_run() {
+    let without_the_comment = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "CREATE TABLE orders (id bigint);\n",
+        )],
+    );
+    let with_the_comment = lint_orders_migrations(
+        "",
+        &[(
+            "V001__create_orders.sql",
+            "-- pgm-lint:suppress PGM023\nCREATE TABLE orders (id bigint);\n",
+        )],
+    );
+
+    assert_eq!(without_the_comment.status.code(), Some(1));
+    assert_eq!(with_the_comment.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&with_the_comment.stdout).contains("PGM502"));
+    assert_stderr_says_nothing_about_the_removed_rule(&with_the_comment);
+}
+
+#[test]
+fn list_rules_with_a_config_that_names_a_removed_rule_warns_and_does_not_list_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(&config_path, "[rules]\ndisabled = [\"PGM023\"]\n").expect("write config");
+
+    let output = run_lint(&["--list-rules", "--config", &config_path.to_string_lossy()]);
+
+    assert_eq!(removed_rule_warnings(&output).len(), 1);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PGM023"));
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn test_list_rules_all() {
     let output = run_lint(&["--list-rules"]);
 

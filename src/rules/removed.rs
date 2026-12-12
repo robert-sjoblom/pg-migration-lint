@@ -1,0 +1,82 @@
+//! Rules that no longer exist.
+//!
+//! A removed rule's ID is still accepted wherever a user writes one, and
+//! selects nothing. A suppression comment that names it is read silently,
+//! because nobody should have to edit a migration that has already been
+//! applied. The configuration file is living, so a mention there is warned
+//! about.
+
+/// Every removed rule. Removing another rule adds one line here.
+const REMOVED_RULES: &[RemovedRule] = &[RemovedRule::new("PGM023", "3.0")];
+
+/// A rule that was removed, and the version that removed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedRule {
+    id: &'static str,
+    removed_in: &'static str,
+}
+
+impl RemovedRule {
+    const fn new(id: &'static str, removed_in: &'static str) -> Self {
+        Self { id, removed_in }
+    }
+
+    /// The removed rule with exactly this ID, if there is one.
+    pub fn find(id: &str) -> Option<&'static RemovedRule> {
+        REMOVED_RULES.iter().find(|removed| removed.id == id)
+    }
+
+    /// The rule's ID, such as `PGM023`.
+    pub fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// States that the rule was removed and in which version.
+    pub fn notice(&self) -> String {
+        format!("rule {} was removed in {}", self.id, self.removed_in)
+    }
+
+    /// The warning for a mention of the rule in the configuration setting
+    /// `setting`, such as `rules.disabled`.
+    pub fn warning(&self, setting: &str) -> String {
+        format!(
+            "Warning: rule '{}' in {setting} was removed in {} and is ignored",
+            self.id, self.removed_in
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::RuleId;
+
+    #[test]
+    fn pgm023_is_removed_in_3_0() {
+        let removed = RemovedRule::find("PGM023").expect("PGM023 is a removed rule");
+
+        assert_eq!(
+            removed.warning("rules.disabled"),
+            "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored"
+        );
+        assert_eq!(removed.notice(), "rule PGM023 was removed in 3.0");
+    }
+
+    #[test]
+    fn an_existing_rule_and_an_unknown_id_are_not_removed_rules() {
+        assert_eq!(RemovedRule::find("PGM001"), None);
+        assert_eq!(RemovedRule::find("PGM999"), None);
+        assert_eq!(RemovedRule::find("pgm023"), None);
+    }
+
+    #[test]
+    fn no_removed_rule_is_still_a_rule() {
+        for removed in REMOVED_RULES {
+            assert!(
+                removed.id().parse::<RuleId>().is_err(),
+                "{} is in REMOVED_RULES but RuleId still has it",
+                removed.id()
+            );
+        }
+    }
+}
