@@ -165,17 +165,40 @@ fn resolve_api_base_url(github_api_url_env: Option<String>) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
+/// Whether `url` is `http://` or `https://` followed by a host. The client
+/// accepts a base URL without them and then fails on the first request, with
+/// a message that does not name `GITHUB_API_URL`.
+fn has_http_scheme_and_host(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        url.strip_prefix(scheme)
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+    })
+}
+
 /// Builds the GitHub API client that authenticates with `github_token`
 /// against `api_base_url`, or against github.com when it is `None`.
+///
+/// # Errors
+///
+/// Returns an error that names `GITHUB_API_URL` when `api_base_url` is not
+/// an `http://` or `https://` URL with a host, and an error when the client
+/// cannot be built.
 fn build_api_client(
     github_token: String,
     api_base_url: Option<&str>,
 ) -> anyhow::Result<octocrab::Octocrab> {
     let builder = octocrab::Octocrab::builder().personal_token(github_token);
     let builder = match api_base_url {
-        Some(url) => builder.base_uri(url).with_context(|| {
-            format!("GITHUB_API_URL '{url}' is not a valid GitHub API base URL")
-        })?,
+        Some(url) => {
+            let invalid = || format!("GITHUB_API_URL '{url}' is not a valid GitHub API base URL");
+            if !has_http_scheme_and_host(url) {
+                anyhow::bail!(
+                    "{}: it must start with http:// or https:// and name a host",
+                    invalid()
+                );
+            }
+            builder.base_uri(url).with_context(invalid)?
+        }
         None => builder,
     };
     builder
@@ -738,6 +761,19 @@ mod tests {
     }
 
     #[test]
+    fn an_api_base_url_without_a_scheme_or_host_is_an_error_that_names_the_variable() {
+        for url in ["ghes.example.com", "127.0.0.1:8080", "/api/v3", "https://"] {
+            let error = build_api_client("token".to_string(), Some(url))
+                .expect_err("a URL without a scheme or a host is invalid");
+
+            assert!(
+                format!("{error:#}").contains(&format!("GITHUB_API_URL '{url}'")),
+                "{url}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
     fn resolve_token_prefers_explicit_value() {
         let result = resolve_token(
             Some("explicit-token".to_string()),
@@ -1120,6 +1156,61 @@ mod tests {
                 .expect("request against the enterprise base URL");
 
             assert_eq!(pull_request["number"], 1);
+        }
+
+        #[tokio::test]
+        async fn next_pages_keep_the_path_of_an_enterprise_server_api_base_url_once() {
+            let mock_server = MockServer::start().await;
+            let changed_file = |filename: &str| {
+                serde_json::json!([{
+                    "filename": filename,
+                    "status": "added",
+                    "additions": 0,
+                    "deletions": 0,
+                    "changes": 0,
+                    "contents_url": "https://example.com/contents"
+                }])
+            };
+            let next_page = format!(
+                "<{}/api/v3/repositories/7/pulls/1/files?page=2>; rel=\"next\"",
+                mock_server.uri()
+            );
+            Mock::given(method("GET"))
+                .and(path("/api/v3/repos/o/r/pulls/1/files"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(changed_file("a.sql"))
+                        .append_header("Link", next_page.as_str()),
+                )
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v3/repositories/7/pulls/1/files"))
+                .and(wiremock::matchers::query_param("page", "2"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    "Bearer enterprise-token",
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(changed_file("b.sql")))
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+            let api_base_url = format!("{}/api/v3", mock_server.uri());
+
+            let client = build_api_client("enterprise-token".to_string(), Some(&api_base_url))
+                .expect("client");
+            let (changed_files, _) = files::fetch_changed_files_and_hunks(&client, "o", "r", 1)
+                .await
+                .expect("both pages under the enterprise base URL");
+
+            assert_eq!(
+                changed_files,
+                [
+                    std::path::PathBuf::from("a.sql"),
+                    std::path::PathBuf::from("b.sql")
+                ]
+            );
         }
 
         async fn mount_empty_comment_listings(mock_server: &MockServer) {

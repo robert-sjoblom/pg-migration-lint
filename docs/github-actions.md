@@ -76,7 +76,11 @@ A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` what
 
 ### GitHub Enterprise Server
 
-The action calls the REST API at `GITHUB_API_URL`, which the runner sets to `https://<your-host>/api/v3` on GitHub Enterprise Server, so no extra input is needed there. Outside Actions, set `GITHUB_API_URL` yourself when you run `pg-migration-lint github-review` against an Enterprise Server; without it the API is `https://api.github.com`. This has not been tested against a real Enterprise Server installation.
+The `github-review` step calls the REST API at `GITHUB_API_URL`. GitHub documents that the runner sets it to `https://<your-host>/api/v3` on GitHub Enterprise Server, so that step needs no extra input. Outside Actions, set `GITHUB_API_URL` yourself when you run `pg-migration-lint github-review` against an Enterprise Server; when it is unset or empty the API is `https://api.github.com`.
+
+The step before it, which downloads the release binary, does not read `GITHUB_API_URL`. It runs the `gh` CLI with `GH_TOKEN` set to the `github-token` input and names no host, and it fetches the release assets of the repository the action was loaded from. The action sets neither `GH_HOST` nor `GH_ENTERPRISE_TOKEN` and has no input for either, so on Enterprise Server the download is not known to work.
+
+None of this has been tested against a real Enterprise Server installation.
 
 ## Uploading SARIF to Code Scanning
 
