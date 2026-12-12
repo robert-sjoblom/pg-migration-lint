@@ -28,6 +28,3 @@ ALTER TABLE products DROP COLUMN product_code;
 
 -- PGM011: DROP COLUMN silently removes primary key (account_id is the PK from V001)
 ALTER TABLE accounts DROP COLUMN account_id;
-
--- PGM012: DROP COLUMN silently removes foreign key (account_id references accounts from V001)
-ALTER TABLE addresses DROP COLUMN account_id;
