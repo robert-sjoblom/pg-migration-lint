@@ -195,35 +195,64 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
 /// a name for each as for one written without a name
 /// (`verify/tests/naming/like_including_indexes.sql`), so they are replayed
 /// as the statements that would create them.
+///
+/// A partition has the indexes of its partitioned parent, which the catalog
+/// keeps on the parent only, so those are copied from there.
 fn copy_indexes_of_like_source(catalog: &mut Catalog, table: &ResolvedName, source: &RelationName) {
     let Some(source) = catalog.get_table(source) else {
         return;
     };
-    let copied_constraints: Vec<AlterTableAction> = source
-        .constraints
-        .iter()
-        .filter_map(|constraint| match constraint {
-            ConstraintState::PrimaryKey { columns, .. } => Some(TableConstraint::PrimaryKey {
-                name: None,
-                columns: columns.clone(),
-                include_columns: Vec::new(),
-                using_index: None,
-            }),
-            ConstraintState::Unique { columns, .. } => Some(TableConstraint::Unique {
-                name: None,
-                columns: columns.clone(),
-                include_columns: Vec::new(),
-                using_index: None,
-            }),
-            _ => None,
-        })
-        .map(AlterTableAction::add_constraint)
-        .collect();
-    let copied_indexes: Vec<CreateIndex> = source
+    let parent = source
+        .parent_table
+        .as_ref()
+        .and_then(|parent| catalog.get_table(parent));
+    let propagated_from_parent = |index: &&IndexState| {
+        !index.only
+            && !source.indexes.iter().any(|own| {
+                own.entries == index.entries
+                    && own.unique == index.unique
+                    && own.where_clause == index.where_clause
+                    && own.access_method == index.access_method
+            })
+    };
+    let indexes_with_owner: Vec<(&TableState, &IndexState)> = source
         .indexes
         .iter()
-        .filter(|index| source.constraint_backed_by(&index.name).is_none())
-        .map(|index| CreateIndex {
+        .map(|index| (source, index))
+        .chain(parent.into_iter().flat_map(|parent| {
+            parent
+                .indexes
+                .iter()
+                .filter(propagated_from_parent)
+                .map(move |index| (parent, index))
+        }))
+        .collect();
+
+    let copied_constraints: Vec<AlterTableAction> = indexes_with_owner
+        .iter()
+        .filter_map(
+            |(owner, index)| match owner.constraint_backed_by(&index.name)? {
+                ConstraintState::PrimaryKey { columns, .. } => Some(TableConstraint::PrimaryKey {
+                    name: None,
+                    columns: columns.clone(),
+                    include_columns: Vec::new(),
+                    using_index: None,
+                }),
+                ConstraintState::Unique { columns, .. } => Some(TableConstraint::Unique {
+                    name: None,
+                    columns: columns.clone(),
+                    include_columns: Vec::new(),
+                    using_index: None,
+                }),
+                _ => None,
+            },
+        )
+        .map(AlterTableAction::add_constraint)
+        .collect();
+    let copied_indexes: Vec<CreateIndex> = indexes_with_owner
+        .iter()
+        .filter(|(owner, index)| owner.constraint_backed_by(&index.name).is_none())
+        .map(|(_, index)| CreateIndex {
             index_name: None,
             table_name: table.clone(),
             columns: index.entries.clone(),

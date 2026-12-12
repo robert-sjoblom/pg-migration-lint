@@ -590,6 +590,14 @@ mod tests {
          CREATE TABLE fresh_copy (LIKE fresh INCLUDING ALL);",
         &[]
     )]
+    #[case::source_is_a_partition_of_a_parent_with_a_primary_key(
+        "CREATE TABLE measurements_staging (LIKE measurements_2026 INCLUDING ALL);",
+        &[]
+    )]
+    #[case::plain_like_of_a_partition_of_a_parent_with_a_primary_key(
+        "CREATE TABLE measurements_staging (LIKE measurements_2026);",
+        &["Table 'measurements_staging' has no primary key."]
+    )]
     #[case::source_the_catalog_does_not_have(
         "CREATE TABLE elsewhere_copy (LIKE elsewhere INCLUDING ALL);",
         &[]
@@ -605,7 +613,11 @@ mod tests {
         let messages = messages_for_change(
             RuleId::Pgm502,
             "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
-             CREATE TABLE events (kind text);",
+             CREATE TABLE events (kind text);
+             CREATE TABLE measurements (id bigint, taken_at timestamptz, PRIMARY KEY (id, taken_at))
+                 PARTITION BY RANGE (taken_at);
+             CREATE TABLE measurements_2026 PARTITION OF measurements
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
             change,
         );
         assert_eq!(messages, expected);

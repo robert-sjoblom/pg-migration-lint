@@ -3,6 +3,7 @@
 -- @claim: INCLUDING ALL EXCLUDING INDEXES copies none of them; INCLUDING DEFAULTS copies defaults only
 -- @claim: A copied constraint or index gets the name an unnamed one would get on the new table, whatever the source's is named
 -- @claim: Foreign keys are never copied
+-- @claim: LIKE of a partition copies the indexes its partitioned parent gives it, and not an ON ONLY index of the parent
 -- @min_version: 14
 
 CREATE SCHEMA app;
@@ -81,3 +82,21 @@ SELECT assert_true(
 CREATE TABLE own_columns_copy (extra int, LIKE orders INCLUDING INDEXES, CONSTRAINT own_unique UNIQUE (extra));
 SELECT assert_eq(constraint_names('app.own_columns_copy', 'u'), 'own_columns_copy_code_key,own_unique',
     'a table with its own constraints gets the copied ones next to them');
+
+CREATE TABLE measurements (id bigint, taken_at timestamptz, PRIMARY KEY (id, taken_at))
+    PARTITION BY RANGE (taken_at);
+CREATE TABLE measurements_2026 PARTITION OF measurements
+    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE INDEX measurements_by_time ON measurements (taken_at);
+CREATE INDEX measurements_parent_only ON ONLY measurements (id);
+
+CREATE TABLE partition_copy (LIKE measurements_2026 INCLUDING ALL);
+SELECT assert_eq(constraint_names('app.partition_copy', 'p'), 'partition_copy_pkey',
+    'LIKE of a partition INCLUDING ALL copies the primary key that comes from the parent');
+SELECT assert_eq(index_names('app.partition_copy'),
+    'app.partition_copy_pkey,app.partition_copy_taken_at_idx',
+    'LIKE of a partition copies the parent index it has, and not the ON ONLY one');
+
+CREATE TABLE partition_plain_copy (LIKE measurements_2026);
+SELECT assert_eq(constraint_names('app.partition_plain_copy', 'p'), '<none>',
+    'LIKE of a partition without options copies no primary key');
