@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
+
+    <changeSet id="015-reset-enrolment-of-idle-members" author="fixture">
+        <sql>
+            WITH reset AS (
+                UPDATE members m SET enrolled_on = NULL
+                WHERE NOT EXISTS (SELECT 1 FROM loans l WHERE l.member_id = m.id)
+                RETURNING m.id
+            )
+            INSERT INTO member_changes (member_id, note)
+            SELECT id, 'enrolment reset' FROM reset;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

@@ -294,8 +294,10 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it
 - `go-migrate/` - go-migrate convention (.up.sql / .down.sql pairs)
+- `go-migrate-real-world/` - golang-migrate history of patterns seen in real migration histories (repartition by swap, `CONCURRENTLY` files, `DO` blocks, up and down files that do not pair by name); `tests/real_world_go_migrate.rs` pins the exact findings per file, wrong and missing ones included
 - `liquibase-fresh/` - Liquibase bridge on a fresh repo with every changeset changed, expect only PGM402
 - `liquibase-multi-schema/` - Liquibase bridge with multi-schema changelogs
+- `liquibase-real-world/` - Liquibase changelog of patterns seen in real migration histories (identity column, taken index name, nameless `<dropPrimaryKey>`, `<sqlFile>`, `dbms` preconditions, duplicate include, unresolved `${property}`, formatted SQL); `tests/real_world_liquibase.rs` pins the exact findings per file through the bridge, wrong and missing ones included
 - `liquibase-rollback/` - Liquibase changesets with `<rollback>` blocks (inline SQL, nested changes, `<sqlFile>`, a `changeSetId` reference, empty, rollback only) and a derived rollback; both loaders must emit only the forward SQL
 - `liquibase-xml/` - Liquibase XML bridge/update-sql parsing
 - `multi-schema/` - Cross-schema FKs, name isolation, drop isolation

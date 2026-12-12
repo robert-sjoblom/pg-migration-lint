@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS hold_notes_p2024_kind_idx;
