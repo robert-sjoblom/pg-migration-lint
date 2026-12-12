@@ -54,12 +54,37 @@ cat "$FRAMEWORK_SQL" | run_psql "$DB_NAME" > /dev/null 2>&1
 # Set test file name
 run_psql "$DB_NAME" -c "SELECT _set_test_file('$TEST_NAME');" > /dev/null 2>&1
 
-# Run test (pipe file content into container's psql)
+# Run test (pipe file content into container's psql). psql carries on after a
+# failed statement, and an assert_* call that raises an error records no row in
+# _verify_results. ECHO=errors makes psql print each failed statement after its
+# error, so the errors that lost an assertion can be told from the ones a test
+# provokes on purpose at top level. -L /dev/stderr puts psql's query log on the
+# same stream: every statement, then its result or its error, in file order.
+PSQL_LOG=$(cat "$TEST_FILE" | run_psql "$DB_NAME" -v ECHO=errors -L /dev/stderr 2>&1 > /dev/null)
 if [ -n "$VERBOSE" ]; then
-    cat "$TEST_FILE" | run_psql "$DB_NAME" 2>&1
-else
-    cat "$TEST_FILE" | run_psql "$DB_NAME" > /dev/null 2>&1
+    echo "$PSQL_LOG"
 fi
+
+# One line per failed statement that calls an assert_* function: the error
+# message, then the statement on one line. A call is looked for from the error
+# to the end of its statement, which takes in the CONTEXT lines (an assertion
+# called by a helper function) and leaves out what later statements print.
+ERRORED_ASSERTIONS=$(awk '
+    function flush_error() {
+        if (error != "" && calls_assertion) {
+            print error " in: " statement
+        }
+        error = ""; statement = ""; calls_assertion = 0; in_statement = 0
+    }
+    /^(ERROR|FATAL|PANIC):  / { flush_error(); error = $0; next }
+    error == "" { next }
+    /^\/?\*+ QUERY \*+\/?$/ { flush_error(); next }
+    in_statement && /^[A-Z]+:  / { flush_error(); next }
+    /^STATEMENT:  / { in_statement = 1; sub(/^STATEMENT:  /, "") }
+    tolower($0) ~ /(^|[^a-z0-9_])"?assert_(true|false|eq|explain_contains)"?[ ]*\(/ { calls_assertion = 1 }
+    in_statement { gsub(/[ \t]+/, " "); statement = statement (statement == "" ? "" : " ") $0 }
+    END { flush_error() }
+' <<< "$PSQL_LOG")
 
 # A sibling <test>.check.sh, if present, runs after the .sql file against the same
 # container/db and feeds its own pass/fail rows into _verify_results (for assertions
@@ -80,7 +105,7 @@ RESULTS=$(run_psql "$DB_NAME" -t -A -F '|' -c "SELECT label, passed, detail FROM
 # Clean up test database
 run_psql postgres -c "DROP DATABASE IF EXISTS \"$DB_NAME\";" 2>/dev/null || true
 
-if [ -z "$RESULTS" ]; then
+if [ -z "$RESULTS" ] && [ -z "$ERRORED_ASSERTIONS" ]; then
     echo "NO_RESULTS"
     exit 0
 fi
@@ -89,17 +114,26 @@ fi
 PASS_COUNT=0
 FAIL_COUNT=0
 
-while IFS='|' read -r label passed detail; do
-    if [ "$passed" = "t" ]; then
-        PASS_COUNT=$((PASS_COUNT + 1))
-        if [ -n "$VERBOSE" ]; then
-            echo "  PASS: $label"
+if [ -n "$RESULTS" ]; then
+    while IFS='|' read -r label passed detail; do
+        if [ "$passed" = "t" ]; then
+            PASS_COUNT=$((PASS_COUNT + 1))
+            if [ -n "$VERBOSE" ]; then
+                echo "  PASS: $label"
+            fi
+        else
+            FAIL_COUNT=$((FAIL_COUNT + 1))
+            echo "  FAIL: $label — $detail"
         fi
-    else
+    done <<< "$RESULTS"
+fi
+
+if [ -n "$ERRORED_ASSERTIONS" ]; then
+    while IFS= read -r errored_assertion; do
         FAIL_COUNT=$((FAIL_COUNT + 1))
-        echo "  FAIL: $label — $detail"
-    fi
-done <<< "$RESULTS"
+        echo "  FAIL: assertion raised an error and recorded no result: $errored_assertion"
+    done <<< "$ERRORED_ASSERTIONS"
+fi
 
 if [ "$FAIL_COUNT" -gt 0 ]; then
     echo "FAIL:${FAIL_COUNT}:${PASS_COUNT}"

@@ -152,7 +152,8 @@ $$;
 -- Tables are passed as text ('schema.table') and resolved with to_regclass, and
 -- the result is never NULL: a missing table reads '<no table ...>' and a missing
 -- object reads '<none>'. assert_eq rejects a NULL actual without recording a
--- row, so a NULL here would make the assertion vanish instead of failing.
+-- row; the runner then fails the file with the error, not with the label and
+-- the expected value, so a NULL here would hide what the assertion was about.
 --------------------------------------------------------------------------------
 
 -- Names of a table's constraints of one pg_constraint.contype (p, u, f, c, x, n),
