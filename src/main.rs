@@ -289,7 +289,7 @@ fn run(args: Args) -> Result<bool> {
 /// `changed_files` is `None`), applies suppression comments and per-unit
 /// dedup, groups repeated findings per file (`config.output.group_threshold`,
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
-/// that look suspiciously large.
+/// that look suspiciously large. Prints [`LintedFiles::summary`] to stderr.
 ///
 /// The units are taken in `history`'s order, in which the loader has put each
 /// down unit right after its up unit, so a linted down unit sees the schema
@@ -310,6 +310,18 @@ fn lint_history(
     config: &Config,
     changed_files: Option<&[PathBuf]>,
 ) -> Vec<Finding> {
+    let (findings, linted_files) = lint_history_counting_files(history, config, changed_files);
+    eprintln!("{}", linted_files.summary());
+    findings
+}
+
+/// [`lint_history`] without its summary line: the findings, and how many of
+/// the loaded migration files were linted.
+fn lint_history_counting_files(
+    history: MigrationHistory,
+    config: &Config,
+    changed_files: Option<&[PathBuf]>,
+) -> (Vec<Finding>, LintedFiles) {
     let MigrationHistory {
         units,
         unpaired_downs,
@@ -347,6 +359,7 @@ fn lint_history(
 
     let mut all_findings: Vec<Finding> = Vec::new();
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
+    let migration_files: HashSet<&PathBuf> = units.iter().map(|unit| &unit.source_file).collect();
 
     for unit in &units {
         // Determine if this unit is in the changed set.
@@ -437,7 +450,34 @@ fn lint_history(
         }
     }
 
-    group_repeated_findings(all_findings, config.output.group_threshold)
+    let linted_files = LintedFiles {
+        linted: changed_units_per_file.len(),
+        loaded: migration_files.len(),
+    };
+
+    (
+        group_repeated_findings(all_findings, config.output.group_threshold),
+        linted_files,
+    )
+}
+
+/// How many migration files a run linted, out of those it loaded. Files are
+/// counted, not units: a Liquibase changelog file with many changesets is one.
+#[derive(Debug, PartialEq, Eq)]
+struct LintedFiles {
+    linted: usize,
+    loaded: usize,
+}
+
+impl LintedFiles {
+    /// The stderr line that reports the counts, so a run that linted no file
+    /// is not mistaken for a clean one.
+    fn summary(&self) -> String {
+        format!(
+            "pg-migration-lint: linted {} of {} migration file(s)",
+            self.linted, self.loaded
+        )
+    }
 }
 
 /// Strips `config.output.strip_prefix` (if configured) from every finding's
@@ -918,6 +958,42 @@ mod strip_prefix_hunk_routing_tests {
             }],
             unpaired_downs: HashSet::new(),
         }
+    }
+
+    fn history_of_units_from(source_files: &[&str]) -> MigrationHistory {
+        MigrationHistory {
+            units: source_files
+                .iter()
+                .flat_map(|source_file| history_with_a_finding(source_file).units)
+                .collect(),
+            unpaired_downs: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_changelog_file_with_several_changesets_counts_as_one_file() {
+        let history = history_of_units_from(&[
+            "db/changelog/orders.xml",
+            "db/changelog/orders.xml",
+            "db/changelog/orders.xml",
+            "db/changelog/customers.xml",
+        ]);
+        let changed_files = vec![PathBuf::from("db/changelog/orders.xml")];
+
+        let (_, linted_files) =
+            lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            linted_files,
+            LintedFiles {
+                linted: 1,
+                loaded: 2
+            }
+        );
+        assert_eq!(
+            linted_files.summary(),
+            "pg-migration-lint: linted 1 of 2 migration file(s)"
+        );
     }
 
     #[test]
