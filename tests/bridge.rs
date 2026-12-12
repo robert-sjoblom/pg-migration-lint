@@ -8,7 +8,7 @@ mod tests {
     use pg_migration_lint::input::RawMigrationUnit;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
     use pg_migration_lint::input::liquibase_updatesql::UpdateSqlLoader;
-    use pg_migration_lint::suppress::parse_suppressions;
+    use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
     use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
 
     use super::common;
@@ -53,7 +53,9 @@ mod tests {
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
                 let suppressions = parse_suppressions(&source);
-                unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
+                let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
+                unit_findings
+                    .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
 
                 all_findings.extend(unit_findings);
             } else {
@@ -510,7 +512,9 @@ mod tests {
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
                 let suppressions = parse_suppressions(&source);
-                unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
+                let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
+                unit_findings
+                    .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
 
                 all_findings.extend(unit_findings);
             } else {
@@ -576,6 +580,28 @@ mod tests {
                 .map(|f| format!("{} {} (line {})", f.rule_id, f.message, f.start_line))
                 .collect::<Vec<_>>()
                 .join("\n  ")
+        );
+    }
+
+    #[test]
+    fn test_bridge_suppress_comment_above_a_wrapped_changeset_covers_all_its_statements() {
+        let findings = lint_bridge_fresh(&[]);
+
+        let pgm402_messages: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.rule_id == RuleId::Pgm402)
+            .map(|f| f.message.as_str())
+            .collect();
+
+        assert!(
+            pgm402_messages.iter().any(|m| m.contains("users")),
+            "PGM402 should fire for the users changeset, which has no suppress comment. Got:\n  {}",
+            common::format_findings(&findings)
+        );
+        assert!(
+            !pgm402_messages.iter().any(|m| m.contains("orders")),
+            "PGM402 should be suppressed for both statements of the orders changeset. Got:\n  {}",
+            common::format_findings(&findings)
         );
     }
 

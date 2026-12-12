@@ -16,8 +16,14 @@
         </createTable>
     </changeSet>
 
-    <!-- Second table: orders, FK to users -->
-    <changeSet id="001-create-orders" author="alice">
+    <!-- pgm-lint:suppress PGM402 -->
+    <!--
+        Second table: orders, FK to users.
+        The tag is wrapped so that its id is not on the changeSet line.
+    -->
+    <changeSet
+        id="001-create-orders"
+        author="alice">
         <createTable tableName="orders">
             <column name="id" type="BIGINT">
                 <constraints primaryKey="true" nullable="false"/>

@@ -58,6 +58,8 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 - Uppercase (`-- PGM-LINT:SUPPRESS PGM001`), or a lowercase rule ID (`pgm001`).
 - Text after a rule ID. `-- pgm-lint:suppress PGM001 small table` is read as the unknown rule `PGM001 small table`: it is ignored with a warning on stderr, and PGM001 is still reported. Write the reason in a comment line of its own. A comment line between the directive and the statement is fine.
 
+In a Liquibase XML changelog the directives are XML comments (`<!-- pgm-lint:suppress PGM001 -->`), and `pgm-lint:suppress` covers the whole changeset it stands above or in, not a single statement. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase).
+
 ## Severity levels
 
 | Severity | Meaning |
