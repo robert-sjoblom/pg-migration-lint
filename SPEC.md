@@ -266,7 +266,7 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM5xx**: Schema design & informational rules
 - **PGM9xx**: Meta-behaviors that modify how other rules operate (not standalone rules)
 
-**Removed rules**: PGM023 (removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+**Removed rules**: PGM012 and PGM023 (both removed in 3.0). The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
 ### 4.2 v1 Rules
 
@@ -424,19 +424,6 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The unit created the table, also when it dropped a table of that name first or renamed the new table since
   - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop.`
-
-#### PGM012 — `DROP COLUMN` silently removes foreign key
-
-- **Severity**: MINOR
-- **Triggers**: `ALTER TABLE ... DROP COLUMN col` where `col` participates in a `FOREIGN KEY` constraint on the table. The table and its constraints are read as they stand just before the statement: `catalog_before` with the earlier statements of the unit replayed on top. A constraint added or renamed earlier in the unit counts, and so does a column or table renamed there.
-- **Logic**: On `AlterTableAction::DropColumn`, look up the table in the catalog just before the statement (`replay::map_with_state_before`), without the constraints the statement's own `DROP CONSTRAINT` subcommands name and the columns its earlier `DROP COLUMN` subcommands drop. Check if the dropped column appears in any `ConstraintState` of kind `ForeignKey`. If so, fire.
-- **Does not fire when**:
-  - The column is not part of any foreign key constraint
-  - The migration dropped the foreign key explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
-  - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the foreign key: one spanning two columns the statement drops is reported once, with the first of them
-  - The unit created the table, also when it dropped a table of that name first or renamed the new table since
-  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
-- **Message**: `Dropping column '{col}' from table '{table}' silently removes foreign key '{constraint}' referencing '{ref_table}'. Verify that the referential integrity guarantee is no longer needed.`
 
 #### PGM013 — `SET NOT NULL` on existing table requires `ACCESS EXCLUSIVE` lock
 
@@ -1065,7 +1052,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM023, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012 and PGM023, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 disabled = []
 
@@ -1296,3 +1283,4 @@ pg-migration-lint/
 | 1.31    | 2026-12-10 | PGM008 no longer reports `ADD COLUMN ... NOT NULL` for identity and generated columns, which PostgreSQL fills in for existing rows. `ColumnDef` gains `generated` (`Identity` or `Expression`). Measured on PostgreSQL 14 to 19 in `verify/tests/other/pgm008_add_column_generated.sql` (18 and 19: `pgm008_add_column_generated_virtual.sql`). |
 | 1.32    | 2026-12-12 | Removed the SonarQube Generic Issue Import output format, its per-rule metadata and §5.2 (3.0, breaking). `sonarqube` in `output.formats` or as `--format` is a config error (exit 2) that names the remaining formats, `sarif` and `text`. §7.2 to §7.5 are renumbered §7.1 to §7.4; earlier rows of this table use the old numbers. |
 | 1.33    | 2026-12-12 | Removed PGM023 (multiple `ALTER TABLE` statements on the same table can be combined) (3.0, breaking). Its claim holds only when each statement runs in its own transaction, which neither golang-migrate nor Liquibase does by default. §4.1 lists removed rules: their IDs are still accepted and do nothing: silently in suppression comments, with one warning per list in `[rules]`. |
+| 1.34    | 2026-12-12 | Removed PGM012 (`DROP COLUMN` silently removes foreign key) (3.0, breaking). For a single-column key the finding says nothing the statement does not, as the referencing column is gone, and on real histories every sampled finding was the intended effect. PGM010, PGM011 and PGM025 stay. The ID is listed with the removed rules in §4.1. |

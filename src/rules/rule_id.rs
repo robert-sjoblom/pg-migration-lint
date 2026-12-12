@@ -49,9 +49,6 @@ pub enum RuleId {
     /// Dropping a column that participates in the table's primary key.
     #[strum(serialize = "PGM011")]
     Pgm011,
-    /// Dropping a column that participates in a foreign key constraint.
-    #[strum(serialize = "PGM012")]
-    Pgm012,
     /// `SET NOT NULL` on an existing table column.
     #[strum(serialize = "PGM013")]
     Pgm013,
@@ -328,7 +325,6 @@ dispatch_rules! {
     Pgm009 => pgm009,
     Pgm010 => pgm010,
     Pgm011 => pgm011,
-    Pgm012 => pgm012,
     Pgm013 => pgm013,
     Pgm014 => pgm014,
     Pgm015 => pgm015,

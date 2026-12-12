@@ -1073,16 +1073,4 @@ expression: snapshot
       message: "Dropping column 'kafka_offset' from table 'usage_events' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
       rule: PGM011
       severity: Major
-    - line: 14
-      message: "Dropping column 'user_id' from table 'orders' silently removes foreign key 'orders_user_id_fkey' referencing 'users'. Verify that the referential integrity guarantee is no longer needed."
-      rule: PGM012
-      severity: Minor
-    - line: 17
-      message: "Dropping column 'connector_id' from table 'connector_articles' silently removes foreign key 'connector_articles_connector_id_fkey' referencing 'connector_catalog'. Verify that the referential integrity guarantee is no longer needed."
-      rule: PGM012
-      severity: Minor
-    - line: 20
-      message: "Dropping column 'subscription_id' from table 'subscription_periods' silently removes foreign key 'subscription_periods_subscription_id_fkey' referencing 'subscriptions'. Verify that the referential integrity guarantee is no longer needed."
-      rule: PGM012
-      severity: Minor
   step: step_31_V031__drop_constrained_columns

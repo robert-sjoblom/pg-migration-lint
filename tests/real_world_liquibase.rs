@@ -182,17 +182,10 @@ mod bridge {
     }
 
     #[test]
-    fn dropping_a_foreign_key_column_names_the_new_table_of_the_old_name_though_the_key_references_the_renamed_table()
-     {
-        let file_name = "014-drop-returns-receipt-id.xml";
-
+    fn dropping_a_foreign_key_column_is_reported_only_as_a_column_drop() {
         assert_eq!(
-            reported(file_name),
-            [(RuleId::Pgm009, 6), (RuleId::Pgm012, 6)]
-        );
-        assert_one_contains(
-            &messages_of(RuleId::Pgm012, file_name),
-            "foreign key 'returns_receipt_id_fkey' referencing 'receipts'",
+            reported("014-drop-returns-receipt-id.xml"),
+            [(RuleId::Pgm009, 6)]
         );
     }
 

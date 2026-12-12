@@ -221,13 +221,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
         "CREATE TABLE users (id bigint PRIMARY KEY, email text UNIQUE);",
     ),
     schema(RuleId::Pgm011, SHOP),
-    schema(
-        RuleId::Pgm012,
-        "CREATE TABLE customers (id bigint PRIMARY KEY);
-         CREATE TABLE orders (
-             id bigint PRIMARY KEY, customer_id bigint REFERENCES customers (id)
-         );",
-    ),
     schema(RuleId::Pgm013, SHOP),
     schema(RuleId::Pgm014, SHOP_WITH_INDEXES),
     schema(RuleId::Pgm015, SHOP),
