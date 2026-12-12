@@ -1,22 +1,21 @@
 mod common;
 
-use pg_migration_lint::rules::{Finding, RuleId, group_repeated_findings};
-use pg_migration_lint::{Config, Rule};
-
-fn group_with_default_threshold(findings: Vec<Finding>) -> Vec<Finding> {
-    group_repeated_findings(findings, Config::default().output.group_threshold)
-}
+use pg_migration_lint::Rule;
+use pg_migration_lint::rules::{Finding, RuleId};
 
 fn lines_of(finding: &Finding) -> Vec<usize> {
     finding.locations().map(|l| l.start_line).collect()
 }
 
 #[test]
-fn test_twenty_drop_tables_without_if_exists_flood_one_finding_each() {
-    let findings = common::lint_fixture_rules(
+fn test_twenty_drop_tables_without_if_exists_flood_one_finding_each_without_grouping() {
+    let mut config = common::fixture_config("public", &["PGM401"], &[]);
+    config.output.group_threshold = 0;
+
+    let findings = common::lint_fixture_with_config(
         "repeated-findings",
         &["V002__drop_legacy_reports.sql"],
-        &["PGM401"],
+        &config,
     );
 
     assert_eq!(
@@ -30,11 +29,11 @@ fn test_twenty_drop_tables_without_if_exists_flood_one_finding_each() {
 
 #[test]
 fn test_default_threshold_reports_the_flood_as_one_finding() {
-    let findings = group_with_default_threshold(common::lint_fixture_rules(
+    let findings = common::lint_fixture_rules(
         "repeated-findings",
         &["V002__drop_legacy_reports.sql"],
         &["PGM401"],
-    ));
+    );
 
     assert_eq!(
         findings.len(),
@@ -56,11 +55,11 @@ fn test_default_threshold_reports_the_flood_as_one_finding() {
 
 #[test]
 fn test_default_threshold_groups_each_rule_separately() {
-    let findings = group_with_default_threshold(common::lint_fixture_rules(
+    let findings = common::lint_fixture_rules(
         "repeated-findings",
         &["V002__drop_legacy_reports.sql"],
         &["PGM201", "PGM401"],
-    ));
+    );
 
     let rules: Vec<(RuleId, usize)> = findings
         .iter()
@@ -71,11 +70,11 @@ fn test_default_threshold_groups_each_rule_separately() {
 
 #[test]
 fn test_suppressed_statement_drops_out_of_its_group_before_counting() {
-    let findings = group_with_default_threshold(common::lint_fixture_rules(
+    let findings = common::lint_fixture_rules(
         "repeated-findings",
         &["V003__drop_archives.sql"],
         &["PGM201", "PGM401"],
-    ));
+    );
 
     let drop_table_groups: Vec<Vec<usize>> = findings
         .iter()

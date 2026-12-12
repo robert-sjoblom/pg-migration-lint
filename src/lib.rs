@@ -9,10 +9,12 @@ pub mod config;
 #[cfg(feature = "docgen")]
 pub mod docgen;
 pub mod input;
+pub mod lint;
 pub mod names;
 pub mod normalize;
 pub mod output;
 pub mod parser;
+pub mod paths;
 pub mod pipeline;
 pub mod rules;
 pub mod suppress;
@@ -20,6 +22,7 @@ pub mod suppress;
 // Re-export commonly used types
 pub use catalog::{Catalog, TableState};
 pub use config::Config;
+pub use lint::lint_history;
 pub use names::{RelationName, ResolvedName};
 pub use output::{RuleInfo, sarif_level};
 pub use parser::ir::{IrNode, Located};

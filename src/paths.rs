@@ -1,8 +1,8 @@
 //! Path-normalization helper shared by every changed-file/path-matching
-//! comparison in the binary: `main.rs`'s `lint_history` (matching
+//! comparison: `lint::lint_history` (matching
 //! `unit.source_file` against a `--changed-files`/`--changed-files-from`
 //! list, or the `github-review` subcommand's PR changed-files list) and
-//! `github::filter::PathNormalizer` (routing findings against GitHub's
+//! the binary's `github::filter::PathNormalizer` (routing findings against GitHub's
 //! `hunks` map).
 //!
 //! All of these compare two spellings of what should be the same path, and

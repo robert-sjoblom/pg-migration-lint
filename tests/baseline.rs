@@ -1,5 +1,6 @@
 mod common;
 
+use pg_migration_lint::Config;
 use pg_migration_lint::rules::RuleId;
 use std::collections::HashSet;
 
@@ -35,6 +36,28 @@ fn test_all_rules_trigger() {
             common::format_findings(&findings)
         );
     }
+}
+
+#[test]
+fn test_default_config_leaves_opt_in_rules_silent_on_all_rules_fixture() {
+    let changed = common::changed_files_for("all-rules");
+    let findings = common::lint_fixture_with_config("all-rules", &changed, &Config::default());
+
+    let opt_in_findings: Vec<_> = findings
+        .iter()
+        .filter(|f| !f.rule_id.default_enabled())
+        .cloned()
+        .collect();
+    assert!(
+        opt_in_findings.is_empty(),
+        "Rules that are off by default reported findings under the default config:\n  {}",
+        common::format_findings(&opt_in_findings)
+    );
+    assert!(
+        findings.iter().any(|f| f.rule_id == RuleId::Pgm001),
+        "The default config should still run the default rules. Got:\n  {}",
+        common::format_findings(&findings)
+    );
 }
 
 #[test]
