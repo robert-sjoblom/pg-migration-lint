@@ -563,7 +563,7 @@ fn unknown_config_key_exits_2_and_names_the_key_and_its_section() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     assert!(
-        stderr.contains("unknown key 'disable' in [rules]. Valid keys: disabled, enabled"),
+        stderr.contains("line 13: unknown key 'disable' in [rules]. Valid keys: disabled, enabled"),
         "stderr: {stderr}"
     );
     assert!(output.stdout.is_empty());

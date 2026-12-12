@@ -243,16 +243,22 @@ fn default_fail_on() -> String {
     "critical".to_string()
 }
 
-/// Valid section names for `--explain-config`.
-const VALID_SECTIONS: &[&str] = &["migrations", "liquibase", "output", "cli", "rules"];
+/// One section of the config file.
+struct ConfigSection {
+    name: &'static str,
+    /// The keys the section accepts. The structs reject unknown fields too
+    /// (`deny_unknown_fields`); this list is what lets [`unknown_keys`] say
+    /// what a section takes.
+    keys: &'static [&'static str],
+    /// The section's `--explain-config` text.
+    reference: &'static str,
+}
 
-/// Every section of the config file with the keys it accepts. The structs
-/// reject unknown fields too (`deny_unknown_fields`); this table is what lets
-/// [`unknown_keys`] say which section a key is in and what that section takes.
-const SECTION_KEYS: &[(&str, &[&str])] = &[
-    (
-        "migrations",
-        &[
+/// Every section of the config file: the only list of them.
+const CONFIG_SECTIONS: &[ConfigSection] = &[
+    ConfigSection {
+        name: "migrations",
+        keys: &[
             "paths",
             "strategy",
             "include",
@@ -260,63 +266,91 @@ const SECTION_KEYS: &[(&str, &[&str])] = &[
             "default_schema",
             "run_in_transaction",
         ],
-    ),
-    (
-        "liquibase",
-        &[
+        reference: SECTION_MIGRATIONS,
+    },
+    ConfigSection {
+        name: "liquibase",
+        keys: &[
             "bridge_jar_path",
             "binary_path",
             "properties_file",
             "strategy",
         ],
-    ),
-    (
-        "output",
-        &["formats", "dir", "strip_prefix", "group_threshold"],
-    ),
-    ("cli", &["fail_on"]),
-    ("rules", &["disabled", "enabled"]),
+        reference: SECTION_LIQUIBASE,
+    },
+    ConfigSection {
+        name: "output",
+        keys: &["formats", "dir", "strip_prefix", "group_threshold"],
+        reference: SECTION_OUTPUT,
+    },
+    ConfigSection {
+        name: "cli",
+        keys: &["fail_on"],
+        reference: SECTION_CLI,
+    },
+    ConfigSection {
+        name: "rules",
+        keys: &["disabled", "enabled"],
+        reference: SECTION_RULES,
+    },
 ];
 
-/// One message for each section or key of `document` that the config file
-/// format does not have, each naming the section and what is valid there.
-fn unknown_keys(document: &toml::Table) -> Vec<String> {
+fn section_names() -> impl Iterator<Item = &'static str> {
+    CONFIG_SECTIONS.iter().map(|section| section.name)
+}
+
+/// One message for each section or key of the config file `contents` that the
+/// format does not have, in file order, each with its line, its section and
+/// what is valid there. `document` is `contents` parsed.
+fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String> {
     let valid_sections = || {
-        SECTION_KEYS
-            .iter()
-            .map(|(section, _)| format!("[{section}]"))
+        section_names()
+            .map(|section| format!("[{section}]"))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut unknown = Vec::new();
+    let mut unknown: Vec<(usize, String)> = Vec::new();
     for (section, value) in document {
-        let Some((_, valid_keys)) = SECTION_KEYS.iter().find(|(name, _)| name == section) else {
-            unknown.push(match value {
-                toml::Value::Table(_) => format!(
-                    "unknown section [{section}]. Valid sections: {}",
+        let name = section.get_ref();
+        let Some(known) = CONFIG_SECTIONS.iter().find(|known| known.name == name) else {
+            let message = match value.get_ref() {
+                toml::de::DeValue::Table(_) => format!(
+                    "unknown section [{name}]. Valid sections: {}",
                     valid_sections()
                 ),
                 _ => format!(
-                    "unknown key '{section}' outside any section. Every key belongs to one of {}",
+                    "unknown key '{name}' outside any section. Every key belongs to one of {}",
                     valid_sections()
                 ),
-            });
+            };
+            unknown.push((section.span().start, message));
             continue;
         };
-        let toml::Value::Table(keys) = value else {
+        let toml::de::DeValue::Table(keys) = value.get_ref() else {
             continue;
         };
         for key in keys
             .keys()
-            .filter(|key| !valid_keys.contains(&key.as_str()))
+            .filter(|key| !known.keys.contains(&key.get_ref().as_ref()))
         {
-            unknown.push(format!(
-                "unknown key '{key}' in [{section}]. Valid keys: {}",
-                valid_keys.join(", ")
+            unknown.push((
+                key.span().start,
+                format!(
+                    "unknown key '{}' in [{name}]. Valid keys: {}",
+                    key.get_ref(),
+                    known.keys.join(", ")
+                ),
             ));
         }
     }
+    unknown.sort_by_key(|(offset, _)| *offset);
     unknown
+        .into_iter()
+        .map(|(offset, message)| {
+            let line = contents[..offset].matches('\n').count() + 1;
+            format!("line {line}: {message}")
+        })
+        .collect()
 }
 
 const SECTION_MIGRATIONS: &str = "\
@@ -451,28 +485,20 @@ const SECTION_RULES: &str = "\
 /// Pass `"all"` to print everything, or a section name like `"migrations"`.
 /// Returns an error for unknown section names.
 pub fn explain_config(section: &str) -> Result<(), ConfigError> {
-    let sections: &[(&str, &str)] = &[
-        ("migrations", SECTION_MIGRATIONS),
-        ("liquibase", SECTION_LIQUIBASE),
-        ("output", SECTION_OUTPUT),
-        ("cli", SECTION_CLI),
-        ("rules", SECTION_RULES),
-    ];
-
     if section == "all" {
-        for (i, (_, text)) in sections.iter().enumerate() {
+        for (i, known) in CONFIG_SECTIONS.iter().enumerate() {
             if i > 0 {
                 println!();
             }
-            print!("{text}");
+            print!("{}", known.reference);
         }
-    } else if let Some((_, text)) = sections.iter().find(|(name, _)| *name == section) {
-        print!("{text}");
+    } else if let Some(known) = CONFIG_SECTIONS.iter().find(|known| known.name == section) {
+        print!("{}", known.reference);
     } else {
         return Err(ConfigError::Validation(format!(
             "unknown config section '{}'. Valid sections: {}",
             section,
-            VALID_SECTIONS.join(", ")
+            section_names().collect::<Vec<_>>().join(", ")
         )));
     }
 
@@ -508,8 +534,8 @@ impl Config {
 
     /// Reads a config file's text and validates it. Paths stay as written.
     fn parse(contents: &str) -> Result<Self, ConfigError> {
-        let document: toml::Table = toml::from_str(contents)?;
-        let unknown = unknown_keys(&document);
+        let document = toml::de::DeTable::parse(contents)?;
+        let unknown = unknown_keys(contents, document.get_ref());
         if !unknown.is_empty() {
             return Err(ConfigError::Validation(unknown.join("\n")));
         }
@@ -611,7 +637,7 @@ mod tests {
     fn unknown_key_is_rejected_with_its_section_and_the_valid_keys() {
         assert_eq!(
             validation_message("[rules]\ndisable = [\"PGM101\"]\n"),
-            "unknown key 'disable' in [rules]. Valid keys: disabled, enabled"
+            "line 2: unknown key 'disable' in [rules]. Valid keys: disabled, enabled"
         );
     }
 
@@ -619,7 +645,7 @@ mod tests {
     fn unknown_section_is_rejected_with_the_valid_sections() {
         assert_eq!(
             validation_message("[rule]\ndisabled = [\"PGM101\"]\n"),
-            "unknown section [rule]. \
+            "line 1: unknown section [rule]. \
              Valid sections: [migrations], [liquibase], [output], [cli], [rules]"
         );
     }
@@ -628,24 +654,24 @@ mod tests {
     fn key_before_the_first_section_is_rejected() {
         assert_eq!(
             validation_message("fail_on = \"major\"\n"),
-            "unknown key 'fail_on' outside any section. Every key belongs to one of \
+            "line 1: unknown key 'fail_on' outside any section. Every key belongs to one of \
              [migrations], [liquibase], [output], [cli], [rules]"
         );
     }
 
     #[test]
-    fn every_unknown_key_in_the_file_is_reported() {
+    fn every_unknown_key_is_reported_in_file_order_with_its_line() {
         let message = validation_message(
             "[migrations]\npath = [\"db\"]\n[output]\nformat = [\"text\"]\n[cli]\nfailon = \"major\"\n",
         );
         assert_eq!(
             message.lines().collect::<Vec<_>>(),
             [
-                "unknown key 'failon' in [cli]. Valid keys: fail_on",
-                "unknown key 'path' in [migrations]. Valid keys: paths, strategy, include, \
-                 exclude, default_schema, run_in_transaction",
-                "unknown key 'format' in [output]. Valid keys: formats, dir, strip_prefix, \
-                 group_threshold",
+                "line 2: unknown key 'path' in [migrations]. Valid keys: paths, strategy, \
+                 include, exclude, default_schema, run_in_transaction",
+                "line 4: unknown key 'format' in [output]. Valid keys: formats, dir, \
+                 strip_prefix, group_threshold",
+                "line 6: unknown key 'failon' in [cli]. Valid keys: fail_on",
             ]
         );
     }
@@ -654,7 +680,7 @@ mod tests {
     fn a_sub_table_of_a_section_is_an_unknown_key_of_that_section() {
         assert_eq!(
             validation_message("[rules.severity]\nPGM001 = \"major\"\n"),
-            "unknown key 'severity' in [rules]. Valid keys: disabled, enabled"
+            "line 1: unknown key 'severity' in [rules]. Valid keys: disabled, enabled"
         );
     }
 
@@ -695,18 +721,32 @@ mod tests {
             names.sort();
             names
         };
-        let listed_sections = SECTION_KEYS.iter().map(|(section, _)| section.to_string());
         assert_eq!(
-            sorted(listed_sections.collect()),
+            sorted(section_names().map(str::to_string).collect()),
             sorted(serialized.keys().cloned().collect())
         );
-        for (section, listed_keys) in SECTION_KEYS {
-            let fields = serialized[*section].as_table().unwrap().keys().cloned();
+        for section in CONFIG_SECTIONS {
+            let fields = serialized[section.name].as_table().unwrap().keys().cloned();
             assert_eq!(
-                sorted(listed_keys.iter().map(|key| key.to_string()).collect()),
+                sorted(section.keys.iter().map(|key| key.to_string()).collect()),
                 sorted(fields.collect()),
-                "[{section}]"
+                "[{}]",
+                section.name
             );
+        }
+    }
+
+    #[test]
+    fn explain_config_text_of_a_section_documents_exactly_its_keys() {
+        for section in CONFIG_SECTIONS {
+            let lines: Vec<&str> = section.reference.lines().collect();
+            assert_eq!(lines[0], format!("[{}]", section.name));
+            let documented_keys: Vec<&str> = lines
+                .windows(2)
+                .filter(|pair| !pair[0].starts_with("   ") && pair[1].starts_with("    "))
+                .filter_map(|pair| pair[0].split_whitespace().next())
+                .collect();
+            assert_eq!(documented_keys, section.keys, "[{}]", section.name);
         }
     }
 

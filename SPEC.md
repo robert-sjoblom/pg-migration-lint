@@ -1045,7 +1045,7 @@ File: `pg-migration-lint.toml` in the working directory, or the path given with 
 
 Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` with more than one path component) are resolved against the directory of the config file, not the working directory (`Config::resolve_paths`). A bare `liquibase.binary_path` such as `liquibase` is looked up on `$PATH`. Absolute paths are left unchanged.
 
-A section or key that the file format does not have is a config error (exit 2). The message names each unknown key with its section and lists the keys that section accepts.
+A section or key that the file format does not have is a config error (exit 2). The message names each unknown key with its line and its section, in the order they appear in the file, and lists the keys that section accepts.
 
 ```toml
 [migrations]
