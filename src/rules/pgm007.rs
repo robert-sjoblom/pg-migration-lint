@@ -100,8 +100,21 @@ pub enum CastSafety {
 /// INFO casts:
 /// - `timestamp` -> `timestamptz`
 ///
-/// Everything else: Unsafe.
+/// Everything else: Unsafe. When either type is an array, only a change to
+/// the identical array type is safe.
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
+    // The allowlist below is about scalar types. Changing an array's element
+    // type rewrites the table even for a pair that is safe as scalars, such
+    // as varchar(10)[] to varchar(20)[] or varchar(20)[] to text[]
+    // (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`).
+    if old.is_array || new.is_array {
+        return if is_identical_array_type(old, new) {
+            CastSafety::Safe
+        } else {
+            CastSafety::Unsafe
+        };
+    }
+
     let old_name = old.name.to_lowercase();
     let new_name = new.name.to_lowercase();
 
@@ -132,6 +145,20 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
     }
 
     CastSafety::Unsafe
+}
+
+/// Whether two array types are one type. `numeric(P)[]` and `numeric(P,0)[]`
+/// are the same type written two ways.
+fn is_identical_array_type(old: &TypeName, new: &TypeName) -> bool {
+    if old == new {
+        return true;
+    }
+    old.is_array
+        && new.is_array
+        && is_numeric_type(&old.name.to_lowercase())
+        && is_numeric_type(&new.name.to_lowercase())
+        && normalize_numeric_modifiers(&old.modifiers)
+            == normalize_numeric_modifiers(&new.modifiers)
 }
 
 /// Check if a type name is a varchar variant.
@@ -217,8 +244,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::{CatalogBuilder, rel};
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
     use rstest::rstest;
 
     #[rstest]
@@ -271,6 +299,90 @@ mod tests {
         let old = TypeName::with_modifiers(old_name, old_mods.to_vec());
         let new = TypeName::with_modifiers(new_name, new_mods.to_vec());
         assert_eq!(is_safe_cast(&old, &new), expected);
+    }
+
+    fn pgm007_findings(existing_schema: &str, sql: &str) -> Vec<Finding> {
+        let before = catalog_from_sql(existing_schema);
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        RuleId::Pgm007.check(&normalized(parse_sql(sql)), &ctx)
+    }
+
+    #[rstest]
+    #[case::array_element_widening(
+        "tags varchar(10)[]",
+        "tags TYPE varchar(20)[]",
+        "varchar(10)[] \u{2192} varchar(20)[]"
+    )]
+    #[case::varchar_array_to_text_array(
+        "tags varchar(10)[]",
+        "tags TYPE text[]",
+        "varchar(10)[] \u{2192} text[]"
+    )]
+    #[case::scalar_to_array(
+        "tags varchar(10)",
+        "tags TYPE text[] USING ARRAY[tags::text]",
+        "varchar(10) \u{2192} text[]"
+    )]
+    #[case::array_to_scalar(
+        "tags varchar(10)[]",
+        "tags TYPE text USING tags[1]",
+        "varchar(10)[] \u{2192} text"
+    )]
+    #[case::array_keyword_syntax(
+        "tags varchar(10) ARRAY",
+        "tags TYPE varchar(20) ARRAY",
+        "varchar(10)[] \u{2192} varchar(20)[]"
+    )]
+    #[case::numeric_array_widening(
+        "tags numeric(10,2)[]",
+        "tags TYPE numeric(12,2)[]",
+        "numeric(10,2)[] \u{2192} numeric(12,2)[]"
+    )]
+    #[case::numeric_array_scale_change(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,2)[]",
+        "numeric(10)[] \u{2192} numeric(10,2)[]"
+    )]
+    #[case::numeric_array_to_scalar_of_the_same_precision(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,0) USING tags[1]",
+        "numeric(10)[] \u{2192} numeric(10,0)"
+    )]
+    fn array_type_change_is_critical_and_names_the_array_types(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+        #[case] types_in_message: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.contains(types_in_message),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::bounded_element("tags varchar(20)[]", "tags TYPE varchar(20)[]")]
+    #[case::unbounded_element("tags text[]", "tags TYPE text[]")]
+    #[case::dimensions_are_not_part_of_the_type("tags text[]", "tags TYPE text[][]")]
+    #[case::numeric_scale_zero_written_out("tags numeric(10)[]", "tags TYPE numeric(10,0)[]")]
+    #[case::numeric_scale_zero_left_out("tags numeric(10,0)[]", "tags TYPE numeric(10)[]")]
+    fn change_to_the_identical_array_type_is_not_reported(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
     }
 
     #[rstest]

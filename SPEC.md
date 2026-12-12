@@ -362,6 +362,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `varbit(n)` → `varbit(m)` where `m > n`
   - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
 - Safe casts produce no finding. All other type changes fire as CRITICAL.
+- **Arrays**: the allowlist is for scalar types. When the old or the new type is an array (`text[]`, `varchar(20)[]`, `int ARRAY`), only a change to the identical array type is safe (`numeric(10)[]` and `numeric(10,0)[]` are one type); `varchar(10)[]` → `varchar(20)[]` and `varchar(20)[]` → `text[]` rewrite the table and fire as CRITICAL (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`). Messages show an array type with `[]`.
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table
@@ -905,7 +906,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 
 Rules derived from the [PostgreSQL "Don't Do This" wiki](https://wiki.postgresql.org/wiki/Don%27t_Do_This). These detect column type anti-patterns in `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`, and `ALTER TABLE ... ALTER COLUMN TYPE` statements.
 
-PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: inspect `TypeName` on `ColumnDef` in `CreateTable` columns, `AddColumn` actions, and `AlterColumnType` actions.
+PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: inspect `TypeName` on `ColumnDef` in `CreateTable` columns, `AddColumn` actions, and `AlterColumnType` actions. An array type has its element type in `TypeName.name` and `TypeName.modifiers`, with `TypeName.is_array` set, so these rules treat `timestamp[]` like `timestamp`.
 
 **Type name canonicalization** (verified against `pg_query` output):
 
