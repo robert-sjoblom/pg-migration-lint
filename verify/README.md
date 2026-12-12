@@ -69,7 +69,14 @@ Each file gets a freshly created database.
 and assert on `LAST_ERROR_SQLSTATE` afterwards. A failed statement that calls an `assert_*`
 function is different: its assertion recorded nothing, so the runner reports it as a failed
 assertion and the file fails. That covers an `assert_*` call whose argument raises, a NULL
-passed to `assert_eq`, and a `DO` block with assertions that lets an error escape.
+passed to `assert_eq`, and a `DO` block with assertions that lets an error escape. A helper
+function that calls an assertion counts as well.
+
+Assertions that are rolled back are not counted yet. Their rows in the results table go with
+the transaction, and when no statement that calls an assertion fails, the runner has nothing
+to report: assertions between `BEGIN` and `ROLLBACK`, assertions in a transaction that a later
+failing statement aborts, and assertions in a `DO` block whose `EXCEPTION` handler swallows
+the error. Keep assertions outside the transaction or block they are about.
 
 **Rust suite.** Add a file under `lock-tests/tests/`. One `#[rstest]` function per claim,
 parameterized `#[values(14, 15, 16, 17, 18, 19)]`, so a failure is attributable to one claim on

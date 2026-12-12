@@ -58,18 +58,17 @@ run_psql "$DB_NAME" -c "SELECT _set_test_file('$TEST_NAME');" > /dev/null 2>&1
 # failed statement, and an assert_* call that raises an error records no row in
 # _verify_results. ECHO=errors makes psql print each failed statement after its
 # error, so the errors that lost an assertion can be told from the ones a test
-# provokes on purpose at top level.
-PSQL_STDERR=$(mktemp)
-trap 'rm -f "$PSQL_STDERR"' EXIT
+# provokes on purpose at top level. -L /dev/stderr puts psql's query log on the
+# same stream: every statement, then its result or its error, in file order.
+PSQL_LOG=$(cat "$TEST_FILE" | run_psql "$DB_NAME" -v ECHO=errors -L /dev/stderr 2>&1 > /dev/null)
 if [ -n "$VERBOSE" ]; then
-    cat "$TEST_FILE" | run_psql "$DB_NAME" -v ECHO=errors 2> "$PSQL_STDERR"
-    cat "$PSQL_STDERR"
-else
-    cat "$TEST_FILE" | run_psql "$DB_NAME" -v ECHO=errors > /dev/null 2> "$PSQL_STDERR"
+    echo "$PSQL_LOG"
 fi
 
 # One line per failed statement that calls an assert_* function: the error
-# message, then the statement on one line.
+# message, then the statement on one line. A call is looked for from the error
+# to the end of its statement, which takes in the CONTEXT lines (an assertion
+# called by a helper function) and leaves out what later statements print.
 ERRORED_ASSERTIONS=$(awk '
     function flush_error() {
         if (error != "" && calls_assertion) {
@@ -79,11 +78,13 @@ ERRORED_ASSERTIONS=$(awk '
     }
     /^(ERROR|FATAL|PANIC):  / { flush_error(); error = $0; next }
     error == "" { next }
+    /^\/?\*+ QUERY \*+\/?$/ { flush_error(); next }
+    in_statement && /^[A-Z]+:  / { flush_error(); next }
     /^STATEMENT:  / { in_statement = 1; sub(/^STATEMENT:  /, "") }
-    /assert_[a-z_]+[ ]*\(/ { calls_assertion = 1 }
+    tolower($0) ~ /(^|[^a-z0-9_])"?assert_(true|false|eq|explain_contains)"?[ ]*\(/ { calls_assertion = 1 }
     in_statement { gsub(/[ \t]+/, " "); statement = statement (statement == "" ? "" : " ") $0 }
     END { flush_error() }
-' "$PSQL_STDERR")
+' <<< "$PSQL_LOG")
 
 # A sibling <test>.check.sh, if present, runs after the .sql file against the same
 # container/db and feeds its own pass/fail rows into _verify_results (for assertions
