@@ -993,6 +993,8 @@ Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `li
 paths = ["db/migrations", "db/changelog.xml"]
 
 # Ordering strategy: "liquibase" | "filename_lexicographic"
+# Any other value is a config error (exit 2). The same holds for the
+# [liquibase] strategy below.
 strategy = "liquibase"
 
 # File patterns to include
@@ -1257,3 +1259,4 @@ pg-migration-lint/
 | 1.36    | 2026-12-12 | Removed PGM507 (`DROP NOT NULL` on existing table allows NULL values) (3.0, breaking). The statement is safe to run, as it changes only the catalog, nobody writes it by accident, and the risk it points at is in application code the linter cannot see. On real histories all 8 sampled findings were intended. Replay still makes the column nullable. The ID is listed with the removed rules in §4.1. |
 | 1.37    | 2026-12-12 | Removed PGM301 (`INSERT INTO` existing table in migration) (3.0, breaking). It reported every `INSERT INTO` an existing table, and on real histories most findings were seed rows and lookup values (17 of 24 sampled were noise), a normal use of a migration. PGM302 and PGM303 stay. The `InsertInto` IR node stays, though no rule reads it. The ID is listed with the removed rules in §4.1. |
 | 1.38    | 2026-12-12 | PGM108 (column uses `varchar(n)` instead of `text`) is opt-in (3.0, breaking): it runs only when listed in `rules.enabled`. A length limit is often a deliberate constraint, and `varchar(255)` is how a string column is usually written in Liquibase; on real histories it was the largest style rule (594 findings) and 17 of 17 sampled were noise. Its triggers, severity and message are unchanged. |
+| 1.39    | 2026-12-12 | An unknown `[migrations] strategy` is a config error (exit 2) that names the valid values (3.0, breaking). It printed a note and loaded the paths as plain SQL files. An unknown `[liquibase] strategy` is the same error when the config is loaded, whatever `[migrations] strategy` is; it was an error only when the Liquibase loader ran. Names are matched exactly. |

@@ -17,6 +17,8 @@ bridge_jar_path = "tools/liquibase-bridge.jar"
 strategy = "auto"
 ```
 
+`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`, and `[liquibase] strategy` is `"auto"`, `"bridge"` or `"update-sql"`. Any other value in either is a config error (exit 2).
+
 For Liquibase, `paths` must point to the root changelog file (e.g. `migrations.xml`), not the directory containing it. The tool follows `<include>` elements from this entrypoint to discover changesets in order.
 
 ## Two-tier processing

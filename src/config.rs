@@ -344,6 +344,20 @@ fn default_fail_on() -> String {
     "critical".to_string()
 }
 
+/// The values `[migrations] strategy` accepts.
+pub const MIGRATION_STRATEGIES: [&str; 2] = ["filename_lexicographic", "liquibase"];
+
+/// The values `[liquibase] strategy` accepts.
+pub const LIQUIBASE_STRATEGIES: [&str; 3] = ["auto", "bridge", "update-sql"];
+
+/// The message for a `key` whose `value` is none of the `valid` ones.
+pub fn unknown_value_message(key: &str, value: &str, valid: &[&str]) -> String {
+    format!(
+        "unknown {key} '{value}'. Valid values: {}",
+        valid.join(", ")
+    )
+}
+
 /// Valid section names for `--explain-config`.
 const VALID_SECTIONS: &[&str] = &["migrations", "liquibase", "output", "cli", "rules"];
 
@@ -362,6 +376,7 @@ const SECTION_MIGRATIONS: &str = "\
   strategy = \"filename_lexicographic\"
     Migration ordering strategy. \"filename_lexicographic\" sorts by
     filename, comparing a run of digits as a number (V2 before V10).
+    Any other value is a config error.
     Type: string
     Values: \"filename_lexicographic\", \"liquibase\"
     Default: \"filename_lexicographic\"
@@ -408,6 +423,7 @@ const SECTION_LIQUIBASE: &str = "\
 
   strategy = \"auto\"
     Liquibase sub-strategy: which method to use for SQL extraction.
+    Any other value is a config error, whatever [migrations] strategy is.
     Type: string
     Values: \"auto\", \"bridge\", \"update-sql\"
     Default: \"auto\" (tries bridge -> update-sql)
@@ -576,6 +592,15 @@ impl Config {
         }
     }
 
+    fn require_one_of(key: &str, value: &str, valid: &[&str]) -> Result<(), ConfigError> {
+        if valid.contains(&value) {
+            return Ok(());
+        }
+        Err(ConfigError::Validation(unknown_value_message(
+            key, value, valid,
+        )))
+    }
+
     /// Validate configuration values.
     fn validate(&self) -> Result<(), ConfigError> {
         let fail_on = &self.cli.fail_on;
@@ -590,6 +615,17 @@ impl Config {
         for format in &self.output.formats {
             reject_removed_output_format(format)?;
         }
+
+        Self::require_one_of(
+            "migrations.strategy",
+            &self.migrations.strategy,
+            &MIGRATION_STRATEGIES,
+        )?;
+        Self::require_one_of(
+            "liquibase.strategy",
+            &self.liquibase.strategy,
+            &LIQUIBASE_STRATEGIES,
+        )?;
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
         let mut conflicting: Vec<String> = self
@@ -648,6 +684,38 @@ mod tests {
     fn empty_section_equals_the_default_config(#[case] toml: &str) {
         let config = parse_and_validate(toml).unwrap();
         assert_eq!(format!("{config:?}"), format!("{:?}", Config::default()));
+    }
+
+    #[test]
+    fn the_default_config_passes_validation() {
+        assert!(Config::default().validate().is_ok());
+    }
+
+    #[rstest::rstest]
+    #[case::other_tool("flyway")]
+    #[case::typo("liquibse")]
+    #[case::other_letter_case("Liquibase")]
+    #[case::empty("")]
+    fn unknown_migrations_strategy_is_rejected_with_the_valid_values(#[case] strategy: &str) {
+        let toml = format!("[migrations]\nstrategy = \"{strategy}\"");
+        let error = parse_and_validate(&toml).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: unknown migrations.strategy '{strategy}'. \
+                 Valid values: filename_lexicographic, liquibase"
+            )
+        );
+    }
+
+    #[test]
+    fn unknown_liquibase_strategy_is_rejected_with_the_valid_values() {
+        let error = parse_and_validate("[liquibase]\nstrategy = \"brige\"").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: unknown liquibase.strategy 'brige'. \
+             Valid values: auto, bridge, update-sql"
+        );
     }
 
     #[test]
@@ -720,12 +788,6 @@ mod tests {
         let toml = "[rules]\ndisabled = [\"PGM001\"]";
         let config = parse_and_validate(toml).unwrap();
         assert!(!config.rules.is_enabled("PGM001".parse().unwrap()));
-    }
-
-    #[test]
-    fn test_default_fail_on_is_valid() {
-        let config = Config::default();
-        assert!(config.validate().is_ok());
     }
 
     #[test]
