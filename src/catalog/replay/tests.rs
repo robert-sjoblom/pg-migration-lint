@@ -1,7 +1,5 @@
 use super::*;
-use crate::catalog::builder::{
-    CatalogAssertions, CatalogBuilder, TEST_DEFAULT_SCHEMA, rel, rel_in,
-};
+use crate::catalog::builder::{CatalogAssertions, CatalogBuilder, TEST_DEFAULT_SCHEMA, rel};
 use crate::normalize::{resolve_node, resolve_units};
 use rstest::rstest;
 use std::path::PathBuf;
@@ -224,45 +222,6 @@ fn test_fk_tracks_referencing_columns() {
         }
         other => panic!("Expected ForeignKey constraint, got {:?}", other),
     }
-}
-
-#[test]
-fn test_unparseable_marks_incomplete() {
-    let mut catalog = Catalog::new();
-
-    let unit = make_unit(vec![
-        CreateTable::test(qname("t"))
-            .with_columns(vec![col("id", "integer", false)])
-            .into(),
-        IrNode::Unparseable {
-            raw_sql: "DO $$ ... $$".to_string(),
-            table_hint: Some(QualifiedName::unqualified("t".to_string())),
-        },
-    ]);
-
-    apply(&mut catalog, &unit);
-
-    let table = catalog.table("t");
-    assert!(
-        table.incomplete,
-        "Table should be marked incomplete after Unparseable with hint"
-    );
-}
-
-#[test]
-fn test_unparseable_on_quoted_schema_with_dot_marks_that_table_incomplete() {
-    let catalog = replay_sql(&[
-        "CREATE TABLE \"my.schema\".orders (id int);
-         CREATE TABLE my.\"schema.orders\" (id int);",
-        "ALTER TABLE \"my.schema\".orders ADD COLUMN note text DEFAUL 'x';",
-    ]);
-
-    let incomplete: Vec<&RelationName> = catalog
-        .tables()
-        .filter(|table| table.incomplete)
-        .map(|table| &table.name)
-        .collect();
-    assert_eq!(incomplete, [&rel_in("my.schema", "orders")]);
 }
 
 #[test]
@@ -573,26 +532,25 @@ fn test_drop_index_nonexistent_silently_skips() {
 }
 
 #[test]
-fn test_unparseable_without_hint_is_noop() {
+fn test_unparseable_changes_nothing() {
+    let create_table: IrNode<QualifiedName> = CreateTable::test(qname("t"))
+        .with_columns(vec![col("id", "integer", false)])
+        .into();
+    let mut expected = Catalog::new();
+    apply(&mut expected, &make_unit(vec![create_table.clone()]));
+
     let mut catalog = Catalog::new();
-
-    let unit = make_unit(vec![
-        CreateTable::test(qname("t"))
-            .with_columns(vec![col("id", "integer", false)])
-            .into(),
-        IrNode::Unparseable {
-            raw_sql: "GRANT SELECT ON t TO user".to_string(),
-            table_hint: None,
-        },
-    ]);
-
-    apply(&mut catalog, &unit);
-
-    let table = catalog.table("t");
-    assert!(
-        !table.incomplete,
-        "Table should NOT be marked incomplete when hint is None"
+    apply(
+        &mut catalog,
+        &make_unit(vec![
+            create_table,
+            IrNode::Unparseable {
+                raw_sql: "DO $$ BEGIN ALTER TABLE t ADD COLUMN x int; END $$".to_string(),
+            },
+        ]),
     );
+
+    catalog.assert_same_state_as(&expected);
 }
 
 #[test]
@@ -2834,7 +2792,6 @@ fn not_null_table_constraint_replays_by_validity(
             ("status".to_string(), status_nullable)
         ]
     );
-    assert!(!catalog.table("orders").incomplete);
 }
 
 #[test]

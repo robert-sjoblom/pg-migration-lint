@@ -64,7 +64,7 @@ pub enum IrNode<N = ResolvedName> {
     RenameConstraint { table, old_name, new_name },
     TransactionControl(TransactionControl),  // Begin | Commit | Rollback
     Ignored { raw_sql: String },        // Parsed but not relevant (GRANT, COMMENT ON)
-    Unparseable { raw_sql: String, table_hint: Option<N> },
+    Unparseable { raw_sql: String },
 }
 ```
 
@@ -104,7 +104,6 @@ pub struct TableState {
     pub indexes: Vec<IndexState>,
     pub constraints: Vec<ConstraintState>,
     pub has_primary_key: bool,
-    pub incomplete: bool,       // true if unparseable SQL touched this table
     pub is_partitioned: bool,
     pub partition_by: Option<PartitionByInfo>,
     pub parent_table: Option<RelationName>,
@@ -126,7 +125,6 @@ The catalog tracks:
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
 - Table, column and index renames. A renamed table stays in its schema and its partitions' `parent_table` follows it. A renamed column is renamed in its table's indexes, constraints and partition key. A table or index rename PostgreSQL rejects because the new name is taken changes nothing
 - Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. `CREATE TEMPORARY TABLE ... AS` is not a `CreateTable` node and is not tracked
-- `incomplete` on a table that an unparseable statement names (its `table_hint`)
 - `DROP SCHEMA ... CASCADE`, which drops every table in the schema. Without CASCADE it changes nothing
 
 **Single-pass replay strategy**: The pipeline iterates through migration history once. For each unit:

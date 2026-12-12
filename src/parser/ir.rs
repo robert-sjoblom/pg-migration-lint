@@ -78,10 +78,9 @@ pub enum IrNode<N = ResolvedName> {
         raw_sql: String,
     },
     /// SQL that failed to parse or is inherently opaque (DO $$ blocks, dynamic SQL).
-    /// The replay engine uses `table_hint` to mark affected tables as incomplete.
+    /// Replay skips it.
     Unparseable {
         raw_sql: String,
-        table_hint: Option<N>,
     },
 }
 

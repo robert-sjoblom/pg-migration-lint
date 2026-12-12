@@ -311,9 +311,6 @@ pub struct TableState {
     pub indexes: Vec<IndexState>,
     pub constraints: Vec<ConstraintState>,
     pub has_primary_key: bool,
-    /// True if an unparseable statement referenced this table.
-    /// Rules should consider lowering confidence on findings for incomplete tables.
-    pub incomplete: bool,
     /// True if this table uses `PARTITION BY` (is a partitioned parent table).
     pub is_partitioned: bool,
     /// Partition strategy and columns, if this table is partitioned.

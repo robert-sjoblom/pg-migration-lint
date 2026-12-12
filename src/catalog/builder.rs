@@ -302,7 +302,6 @@ impl TableBuilder {
                 indexes: vec![],
                 constraints: vec![],
                 has_primary_key: false,
-                incomplete: false,
                 is_partitioned: false,
                 partition_by: None,
                 parent_table: None,
@@ -551,12 +550,6 @@ impl TableBuilder {
         self.state
             .constraints
             .push(ConstraintState::Exclude { name, elements });
-        self
-    }
-
-    /// Mark this table as incomplete (affected by unparseable SQL)
-    pub fn incomplete(&mut self) -> &mut Self {
-        self.state.incomplete = true;
         self
     }
 
