@@ -284,6 +284,8 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 - `numeric(P,S)` → `numeric(P2,S)` where P2 > P and same scale
 - `varbit(N)` → `varbit(M)` where M > N
 
+Nothing is reported for a column whose current type the linter does not know: a column of a table made with `CREATE TABLE ... AS`, `SELECT ... INTO` or `LIKE`.
+
 **Info cast**: `timestamp` → `timestamptz` (safe in PG 9.2+ when timezone=UTC; verify your timezone config)
 
 **Example** (bad):
@@ -1525,7 +1527,7 @@ ALTER TABLE orders RENAME TO orders_v2;
 CREATE VIEW orders AS SELECT * FROM orders_v2;
 ```
 
-Does not fire when a replacement table with the old name is created in the same migration unit (safe swap pattern).
+Does not fire when a replacement table with the old name is created in the same migration unit (safe swap pattern), with `CREATE TABLE`, `CREATE TABLE ... AS` or `SELECT ... INTO`.
 
 ---
 

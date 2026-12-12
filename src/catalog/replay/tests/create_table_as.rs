@@ -72,6 +72,27 @@ fn if_not_exists_keeps_the_table_the_catalog_has() {
     catalog.assert_same_state_as(&replay_sql(&[ORDERS]));
 }
 
+#[rstest]
+#[case::create_table_as("CREATE TABLE orders AS SELECT 1 AS other;")]
+#[case::select_into("SELECT 1 AS other INTO orders;")]
+fn statement_postgres_rejects_keeps_the_table_the_catalog_has(#[case] statement: &str) {
+    let catalog = replay_sql(&[ORDERS, statement]);
+
+    catalog.assert_same_state_as(&replay_sql(&[ORDERS]));
+}
+
+#[test]
+fn table_renamed_away_is_replaced_by_one_made_from_a_query() {
+    let catalog = replay_sql(&[
+        ORDERS,
+        "ALTER TABLE orders RENAME TO orders_old;
+         CREATE TABLE orders AS SELECT * FROM orders_old;",
+    ]);
+
+    assert!(catalog.table("orders").columns.is_empty());
+    assert!(catalog.table("orders_old").has_primary_key);
+}
+
 #[test]
 fn dropped_table_leaves_the_catalog() {
     let catalog = replay_sql(&[

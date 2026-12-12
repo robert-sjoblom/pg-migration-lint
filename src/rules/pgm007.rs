@@ -30,31 +30,24 @@ pub(super) fn check(
 
             let table_key = at.name.relation();
 
-            // Resolve old_type: prefer the one from the IR, fall back to catalog.
-            let resolved_old_type = old_type.as_ref().or_else(|| {
+            // The old type comes from the IR when it has one, else from the
+            // catalog. A table the catalog has without the column (made from
+            // a query or with LIKE) leaves it unknown, and then whether the
+            // change rewrites the table cannot be told: nothing is reported.
+            let Some(old_type) = old_type.as_ref().or_else(|| {
                 ctx.catalog_before
                     .get_table(table_key)
                     .and_then(|t| t.get_column(column_name))
                     .map(|c| &c.type_name)
-            });
-
-            let safety = match resolved_old_type {
-                Some(old) => is_safe_cast(old, new_type),
-                None => {
-                    // Cannot determine old type — assume unsafe.
-                    CastSafety::Unsafe
-                }
+            }) else {
+                return vec![];
             };
 
-            let severity = match safety {
+            let severity = match is_safe_cast(old_type, new_type) {
                 CastSafety::Safe => return vec![],
                 CastSafety::Info => Severity::Info,
                 CastSafety::Unsafe => rule.default_severity(),
             };
-
-            let old_display = resolved_old_type
-                .map(|t| t.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
 
             vec![Finding::new(
                 rule.id(),
@@ -67,7 +60,7 @@ pub(super) fn check(
                      and swapping instead.",
                     table = at.name.display_name(),
                     col = column_name,
-                    old = old_display,
+                    old = old_type,
                     new = new_type,
                 ),
                 ctx.file,
@@ -218,7 +211,7 @@ mod tests {
     use crate::catalog::builder::{CatalogBuilder, rel};
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, messages_for_change};
     use rstest::rstest;
 
     #[rstest]
@@ -373,29 +366,44 @@ mod tests {
         );
     }
 
+    const ORDERS_AND_AN_ARCHIVE_MADE_FROM_A_QUERY: &str =
+        "CREATE TABLE orders (id int PRIMARY KEY, code varchar(10));
+         CREATE TABLE orders_archive AS SELECT * FROM orders;
+         CREATE TABLE orders_like (LIKE orders);";
+
+    #[rstest]
+    #[case::widening_on_a_table_made_from_a_query(
+        "ALTER TABLE orders_archive ALTER COLUMN code TYPE varchar(20);"
+    )]
+    #[case::to_text_on_a_table_made_from_a_query(
+        "ALTER TABLE orders_archive ALTER COLUMN code TYPE text;"
+    )]
+    #[case::rewrite_on_a_table_made_from_a_query(
+        "ALTER TABLE orders_archive ALTER COLUMN id TYPE bigint;"
+    )]
+    #[case::on_a_table_made_with_like("ALTER TABLE orders_like ALTER COLUMN code TYPE text;")]
+    #[case::column_the_table_does_not_have("ALTER TABLE orders ALTER COLUMN missing TYPE text;")]
+    fn column_the_catalog_does_not_have_is_not_reported(#[case] change: &str) {
+        let messages = messages_for_change(
+            RuleId::Pgm007,
+            ORDERS_AND_AN_ARCHIVE_MADE_FROM_A_QUERY,
+            change,
+        );
+
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
     #[test]
-    fn test_alter_column_type_column_not_in_catalog() {
-        // Column doesn't exist in catalog — should assume unsafe
-        let before = CatalogBuilder::new()
-            .table("users", |t| {
-                t.column("id", "integer", false).pk(&["id"]);
-            })
-            .build();
-        let after = before.clone();
-        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+    fn rewrite_of_a_column_added_to_a_table_made_from_a_query_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm007,
+            "CREATE TABLE orders (id int PRIMARY KEY, code varchar(10));
+             CREATE TABLE orders_archive AS SELECT * FROM orders;
+             ALTER TABLE orders_archive ADD COLUMN batch int;",
+            "ALTER TABLE orders_archive ALTER COLUMN batch TYPE bigint;",
+        );
 
-        let stmts = vec![located(IrNode::AlterTable(AlterTable {
-            name: QualifiedName::unqualified("users"),
-            actions: vec![AlterTableAction::AlterColumnType {
-                column_name: "nonexistent".to_string(),
-                new_type: TypeName::simple("text"),
-                old_type: None,
-            }],
-        }))];
-
-        let findings = RuleId::Pgm007.check(&stmts, &ctx);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].severity, Severity::Critical);
+        assert_eq!(messages.len(), 1, "got {messages:?}");
     }
 
     #[test]

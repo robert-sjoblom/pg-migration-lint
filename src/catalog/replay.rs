@@ -175,13 +175,31 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
 /// Handle `CREATE TABLE ... AS` and `SELECT ... INTO`: insert the table, so
 /// later statements run against a table the catalog has. Its columns come
 /// from a query and stay unknown: the table has none in the catalog, and a
-/// rule that cannot find a column treats it as unknown. It has no
+/// rule that reads a column it cannot find reports nothing. It has no
 /// constraints and no indexes, as in PostgreSQL
 /// (`verify/tests/other/create_table_as.sql`).
 ///
-/// A table of that name already in the catalog is kept with `IF NOT EXISTS`
-/// and replaced otherwise, with the warnings [`apply_create_table`] gives.
+/// A table of that name already in the catalog is kept, with a warning:
+/// PostgreSQL skips the statement with `IF NOT EXISTS` and rejects it
+/// otherwise (42P07), and the entry the catalog has knows the table's
+/// columns, constraints and indexes, which an entry made here would not.
 fn apply_create_table_as(catalog: &mut Catalog, ctas: &CreateTableAs) -> Option<String> {
+    let table_key = ctas.name.relation();
+    if catalog.has_table(table_key) {
+        let display_name = ctas.name.display_name();
+        return Some(if ctas.if_not_exists {
+            format!(
+                "CREATE TABLE IF NOT EXISTS `{display_name}` ... AS skipped: table already \
+                 exists in catalog. The migration chain may be inconsistent."
+            )
+        } else {
+            format!(
+                "CREATE TABLE ... AS or SELECT ... INTO `{display_name}` skipped: table \
+                 already exists in catalog, and PostgreSQL rejects the statement. \
+                 The table may have been dropped outside tracked migrations."
+            )
+        });
+    }
     apply_create_table(
         catalog,
         &CreateTable {

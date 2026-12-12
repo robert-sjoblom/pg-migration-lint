@@ -435,6 +435,29 @@ mod tests {
     }
 
     #[test]
+    fn alters_broken_by_create_table_as_of_same_table() {
+        let before = existing_catalog();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = vec![
+            located_at(alter_set_not_null("authors", "name"), 1),
+            located_at(
+                IrNode::CreateTableAs(CreateTableAs {
+                    name: QualifiedName::unqualified("authors"),
+                    persistence: TablePersistence::Permanent,
+                    if_not_exists: true,
+                }),
+                3,
+            ),
+            located_at(alter_set_not_null("authors", "email"), 5),
+        ];
+
+        let findings = RuleId::Pgm023.check(&stmts, &ctx);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
     fn validate_then_set_not_null_different_lock_levels_no_finding() {
         let before = existing_catalog();
         let after = before.clone();

@@ -119,7 +119,7 @@ Key methods on `TableState`:
 - `constraint_backed_by(&self, index_name: &str) -> Option<&ConstraintState>` - the PRIMARY KEY, UNIQUE or EXCLUDE constraint the index backs (they share a name); replay keeps such an index on `DROP INDEX`, as PostgreSQL rejects it, and PGM027 reports the statement
 
 The catalog tracks:
-- Table creation/deletion. A table made from a query (`CREATE TABLE ... AS`, `SELECT ... INTO`; `IrNode::CreateTableAs { name, persistence, if_not_exists }`) is registered without columns, constraints or indexes: its columns are not known, and a rule that cannot find a column treats it as unknown. No `CREATE TABLE` rule judges the statement
+- Table creation/deletion. A table made from a query (`CREATE TABLE ... AS`, `SELECT ... INTO`; `IrNode::CreateTableAs { name, persistence, if_not_exists }`) is registered without columns, constraints or indexes: its columns are not known, and a rule that reads a column it cannot find reports nothing (PGM007, PGM016's nullable check). A name the catalog already has keeps its table. No `CREATE TABLE` rule judges the statement
 - Column additions/modifications/deletions (including type changes)
 - Index creation/deletion (with column order preserved). A `CREATE INDEX` whose name a relation in the table's schema already has creates nothing, as PostgreSQL rejects it, or skips it with `IF NOT EXISTS`
 - Constraints: additions, drops (`DROP CONSTRAINT`, or dropping a column they involve), renames, and `VALIDATE CONSTRAINT` clearing NOT VALID. An unnamed constraint gets the name PostgreSQL would generate. A PRIMARY KEY or UNIQUE constraint shares its name with its backing index, and replay drops and renames the two together

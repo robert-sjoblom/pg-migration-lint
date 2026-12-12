@@ -57,7 +57,7 @@ CREATE TEMP TABLE scratch_a AS SELECT * FROM orders;
 SELECT * INTO TEMP scratch_b FROM orders;
 
 SELECT assert_eq(
-    (SELECT string_agg(c.relname::text || ':' || c.relpersistence
+    (SELECT string_agg(c.relname::text || ':' || c.relpersistence::text
                 || ':' || (c.relnamespace = pg_my_temp_schema())::text, ',' ORDER BY c.relname)
        FROM pg_class c WHERE c.relname IN ('scratch_a', 'scratch_b')),
     'scratch_a:t:true,scratch_b:t:true',

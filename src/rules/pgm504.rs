@@ -18,7 +18,8 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    // Pass 1: collect all CREATE TABLE catalog keys in this unit.
+    // Pass 1: collect the catalog keys of the tables this unit creates, with
+    // CREATE TABLE or from a query (CREATE TABLE ... AS, SELECT ... INTO).
     // These represent "replacement" tables that re-create a renamed-away name.
     let created_in_unit: HashSet<&RelationName> = statements
         .iter()
@@ -166,6 +167,17 @@ mod tests {
             .into_iter()
             .map(|finding| finding.message)
             .collect()
+    }
+
+    #[rstest]
+    #[case::create_table_as("CREATE TABLE orders AS SELECT * FROM orders_old;")]
+    #[case::select_into("SELECT * INTO orders FROM orders_old;")]
+    fn test_rename_with_replacement_table_made_from_a_query_no_finding(#[case] replacement: &str) {
+        let messages = messages_for_change(
+            "CREATE TABLE orders (id int PRIMARY KEY);",
+            &format!("ALTER TABLE orders RENAME TO orders_old;\n{replacement}"),
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
     }
 
     #[rstest]

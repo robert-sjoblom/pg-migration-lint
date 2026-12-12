@@ -608,6 +608,43 @@ mod tests {
         );
     }
 
+    #[rstest::rstest]
+    #[case::create_table_as("CREATE TABLE staging AS SELECT * FROM users;")]
+    #[case::select_into("SELECT * INTO staging FROM users;")]
+    fn unique_constraint_of_a_table_the_migration_made_from_a_query_is_not_reported(
+        #[case] made_from_a_query: &str,
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            &format!(
+                "{made_from_a_query}
+                 ALTER TABLE staging ADD CONSTRAINT staging_email_key UNIQUE (email);
+                 ALTER TABLE staging DROP COLUMN email;"
+            ),
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[rstest::rstest]
+    #[case::if_not_exists("CREATE TABLE IF NOT EXISTS users AS SELECT 1 AS id;")]
+    #[case::rejected_by_postgres("CREATE TABLE users AS SELECT 1 AS id;")]
+    fn unique_constraint_of_a_table_a_create_table_as_did_not_replace_is_reported(
+        #[case] create_table_as: &str,
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            &format!("{create_table_as}\nALTER TABLE users DROP COLUMN email;"),
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+            ]
+        );
+    }
+
     #[test]
     fn unique_constraint_of_a_table_renamed_earlier_in_the_migration_is_reported() {
         let messages = messages_for_change(
