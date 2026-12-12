@@ -1454,6 +1454,78 @@ fn test_full_pipeline_clean_repo_no_output_content() {
 }
 
 #[test]
+fn suppression_and_replay_warnings_start_with_warning_prefix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__create_orders.sql"),
+        "CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("V002__create_orders_again.sql"),
+        "-- pgm-lint:suppress-file PGM9999\n\
+         -- pgm-lint:suppress PGM8888,PGM901\n\
+         CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("out").to_string_lossy(),
+        &["text"],
+        "none",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in [
+        "unknown rule 'PGM9999'",
+        "unknown rule 'PGM8888'",
+        "meta rule 'PGM901'",
+        "overwrites existing table",
+    ] {
+        let line = stderr
+            .lines()
+            .find(|line| line.contains(expected))
+            .unwrap_or_else(|| panic!("no warning about {expected}. stderr: {stderr}"));
+        assert!(line.starts_with("Warning: "), "stderr: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn liquibase_duplicate_changeset_hint_starts_with_warning_prefix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let changelog = tmp.path().join("changelog.xml");
+    std::fs::write(&changelog, "<databaseChangeLog/>\n").expect("write changelog");
+    let fake_liquibase = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake-liquibase/rejects-duplicate-changesets.sh");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\nstrategy = \"liquibase\"\n\n\
+             [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"{}\"\n",
+            changelog.display(),
+            fake_liquibase.display()
+        ),
+    )
+    .expect("write config");
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let hint = stderr
+        .lines()
+        .find(|line| line.contains("known limitation of update-sql"))
+        .unwrap_or_else(|| panic!("no duplicate changeset hint. stderr: {stderr}"));
+    assert!(hint.starts_with("Warning: "), "stderr: {stderr}");
+}
+
+#[test]
 fn test_stderr_contains_summary() {
     // Verify that stderr always contains the summary line with finding count.
     let tmp = tempfile::tempdir().expect("tempdir");

@@ -35,7 +35,7 @@ pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit) {
 pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
     for located in &unit.statements {
         if let Some(warning) = apply_node(catalog, &located.node) {
-            eprintln!("warning: {warning}");
+            eprintln!("Warning: {warning}");
         }
     }
 }

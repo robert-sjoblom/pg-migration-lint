@@ -57,6 +57,13 @@ class LiquibaseBridgeTest {
 
         String stderr = errCapture.toString();
         assertTrue(stderr.contains("skip-2"), "Warning should mention skipped changeset id");
+        for (String expected : List.of("Skipped changeset 'skip-2'", "1 changeset(s) skipped")) {
+            String line = stderr.lines()
+                .filter(l -> l.contains(expected))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("No warning with: " + expected + ". stderr: " + stderr));
+            assertTrue(line.startsWith("Warning: "), "stderr: " + stderr);
+        }
     }
 
     @Test

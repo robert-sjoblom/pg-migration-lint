@@ -142,14 +142,14 @@ public class LiquibaseBridge {
                 entries.add(entry);
             } catch (Exception e) {
                 skippedCount++;
-                System.err.println("WARNING: Skipped changeset '"
+                System.err.println("Warning: Skipped changeset '"
                     + changeSet.getId() + "' (" + changeSet.getFilePath()
                     + "): " + e.getMessage());
             }
         }
 
         if (skippedCount > 0) {
-            System.err.println("WARNING: " + skippedCount
+            System.err.println("Warning: " + skippedCount
                 + " changeset(s) skipped due to SQL generation errors");
         }
 
