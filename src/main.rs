@@ -568,8 +568,8 @@ fn load_config(config_path: &Option<PathBuf>) -> Result<pg_migration_lint::Confi
 }
 
 fn read_config_file(path: &PathBuf) -> Result<pg_migration_lint::Config> {
-    let config =
-        pg_migration_lint::Config::from_file(path).context("Failed to load configuration")?;
+    let config = pg_migration_lint::Config::from_file(path)
+        .with_context(|| format!("Failed to load configuration from {}", path.display()))?;
     for removed in &config.rules.removed {
         eprintln!("{}", removed.warning());
     }

@@ -987,6 +987,16 @@ File: `pg-migration-lint.toml` in the working directory, or the path given with 
 
 Relative paths in the file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` with more than one path component) are resolved against the directory of the config file, not the working directory (`Config::resolve_paths`). A bare `liquibase.binary_path` such as `liquibase` is looked up on `$PATH`. Absolute paths are left unchanged.
 
+A section or key that the file format does not have is a config error (exit 2). The message names each unknown key with its line and its section, in the order they appear in the file, and lists the keys that section accepts. When another section has the key, the message names that section (`'fail_on' is a key of [cli]`), also for a key written outside any section. An unknown array of tables is reported as an unknown section, `[[name]]`. One message follows `Invalid configuration:` on the same line; several are printed one to a line below it.
+
+Every error from loading the config file (unreadable file, TOML syntax, unknown section or key, invalid value) is printed as `Error: Failed to load configuration from {path}: {cause}`, where `{path}` is the `--config` value as given, or `pg-migration-lint.toml` for the default lookup. The exception is a `--config` path that does not exist, which is reported as `Error: Config file not found: {path}`.
+
+```text
+Error: Failed to load configuration from ci/pg-migration-lint.toml: Invalid configuration:
+line 6: unknown key 'disable' in [rules]. Valid keys: disabled, enabled
+line 9: unknown section [bogus]. Valid sections: [migrations], [liquibase], [output], [cli], [rules]
+```
+
 ```toml
 [migrations]
 # Ordered list of migration source directories/files
@@ -1260,3 +1270,4 @@ pg-migration-lint/
 | 1.37    | 2026-12-12 | Removed PGM301 (`INSERT INTO` existing table in migration) (3.0, breaking). It reported every `INSERT INTO` an existing table, and on real histories most findings were seed rows and lookup values (17 of 24 sampled were noise), a normal use of a migration. PGM302 and PGM303 stay. The `InsertInto` IR node stays, though no rule reads it. The ID is listed with the removed rules in §4.1. |
 | 1.38    | 2026-12-12 | PGM108 (column uses `varchar(n)` instead of `text`) is opt-in (3.0, breaking): it runs only when listed in `rules.enabled`. A length limit is often a deliberate constraint, and `varchar(255)` is how a string column is usually written in Liquibase; on real histories it was the largest style rule (594 findings) and 17 of 17 sampled were noise. Its triggers, severity and message are unchanged. |
 | 1.39    | 2026-12-12 | An unknown `[migrations] strategy` is a config error (exit 2) that names the valid values (3.0, breaking). It printed a note and loaded the paths as plain SQL files. An unknown `[liquibase] strategy` is the same error when the config is loaded, whatever `[migrations] strategy` is; it was an error only when the Liquibase loader ran. Names are matched exactly. |
+| 1.40    | 2026-12-12 | A section or key the config file format does not have is a config error (exit 2) (3.0, breaking); it was read as if the key were not there. The message names every unknown section and key with its line and its section, in file order, and lists what is valid there (§6). `migrations.include` and `migrations.exclude` stay valid keys. Every error from loading the config file now names the file: `Failed to load configuration from {path}: ...`. |

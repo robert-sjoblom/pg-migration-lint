@@ -22,6 +22,20 @@ pub enum ConfigError {
 
     #[error("Invalid configuration: {0}")]
     Validation(String),
+
+    /// The sections and keys of the file that the format does not have, one
+    /// message each. A single message follows the header on its line; several
+    /// are printed one to a line below it.
+    #[error("Invalid configuration:{}", below_header_when_several(.0))]
+    UnknownKeys(Vec<String>),
+}
+
+fn below_header_when_several(messages: &[String]) -> String {
+    let separator = if messages.len() > 1 { "\n" } else { " " };
+    messages
+        .iter()
+        .map(|message| format!("{separator}{message}"))
+        .collect()
 }
 
 /// The output formats `output.formats` and `--format` accept.
@@ -44,6 +58,7 @@ pub fn reject_removed_output_format(format: &str) -> Result<(), ConfigError> {
 
 /// Main configuration structure
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub migrations: MigrationsConfig,
@@ -62,6 +77,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MigrationsConfig {
     /// Paths to migration directories or changelog files
     #[serde(default = "default_paths")]
@@ -106,6 +122,7 @@ impl Default for MigrationsConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LiquibaseConfig {
     /// Path to liquibase-bridge.jar
     #[serde(default = "default_bridge_jar_path")]
@@ -135,6 +152,7 @@ impl Default for LiquibaseConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputConfig {
     /// Output formats: "sarif", "text"
     #[serde(default = "default_formats")]
@@ -172,6 +190,7 @@ impl Default for OutputConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CliConfig {
     /// Exit non-zero if findings meet or exceed this severity
     #[serde(default = "default_fail_on")]
@@ -229,6 +248,7 @@ impl RemovedRuleSetting {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WrittenRulesConfig {
     #[serde(default)]
     disabled: Vec<WrittenRuleId>,
@@ -358,8 +378,145 @@ pub fn unknown_value_message(key: &str, value: &str, valid: &[&str]) -> String {
     )
 }
 
-/// Valid section names for `--explain-config`.
-const VALID_SECTIONS: &[&str] = &["migrations", "liquibase", "output", "cli", "rules"];
+/// One section of the config file.
+struct ConfigSection {
+    name: &'static str,
+    /// The keys the section accepts. The structs reject unknown fields too
+    /// (`deny_unknown_fields`); this list is what lets [`unknown_keys`] say
+    /// what a section takes.
+    keys: &'static [&'static str],
+    /// The section's `--explain-config` text.
+    reference: &'static str,
+}
+
+/// Every section of the config file: the only list of them.
+const CONFIG_SECTIONS: &[ConfigSection] = &[
+    ConfigSection {
+        name: "migrations",
+        keys: &[
+            "paths",
+            "strategy",
+            "include",
+            "exclude",
+            "default_schema",
+            "run_in_transaction",
+        ],
+        reference: SECTION_MIGRATIONS,
+    },
+    ConfigSection {
+        name: "liquibase",
+        keys: &[
+            "bridge_jar_path",
+            "binary_path",
+            "properties_file",
+            "strategy",
+        ],
+        reference: SECTION_LIQUIBASE,
+    },
+    ConfigSection {
+        name: "output",
+        keys: &["formats", "dir", "strip_prefix", "group_threshold"],
+        reference: SECTION_OUTPUT,
+    },
+    ConfigSection {
+        name: "cli",
+        keys: &["fail_on"],
+        reference: SECTION_CLI,
+    },
+    ConfigSection {
+        name: "rules",
+        keys: &["disabled", "enabled"],
+        reference: SECTION_RULES,
+    },
+];
+
+fn section_names() -> impl Iterator<Item = &'static str> {
+    CONFIG_SECTIONS.iter().map(|section| section.name)
+}
+
+/// ". 'key' is a key of [section]" for the sections that have `key`, or
+/// nothing when no section has it.
+fn pointer_to_sections_with_key(key: &str) -> String {
+    let sections_with_key: Vec<String> = CONFIG_SECTIONS
+        .iter()
+        .filter(|section| section.keys.contains(&key))
+        .map(|section| format!("[{}]", section.name))
+        .collect();
+    if sections_with_key.is_empty() {
+        return String::new();
+    }
+    format!(". '{key}' is a key of {}", sections_with_key.join(" and "))
+}
+
+/// Whether the name at `name_offset` of `contents` is written as `[[name]]`.
+fn is_array_of_tables_header(contents: &str, name_offset: usize) -> bool {
+    contents[..name_offset]
+        .trim_end_matches([' ', '\t'])
+        .ends_with("[[")
+}
+
+/// One message for each section or key of the config file `contents` that the
+/// format does not have, in file order, each with its line, its section and
+/// what is valid there. `document` is `contents` parsed.
+fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String> {
+    let valid_sections = || {
+        section_names()
+            .map(|section| format!("[{section}]"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut unknown: Vec<(usize, String)> = Vec::new();
+    for (section, value) in document {
+        let name = section.get_ref();
+        let offset = section.span().start;
+        let Some(known) = CONFIG_SECTIONS.iter().find(|known| known.name == name) else {
+            let message = match value.get_ref() {
+                toml::de::DeValue::Table(_) => format!(
+                    "unknown section [{name}]. Valid sections: {}",
+                    valid_sections()
+                ),
+                toml::de::DeValue::Array(_) if is_array_of_tables_header(contents, offset) => {
+                    format!(
+                        "unknown section [[{name}]]. Valid sections: {}",
+                        valid_sections()
+                    )
+                }
+                _ => format!(
+                    "unknown key '{name}' outside any section. Every key belongs to one of {}{}",
+                    valid_sections(),
+                    pointer_to_sections_with_key(name)
+                ),
+            };
+            unknown.push((offset, message));
+            continue;
+        };
+        let toml::de::DeValue::Table(keys) = value.get_ref() else {
+            continue;
+        };
+        for key in keys
+            .keys()
+            .filter(|key| !known.keys.contains(&key.get_ref().as_ref()))
+        {
+            unknown.push((
+                key.span().start,
+                format!(
+                    "unknown key '{}' in [{name}]. Valid keys: {}{}",
+                    key.get_ref(),
+                    known.keys.join(", "),
+                    pointer_to_sections_with_key(key.get_ref())
+                ),
+            ));
+        }
+    }
+    unknown.sort_by_key(|(offset, _)| *offset);
+    unknown
+        .into_iter()
+        .map(|(offset, message)| {
+            let line = contents[..offset].matches('\n').count() + 1;
+            format!("line {line}: {message}")
+        })
+        .collect()
+}
 
 const SECTION_MIGRATIONS: &str = "\
 [migrations]
@@ -500,28 +657,20 @@ const SECTION_RULES: &str = "\
 /// Pass `"all"` to print everything, or a section name like `"migrations"`.
 /// Returns an error for unknown section names.
 pub fn explain_config(section: &str) -> Result<(), ConfigError> {
-    let sections: &[(&str, &str)] = &[
-        ("migrations", SECTION_MIGRATIONS),
-        ("liquibase", SECTION_LIQUIBASE),
-        ("output", SECTION_OUTPUT),
-        ("cli", SECTION_CLI),
-        ("rules", SECTION_RULES),
-    ];
-
     if section == "all" {
-        for (i, (_, text)) in sections.iter().enumerate() {
+        for (i, known) in CONFIG_SECTIONS.iter().enumerate() {
             if i > 0 {
                 println!();
             }
-            print!("{text}");
+            print!("{}", known.reference);
         }
-    } else if let Some((_, text)) = sections.iter().find(|(name, _)| *name == section) {
-        print!("{text}");
+    } else if let Some(known) = CONFIG_SECTIONS.iter().find(|known| known.name == section) {
+        print!("{}", known.reference);
     } else {
         return Err(ConfigError::Validation(format!(
             "unknown config section '{}'. Valid sections: {}",
             section,
-            VALID_SECTIONS.join(", ")
+            section_names().collect::<Vec<_>>().join(", ")
         )));
     }
 
@@ -534,10 +683,14 @@ impl Config {
     /// Relative paths in the config are resolved relative to the config file's
     /// parent directory, so running from any CWD works as long as `--config`
     /// points at the right file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be read, is not valid TOML, has
+    /// a section or key the format does not have, or has an invalid value.
     pub fn from_file(path: &PathBuf) -> Result<Self, ConfigError> {
         let contents = std::fs::read_to_string(path)?;
-        let mut config: Config = toml::from_str(&contents)?;
-        config.validate()?;
+        let mut config = Self::parse(&contents)?;
 
         // Resolve relative paths against the config file's directory.
         // Note: Path::parent() on a bare filename returns Some(""), not None,
@@ -548,6 +701,18 @@ impl Config {
         };
         config.resolve_paths(config_dir);
 
+        Ok(config)
+    }
+
+    /// Reads a config file's text and validates it. Paths stay as written.
+    fn parse(contents: &str) -> Result<Self, ConfigError> {
+        let document = toml::de::DeTable::parse(contents)?;
+        let unknown = unknown_keys(contents, document.get_ref());
+        if !unknown.is_empty() {
+            return Err(ConfigError::UnknownKeys(unknown));
+        }
+        let config: Config = toml::from_str(contents)?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -654,9 +819,293 @@ mod tests {
 
     /// Helper: parse TOML into Config and run validation.
     fn parse_and_validate(toml_str: &str) -> Result<Config, ConfigError> {
-        let config: Config = toml::from_str(toml_str)?;
-        config.validate()?;
-        Ok(config)
+        Config::parse(toml_str)
+    }
+
+    fn unknown_key_messages(toml_str: &str) -> Vec<String> {
+        match parse_and_validate(toml_str) {
+            Err(ConfigError::UnknownKeys(messages)) => messages,
+            other => panic!("expected unknown keys, got {other:?}"),
+        }
+    }
+
+    fn only_unknown_key_message(toml_str: &str) -> String {
+        let messages = unknown_key_messages(toml_str);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        messages[0].clone()
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_its_section_and_the_valid_keys() {
+        assert_eq!(
+            only_unknown_key_message("[rules]\ndisable = [\"PGM101\"]\n"),
+            "line 2: unknown key 'disable' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn unknown_section_is_rejected_with_the_valid_sections() {
+        assert_eq!(
+            only_unknown_key_message("[rule]\ndisabled = [\"PGM101\"]\n"),
+            "line 1: unknown section [rule]. \
+             Valid sections: [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn key_before_the_first_section_is_rejected() {
+        assert_eq!(
+            only_unknown_key_message("fail_on = \"major\"\n"),
+            "line 1: unknown key 'fail_on' outside any section. Every key belongs to one of \
+             [migrations], [liquibase], [output], [cli], [rules]. 'fail_on' is a key of [cli]"
+        );
+    }
+
+    #[test]
+    fn key_no_section_has_written_before_the_first_section_gets_no_pointer() {
+        assert_eq!(
+            only_unknown_key_message("failon = \"major\"\n"),
+            "line 1: unknown key 'failon' outside any section. Every key belongs to one of \
+             [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn key_of_another_section_is_rejected_with_a_pointer_to_that_section() {
+        assert_eq!(
+            only_unknown_key_message("[output]\nfail_on = \"major\"\n"),
+            "line 2: unknown key 'fail_on' in [output]. Valid keys: formats, dir, \
+             strip_prefix, group_threshold. 'fail_on' is a key of [cli]"
+        );
+    }
+
+    #[test]
+    fn key_of_two_other_sections_is_rejected_with_a_pointer_to_both() {
+        assert_eq!(
+            only_unknown_key_message("[cli]\nstrategy = \"bridge\"\n"),
+            "line 2: unknown key 'strategy' in [cli]. Valid keys: fail_on. \
+             'strategy' is a key of [migrations] and [liquibase]"
+        );
+    }
+
+    #[test]
+    fn unknown_array_of_tables_is_rejected_as_an_unknown_section() {
+        assert_eq!(
+            only_unknown_key_message(
+                "[cli]\nfail_on = \"major\"\n\n[[bogus]]\nkey = 1\n\n[[bogus]]\nkey = 2\n"
+            ),
+            "line 4: unknown section [[bogus]]. \
+             Valid sections: [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn unknown_array_value_outside_any_section_is_an_unknown_key() {
+        assert_eq!(
+            only_unknown_key_message("bogus = [[1], [2]]\n"),
+            "line 1: unknown key 'bogus' outside any section. Every key belongs to one of \
+             [migrations], [liquibase], [output], [cli], [rules]"
+        );
+    }
+
+    #[test]
+    fn one_unknown_key_is_printed_on_the_line_of_the_header() {
+        let error = parse_and_validate("[rules]\ndisable = []\n").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: line 2: unknown key 'disable' in [rules]. \
+             Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn several_unknown_keys_are_printed_one_to_a_line_below_the_header() {
+        let error = parse_and_validate("[rules]\ndisable = []\nenable = []\n").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration:\n\
+             line 2: unknown key 'disable' in [rules]. Valid keys: disabled, enabled\n\
+             line 3: unknown key 'enable' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn every_unknown_key_is_reported_in_file_order_with_its_line() {
+        assert_eq!(
+            unknown_key_messages(
+                "[migrations]\npath = [\"db\"]\n[output]\nformat = [\"text\"]\n[cli]\nfailon = \"major\"\n",
+            ),
+            [
+                "line 2: unknown key 'path' in [migrations]. Valid keys: paths, strategy, \
+                 include, exclude, default_schema, run_in_transaction",
+                "line 4: unknown key 'format' in [output]. Valid keys: formats, dir, \
+                 strip_prefix, group_threshold",
+                "line 6: unknown key 'failon' in [cli]. Valid keys: fail_on",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sub_table_of_a_section_is_an_unknown_key_of_that_section() {
+        assert_eq!(
+            only_unknown_key_message("[rules.severity]\nPGM001 = \"major\"\n"),
+            "line 1: unknown key 'severity' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[test]
+    fn the_removed_rule_record_is_not_a_key_of_the_rules_section() {
+        assert_eq!(
+            only_unknown_key_message("[rules]\nremoved = []\n"),
+            "line 2: unknown key 'removed' in [rules]. Valid keys: disabled, enabled"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::outside_any_section("bogus_key = 1\n")]
+    #[case::migrations("[migrations]\nbogus_key = 1\n")]
+    #[case::liquibase("[liquibase]\nbogus_key = 1\n")]
+    #[case::output("[output]\nbogus_key = 1\n")]
+    #[case::cli("[cli]\nbogus_key = 1\n")]
+    #[case::rules("[rules]\nbogus_key = 1\n")]
+    fn the_config_structs_reject_an_unknown_key_without_the_section_key_table(
+        #[case] toml_str: &str,
+    ) {
+        let error = toml::from_str::<Config>(toml_str).unwrap_err();
+        assert!(error.message().contains("bogus_key"), "{error}");
+    }
+
+    fn assert_sections_and_keys_are_exactly_the_section_key_table(file: &toml::Table) {
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        assert_eq!(
+            sorted(section_names().map(str::to_string).collect()),
+            sorted(file.keys().cloned().collect())
+        );
+        for section in CONFIG_SECTIONS {
+            let keys = file[section.name].as_table().unwrap().keys().cloned();
+            assert_eq!(
+                sorted(section.keys.iter().map(|key| key.to_string()).collect()),
+                sorted(keys.collect()),
+                "[{}]",
+                section.name
+            );
+        }
+    }
+
+    fn toml_samples(document: &str) -> Vec<&str> {
+        document
+            .split("```toml\n")
+            .skip(1)
+            .map(|after_fence| after_fence.split("```").next().unwrap_or(after_fence))
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::readme(include_str!("../README.md"))]
+    #[case::spec(include_str!("../SPEC.md"))]
+    #[case::docs_liquibase(include_str!("../docs/liquibase.md"))]
+    #[case::docs_rules(include_str!("../docs/rules.md"))]
+    #[case::bridge_readme(include_str!("../bridge/README.md"))]
+    fn every_documented_config_sample_loads(#[case] document: &str) {
+        let samples = toml_samples(document);
+        assert!(!samples.is_empty(), "found no toml samples in the document");
+        for sample in samples {
+            if let Err(error) = parse_and_validate(sample) {
+                panic!("{error}\nin sample:\n{sample}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_config_file_loads() {
+        let example = include_str!("../examples/pg-migration-lint.liquibase.toml");
+        if let Err(error) = parse_and_validate(example) {
+            panic!("{error}");
+        }
+    }
+
+    #[test]
+    fn the_section_key_table_lists_exactly_the_fields_of_the_config_structs() {
+        let every_field_set = Config {
+            migrations: MigrationsConfig {
+                paths: default_paths(),
+                strategy: default_strategy(),
+                include: default_include(),
+                exclude: vec![],
+                default_schema: default_schema(),
+                run_in_transaction: Some(true),
+            },
+            liquibase: LiquibaseConfig {
+                bridge_jar_path: default_bridge_jar_path(),
+                binary_path: default_liquibase_binary_path(),
+                properties_file: Some(PathBuf::from("liquibase.properties")),
+                strategy: default_liquibase_strategy(),
+            },
+            output: OutputConfig {
+                formats: default_formats(),
+                dir: default_output_dir(),
+                strip_prefix: Some("impl/".to_string()),
+                group_threshold: default_group_threshold(),
+            },
+            cli: CliConfig {
+                fail_on: default_fail_on(),
+            },
+            rules: RulesConfig {
+                disabled: vec![],
+                enabled: vec![],
+                removed: vec![],
+            },
+        };
+        let serialized = toml::Table::try_from(&every_field_set).unwrap();
+
+        assert_sections_and_keys_are_exactly_the_section_key_table(&serialized);
+    }
+
+    #[test]
+    fn explain_config_text_of_a_section_documents_exactly_its_keys() {
+        for section in CONFIG_SECTIONS {
+            let lines: Vec<&str> = section.reference.lines().collect();
+            assert_eq!(lines[0], format!("[{}]", section.name));
+            let documented_keys: Vec<&str> = lines
+                .windows(2)
+                .filter(|pair| !pair[0].starts_with("   ") && pair[1].starts_with("    "))
+                .filter_map(|pair| pair[0].split_whitespace().next())
+                .collect();
+            assert_eq!(documented_keys, section.keys, "[{}]", section.name);
+        }
+    }
+
+    #[test]
+    fn a_file_with_every_key_of_every_section_loads() {
+        let every_key_written = "\
+            [migrations]\n\
+            paths = [\"db\"]\n\
+            strategy = \"liquibase\"\n\
+            include = [\"*.sql\"]\n\
+            exclude = []\n\
+            default_schema = \"app\"\n\
+            run_in_transaction = false\n\
+            [liquibase]\n\
+            bridge_jar_path = \"bridge.jar\"\n\
+            binary_path = \"liquibase\"\n\
+            properties_file = \"liquibase.properties\"\n\
+            strategy = \"bridge\"\n\
+            [output]\n\
+            formats = [\"text\"]\n\
+            dir = \"out\"\n\
+            strip_prefix = \"impl/\"\n\
+            group_threshold = 3\n\
+            [cli]\n\
+            fail_on = \"major\"\n\
+            [rules]\n\
+            disabled = [\"PGM101\"]\n\
+            enabled = [\"PGM401\"]\n";
+        let written: toml::Table = toml::from_str(every_key_written).unwrap();
+        assert_sections_and_keys_are_exactly_the_section_key_table(&written);
+        assert!(parse_and_validate(every_key_written).is_ok());
     }
 
     #[test]
