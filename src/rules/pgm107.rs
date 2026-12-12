@@ -406,6 +406,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {
@@ -432,6 +433,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {
@@ -459,6 +461,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("order_items"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {
@@ -487,6 +490,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {
@@ -516,6 +520,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {
@@ -538,6 +543,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("nonexistent"),
             actions: vec![AlterTableAction::add_constraint(
                 TableConstraint::PrimaryKey {

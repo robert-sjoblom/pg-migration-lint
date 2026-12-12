@@ -75,6 +75,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "customer_id".to_string(),
@@ -99,6 +100,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/025.sql", created: ["orders"]); // table was created in an earlier changed file
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "customer_id".to_string(),
@@ -130,6 +132,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("order_items"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "order_id".to_string(),
@@ -155,6 +158,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "notes".to_string(),
@@ -172,6 +176,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("nonexistent"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "col".to_string(),
@@ -199,6 +204,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/003.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "customer_id".to_string(),

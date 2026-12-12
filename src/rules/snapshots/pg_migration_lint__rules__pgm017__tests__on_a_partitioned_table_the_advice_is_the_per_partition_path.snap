@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm017.rs
+expression: messages
+---
+- "ADD UNIQUE on partitioned table 'events' on column(s) [id, at] holds ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an index on each, and USING INDEX is not supported on a partitioned table. Use ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE on the parent, which builds nothing. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and ADD CONSTRAINT ... UNIQUE USING INDEX, and ALTER INDEX ... ATTACH PARTITION the partition's index to the parent's."

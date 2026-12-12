@@ -101,6 +101,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::AddColumn(
                 ColumnDef::test("description", "varchar")
@@ -119,6 +120,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/003.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "name".to_string(),

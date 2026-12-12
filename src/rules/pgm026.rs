@@ -113,6 +113,7 @@ mod tests {
         action: AlterTableAction<QualifiedName>,
     ) -> IrNode<QualifiedName> {
         IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![action],
         })

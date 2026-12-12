@@ -2435,6 +2435,19 @@ fn test_parse_alter_column_set_default_string_literal() {
     }
 }
 
+#[rstest]
+#[case::without_only("ALTER TABLE events ADD PRIMARY KEY (id);", false)]
+#[case::only("ALTER TABLE ONLY events ADD PRIMARY KEY (id);", true)]
+#[case::only_with_schema("ALTER TABLE ONLY app.events ADD PRIMARY KEY (id);", true)]
+#[case::descendants_marked_explicitly("ALTER TABLE events * ADD PRIMARY KEY (id);", false)]
+fn alter_table_keeps_only(#[case] sql: &str, #[case] only: bool) {
+    let nodes = parse_sql(sql);
+    let IrNode::AlterTable(at) = &nodes[0].node else {
+        panic!("Expected AlterTable, got: {:?}", nodes[0].node);
+    };
+    assert_eq!(at.only, only);
+}
+
 #[test]
 fn test_parse_alter_column_set_default_typecast() {
     let sql = "ALTER TABLE t ALTER COLUMN created_at SET DEFAULT '2024-01-01'::timestamptz;";

@@ -72,6 +72,7 @@ mod tests {
         "add_column_float8",
         "migrations/002.sql",
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("products"),
             actions: vec![AlterTableAction::AddColumn(ColumnDef::test("score", "float8"))],
         }))
@@ -80,6 +81,7 @@ mod tests {
         "alter_column_type_float4",
         "migrations/003.sql",
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("sensors"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "reading".to_string(),

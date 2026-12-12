@@ -72,6 +72,7 @@ mod tests {
 
     fn detach_stmt(parent: &str, child: &str, concurrent: bool) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified(child),

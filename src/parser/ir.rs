@@ -151,6 +151,10 @@ pub struct CreateTable<N = ResolvedName> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterTable<N = ResolvedName> {
     pub name: N,
+    /// `ALTER TABLE ONLY name`: the statement applies to `name` alone and
+    /// not to its partitions or inheritance children. On a table without
+    /// any, `ONLY` changes nothing.
+    pub only: bool,
     pub actions: Vec<AlterTableAction<N>>,
 }
 
