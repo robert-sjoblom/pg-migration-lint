@@ -513,7 +513,8 @@ pub enum DefaultExpr {
     /// A constant literal: 0, 'active', TRUE, etc.
     Literal(String),
     /// A function call whose arguments call no function: now(),
-    /// gen_random_uuid(), my_func(1), etc.
+    /// gen_random_uuid(), my_func(1), etc. A cast around the call is dropped:
+    /// `nextval('s')::int` is a call of `nextval`.
     FunctionCall { name: String, args: Vec<String> },
     /// Any other expression that calls at least one function, such as
     /// `(random() * 10)` or `md5(random()::text)`. `function_names` has the

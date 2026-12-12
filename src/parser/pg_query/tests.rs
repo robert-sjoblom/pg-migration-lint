@@ -2477,6 +2477,29 @@ fn default_that_is_one_call_with_call_free_arguments_stays_a_function_call() {
 }
 
 #[test]
+fn cast_around_one_call_with_call_free_arguments_is_still_a_function_call() {
+    let default_expr =
+        added_column_default("ALTER TABLE t ADD COLUMN c int DEFAULT nextval('t_c_seq')::int;");
+
+    assert!(
+        matches!(&default_expr, DefaultExpr::FunctionCall { name, .. } if name == "nextval"),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
+fn cast_around_a_call_with_a_call_in_its_arguments_is_not_a_function_call() {
+    let default_expr =
+        added_column_default("ALTER TABLE t ADD COLUMN c text DEFAULT md5(random()::text)::text;");
+
+    assert_eq!(default_expr.function_names(), ["md5", "random"]);
+    assert!(
+        matches!(&default_expr, DefaultExpr::CallsFunctions { .. }),
+        "got: {default_expr:?}"
+    );
+}
+
+#[test]
 fn default_expression_without_a_call_stays_opaque() {
     let default_expr = added_column_default("ALTER TABLE t ADD COLUMN c int DEFAULT (1 + 2);");
 

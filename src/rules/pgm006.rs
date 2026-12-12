@@ -12,10 +12,15 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm006.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Minor;
 
-/// Returns true if the function name is `nextval` (case-insensitive).
-/// Used to emit a serial-specific message instead of the generic volatile warning.
-fn is_nextval(func_name: &str) -> bool {
-    func_name.eq_ignore_ascii_case("nextval")
+/// True when the whole default is one `nextval(...)` call, as `serial` and
+/// `bigserial` columns have. Such a default gets the sequence message; an
+/// expression that only contains a `nextval` call, such as
+/// `'x' || nextval('s')`, gets the ordinary volatile one.
+fn is_sequence_default(default_expr: &DefaultExpr) -> bool {
+    matches!(
+        default_expr,
+        DefaultExpr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("nextval")
+    )
 }
 
 pub(super) fn check(
@@ -91,11 +96,12 @@ fn check_column(
     file: &Path,
     span: &SourceSpan,
 ) -> Option<Finding> {
-    let func_name = function_to_report(col.default_expr.as_ref()?)?;
+    let default_expr = col.default_expr.as_ref()?;
+    let func_name = function_to_report(default_expr)?;
 
     match fn_volatility::lookup(func_name) {
         Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
-        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(Finding::new(
+        Some(FnVolatility::Volatile) if is_sequence_default(default_expr) => Some(Finding::new(
             rule.id(),
             Severity::Minor,
             format!(
@@ -161,7 +167,7 @@ fn check_set_default(
 
     match fn_volatility::lookup(func_name) {
         Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
-        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(Finding::new(
+        Some(FnVolatility::Volatile) if is_sequence_default(default_expr) => Some(Finding::new(
             rule.id(),
             Severity::Info,
             format!(
@@ -244,6 +250,15 @@ mod tests {
         "random"
     )]
     #[case::array_element("double precision[] DEFAULT ARRAY[random()]", "random")]
+    #[case::boolean_expression("boolean DEFAULT (true AND NOT (random() > 0.5))", "random")]
+    #[case::is_null_test("boolean DEFAULT (random() IS NULL)", "random")]
+    #[case::greatest("double precision DEFAULT GREATEST(0.5, random())", "random")]
+    #[case::least("double precision DEFAULT LEAST(0.5, random())", "random")]
+    #[case::cast_of_a_call_inside_a_call(
+        "text DEFAULT md5(clock_timestamp()::text)",
+        "clock_timestamp"
+    )]
+    #[case::sequence_value_inside_an_expression("text DEFAULT 'x' || nextval('s')", "nextval")]
     #[case::volatile_named_before_an_unknown_function(
         "text DEFAULT my_func(1) || md5(random()::text)",
         "random"
@@ -294,6 +309,59 @@ mod tests {
             findings[0]
                 .message
                 .starts_with("Column 'c' on 'orders' uses function 'my_func()' as default."),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::plain("bigint DEFAULT nextval('s')")]
+    #[case::regclass_argument("bigint DEFAULT nextval('s'::regclass)")]
+    #[case::cast_to_the_column_type("int DEFAULT nextval('s')::int")]
+    #[case::cast_function_syntax("int DEFAULT CAST(nextval('s') AS int)")]
+    fn default_that_is_exactly_a_nextval_call_gets_the_sequence_message(
+        #[case] column_type_and_default: &str,
+    ) {
+        let findings = findings_on_existing_orders(&format!(
+            "ALTER TABLE orders ADD COLUMN c {column_type_and_default};"
+        ));
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Minor);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("Column 'c' on 'orders' uses a sequence default (serial/bigserial)."),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::plain(
+        "nextval('s')",
+        "SET DEFAULT 'nextval()' on column 'id' of 'orders' (serial/bigserial)."
+    )]
+    #[case::cast(
+        "nextval('s')::int",
+        "SET DEFAULT 'nextval()' on column 'id' of 'orders' (serial/bigserial)."
+    )]
+    #[case::arithmetic_on_the_sequence_value(
+        "nextval('s') + 1",
+        "SET DEFAULT 'nextval()' on column 'id' of 'orders' (known volatile)."
+    )]
+    fn set_default_gets_the_sequence_message_only_for_exactly_a_nextval_call(
+        #[case] default: &str,
+        #[case] message_start: &str,
+    ) {
+        let findings = findings_on_existing_orders(&format!(
+            "ALTER TABLE orders ALTER COLUMN id SET DEFAULT {default};"
+        ));
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0].message.starts_with(message_start),
             "got {}",
             findings[0].message
         );

@@ -80,7 +80,7 @@ Supporting types:
 - `RelationName { schema, name }` (`src/names.rs`) - the catalog key; the schema is never optional, and there is no `Display` impl, so a key can't leak `public.` into messages
 - `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial }`
 - `TypeName { name, modifiers }` - e.g., `varchar(100)` has modifiers `[100]`
-- `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }` (one call whose arguments call nothing), `CallsFunctions { sql, function_names }` (any other expression with a call in it), `Other`; `function_names()` lists every called function
+- `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }` (one call whose arguments call nothing, with or without a cast around it), `CallsFunctions { sql, function_names }` (any other expression with a call in it), `Other`; `function_names()` lists every called function
 - `TableConstraint` - enum: `PrimaryKey`, `ForeignKey`, `Unique`, `Check`, `Exclude`
 - `AlterTableAction` - enum: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition`, `DisableTrigger`, `Other`
 - `ConstraintOrigin` - enum: `AddColumn` (written inline in an `ADD COLUMN`; directly follows that `AddColumn`), `AddConstraint` (an `ADD CONSTRAINT` subcommand). Rules ignore it; replay uses it to name constraints in Postgres's creation order. Build with `AlterTableAction::add_constraint` / `add_column_constraint`

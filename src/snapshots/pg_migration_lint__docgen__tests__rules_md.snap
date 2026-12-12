@@ -252,12 +252,12 @@ The attach gets a migration of its own because this rule judges the child's CHEC
 
 Detects `ALTER TABLE ... ADD COLUMN` with a volatile function call as the DEFAULT expression on an existing table. On PostgreSQL 11+, non-volatile defaults are applied lazily without rewriting the table. Volatile defaults (`random()`, `gen_random_uuid()`, `clock_timestamp()`, etc.) force a full table rewrite under an ACCESS EXCLUSIVE lock.
 
-The rule looks at every function called in the default expression, at any depth: `DEFAULT (random() * 10)` and `DEFAULT md5(random()::text)` are reported like `DEFAULT random()`. One volatile call makes the whole expression volatile. It descends through calls and their arguments, operators, casts, `CASE`, `COALESCE`, `GREATEST`/`LEAST`, `ARRAY[...]`, `ROW(...)`, subscripts and `COLLATE`; a call inside any other form is not seen.
+The rule looks at every function called in the default expression, at any depth: `DEFAULT (random() * 10)` and `DEFAULT md5(random()::text)` are reported like `DEFAULT random()`. One volatile call makes the whole expression volatile. It descends through calls and their arguments, operators, casts, `CASE`, `COALESCE`, `GREATEST`/`LEAST`, `IS NULL` and boolean tests, `AND`/`OR`/`NOT`, `ARRAY[...]`, `ROW(...)`, subscripts and `COLLATE`; a call inside any other form is not seen.
 
 Note: `now()` and `current_timestamp` are **STABLE** in PostgreSQL, not volatile. They are evaluated once at ALTER TABLE time and the single value is stored in the catalog — no table rewrite occurs.
 
 **Severity levels per finding**:
-- **Minor**: Known volatile functions (`random`, `gen_random_uuid`, `uuid_generate_v4`, `clock_timestamp`, `timeofday`, `txid_current`, `nextval`)
+- **Minor**: Known volatile functions (`random`, `gen_random_uuid`, `uuid_generate_v4`, `clock_timestamp`, `timeofday`, `txid_current`, `nextval`). A default that is exactly one `nextval(...)` call, with or without a cast, gets a message that says a sequence default is standard usage; `nextval` inside a larger expression, such as `'x' || nextval('s')`, gets the ordinary volatile message
 - **Info**: Unknown function calls — developer should verify volatility
 - **No finding**: Stable functions (`now`, `current_timestamp`, `statement_timestamp`, etc.) and literal defaults
 

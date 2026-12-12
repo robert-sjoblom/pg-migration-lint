@@ -548,7 +548,8 @@ fn extract_type_modifiers(typmods: &[pg_query::protobuf::Node]) -> Vec<i64> {
 ///
 /// Mapping:
 /// - `AConst` (Integer, String, Boolean) -> `DefaultExpr::Literal`
-/// - `FuncCall` whose arguments call no function -> `DefaultExpr::FunctionCall`
+/// - `FuncCall` whose arguments call no function, with or without casts
+///   around it -> `DefaultExpr::FunctionCall`
 /// - Any other expression with a function call in it -> `DefaultExpr::CallsFunctions`
 /// - Everything else -> `DefaultExpr::Other`
 fn convert_default_expr(node: &pg_query::protobuf::Node) -> DefaultExpr {
@@ -564,6 +565,17 @@ fn convert_default_expr(node: &pg_query::protobuf::Node) -> DefaultExpr {
 /// `Node` wrapper first) and the `AtColumnDefault` handler (which already has the
 /// inner `NodeEnum`).
 fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
+    if let NodeEnum::FuncCall(fc) = without_outer_casts(node)
+        && fc
+            .args
+            .iter()
+            .all(|arg| called_function_names(arg).is_empty())
+    {
+        return DefaultExpr::FunctionCall {
+            name: function_name(fc),
+            args: fc.args.iter().map(deparse_node).collect(),
+        };
+    }
     match node {
         NodeEnum::AConst(ac) => {
             let literal_str = match ac.val.as_ref() {
@@ -577,17 +589,6 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
                 None => "NULL".to_string(),
             };
             DefaultExpr::Literal(literal_str)
-        }
-        NodeEnum::FuncCall(fc)
-            if fc
-                .args
-                .iter()
-                .all(|arg| called_function_names(arg).is_empty()) =>
-        {
-            DefaultExpr::FunctionCall {
-                name: function_name(fc),
-                args: fc.args.iter().map(deparse_node).collect(),
-            }
         }
         _ => {
             let wrapper = pg_query::protobuf::Node {
@@ -605,6 +606,19 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
             }
         }
     }
+}
+
+/// The expression the casts around `node` are applied to: `nextval('s')` for
+/// `nextval('s')::int`. `node` itself when it is not a cast.
+fn without_outer_casts(node: &NodeEnum) -> &NodeEnum {
+    let mut expression = node;
+    while let NodeEnum::TypeCast(cast) = expression {
+        match cast.arg.as_deref().and_then(|arg| arg.node.as_ref()) {
+            Some(inner) => expression = inner,
+            None => break,
+        }
+    }
+    expression
 }
 
 /// The bare name of the function `fc` calls: the last part of a
