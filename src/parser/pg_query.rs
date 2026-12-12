@@ -7,10 +7,10 @@
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, IndexColumn, InsertInto, IrNode, Located,
-    PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget,
-    SourceSpan, TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope,
-    TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DropIndex, DropSchema, DropTable, GeneratedColumn, IndexColumn, InsertInto, IrNode,
+    Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind,
+    ReindexTarget, SourceSpan, TableConstraint, TablePersistence, TransactionControl,
+    TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -372,6 +372,7 @@ fn convert_column_def(
     let mut nullable = true;
     let mut default_expr = None;
     let mut is_inline_pk = false;
+    let mut generated = None;
     let mut constraints = Vec::new();
 
     // serial/bigserial implies a nextval() default
@@ -418,6 +419,12 @@ fn convert_column_def(
                     default_expr = Some(convert_default_expr(expr));
                 }
             }
+            pg_query::protobuf::ConstrType::ConstrIdentity => {
+                generated = Some(GeneratedColumn::Identity);
+            }
+            pg_query::protobuf::ConstrType::ConstrGenerated => {
+                generated = Some(GeneratedColumn::Expression);
+            }
             pg_query::protobuf::ConstrType::ConstrPrimary => {
                 is_inline_pk = true;
                 nullable = false;
@@ -463,6 +470,7 @@ fn convert_column_def(
         default_expr,
         is_inline_pk,
         is_serial,
+        generated,
     };
 
     (col_def, constraints)
