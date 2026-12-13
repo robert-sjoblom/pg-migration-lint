@@ -3,8 +3,8 @@ source: tests/matrix.rs
 expression: findings
 ---
 - rule_id: PGM006
-  severity: Minor
-  message: "Column 'token' on 'orders' uses 'gen_random_uuid()' as default (known volatile). Unlike non-volatile defaults, this forces a full table rewrite under an ACCESS EXCLUSIVE lock — every existing row must be physically updated with a computed value. For large tables, this causes extended downtime. Consider adding the column without a default, then backfilling with batched UPDATEs."
+  severity: Critical
+  message: "Adding column 'token' to 'orders' with the volatile default 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

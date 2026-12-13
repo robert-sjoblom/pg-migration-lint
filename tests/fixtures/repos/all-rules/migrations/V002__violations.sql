@@ -11,7 +11,7 @@ CREATE TABLE audit_log (
     payload text
 );
 
--- PGM006: Volatile default on existing table (clock_timestamp is truly volatile)
+-- PGM006: Volatile default on existing table (gen_random_uuid is volatile, so the table is rewritten)
 ALTER TABLE customers ADD COLUMN token uuid DEFAULT gen_random_uuid();
 
 -- PGM007: unsafe ALTER COLUMN TYPE on existing table
