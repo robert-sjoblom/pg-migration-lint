@@ -174,27 +174,45 @@ ACTION_MANIFEST="$(dirname "${BASH_SOURCE[0]}")/../Cargo.toml"
 readonly ACTION_MANIFEST
 readonly MANIFEST_TABLE_HEADER_REGEX='^[[:space:]]*\['
 readonly MANIFEST_PACKAGE_HEADER_REGEX='^[[:space:]]*\[package\][[:space:]]*(#.*)?$'
+readonly MANIFEST_MULTI_LINE_STRING_REGEX="\"\"\"|'''"
 readonly MANIFEST_VERSION_REGEX='^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9]+)\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?"[[:space:]]*(#.*)?$'
 
 # Prints the major-version tag (`vN`) of the `[package]` version in the
 # given Cargo.toml, or fails when the file has none. Every line that starts
 # with `[` ends the package table, whatever its shape, so a version that
-# belongs to another table is never taken for the package's.
+# belongs to another table is never taken for the package's. The reader goes
+# line by line and cannot tell the lines inside a multi-line string or a
+# multi-line inline table from the package's own keys and table headers. So
+# a manifest fails too, rather than give the major of a version written in
+# one of those, when it has `"""` or `'''` anywhere, or when a line of the
+# package table has a `{` or a `}` at all. Counting braces would not do: one
+# in a comment or a string pairs up with a real one. The cost is that a
+# package line with a brace of any kind, such as
+# `readme = { workspace = true }` or a description that holds one, fails
+# closed. scripts/tests/test-download-binary.sh compares the major read here
+# with the one `cargo metadata` reports, so CI catches that for this
+# repository's own manifest. A brace in another table is fine, as this
+# repository's own dependencies have: no value can put a `[package]` line
+# there. A multi-line array is read correctly: none of its lines is a
+# `version` key, and one that starts with `[` only ends the package table.
 major_of_manifest() {
-  local manifest="$1" line in_package_table=false
+  local manifest="$1" line in_package_table=false major=""
 
   [[ -r "$manifest" ]] || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
-    if [[ "$line" =~ $MANIFEST_TABLE_HEADER_REGEX ]]; then
+    if [[ "$line" =~ $MANIFEST_MULTI_LINE_STRING_REGEX ]]; then
+      return 1
+    elif [[ "$line" =~ $MANIFEST_TABLE_HEADER_REGEX ]]; then
       in_package_table=false
       [[ "$line" =~ $MANIFEST_PACKAGE_HEADER_REGEX ]] && in_package_table=true
-    elif [[ "$in_package_table" == true && "$line" =~ $MANIFEST_VERSION_REGEX ]]; then
-      printf 'v%s\n' "${BASH_REMATCH[1]}"
-      return 0
+    elif [[ "$in_package_table" == true && "$line" == *[{}]* ]]; then
+      return 1
+    elif [[ "$in_package_table" == true && -z "$major" && "$line" =~ $MANIFEST_VERSION_REGEX ]]; then
+      major="v${BASH_REMATCH[1]}"
     fi
   done < "$manifest"
-  return 1
+  [[ -n "$major" ]] || return 1
+  printf '%s\n' "$major"
 }
 
 # Resolve the release tag to download from the ref the action was pinned to:

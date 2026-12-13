@@ -35,7 +35,14 @@
 #      A value of any other shape, or a version older than v2.16.0, fails
 #      before any `gh` call and runs nothing.
 #
+#   8. the major version the script reads from this repository's Cargo.toml
+#      is the one `cargo metadata` reports, and a manifest with a multi-line
+#      string, or a brace in its package table, where a multi-line inline
+#      table would start, which the script's line-based reader cannot
+#      follow, gives no major at all instead of a wrong one.
+#
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
+# Needs `cargo`, for `cargo metadata` only: nothing is built.
 #
 # Run manually: bash scripts/tests/test-download-binary.sh
 # CI runs it too (the download-script job in .github/workflows/ci.yml).
@@ -49,6 +56,11 @@ gh_stub="$script_dir/gh-stub.sh"
 
 if ! command -v jq >/dev/null; then
   echo "test-download-binary.sh needs jq: the gh stub runs download-binary.sh's --jq filter with it. Install jq and run it again." >&2
+  exit 1
+fi
+
+if ! command -v cargo >/dev/null; then
+  echo "test-download-binary.sh needs cargo: it compares the major version download-binary.sh reads from Cargo.toml with the one cargo metadata reports. Install cargo and run it again." >&2
   exit 1
 fi
 
@@ -889,10 +901,13 @@ echo
 echo "Scenario AQ: ACTION_REF is a branch and the checkout holds this repository's own Cargo.toml"
 SCENARIO_ACTION_MANIFEST="$repo_root/Cargo.toml" run_scenario "main" "match" "Linux" "X64" "[]"
 
-if grep -Eq "belongs to major version v[0-9]+, and test-owner/test-repo has no published v[0-9]+\.x\.y release" "$SANDBOX/stderr.log"; then
-  pass "reads a major version from the repository's Cargo.toml"
+major_read_by_script="$(sed -En 's/.*belongs to major version (v[0-9]+), and test-owner\/test-repo has no published v[0-9]+\.x\.y release.*/\1/p' "$SANDBOX/stderr.log")"
+major_reported_by_cargo="v$(cargo metadata --no-deps --format-version 1 --manifest-path "$repo_root/Cargo.toml" \
+  | jq -r '.packages[] | select(.name == "pg-migration-lint") | .version | split(".")[0]')"
+if [[ -n "$major_read_by_script" && "$major_read_by_script" == "$major_reported_by_cargo" ]]; then
+  pass "reads the major version that cargo metadata reports from the repository's Cargo.toml"
 else
-  fail "reads a major version from the repository's Cargo.toml"
+  fail "reads the major version that cargo metadata reports from the repository's Cargo.toml (script: '$major_read_by_script', cargo metadata: '$major_reported_by_cargo')"
   sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
 fi
 assert_failed_without_installing
@@ -915,7 +930,49 @@ MANIFEST
 printf '[package] # the crate\r\nname = "pg-migration-lint"\r\nversion = "3.0.0"\r\n\r\n[dependencies]\r\n' \
   > "$manifest_fixtures/crlf.toml"
 
-for manifest_of_v3 in prerelease build-metadata crlf; do
+cat > "$manifest_fixtures/version-prefixed-key.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version-foo = "9.0.0"
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/multi-line-array.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+keywords = [
+  "postgresql",
+  "version = 9.0.0",
+]
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/multi-line-inline-table-in-another-table.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "3.0.0"
+
+[dependencies]
+octocrab = { version = "9.0.0", default-features = false, features = [
+  "rustls",
+] }
+MANIFEST
+
+cat > "$manifest_fixtures/version-key-twice.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "3.0.0"
+version = "9.0.0"
+MANIFEST
+
+for manifest_of_v3 in \
+  prerelease \
+  build-metadata \
+  crlf \
+  version-prefixed-key \
+  multi-line-array \
+  multi-line-inline-table-in-another-table \
+  version-key-twice; do
   echo
   echo "Scenario AR: ACTION_REF is a commit SHA and the checkout's Cargo.toml is the $manifest_of_v3 one of a v3 package"
   SCENARIO_ACTION_MANIFEST="$manifest_fixtures/$manifest_of_v3.toml" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
@@ -971,15 +1028,119 @@ MANIFEST
 
 : > "$manifest_fixtures/empty.toml"
 
+cat > "$manifest_fixtures/dotted-version-key.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version.x = "9.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/version-inside-multi-line-basic-string.toml" <<'MANIFEST'
+[package]
+description = """
+version = "9.0.0"
+"""
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/version-inside-multi-line-literal-string.toml" <<'MANIFEST'
+[package]
+description = '''
+version = "9.0.0"
+'''
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/package-table-inside-multi-line-basic-string.toml" <<'MANIFEST'
+[workspace.metadata]
+notes = """
+[package]
+version = "9.0.0"
+"""
+
+[package]
+name = "pg-migration-lint"
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/package-table-inside-multi-line-literal-string.toml" <<'MANIFEST'
+[workspace.metadata]
+notes = '''
+[package]
+version = "9.0.0"
+'''
+
+[package]
+name = "pg-migration-lint"
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/version-inside-multi-line-inline-table.toml" <<'MANIFEST'
+[package]
+name = "x"
+edition = "2021"
+metadata = {
+  version = "9.0.0"
+}
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/workspace-version-then-multi-line-inline-table.toml" <<'MANIFEST'
+[package]
+name = "x"
+version.workspace = true
+metadata = { a = 1,
+version = "9.0.0"
+}
+MANIFEST
+
+cat > "$manifest_fixtures/inline-table-braces-paired-by-comments.toml" <<'MANIFEST'
+[package]
+name = "x"
+edition = "2021"
+metadata = { a = 1, # }
+version = "9.0.0"
+} # {
+version = "3.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/version-then-inline-table-braces-paired-by-comments.toml" <<'MANIFEST'
+[package]
+name = "x"
+edition = "2021"
+version = "3.0.0"
+metadata = { a = 1, # }
+version = "9.0.0"
+} # {
+MANIFEST
+
+cat > "$manifest_fixtures/multi-line-string-after-the-version.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "3.0.0"
+description = """
+A linter.
+"""
+MANIFEST
+
 for manifest_without_package_version in \
   workspace-version-then-bin-table \
   workspace-version-then-commented-table \
   workspace-version-then-indented-table \
   package-table-of-another-name \
   version-of-another-shape \
-  empty; do
+  empty \
+  dotted-version-key \
+  version-inside-multi-line-basic-string \
+  version-inside-multi-line-literal-string \
+  package-table-inside-multi-line-basic-string \
+  package-table-inside-multi-line-literal-string \
+  version-inside-multi-line-inline-table \
+  workspace-version-then-multi-line-inline-table \
+  inline-table-braces-paired-by-comments \
+  version-then-inline-table-braces-paired-by-comments \
+  multi-line-string-after-the-version; do
   echo
-  echo "Scenario AS: ACTION_REF is a commit SHA and the checkout's Cargo.toml has no package version ($manifest_without_package_version)"
+  echo "Scenario AS: ACTION_REF is a commit SHA and the checkout's Cargo.toml has no package version the script can read ($manifest_without_package_version)"
   SCENARIO_ACTION_MANIFEST="$manifest_fixtures/$manifest_without_package_version.toml" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
   assert_contains "$SANDBOX/stderr.log" "the action's own major version could not be read from the Cargo.toml of its checkout" \
