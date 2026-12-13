@@ -7,7 +7,7 @@ pub(super) const DESCRIPTION: &str = "Missing CONCURRENTLY on DROP INDEX";
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm002.md");
 
-pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
+pub(super) const DEFAULT_SEVERITY: Severity = Severity::Major;
 
 pub(super) fn check(
     rule: impl Rule,
