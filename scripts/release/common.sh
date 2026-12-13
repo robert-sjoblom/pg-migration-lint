@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# The names set here are read by the scripts that source this file.
+# shellcheck disable=SC2034
+#
+# common.sh: what the scripts in scripts/release/ share. Sourced, never run.
+# Those scripts are the steps of .github/workflows/prepare-release.yml, which
+# builds the files of a release in the release pull request and commits
+# their checksums, and of .github/workflows/release-please.yml, which says
+# on the pull request whether those checksums still hold and, after the
+# merge, publishes exactly those files. RELEASING.md describes the procedure
+# they implement.
+
+RELEASE_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly RELEASE_SCRIPTS_DIR
+
+# shellcheck source=scripts/release-checksums.sh
+source "${RELEASE_SCRIPTS_DIR}/../release-checksums.sh"
+
+readonly RELEASE_PR_LABEL='autorelease: pending'
+readonly RELEASE_PR_AUTHOR='github-actions[bot]'
+readonly RELEASE_PR_BRANCH_REGEX='^release-please--[A-Za-z0-9._-]+$'
+readonly RELEASE_STATUS_CONTEXT='release-checksums'
+readonly PREPARE_WORKFLOW_PATH='.github/workflows/prepare-release.yml'
+readonly PREPARE_WORKFLOW_EVENT='workflow_dispatch'
+readonly PREPARE_WORKFLOW_NAME='Prepare release'
+readonly RELEASE_PR_FILES=('CHANGELOG.md' 'Cargo.lock' 'Cargo.toml' 'release-checksums.txt')
+# The files a source id covers, and a build tree holds: every tracked file
+# but release-checksums.txt in the repository root.
+readonly SOURCE_FILES_PATHSPEC=":(top,exclude)${RELEASE_CHECKSUMS_FILE_NAME}"
+readonly REGULAR_FILE_MODE='100644'
+readonly COMMIT_SHA_REGEX='^[0-9a-f]{40}$'
+readonly BINARY_NAME='pg-migration-lint'
+
+# What to do after a failure that trying again may cure, in a script that
+# both workflows run. A run of the workflow that prepares a release is never
+# re-run: a full re-run deletes the files it built, and every re-run is
+# refused (refuse-rerun.sh).
+readonly TRY_AGAIN="Try again: start a new '${PREPARE_WORKFLOW_NAME}' run, never a re-run of one; a 'Release Please' run can be re-run."
+readonly START_ANEW="Start a new '${PREPARE_WORKFLOW_NAME}' run; do not re-run this one: a re-run is refused, and 'Re-run all jobs' deletes what the run has built."
+
+# How a maintainer runs the publish jobs again for the given tag. "Re-run all
+# jobs" is no way: release-please then finds the release made already and
+# reports none, so the publish jobs are skipped.
+publish_again() {
+  printf "use 'Re-run failed jobs' on this workflow run, or start the Release Please workflow by hand on the base branch with the tag %s ('Re-run all jobs' publishes nothing)" "$1"
+}
+
+# Prints an error annotation on one line and fails.
+fail() {
+  local message="$*"
+
+  printf '::error::%s\n' "${message//$'\n'/ }" >&2
+  exit 1
+}
+
+# Appends `name=value` to $GITHUB_OUTPUT and repeats it in the log.
+write_output() {
+  : "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required (normally set by the GitHub Actions runner)}"
+  printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
+  printf 'output %s=%s\n' "$1" "$2"
+}
+
+# Prints the source id of the git index in effect (the work tree's, or the
+# one GIT_INDEX_FILE names): the SHA-256 of its listing of every file but
+# release-checksums.txt, with modes and content hashes. Fails, with the
+# reason on stderr, when the index tracks release-checksums.txt as anything
+# but one regular file: a directory of that name would hide its files from
+# the id.
+source_id_of_index() {
+  local checksums_entries listing_hash
+
+  checksums_entries="$(git ls-files --stage -- ":(top)${RELEASE_CHECKSUMS_FILE_NAME}")" || return 1
+  if [[ -n "$checksums_entries" && "$checksums_entries" != "${REGULAR_FILE_MODE} "*$'\t'"${RELEASE_CHECKSUMS_FILE_NAME}" ]]; then
+    echo "${RELEASE_CHECKSUMS_FILE_NAME} is tracked as something other than one regular file, so the tree has no source id." >&2
+    return 1
+  fi
+  listing_hash="$(git ls-files --stage -z -- "$SOURCE_FILES_PATHSPEC" | sha256sum)" || return 1
+  [[ "${listing_hash%% *}" =~ $RELEASE_CHECKSUMS_HASH_REGEX ]] || return 1
+  printf '%s\n' "${listing_hash%% *}"
+}
+
+# Prints the top-level entries of the given commit's or tree's tree, whatever
+# directory of the repository is given, the files in
+# RELEASE_PR_FILES aside. Only a regular file of such a name is left out: a
+# directory named like one stays, and with it every file in it.
+tree_outside_release_pr_files() {
+  local repository_dir="$1" commit="$2" entries entry release_pr_file left_out
+
+  entries="$(git -C "$repository_dir" ls-tree --full-tree "$commit" 2>/dev/null)" || return 1
+  while IFS= read -r entry; do
+    left_out=false
+    for release_pr_file in "${RELEASE_PR_FILES[@]}"; do
+      [[ "$entry" == "${REGULAR_FILE_MODE} blob "*$'\t'"${release_pr_file}" ]] && left_out=true
+    done
+    [[ "$left_out" == true ]] || printf '%s\n' "$entry"
+  done <<<"$entries"
+}
+
+# Succeeds when the two commits of the repository in the given directory
+# hold the same files with the same contents and modes, the files in
+# RELEASE_PR_FILES aside.
+same_tree_outside_release_pr_files() {
+  local repository_dir="$1" commit="$2" other_commit="$3" tree other_tree
+
+  tree="$(tree_outside_release_pr_files "$repository_dir" "$commit")" || return 1
+  other_tree="$(tree_outside_release_pr_files "$repository_dir" "$other_commit")" || return 1
+  [[ "$tree" == "$other_tree" ]]
+}
+
+# Prints the number of the one line of the given Cargo.toml that holds the
+# version of its [package] table, or nothing when there is not exactly one.
+package_version_line_of_cargo_toml() {
+  awk '/^\[/ { in_package = ($0 == "[package]") }
+    in_package && /^version = "/ { lines++; line = NR }
+    END { if (lines == 1) print line }' "$1"
+}
+
+# The same for the entry of the package in a Cargo.lock.
+package_version_line_of_cargo_lock() {
+  awk -v name_line="name = \"${BINARY_NAME}\"" '
+    before_previous == "[[package]]" && previous == name_line && /^version = "/ { lines++; line = NR }
+    { before_previous = previous; previous = $0 }
+    END { if (lines == 1) print line }' "$1"
+}
+
+# Prints where the second file first differs from the first one.
+first_difference() {
+  LC_ALL=C awk '
+    NR == FNR { expected[NR] = $0; expected_lines = NR; next }
+    FNR > expected_lines || $0 != expected[FNR] { print "line " FNR; found = 1; exit }
+    END { if (!found) print (FNR < expected_lines ? "line " FNR + 1 : "the end of its last line") }' "$1" "$2"
+}
+
+# Succeeds when Cargo.toml or Cargo.lock (CARGO_FILE) is in the tree OTHER
+# what it is in the commit BASE with one line changed: the version of the
+# package, which is `version = "X.Y.Z"` in both. Sets PACKAGE_VERSION to the
+# version in OTHER. Otherwise sets CARGO_FILE_ERROR to a sentence that names
+# the two by OTHER_WHERE ("on the release pull request's branch") and
+# BASE_WHERE ("on the base branch (<commit>)"). Cargo.toml and Cargo.lock
+# decide what a build runs, and this is all a release changes in them.
+# Run inside the repository; SCRATCH_DIR is a directory to write to.
+only_the_package_version_differs() {
+  local cargo_file="$1" base_commit="$2" other_tree="$3" base_where="$4" other_where="$5" scratch_dir="$6"
+  local in_base="${scratch_dir}/${cargo_file}.base" in_other="${scratch_dir}/${cargo_file}.other"
+  local expected_in_other="${scratch_dir}/${cargo_file}.expected" version_line version_text
+
+  if ! git cat-file blob "${base_commit}:${cargo_file}" > "$in_base" 2>/dev/null; then
+    CARGO_FILE_ERROR="${cargo_file} is not a file ${base_where}."
+    return 1
+  fi
+  if ! git cat-file blob "${other_tree}:${cargo_file}" > "$in_other" 2>/dev/null; then
+    CARGO_FILE_ERROR="${cargo_file} is not a file ${other_where}."
+    return 1
+  fi
+  if [[ "$cargo_file" == Cargo.toml ]]; then
+    version_line="$(package_version_line_of_cargo_toml "$in_base")"
+  else
+    version_line="$(package_version_line_of_cargo_lock "$in_base")"
+  fi
+  if [[ ! "$version_line" =~ ^[0-9]+$ ]]; then
+    CARGO_FILE_ERROR="${cargo_file} ${base_where} does not have exactly one version line of the ${BINARY_NAME} package, so a release's change to it cannot be checked."
+    return 1
+  fi
+
+  version_text="$(LC_ALL=C sed -n "${version_line}p" "$in_other" 2>/dev/null)"
+  PACKAGE_VERSION=""
+  if [[ "$version_text" =~ ^version\ =\ \"([0-9.]+)\"$ ]]; then
+    PACKAGE_VERSION="${BASH_REMATCH[1]}"
+  fi
+  if [[ ! "$PACKAGE_VERSION" =~ $RELEASE_CHECKSUMS_VERSION_REGEX ]]; then
+    CARGO_FILE_ERROR="Line ${version_line} of ${cargo_file} ${other_where}, where the base branch has the version of the ${BINARY_NAME} package, is not 'version = \"X.Y.Z\"'."
+    return 1
+  fi
+  LC_ALL=C sed "${version_line}s/.*/version = \"${PACKAGE_VERSION}\"/" "$in_base" > "$expected_in_other"
+  if ! cmp -s -- "$expected_in_other" "$in_other"; then
+    CARGO_FILE_ERROR="${cargo_file} ${other_where} differs from the base branch's in $(first_difference "$expected_in_other" "$in_other"), which is not the version of the ${BINARY_NAME} package (line ${version_line}): a release changes no other line."
+    return 1
+  fi
+}
+
+# Fails unless MERGED_TREE, the tree that merging the release pull request
+# (head HEAD_SHA) into the current commit gives, is the current commit's
+# tree with nothing changed but the files in RELEASE_PR_FILES, and in
+# Cargo.toml and Cargo.lock nothing but the package's version, the same in
+# both. This is checked on the very tree the release files are built from,
+# whatever the history of the pull request's branch made the merge do.
+# Run inside the repository; SCRATCH_DIR is a directory to write to.
+require_base_tree_with_only_a_release_changed() {
+  local merged_tree="$1" head_sha="$2" scratch_dir="$3" base_commit version_in_cargo_toml
+  local not_built="No release files were built. Look at the commits of the pull request's branch before anything else, and do not merge the pull request."
+  local merged_where="in the tree that merging the release pull request gives"
+
+  base_commit="$(git rev-parse HEAD)" || fail "Could not read the commit of the base branch."
+  if ! same_tree_outside_release_pr_files . "$base_commit" "$merged_tree"; then
+    fail "Merging the release pull request (head ${head_sha}) into ${base_commit} gives a tree that differs from that commit's in more than ${RELEASE_PR_FILES[*]}: the history of the pull request's branch makes the merge add, change or drop other files. ${not_built}"
+  fi
+  only_the_package_version_differs Cargo.toml "$base_commit" "$merged_tree" "on the base branch (${base_commit})" "$merged_where" "$scratch_dir" \
+    || fail "${CARGO_FILE_ERROR} (head ${head_sha}). ${not_built}"
+  version_in_cargo_toml="$PACKAGE_VERSION"
+  only_the_package_version_differs Cargo.lock "$base_commit" "$merged_tree" "on the base branch (${base_commit})" "$merged_where" "$scratch_dir" \
+    || fail "${CARGO_FILE_ERROR} (head ${head_sha}). ${not_built}"
+  [[ "$PACKAGE_VERSION" == "$version_in_cargo_toml" ]] \
+    || fail "In the tree that merging the release pull request gives, Cargo.toml has the version ${version_in_cargo_toml} and Cargo.lock ${PACKAGE_VERSION} (head ${head_sha}). ${not_built}"
+}
+
+# Says whether the release files artifact of the given name can be taken from
+# the workflow run of the given id, the run a release-checksums.txt names.
+# HISTORY_DIR is a git work tree whose HEAD the files are for: the base
+# branch's commit they would be merged into, or the release's own commit.
+# Prints one word:
+#
+#   found          the run has the artifact and it has not expired.
+#   untrusted-run  the run is not one that builds release files. Such a run
+#                  is of this repository's own code (not a fork's) and of the
+#                  workflow file that prepares a release, was started by
+#                  hand, on a ref named like the base branch, and ran at a
+#                  commit that is in the history of HISTORY_DIR's HEAD and
+#                  has the same tree as that HEAD outside the files a
+#                  release pull request changes.
+#                  A run executes the workflow file and the scripts of its
+#                  own commit, and the run's branch name says nothing about
+#                  that commit: a tag named like the base branch has the
+#                  same name. The history condition keeps out commits that
+#                  never were on the base branch. The tree condition keeps
+#                  out commits that were, but with other workflows or
+#                  scripts than HEAD has: an older state of the branch, or
+#                  one commit of a rebase-merged pull request whose next
+#                  commit took the change back. The run that really built
+#                  the files meets both: it ran at the base branch's head,
+#                  and merging the release pull request, which changes only
+#                  those files, gave HEAD.
+#   missing        there is no such run any more, or it has no such artifact
+#                  that can still be downloaded.
+#
+# Fails when the API cannot be asked. The artifact is looked for in that one
+# run and nowhere else, so an artifact of the same name from any other run
+# is never taken.
+state_of_release_files_artifact() {
+  local repo="$1" base_branch="$2" run_id="$3" artifact_name="$4" history_dir="$5"
+  local run run_commit usable_artifacts
+
+  if ! run="$(gh api "repos/${repo}/actions/runs/${run_id}" 2>&1)"; then
+    if [[ "$run" == *"HTTP 404"* ]]; then
+      echo missing
+      return 0
+    fi
+    printf '%s\n' "$run" >&2
+    return 1
+  fi
+  if ! jq -e --arg repo "$repo" --arg branch "$base_branch" \
+    --arg path "$PREPARE_WORKFLOW_PATH" --arg event "$PREPARE_WORKFLOW_EVENT" '
+    .repository.full_name == $repo and .head_repository.full_name == $repo
+    and .path == $path and .event == $event and .head_branch == $branch' <<<"$run" >/dev/null; then
+    echo untrusted-run
+    return 0
+  fi
+  run_commit="$(jq -r '.head_sha // empty' <<<"$run")"
+  if [[ ! "$run_commit" =~ $COMMIT_SHA_REGEX ]] \
+    || ! git -C "$history_dir" merge-base --is-ancestor "$run_commit" HEAD 2>/dev/null \
+    || ! same_tree_outside_release_pr_files "$history_dir" "$run_commit" HEAD; then
+    echo untrusted-run
+    return 0
+  fi
+
+  usable_artifacts="$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/artifacts?per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | .name')" || return 1
+  if grep -Fxq -- "$artifact_name" <<<"$usable_artifacts"; then
+    echo found
+  else
+    echo missing
+  fi
+}

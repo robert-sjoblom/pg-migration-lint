@@ -1,0 +1,472 @@
+name: Prepare release
+
+# Builds the files of the next release in the open release pull request and
+# commits their SHA-256 onto it as release-checksums.txt. A maintainer starts
+# it by hand, on main, when the release pull request is to be merged;
+# RELEASING.md describes the procedure.
+#
+# The files are built here and not after the merge because the commit a
+# release tag points at must hold the hashes of the release's files, so that
+# a commit SHA pin of the action fixes the binary and the bridge JAR too,
+# and a hash can only be committed once the file exists. After the merge
+# release-please.yml publishes exactly these files and builds nothing.
+#
+#   release-pr        refuses any ref but main, finds the pull request,
+#                     checks that it changes only a release's files and makes
+#                     the source tree a merge of it gives (main merged with
+#                     its head).
+#   build,            build the binary and the JAR, with a read-only token,
+#   build-bridge      from that tree written out without
+#                     release-checksums.txt, on runners that hold no file
+#                     of that name when the build starts.
+#   record-checksums  packs the files, keeps them as a workflow artifact
+#                     named after their checksums, commits
+#                     release-checksums.txt onto the pull request's branch
+#                     and sets the status of that commit.
+#
+# Nothing here pushes to main, which only takes pull requests. The scripts
+# that run are the ones of main's commit, checked out into tools/; the pull
+# request's tree is only read (candidate/, in release-pr) and built (build/,
+# in the build jobs).
+#
+# The commit status `release-checksums` of the pull request's head says
+# where things stand: pending while the files are built, success on the
+# commit that holds their checksums, failure when the run did not get there.
+# A run only ever works for the commit main is at, and only in its first
+# attempt. Never re-run a run of this workflow: with "Re-run all jobs"
+# GitHub deletes every artifact of the earlier attempt the moment the new
+# one starts, the release files included, whatever the new attempt then
+# does. A re-run of failed jobs or of one job was seen to leave them, but
+# the workflow does not find out which kind a re-run is. Every job therefore
+# refuses to work in a later attempt, and the status of a pull request whose
+# checksums name the run is set to failure, as its files may be gone
+# (refuse-rerun.sh). Start a new run instead: it builds again only if the
+# files are gone.
+# When main moves afterwards, release-please.yml takes the green status away
+# again unless the checksums still describe what a merge gives.
+on:
+  workflow_dispatch:
+
+# No job gets a token permission it does not ask for itself.
+permissions: {}
+
+# One run at a time, so that two runs never build for the same pull request
+# and commit one after the other. A second run waits for the first, which is
+# never cancelled: it may be committing.
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+env:
+  # Runners are pinned to ubuntu-24.04 because that image has clang-18 and
+  # libclang pre-installed (ubuntu-latest, now 26.04, has no llvm-18).
+  # Point bindgen at it so we can skip apt-get install libclang-dev.
+  LIBCLANG_PATH: /usr/lib/llvm-18/lib
+
+jobs:
+  release-pr:
+    name: Find the release pull request
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      # To see whether the files the pull request's checksums describe are
+      # still there as a workflow artifact.
+      actions: read
+      statuses: write
+    outputs:
+      # current: the pull request holds the checksums of files built from
+      # these sources already, nothing is built. stale: the files are built.
+      state: ${{ steps.state.outputs.state }}
+      head_sha: ${{ steps.find.outputs.head_sha }}
+      head_ref: ${{ steps.find.outputs.head_ref }}
+      version: ${{ steps.state.outputs.version }}
+      source_id: ${{ steps.merge.outputs.source_id }}
+    env:
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      MAIN_SHA: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          # The whole history and every branch: the merge below needs the
+          # pull request's head and its merge base with main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse to run on any ref but the default branch
+        env:
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: tools/scripts/release/check-default-branch.sh
+
+      # A new attempt of a run may have cost the run its artifacts: "Re-run
+      # all jobs" does. It stops here, having set the status of a pull
+      # request whose checksums name this run to failure.
+      - name: Refuse to work in a re-run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+        run: tools/scripts/release/refuse-rerun.sh
+
+      # A run that waited in the queue is still a run for the commit main
+      # was at when it was started. Such a run stops here, before it builds
+      # or sets any status.
+      - name: Refuse to run for a commit that is no longer the head of main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/scripts/release/check-run-is-at-base-head.sh
+
+      - name: Find the release pull request
+        id: find
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/scripts/release/find-release-pr.sh
+
+      - name: Stop when there is no release pull request
+        if: steps.find.outputs.state != 'found'
+        run: |
+          echo "::error::There is no open release pull request, so there is no release to prepare. release-please opens one after a push to main that calls for a release."
+          exit 1
+
+      # The branch is built as it is and no CI runs on it, so anything on it
+      # besides release-please's files and the checksums fails the status.
+      - name: Check that the pull request changes only a release's files
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: scripts/release/check-release-pr-files.sh "$HEAD_SHA"
+
+      - name: Merge the pull request into main, uncommitted
+        id: merge
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: |
+          source_id="$(scripts/release/merge-release-pr.sh "$HEAD_SHA" "$GITHUB_WORKSPACE/candidate")"
+          echo "source_id=${source_id}" >> "$GITHUB_OUTPUT"
+
+      # Runs `cargo metadata --no-deps` with the cargo that the ubuntu-24.04
+      # runner image ships, to read the version; nothing is built here.
+      - name: See whether the pull request holds current checksums
+        id: state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_ID: ${{ steps.merge.outputs.source_id }}
+        run: tools/scripts/release/candidate-state.sh candidate "$SOURCE_ID"
+
+      - name: Set the status of the pull request's head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+          STATE: ${{ steps.state.outputs.state }}
+          REASON: ${{ steps.state.outputs.reason }}
+          VERSION: ${{ steps.state.outputs.version }}
+          BUILDING: 'true'
+        run: tools/scripts/release/report-candidate-status.sh
+
+      - name: Report a failure on the pull request's head
+        if: failure() && steps.find.outputs.head_sha != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: |
+          tools/scripts/release/set-commit-status.sh "$HEAD_SHA" failure \
+            "Prepare release did not finish. Do not merge. See the workflow run."
+
+  build:
+    name: Build release binary (musl)
+    runs-on: ubuntu-24.04
+    needs: release-pr
+    if: needs.release-pr.outputs.state == 'stale'
+    permissions:
+      contents: read
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What a build can read on this runner, besides the runner's own
+      # software: build/, which holds exactly the files the source id covers,
+      # and tools/, which after this step holds only main's scripts (they
+      # are in the source id too, as the merge leaves them as they are) and
+      # git's object store. release-checksums.txt is in no hash that vouches
+      # for the build, as it is committed after it, so no file of that name
+      # may exist when the build starts. The release branch's is never
+      # written: the merge is made in the object store without a work tree.
+      # main's own, of the release before, is written by the checkout above
+      # and removed by this step, which narrows the checkout to scripts/.
+      # The last step before the build fails the job if a file of that name
+      # is anywhere in the workspace.
+      - name: Keep only the scripts of the checkout on disk
+        run: git -C tools sparse-checkout set --no-cone '/scripts/'
+
+      - name: Make the build tree from main merged with the pull request
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+          SOURCE_ID: ${{ needs.release-pr.outputs.source_id }}
+        run: |
+          source_id="$(scripts/release/export-build-tree.sh "$HEAD_SHA" "$GITHUB_WORKSPACE/build")"
+          if [[ "$source_id" != "$SOURCE_ID" ]]; then
+            echo "::error::This job's build tree has the source id ${source_id}, not ${SOURCE_ID}, the one the release files are to be built from."
+            exit 1
+          fi
+
+      - name: Install Rust stable
+        # A commit of the master branch: the action's README says a pinned
+        # SHA must be in master's history, as the commits of its stable
+        # branch are garbage-collected. master has no default toolchain, so
+        # toolchain is set here.
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl toolchain
+        run: sudo apt-get install -y musl-tools
+
+      - name: Refuse to build while a release-checksums.txt is on the runner
+        run: tools/scripts/release/check-no-checksums-file.sh "$GITHUB_WORKSPACE"
+
+      # No build cache: a cache is shared with other workflow runs of this
+      # repository, and what is built here is what gets published.
+      # --locked: the dependencies are the ones Cargo.lock names, or the
+      # build fails.
+      - name: Build release binary
+        working-directory: build
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Upload release binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-binary
+          path: build/target/x86_64-unknown-linux-musl/release/pg-migration-lint
+          if-no-files-found: error
+          # Only record-checksums of this run reads it.
+          retention-days: 1
+          # One upload per run: a second attempt of this run never gets
+          # here.
+
+  build-bridge:
+    name: Build Liquibase bridge JAR
+    runs-on: ubuntu-24.04
+    needs: release-pr
+    if: needs.release-pr.outputs.state == 'stale'
+    permissions:
+      contents: read
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What a build can read on this runner, besides the runner's own
+      # software: build/, which holds exactly the files the source id covers,
+      # and tools/, which after this step holds only main's scripts (they
+      # are in the source id too, as the merge leaves them as they are) and
+      # git's object store. release-checksums.txt is in no hash that vouches
+      # for the build, as it is committed after it, so no file of that name
+      # may exist when the build starts. The release branch's is never
+      # written: the merge is made in the object store without a work tree.
+      # main's own, of the release before, is written by the checkout above
+      # and removed by this step, which narrows the checkout to scripts/.
+      # The last step before the build fails the job if a file of that name
+      # is anywhere in the workspace.
+      - name: Keep only the scripts of the checkout on disk
+        run: git -C tools sparse-checkout set --no-cone '/scripts/'
+
+      - name: Make the build tree from main merged with the pull request
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+          SOURCE_ID: ${{ needs.release-pr.outputs.source_id }}
+        run: |
+          source_id="$(scripts/release/export-build-tree.sh "$HEAD_SHA" "$GITHUB_WORKSPACE/build")"
+          if [[ "$source_id" != "$SOURCE_ID" ]]; then
+            echo "::error::This job's build tree has the source id ${source_id}, not ${SOURCE_ID}, the one the release files are to be built from."
+            exit 1
+          fi
+
+      - name: Refuse to build while a release-checksums.txt is on the runner
+        run: tools/scripts/release/check-no-checksums-file.sh "$GITHUB_WORKSPACE"
+
+      - name: Build fat JAR with Maven (via Docker)
+        run: |
+          docker run --rm \
+            -v "$PWD/build/bridge:/build" \
+            -w /build \
+            maven:3.9-eclipse-temurin-21 \
+            sh -c 'mvn package -q -DskipTests && cp target/liquibase-bridge-1.0.0.jar target/liquibase-bridge.jar'
+
+      - name: Upload bridge JAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-bridge-jar
+          path: build/bridge/target/liquibase-bridge.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  record-checksums:
+    name: Commit the checksums of the release files
+    runs-on: ubuntu-24.04
+    needs: [release-pr, build, build-bridge]
+    permissions:
+      # To commit release-checksums.txt onto the release pull request's
+      # branch. The steps that build are in the two jobs above, which cannot
+      # write; this job runs nothing from the pull request.
+      contents: write
+      statuses: write
+    env:
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      MAIN_SHA: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-binary
+          path: built/binary
+
+      - name: Download bridge JAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-bridge-jar
+          path: built/bridge
+
+      - name: Pack the release files and compute their checksums
+        id: pack
+        env:
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          SOURCE_ID: ${{ needs.release-pr.outputs.source_id }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          scripts/release/pack-release-files.sh built/binary/pg-migration-lint built/bridge/liquibase-bridge.jar \
+            "$VERSION" "$SOURCE_ID" "$RUN_ID" release-files
+
+      # Before the commit, so that checksums are never committed for files
+      # that are not kept. release-checksums.txt names this run, and the
+      # publish job takes the artifact of this name from this run only. It
+      # lasts only as long as nobody uses "Re-run all jobs" on this run:
+      # GitHub then deletes it at once. Every job refuses to work in any
+      # later attempt.
+      - name: Keep the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: release-files/
+          if-no-files-found: error
+          # The longest a repository's settings allow by default. A release
+          # pull request merged after its files expired cannot be published:
+          # see RELEASING.md.
+          retention-days: 90
+          # The archive is compressed already.
+          compression-level: 0
+
+      # Fails, committing nothing, when main or the pull request's branch
+      # moved while the files were built.
+      - name: Commit release-checksums.txt onto the pull request's branch
+        id: commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ needs.release-pr.outputs.head_ref }}
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+        run: scripts/release/commit-checksums.sh release-files/release-checksums.txt
+
+      - name: Set the status of the checksum commit
+        if: steps.commit.outputs.base_moved == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+        run: |
+          scripts/release/set-commit-status.sh "$COMMIT_SHA" success \
+            "Checksums of the v${VERSION} release files, built for ${BASE_BRANCH} at ${MAIN_SHA:0:12}, are committed. Ready to merge."
+
+      # main moved in the moment the checksums were committed: the commit is
+      # there, and it is not of what a merge gives.
+      - name: Say that main moved while the checksums were committed
+        if: steps.commit.outputs.base_moved != 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.commit.outputs.commit_sha }}
+          STATE: stale
+          REASON: other-sources
+          VERSION: ${{ needs.release-pr.outputs.version }}
+        run: scripts/release/report-candidate-status.sh
+
+  release-files-failed:
+    name: Report that the release was not prepared
+    runs-on: ubuntu-24.04
+    needs: [release-pr, build, build-bridge, record-checksums]
+    # release-pr reports its own failure.
+    if: failure() && needs.release-pr.result == 'success' && needs.release-pr.outputs.head_sha != ''
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set the status of the pull request's head
+        if: github.run_attempt == 1
+        env:
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+        run: |
+          scripts/release/set-commit-status.sh "$HEAD_SHA" failure \
+            "Prepare release did not finish. Do not merge. See the workflow run."
+
+      # Jobs were run again without the first one ("Re-run failed jobs", or
+      # one job of a finished run), so the first job could not set the
+      # status. Such a re-run was seen to leave the run's files alone; the
+      # status is set to failure all the same, and a new run sets it right.
+      - name: Take the green status away after a re-run
+        if: github.run_attempt != 1
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+        run: scripts/release/refuse-rerun.sh

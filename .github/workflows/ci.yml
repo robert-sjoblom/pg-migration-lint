@@ -77,6 +77,37 @@ jobs:
       - name: Run download-binary.sh tests
         run: bash scripts/tests/test-download-binary.sh
 
+      - name: Run release script tests
+        run: bash scripts/tests/test-release-scripts.sh
+
+  release-checksums-untouched:
+    name: release-checksums.txt untouched
+    # Only the workflow that prepares a release writes release-checksums.txt,
+    # in the release pull request. Any other pull request that touches it
+    # fails here. A tripwire against a mistake, not a control: a pull request
+    # runs its own copy of this job and its script.
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          # Both the base and the head commit, and the commit they share.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the pull request leaves release-checksums.txt alone
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/release/check-checksums-untouched.sh
+
   test:
     name: Test
     runs-on: ubuntu-24.04

@@ -65,7 +65,7 @@ The ref after `@` chooses the release whose binary the action installs:
 | a commit SHA | Exactly the release that `[package]` `version` in the `Cargo.toml` at that commit names: for the commit of a release tag, the tag's own release. |
 | a branch, such as `@main` | The release its `Cargo.toml` names, which is the last release made from the branch, not a build of the branch. |
 
-So a commit SHA pins the action's code and the binary together, and nothing changes until the SHA does:
+So a commit SHA pins the action's code and the binary together, and nothing changes until the SHA does ([what a commit SHA pins](#what-a-commit-sha-pins) has the details):
 
 ```yaml
       - name: Lint migrations
@@ -80,6 +80,28 @@ The `version` input chooses the release whatever the ref is: the action installs
 
 The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit does not know it: the run only warns about an unexpected input and installs the release its ref leads to, for a commit SHA the newest one of any major version. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
 
+### What a commit SHA pins
+
+From v3.0.0 on a commit SHA pins the bytes of the binary, and of the bridge JAR with `bridge: true`, not only the action's code. The commit of a release holds the SHA-256 of that release's files in `release-checksums.txt`. The file is committed in the release pull request, together with the build of the files and before the release exists, and the release workflow publishes only files that have those hashes. The action verifies what it downloads against the file whenever the release it installs is the one the file names:
+
+| The action is pinned to | Verified against |
+|---|---|
+| the commit SHA of a release, or a later commit before the next release | `release-checksums.txt` in that commit |
+| an exact release tag, such as `@v3.0.0` | `release-checksums.txt` in the tag's commit |
+| `@v3`, while the tag is on the newest v3 release | `release-checksums.txt` in the tag's commit |
+| `@v3` in the minutes after a newer release, before the tag has moved | the `.sha256` assets of the newer release |
+| anything, with `version:` naming another release than the commit's own | the `.sha256` assets of that release |
+| a commit older than v3.0.0, which has no `release-checksums.txt` | the `.sha256` assets of the release |
+| a commit SHA or a branch whose `Cargo.toml` names one release, or an exact release tag, while the commit's `release-checksums.txt` is for another release, without `version:` | nothing: the step fails |
+
+The last row is a commit that is not the commit of a release whose files were built, such as the branch of the release pull request. The error says to pin a release tag, the commit SHA of one or a major version tag, or to set `version:`.
+
+A release asset that was replaced after the release no longer has the committed hash, and the step fails without installing anything. The `.sha256` assets of a release cannot give that: whoever can replace an asset can replace its `.sha256` too, so they guard against a damaged download only. Only a commit SHA is immutable; a tag can be moved, and the committed file is then the one in the commit the tag was moved to.
+
+The job log says which one a run used, in a line that starts with `pg-migration-lint: release vX.Y.Z is verified against`. A `release-checksums.txt` that is present but cannot be read fails the step: the action never falls back to the `.sha256` assets because of it.
+
+What the pin does not cover: the committed hashes say which files the release workflow built, not that those files are good. You still trust GitHub (its runners, and the store that keeps the files between build and release), the release workflow and its scripts, the build's inputs, and the contents of the release pull request's branch at build time. The build's inputs are not pinned to hashes: the stable Rust toolchain of the day, `musl-tools` from apt, a Maven image tag, and the crates and Maven dependencies (crates are held to `Cargo.lock`). The build is not reproducible, so the hashes cannot be checked by building the tag again.
+
 ### Inputs
 
 | Input | Default | Description |
@@ -90,7 +112,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`; see [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
-| `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified against the release's `liquibase-bridge.jar.sha256`, and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](#liquibase-changelogs). |
+| `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified like the binary (against the checksums committed with the action when they are for that release, against the release's `liquibase-bridge.jar.sha256` otherwise), and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](#liquibase-changelogs). |
 
 ### Outputs
 
@@ -148,7 +170,7 @@ strategy = "bridge"
 
 How it fits together:
 
-- **The JAR is verified.** The action downloads `liquibase-bridge.jar` and `liquibase-bridge.jar.sha256` from the release it installs the binary from and compares the two. When the release has no checksum for the JAR, the checksum cannot be downloaded or it does not match, the step fails and installs nothing, the binary included. There is no way to install a JAR without the check.
+- **The JAR is verified.** The action downloads `liquibase-bridge.jar` from the release it installs the binary from and checks its SHA-256: against `release-checksums.txt` in the action's own commit when that file is for the release being installed (see [what a commit SHA pins](#what-a-commit-sha-pins)), and otherwise against `liquibase-bridge.jar.sha256` from the same release. When there is no checksum for the JAR, the checksum cannot be downloaded or it does not match, the step fails and installs nothing, the binary included. There is no way to install a JAR without the check.
 
 - **The linter finds the JAR through an environment variable.** The action sets `PG_MIGRATION_LINT_BRIDGE_JAR` to the JAR's path for the rest of the job. The linter uses that path when the config file does not set `liquibase.bridge_jar_path`. A `bridge_jar_path` in the config file always wins, so a repository that keeps its own JAR is not affected; remove the key to use the installed one. `pg-migration-lint --validate-config` prints which of the two set the path.
 

@@ -1,0 +1,493 @@
+# Releasing
+
+For maintainers. Releases are made by
+[release-please](https://github.com/googleapis/release-please) and two
+workflows: `.github/workflows/release-please.yml`, which runs on every push
+to `main`, and `.github/workflows/prepare-release.yml` ("Prepare release"),
+which a maintainer starts by hand before merging the release pull request.
+
+In short:
+
+1. Check the release pull request.
+2. Start "Prepare release".
+3. Wait for the green `release-checksums` status on the checksum commit.
+4. Read "Files changed" of that commit, then merge at once, merging nothing
+   else in between.
+5. Watch the publish jobs.
+
+**Never re-run a "Prepare release" run**, with "Re-run all jobs", "Re-run
+failed jobs" or the re-run of one job, at any time, also not after the
+merge. The moment a "Re-run all jobs" starts, GitHub deletes the files the
+run had built, and a release whose checksums name that run can then not be
+published. A re-run of failed jobs or of one job was seen to leave the files
+alone, but the workflow does not find out which kind a re-run is: it refuses
+every one, builds nothing, and sets the status to failure. The remedy is
+always the same: start a new run with "Run workflow". It builds again only
+if the files are gone. The publish jobs of "Release Please" are another
+matter: those can be run again.
+
+## What is different from a plain release-please setup
+
+The files of a release, `pg-migration-lint-x86_64-linux.tar.gz` and
+`liquibase-bridge.jar`, are built **before** the release pull request is
+merged, and their SHA-256 values are committed onto the pull request in
+`release-checksums.txt`. The commit a release tag points at therefore holds
+the hashes of the release's own files, and the GitHub Action verifies its
+downloads against that committed file. Pinning the Action to a commit SHA then
+fixes the binary and the JAR along with the Action's code: a release asset
+that is replaced later no longer has the committed hash, and the Action
+refuses it.
+
+After the merge nothing is built. The release job publishes the files that
+were built in the pull request, and only if they have the committed hashes.
+This does not rely on reproducible builds.
+
+## What is still trusted
+
+The committed hashes say which files "Prepare release" built. They do not say
+that those files are good. A release still trusts:
+
+- GitHub: the runners, the artifact store between build and publish, and the
+  repository itself.
+- The workflow files and the scripts in `scripts/release/` as they are on
+  `main` when the build runs.
+- The build's inputs, none of which is pinned to a hash: the stable Rust
+  toolchain of the day, `musl-tools` from apt, the
+  `maven:3.9-eclipse-temurin-21` image, and the crates and Maven dependencies
+  (crates are held to `Cargo.lock` by `--locked`).
+- The maintainers and the settings of the repository. The ruleset on `main`
+  allows squash merges only and requires pull requests. The publish check
+  below does not depend on the squash-only rule, but the rest of this
+  procedure is written for it.
+- `CHANGELOG.md` as it is on the release pull request's branch when the
+  build runs. The workflow refuses a branch that changes anything but
+  `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock` and `release-checksums.txt`, or
+  whose `release-checksums.txt` is not exactly what it writes itself. It
+  builds only from a tree that is the tree of `main`'s head with nothing but
+  those four files changed, and in which `Cargo.toml` and `Cargo.lock`
+  differ from `main`'s head in nothing but the one line with the version of
+  `pg-migration-lint`; this is checked on the merged tree itself, each time
+  the merge is made. That leaves the contents of `CHANGELOG.md`, which no check reads: they are the
+  maintainer's to read, in step 4 of "Making a release". A changelog is not
+  compiled, and with `Cargo.toml` held to `main`'s nothing can name it as a
+  build script.
+
+What a build can read. `release-checksums.txt` is the one tracked file that
+no hash covers, because it is committed after the build. No file of that name
+therefore exists on a build runner when the build starts. The release
+branch's is never written to disk: the build jobs write the merged tree out
+from git's objects into `build/` without it, and verify every written file
+against the tracked bytes. `main`'s own, of the release before, is written by
+the checkout of `main` and removed again when the job narrows that checkout
+to its `scripts/` directory. Last before building, the job fails if anything
+named `release-checksums.txt` is in the runner's workspace. Besides the
+runner's own software, a build can then read `build/` (covered by the source
+id), `main`'s scripts (reviewed, and in the source id as well) and git's own
+directory in the checkout. That holds the object store, compressed objects
+and no plain file of the release branch, and a few plain text files (refs,
+reflogs, `FETCH_HEAD`, `config`) with branch names and commit SHAs.
+
+What the publish job checks about the build, and what that does and does not
+cover: it takes files only from a "Prepare release" run that ran at a commit
+which is in the history of the release's commit and has the same tree as the
+release's commit outside the four files a release changes. A run executes
+the workflow file and scripts of its own commit, so this means the files were
+built by the workflows and scripts that are in the release's commit, the ones
+reviewed on `main`. It keeps out a run started on a tag or branch that is
+merely named `main`, a run at an older commit of `main` with other workflows
+or scripts, and a run at one commit of a rebase-merged pull request whose
+next commit took a change back. It does not cover what is not in the tree
+(the runner image, the toolchain, registries), it does not make the reviewed
+workflows right, and it does not stop someone who can get a change to the
+workflows or scripts reviewed and merged into `main`.
+
+## What the workflows do
+
+**On every push to `main`** (`release-please.yml`), nothing is built:
+
+1. release-please opens or updates the release pull request
+   (`chore(main): release X.Y.Z`, label `autorelease: pending`).
+2. If a release pull request is open, the job "Check the release pull request
+   against main" compares the checksums committed on it with the source tree
+   that merging it would give now (`main` merged with the pull request's
+   head), and sets the commit status `release-checksums` on the pull
+   request's head. This is a comparison only and takes about a minute.
+3. If the push was the merge of the release pull request, release-please makes
+   the tag and the GitHub release, and the publish jobs run.
+
+**"Prepare release"** (`prepare-release.yml`), started by hand on `main`:
+
+1. It refuses to run on any ref but `main`, and for any commit but the one
+   `main` is at now, finds the open release pull request and checks that it
+   changes only the four files named above, that each of them is a regular
+   file on its branch, that the branch starts from one commit of `main` and
+   has changed `Cargo.toml` and `Cargo.lock` since then only in the version
+   of `pg-migration-lint`, the same in both, and that its
+   `release-checksums.txt`, if it has one, is byte for byte what this
+   workflow writes.
+2. It takes the source tree that merging the pull request would give, and
+   refuses it unless it is the tree of `main`'s head with only the four
+   files changed, and `Cargo.toml` and `Cargo.lock` differing from `main`'s
+   head only in that version line. The build jobs make the merge again and
+   check the same. It builds the binary and the JAR from it without a build
+   cache, on runners that hold no `release-checksums.txt` when the build
+   starts, packs the archive,
+   and keeps the files for 90 days as a workflow artifact of that run, named
+   `release-files-vX.Y.Z-<hash of release-checksums.txt>`.
+3. It commits `release-checksums.txt` onto the pull request's branch
+   (`chore(release): record the checksums of the vX.Y.Z release files`). The
+   file names the version, the source id of the tree the files were built
+   from, the id of the workflow run that built them, and the two hashes.
+   `scripts/release-checksums.sh` documents the format.
+4. It sets the status `release-checksums` of that commit to success, with the
+   commit of `main` the files were built for in the description.
+
+Only one "Prepare release" run works at a time; a second one waits. When the
+pull request already holds checksums of files built from the same sources,
+the run builds nothing and sets the status to success.
+
+The built files exist in one place only, as an artifact of the run that
+built them, and GitHub deletes every artifact of a run the moment "Re-run
+all jobs" is used on it, whatever the new attempt then does. A re-run of the
+failed jobs or of one job was seen to leave the artifacts alone. The
+workflow does not find out which kind a re-run is, so a second attempt of a
+"Prepare release" run refuses to work in every job, whichever it was. When
+the open release pull request's checksums name that run, the attempt also
+sets the status to failure, because the green status stood for files that
+may be gone. A new run then puts things right: it builds again when the
+files are gone, and sets the status to success without building when they
+are still there.
+
+The failure is set only when a job of the re-run reaches the step that
+refuses: after a full re-run that is the first job, about ten seconds in.
+Until then the old green status is still shown, over files that are already
+deleted. It stands longer when the re-run waits because another "Prepare
+release" run is in progress, when it is cancelled before that step, or when
+its checkout fails. It is then corrected by the next push to `main` or the
+next "Prepare release" run, both of which look for the files. This is one
+more reason to merge only what you have just seen turn green yourself.
+
+A "Prepare release" run that shows red can still be the run a release is
+published from. A refused later attempt makes the run red, and after a
+partial re-run its files are still there. The publish jobs do not read the
+run's conclusion: they check which workflow the run is of, how and where it
+was started, its commit, and that it has the artifact with the committed
+hashes. A release published from a red run of that kind is as good as any
+other, and this is expected.
+
+**The status `release-checksums`** on the head of the release pull request:
+
+| Status | Description starts with | Meaning |
+|---|---|---|
+| success | "Checksums of the vX.Y.Z release files, built for main at ..." or "The committed checksums ... match main at ..." | This commit holds the checksums of files built from exactly the sources a merge gives. Ready to merge. |
+| pending | "Building the vX.Y.Z release files ..." | "Prepare release" is running. Wait. |
+| pending | "The vX.Y.Z release files are not built ..." | Normal between releases, and after release-please rewrote its branch. Run "Prepare release" when you want to release. |
+| pending | "main moved since the release files were built ..." | A push to `main` changed what a merge gives. Run "Prepare release" again. |
+| pending | "The built vX.Y.Z release files can no longer be used ..." | The artifact expired or was deleted. Run "Prepare release" again. |
+| failure | "Prepare release did not finish ..." or "The release pull request could not be checked ..." | Open the linked run. |
+| failure | "Run N was re-run: its vX.Y.Z release files may be gone ..." | Someone re-ran the run that built the files. A full re-run has deleted them; a partial one has not. Do not merge. Start "Prepare release" anew: it builds again only if they are gone. |
+| none | | No workflow has looked at this commit yet. Do not merge. |
+
+The status is green only on a commit for which it was computed. A push to
+`main` takes it away again, usually within about a minute, unless the push
+leaves the merged tree as it was. That happens only if the "Release Please"
+run of the push runs and gets as far as its status job. It does not when the
+pushed commit skips workflows (`[skip ci]` and the like in its message), when
+GitHub Actions is down or the run is cancelled, or when the job cannot post
+the status. The green status then stays, on a commit it is no longer true
+for. This is why step 4 of "Making a release" compares commits, and why the
+publish job checks the sources again after the merge.
+
+release-please rewrites its branch by force when a push changes the release
+notes; that drops the checksum commit, and the new head gets "not built". A
+push that changes no release note (a `chore:` commit, for example) leaves the
+branch alone, and its head gets "main moved". Either way, run "Prepare
+release" again when you want to release; a second checksum commit on top of
+the first is fine.
+
+No workflow pushes to `main`. The checksum commit goes to the release pull
+request's branch only, and only as a fast-forward of the head the files were
+built for.
+
+`release-checksums.txt` is written by "Prepare release" and by nothing else.
+CI fails a pull request that adds, changes or deletes it (the
+`release-checksums.txt untouched` job), unless `github-actions[bot]` opened it
+from a `release-please--` branch of this repository. On the release pull
+request itself the job normally does not run at all, because CI waits for
+approval there (step 3 of "Making a release"); the exception only keeps the
+job from failing if someone approves those runs. That job catches a
+mistake, such as a file edited by hand or carried along in a merge. It does
+not stop anyone who means to get past it: a pull request runs its own copy of
+the job and can change it, and the job is not required for merging. A reviewer
+who sees `release-checksums.txt` in an ordinary pull request's diff rejects
+it. A wrong file on `main` cannot get wrong files published, because the
+publish job accepts only files of a "Prepare release" run as described under
+"What is still trusted"; it can make a release unpublishable.
+
+## Making a release
+
+1. **Check the release pull request.** Read the changelog it proposes: is
+   this the release you want to make? Its commits are release-please's
+   `chore(main): release X.Y.Z`, possibly followed by `chore(release): record
+   the checksums of the vX.Y.Z release files` from earlier preparations, all
+   by `github-actions[bot]`. This look saves a build of the wrong thing; the
+   review that counts is the one in step 4, on the commit that is merged.
+
+   Make sure nothing is about to be merged into `main`, and that no "Release
+   Please" run is in progress.
+2. **Start "Prepare release"**: Actions, "Prepare release", "Run workflow",
+   branch `main`. It takes as long as a release build, several minutes.
+3. **Wait for the green status.** The newest commit of the pull request must
+   be the checksum commit, and its `release-checksums` status must be
+   **success**. The status is not a required check, so GitHub does not stop a
+   merge without it. Nothing else in CI runs on the release pull request. Its
+   commits are pushed with `GITHUB_TOKEN`, and for each such push GitHub
+   creates the pull request's workflow runs ("CI" and the others that run on
+   pull requests) but does not start them: they wait for approval, with no
+   jobs. The pull request therefore shows workflows awaiting approval and a
+   merge state of "unstable", and after the merge those runs are listed as
+   failed runs without jobs. All of that is expected. There is no need to
+   approve them; the release is built from the merged tree, which "Prepare
+   release" has checked, not from anything those runs would do. While the
+   run builds, do not re-run it (see the top of this page).
+4. **Read "Files changed" on the green commit, then merge at once.** The
+   branch can have changed since step 1, so the review is done, or done
+   again, now, on the head that carries the green status: CI does not run on
+   the release pull request, and its branch is built and merged as it is.
+   - The workflow has checked, for this head and the commit of `main` named
+     in the status, that merging changes only `CHANGELOG.md`, `Cargo.toml`,
+     `Cargo.lock` and `release-checksums.txt`, that after the merge the two
+     Cargo files differ from that commit's in nothing but the version of
+     `pg-migration-lint`, and that `release-checksums.txt` is what the
+     workflow wrote. You do not have to read those three.
+   - Nothing has checked what `CHANGELOG.md` says. Read its diff: it is the
+     release notes of this release, and nothing else.
+
+   Merge with a squash merge, the only kind the ruleset on `main` allows, and
+   merge nothing else into `main` between the moment the status turned green
+   and this merge. Do not edit `release-checksums.txt`. Before you merge,
+   compare the commit named in the status description ("... main at
+   0123456789ab ...") with the head of `main`: they must be the same commit.
+   If they differ, something was merged in between, whatever colour the
+   status has: go back to step 2.
+5. **Watch the "Release Please" run of the merge commit.** `Upload release
+   assets` checks the committed checksums against the prebuilt files and
+   publishes them with their `.sha256` assets; `Move major version tag` then
+   moves `vN`, or creates it for the first release of a major version.
+6. If `Move major version tag` fails, move the tag by hand as the job's
+   error message says. `GITHUB_TOKEN` is said not to be allowed to move a
+   tag past a commit that changes files under `.github/workflows` (an HTTP
+   403); in a rehearsal the move past such a commit succeeded, so whether
+   and when that happens is not known.
+
+## When the status does not turn green
+
+- **"Prepare release" failed.** The status is failure and links to the run.
+  - "main has moved ... while the release files were built", or the same
+    about the release branch: something was merged during the build. Nothing
+    was committed. Start "Prepare release" again.
+  - "There is no open release pull request": nothing since the last release
+    calls for a release, or release-please has not run yet.
+  - "changes files a release does not change", `Cargo.toml` or `Cargo.lock`
+    "differs from the base branch's in line N", "does not start from one
+    commit of the base branch", or merging "gives a tree that differs from
+    that commit's in more than" the four files: the branch holds more than a
+    release changes, or has a history release-please does not make. Find out
+    who pushed what before doing anything else. In one past release (2.16.1)
+    it was release-please itself: its `Cargo.lock` took a dependency update
+    back that had been merged minutes before. Such a branch is refused now;
+    the next push to `main` that changes the release notes makes
+    release-please write it anew.
+  - "does not merge cleanly": `main` has changed a file the release pull
+    request also changes, so GitHub cannot merge the pull request either. The
+    next push that changes the release notes makes release-please rewrite its
+    branch on top of `main`.
+  - A build error is fixed by a pull request to `main` like any other; then
+    start "Prepare release" again.
+- **"Prepare release" was cancelled.** The status stays at "Building ...".
+  Start it again.
+- **A re-run of an earlier "Prepare release" run failed at once** with "This
+  is attempt 2 of workflow run ...". It always does. If it was "Re-run all
+  jobs", it has deleted the files that run had built. If the release pull
+  request's checksums name that run, its status is now failure either way.
+  Start the workflow anew; before the merge nothing is lost but, after a
+  full re-run, the build time. After the merge, run the publish jobs: they
+  publish if the files are still there, and otherwise see "When the release
+  job fails".
+- **A run that waited in the queue failed at once** with "This run is for
+  main at ..., and main is now at ...". `main` moved while it waited. Start
+  the workflow anew.
+- **"Prepare release" was started on another branch.** It fails in its first
+  job and builds nothing. Start it on `main`.
+- **The status is pending "main moved" though "Prepare release" succeeded.**
+  A push to `main` came after it, or in the moment it committed. Start it
+  again.
+- **Someone pushed to the release branch by hand.** The new head has no
+  status. Look at what was pushed, then start "Prepare release".
+
+Starting "Prepare release" anew is always safe before the release pull
+request is merged: the new run builds from what `main` and the pull request
+are at that moment, and commits only if neither moved during the build.
+"Re-run jobs" on an earlier run is not the same thing, and is never right:
+it builds nothing, and "Re-run all jobs" deletes the files the run had
+built by starting.
+
+## Running the publish jobs again
+
+The publish jobs (`Choose the release to publish`, `Upload release assets`,
+`Move major version tag`) of "Release Please" can be run again as often as
+needed, as long as nobody has used "Re-run all jobs" on the "Prepare
+release" run that built the files. Re-running the publish jobs deletes
+nothing that matters: they
+keep no artifacts of their own. They build nothing and make the same checks
+every time, so a second run publishes the same bytes or nothing. When the
+release has its four files already, a second run deletes them and uploads
+them again, the same bytes under new asset ids, so there is a short moment
+in which the release has no files or not all of them, and a download in
+that moment fails. There are two ways, and one way that does not work:
+
+- **"Re-run failed jobs"** on the run of the merge commit works. It keeps the
+  outputs of the `release-please` job, which say that a release was made.
+- **Start "Release Please" by hand**: Actions, "Release Please", "Run
+  workflow", branch `main`, `tag` set to the release's tag, such as `v3.0.1`.
+  This works whenever the tag and its GitHub release exist. It is the only way
+  when the `release-please` job itself failed after it had made the tag, or
+  when the run of the merge commit is gone. Started on any other branch, or
+  with anything but `vX.Y.Z`, it fails without publishing.
+- **"Re-run all jobs" does not publish.** release-please runs again, finds
+  the release made already and reports no new release, so the publish jobs are
+  skipped. Nothing breaks; use one of the two ways above.
+
+## When the release job fails
+
+`Upload release assets` fails, publishes nothing and leaves `vN` where it was
+when the tagged commit does not vouch for the prebuilt files. Its error
+message says which case it is:
+
+| Message | Cause | Can it be published? |
+|---|---|---|
+| the commit has no `release-checksums.txt`, or the file is for another version | The pull request was merged without "Prepare release" having run for it. | No |
+| the files were built from other sources | A commit reached `main` between the build and the merge. | No |
+| the workflow run has no artifact that can still be downloaded | Someone used "Re-run all jobs" on the "Prepare release" run that built the files, which deletes them; or the pull request was merged more than 90 days after its files were built; or the run or the artifact was deleted. | No |
+| the commit of the tag is not in the history of `main` | A tag typed by hand that is no release, or a tag that was moved. | No |
+| the workflow run is not a run of `prepare-release.yml` started by hand on `main` at a commit in the history of the tag with the same tree | `release-checksums.txt` was not written by "Prepare release" on `main`. Treat it as an incident. | No |
+| a file does not have the committed hash | The artifact is not what the workflow built. Run the job again once; if it repeats, treat it as an incident. | No |
+| could not ask for the run, could not read the release, or a download failed | A GitHub API error. | Yes: run the publish jobs again |
+
+In every "No" row release `vX.Y.Z` is dead. Its tag is on a commit whose
+checksums match no file that may be published, and neither the commit nor what
+the tag means to those who have seen it can be changed afterwards. Rebuilding
+is not a way out: a new build has other hashes. What that leaves behind, until
+the next patch release is out:
+
+- release-please has already made the tag and a GitHub release without files.
+- The Action fails for `@vX.Y.Z`, for the commit SHA of the tag, **and for
+  `@main` and every later commit**: they all name `X.Y.Z` in `Cargo.toml` and
+  install that release, which has no files. Its log first says that the
+  release "is verified against" the committed checksums, which names where
+  the hashes come from, and then fails at the download.
+- `@vN` keeps working on the previous release of the same major. When the dead
+  release is the first of its major, as 3.0.0 is, there is no `vN` tag yet
+  and no previous release for it: `@vN` does not exist until the patch release
+  is published.
+- Dependabot and Renovate see the new tag and open pull requests that pin
+  users to the dead release. Those pull requests fail in the users' CI. The
+  sooner the patch release is out, the fewer of them there are.
+- Downloads by hand from the releases page find no files.
+
+To recover, publish the next patch version as soon as possible:
+
+1. Edit the GitHub release `vX.Y.Z`: say in its notes that it was withdrawn,
+   has no files, and which version replaces it. Keep the release and the tag,
+   so that release-please counts from them. Do not delete or move the tag:
+   update tools have seen it.
+2. Merge a pull request to `main` whose squash commit message makes
+   release-please propose a release, for example a `fix:` commit that
+   describes the republish, with the footer `Release-As: X.Y.(Z+1)` if the
+   version should be forced.
+3. release-please opens a new release pull request. Follow "Making a release"
+   from step 1, and this time merge only on the green status.
+
+The same holds when the files were lost after a good merge, because someone
+used "Re-run all jobs" on the "Prepare release" run before the publish jobs
+had succeeded: the release cannot be published, running the publish jobs
+again does not help, and the way out is to withdraw it and release the next
+patch version. Once a release is published, its files are release assets
+and a download no longer depends on the run; only publishing it again by
+hand does, and a rehearsal saw that fail for a published release whose run
+had been re-run in full.
+
+## The first release with checksums
+
+`main` has no `release-checksums.txt` before 3.0.0, and nothing needs to be
+done about that. The open release pull request gets the status "The v3.0.0
+release files are not built" from the first push to `main` after these
+workflows are merged, "Prepare release" adds the file on the pull request's
+branch, and the merge brings it to `main`.
+
+## Rehearsing in a scratch repository
+
+The workflows cannot be run locally. `scripts/tests/test-release-scripts.sh`
+tests every script they run, against a stubbed `gh` and scratch git
+repositories, but not the workflow files themselves. After a change to
+`.github/workflows/release-please.yml`,
+`.github/workflows/prepare-release.yml` or `scripts/release/`, rehearse in a
+scratch repository: a copy with Actions enabled and "Allow GitHub Actions to
+create and approve pull requests" switched on.
+
+- Push the tag of the last release, and its major version tag, along with
+  `main`. Without them release-please does not know the last release and
+  proposes the wrong version.
+- A ruleset on `main` that requires pull requests and allows squash merges
+  only makes the rehearsal like the real repository. The rehearsals so far
+  ran without one, in a private scratch repository whose settings were left
+  as they were; whether such a repository can have one was not tried. The
+  rehearsal works without it; what is then not rehearsed is that GitHub
+  refuses a direct push to `main` and any merge but a squash, so merge every
+  pull request as a squash yourself.
+- The repository's own files switch on weekly scheduled workflows and
+  Dependabot in the copy too. They use Actions minutes until the scratch
+  repository is deleted, so delete it when the rehearsal is over, or disable
+  them there.
+- Workflow runs on the release pull request wait for approval and show as
+  failed runs without jobs after the merge, as in the real repository (step
+  3 of "Making a release").
+
+1. Merge a `feat:` pull request. Check that a release pull request appears
+   and that its head gets the pending status "release files are not built".
+   Check that the run built nothing.
+2. Start "Prepare release" on `main`. Check the pending "Building" status,
+   then the checksum commit on the release branch and the success status on
+   it, naming the commit of `main`.
+3. Start "Prepare release" again. Check that it builds nothing and leaves the
+   status green.
+4. Merge a `chore:` pull request. Check that the release branch is untouched
+   and that its head goes to pending "main moved" within about a minute.
+5. Start "Prepare release" again. Check that a second checksum commit appears
+   and is green.
+6. Test the refusal of a re-run: use "Re-run all jobs" on the "Prepare
+   release" run of step 5. This destroys the files that run built, which is
+   what the step is for; never do it outside a rehearsal. Check that the run
+   fails in its first job with "This is attempt 2 of workflow run ...",
+   builds nothing, lists no artifacts any more, and that the status of the
+   release pull request's head, which was green, turns to failure "Run N was
+   re-run ..." about ten seconds after the re-run started. Then start
+   "Prepare release" anew and check that it builds again, commits a third
+   checksum commit and sets the green status. A re-run of one job of a green
+   run is refused in the same way, keeps the artifacts, and a new run then
+   sets the status to success without building.
+7. Start "Prepare release" on another branch. Check that it fails in its
+   first job, and that nothing is committed and no status changes.
+8. Merge the release pull request. Check that the release has four assets
+   whose hashes are the ones in `release-checksums.txt` at the tag, and that
+   `vN` moved, or was created if the release is the first of its major
+   version.
+9. Start "Release Please" by hand on `main` with that tag. Check that it
+   publishes the same four files again (they get new asset ids).
+10. Use the Action from the scratch repository at that commit SHA and look for
+   the log line that says the release is verified against the committed
+   checksums.
+11. For the failure path, in a second round: merge another pull request after
+    the green status and merge the release pull request without preparing
+    again. Check that `Upload release assets` fails with "built from other
+    sources", publishes nothing and leaves `vN` where it was.

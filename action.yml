@@ -48,14 +48,23 @@ inputs:
       exactly the release that `[package]` `version` in the `Cargo.toml` at
       that commit names, and no newer one: for the commit of a release tag
       that is the tag's own release, for a branch the last release made from
-      it.
+      it. From v3.0.0 on the commit of a release also holds the SHA-256 of
+      the release's files (`release-checksums.txt`), and the action verifies
+      its downloads against them when it installs that release, so a commit
+      SHA pins the bytes of the binary too. Without this input, a commit SHA,
+      a branch or an exact release tag whose `release-checksums.txt` is for
+      another release than the one it names is refused: it is not the commit
+      of a release whose files were built. Pin a release tag, the commit SHA
+      of one or a major version tag, or set this input.
     required: false
     default: ''
   bridge:
     description: >-
       `true` also installs the Liquibase bridge JAR (`liquibase-bridge.jar`)
-      of the same release as the binary, verified against the release's
-      `liquibase-bridge.jar.sha256`, and sets the environment variable
+      of the same release as the binary, verified like the binary (against
+      the SHA-256 in the action's own `release-checksums.txt` when that file
+      is for the release, against the release's
+      `liquibase-bridge.jar.sha256` otherwise), and sets the environment variable
       `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job. The
       linter uses that JAR when the config file does not set
       `liquibase.bridge_jar_path`, so a Liquibase repository needs no

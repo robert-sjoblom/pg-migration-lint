@@ -1,0 +1,2083 @@
+#!/usr/bin/env bash
+#
+# test-release-scripts.sh: test for the scripts in scripts/release/, the
+# steps of .github/workflows/prepare-release.yml, which builds the files of
+# a release in the release pull request and commits their checksums, and of
+# .github/workflows/release-please.yml, which keeps the pull request's
+# status honest and publishes exactly those files after the merge.
+#
+# Like test-download-binary.sh it is a self-contained bash script. It shadows
+# `gh` on PATH with gh-release-stub.sh (no network access), builds scratch
+# git repositories for the scripts that read one, and asserts:
+#   1. the source id (source-id.sh) of a tree does not depend on
+#      release-checksums.txt and does depend on every other tracked file;
+#   2. merge-release-pr.sh gives the tree, and the source id, that squash
+#      merging the release pull request gives, also when the pull request's
+#      branch lags the base branch and after the checksum commit is on it;
+#   3. find-release-pr.sh takes only one open pull request of this
+#      repository with release-please's label and branch name;
+#   4. candidate-state.sh says the pull request is current only when it
+#      holds checksums for the same version and sources and the workflow run
+#      they name still has their artifact and is one that builds release
+#      files: a run of the prepare workflow, started by hand on the base
+#      branch of this repository at a commit in the base branch's history
+#      that has the same workflows and scripts;
+#      otherwise it says why not;
+#   5. pack-release-files.sh writes the archive, the JAR and a
+#      release-checksums.txt with their hashes, and names the artifact after
+#      that file;
+#   6. commit-checksums.sh puts one commit with only release-checksums.txt on
+#      top of the head the files were built for, without force, commits to no
+#      other branch, and fails without committing when a branch has moved;
+#   7. locate-release-files.sh and verify-release-files.sh let a release be
+#      published only from a tagged commit whose release-checksums.txt names
+#      the tag's version and the commit's own sources, only from the
+#      workflow run that file names, only when that run is one that builds
+#      release files, and only the files that have the committed hashes;
+#      every failure says that nothing was published and what the maintainer
+#      does next;
+#   8. check-release-pr-files.sh passes a release pull request that changes
+#      only the files of a release, and names any other file;
+#   9. check-checksums-untouched.sh fails a pull request that adds, changes,
+#      deletes or renames release-checksums.txt unless it comes from a
+#      release-please branch of this repository;
+#  10. choose-release-tag.sh takes the tag release-please reported after a
+#      push and the typed tag when the workflow is started by hand on the
+#      default branch, and nothing that is not vX.Y.Z;
+#  11. check-default-branch.sh passes on the default branch and on no other
+#      ref, also not a tag of the same name;
+#  12. report-candidate-status.sh sets the status to success only for a
+#      current pull request and to pending, with what to do, otherwise;
+#  13. check-run-is-at-base-head.sh passes only while the base branch is at
+#      the commit the workflow run was started for;
+#  14. export-build-tree.sh makes the tree the release files are built in
+#      from git's objects, without a work tree of the merge: exactly the
+#      files the source id covers, byte for byte, and no release-checksums.txt
+#      anywhere; check-no-checksums-file.sh fails when a file of that name is
+#      under a directory; source-id.sh refuses a release-checksums.txt that
+#      is not one regular file; and check-release-pr-files.sh refuses a
+#      release branch on which one of the four files is not a regular file
+#      or release-checksums.txt is not exactly what the workflow writes.
+#  15. check-release-pr-files.sh passes a release branch whose Cargo.toml
+#      and Cargo.lock differ from the base branch's only in the version of
+#      the package, the same in both, and names the line of any other
+#      difference; and a run is no build of the release files when the
+#      commits differ in a directory named like a file a release changes;
+#  16. a release branch that starts from no single commit of the base branch
+#      is refused, and export-build-tree.sh and merge-release-pr.sh refuse a
+#      merge that gives anything but the base branch's tree with a release's
+#      files changed, while a branch that merely lags the base branch passes.
+#  17. refuse-rerun.sh passes the first attempt of a run and fails every
+#      later one, and sets the status of the release pull request's head to
+#      failure only when its checksums name the run that was run again.
+#
+# Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
+# only: nothing is built).
+#
+# Run manually: bash scripts/tests/test-release-scripts.sh
+# CI runs it too (the download-script job in .github/workflows/ci.yml).
+
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/../.." && pwd)"
+release_scripts="$repo_root/scripts/release"
+gh_stub="$script_dir/gh-release-stub.sh"
+
+for required_tool in git jq tar sha256sum cargo; do
+  if ! command -v "$required_tool" >/dev/null; then
+    echo "test-release-scripts.sh needs ${required_tool}. Install it and run the test again." >&2
+    exit 1
+  fi
+done
+
+# shellcheck source=scripts/release-checksums.sh
+source "$repo_root/scripts/release-checksums.sh"
+
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="test" GIT_AUTHOR_EMAIL="test@example.invalid"
+export GIT_COMMITTER_NAME="test" GIT_COMMITTER_EMAIL="test@example.invalid"
+
+# Every mktemp of the suite and of the scripts it runs lands under this one
+# directory, which goes when the suite ends.
+suite_scratch_root="$(mktemp -d)"
+trap 'rm -rf -- "$suite_scratch_root"' EXIT
+export TMPDIR="$suite_scratch_root"
+
+failures=0
+
+pass() { printf '  PASS: %s\n' "$1"; }
+fail() { printf '  FAIL: %s\n' "$1"; failures=$((failures + 1)); }
+
+assert_contains() {
+  local haystack_file="$1" needle="$2" description="$3"
+  if grep -qF -- "$needle" "$haystack_file"; then
+    pass "$description"
+  else
+    fail "$description (expected to find: $needle)"
+    echo "    --- actual ---"
+    sed 's/^/    /' "$haystack_file"
+    echo "    --------------"
+  fi
+}
+
+assert_not_contains() {
+  local haystack_file="$1" needle="$2" description="$3"
+  if grep -qF -- "$needle" "$haystack_file"; then
+    fail "$description (did not expect to find: $needle)"
+  else
+    pass "$description"
+  fi
+}
+
+assert_equal() {
+  local actual="$1" expected="$2" description="$3"
+  if [[ "$actual" == "$expected" ]]; then
+    pass "$description"
+  else
+    fail "$description (expected '$expected', got '$actual')"
+  fi
+}
+
+assert_exit() {
+  local expected="$1" description="$2"
+  if [[ "$expected" == nonzero && "$RUN_EXIT" -ne 0 ]] || [[ "$expected" == "$RUN_EXIT" ]]; then
+    pass "$description"
+  else
+    fail "$description (got exit $RUN_EXIT)"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  fi
+}
+
+assert_says_nothing_was_published() {
+  assert_contains "$SANDBOX/stderr.log" "Nothing was published and the major version tag was not moved." \
+    "says nothing was published and the major version tag stays"
+  assert_contains "$SANDBOX/stderr.log" "RELEASING.md" \
+    "points the maintainer at the recovery steps"
+  if [[ -s "$OUTPUT_FILE" ]]; then
+    fail "writes no output"
+  else
+    pass "writes no output"
+  fi
+}
+
+readonly MAIN_COMMIT="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+readonly HEAD_COMMIT="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+readonly OTHER_SHA="ffffffffffffffffffffffffffffffffffffffff"
+readonly NEW_COMMIT_SHA="cccccccccccccccccccccccccccccccccccccccc"
+readonly RELEASE_BRANCH="release-please--branches--main--components--pg-migration-lint"
+readonly BUILD_RUN_ID=4242
+
+# Starts a fresh sandbox: SANDBOX, GH_DIR (the stub's answers, with main at
+# MAIN_COMMIT and the release branch at HEAD_COMMIT), GH_LOG and OUTPUT_FILE (which
+# stands in for $GITHUB_OUTPUT).
+new_sandbox() {
+  SANDBOX="$(mktemp -d)"
+  GH_DIR="$SANDBOX/gh"
+  GH_LOG="$SANDBOX/gh-invocations.log"
+  OUTPUT_FILE="$SANDBOX/github-output"
+  mkdir -p "$GH_DIR" "$SANDBOX/bin"
+  : > "$GH_LOG"
+  : > "$OUTPUT_FILE"
+  ln -sf "$gh_stub" "$SANDBOX/bin/gh"
+  printf '%s\n' "$MAIN_COMMIT" > "$GH_DIR/ref-main"
+  printf '%s\n' "$HEAD_COMMIT" > "$GH_DIR/ref-$RELEASE_BRANCH"
+  echo '[]' > "$GH_DIR/pr-list.json"
+  echo '{"artifacts": []}' > "$GH_DIR/artifacts.json"
+}
+
+# Runs one release script in the current sandbox, from the directory
+# RUN_DIR (default: the sandbox), with the stub as `gh`. Leaves RUN_EXIT,
+# $SANDBOX/stdout.log and $SANDBOX/stderr.log.
+run_release_script() {
+  local script="$1"
+  shift
+
+  set +e
+  (
+    cd "${RUN_DIR:-$SANDBOX}"
+    PATH="$SANDBOX/bin:$PATH" \
+      GH_STUB_LOG="$GH_LOG" \
+      GH_STUB_DIR="$GH_DIR" \
+      GH_TOKEN="fake-token-for-test" \
+      GITHUB_OUTPUT="$OUTPUT_FILE" \
+      REPO="test-owner/test-repo" \
+      BASE_BRANCH="main" \
+      MAIN_SHA="$MAIN_COMMIT" \
+      HEAD_REF="${SCENARIO_HEAD_REF-$RELEASE_BRANCH}" \
+      HEAD_SHA="${SCENARIO_HEAD_SHA-$HEAD_COMMIT}" \
+      TAG_NAME="${SCENARIO_TAG_NAME-v3.0.0}" \
+      HEAD_REPO="${SCENARIO_HEAD_REPO-test-owner/test-repo}" \
+      BASE_SHA="${SCENARIO_BASE_SHA-}" \
+      EVENT_NAME="${SCENARIO_EVENT_NAME-push}" \
+      REF="${SCENARIO_REF-refs/heads/main}" \
+      DEFAULT_BRANCH="main" \
+      DISPATCHED_TAG="${SCENARIO_DISPATCHED_TAG-}" \
+      RELEASED_TAG="${SCENARIO_RELEASED_TAG-}" \
+      STATE="${SCENARIO_STATE-}" \
+      REASON="${SCENARIO_REASON-}" \
+      VERSION="${SCENARIO_VERSION-}" \
+      BUILDING="${SCENARIO_BUILDING-}" \
+      PR_AUTHOR="${SCENARIO_PR_AUTHOR-github-actions[bot]}" \
+      RUN_URL="https://example.invalid/run/1" \
+      RUN_ATTEMPT="${SCENARIO_RUN_ATTEMPT-1}" \
+      RUN_ID="${SCENARIO_RUN_ID-$BUILD_RUN_ID}" \
+      "$release_scripts/$script" "$@" > "$SANDBOX/stdout.log" 2>"$SANDBOX/stderr.log"
+  )
+  RUN_EXIT=$?
+  set -e
+}
+
+output_value() {
+  sed -n "s/^$1=//p" "$OUTPUT_FILE"
+}
+
+# Prints the path of a new git repository with one commit on main: a
+# Cargo.toml and a Cargo.lock whose package has the given version, a source
+# file and a changelog.
+new_repository() {
+  local version="$1" repository
+  repository="$(mktemp -d)"
+  git init --quiet --initial-branch=main "$repository"
+  mkdir "$repository/src"
+  printf '[package]\nname = "pg-migration-lint"\nversion = "%s"\nedition = "2024"\n' "$version" > "$repository/Cargo.toml"
+  printf '[[package]]\nname = "anyhow"\nversion = "1.0.0"\n\n[[package]]\nname = "pg-migration-lint"\nversion = "%s"\ndependencies = [\n "anyhow",\n]\n' "$version" > "$repository/Cargo.lock"
+  echo "pub fn lint() {}" > "$repository/src/lib.rs"
+  echo "# Changelog" > "$repository/CHANGELOG.md"
+  git -C "$repository" add .
+  git -C "$repository" commit --quiet -m "feat: first commit"
+  printf '%s\n' "$repository"
+}
+
+# In the given repository, puts a release-please-like branch `release` on
+# the current main: one commit that sets the package version and adds a
+# changelog line.
+add_release_branch() {
+  local repository="$1" version="$2"
+  git -C "$repository" checkout --quiet -b release main
+  sed -i "3s/.*/version = \"$version\"/" "$repository/Cargo.toml"
+  sed -i "7s/.*/version = \"$version\"/" "$repository/Cargo.lock"
+  echo "## $version" >> "$repository/CHANGELOG.md"
+  git -C "$repository" commit --quiet -am "chore(main): release $version"
+  git -C "$repository" checkout --quiet main
+}
+
+commit_file() {
+  local repository="$1" path="$2" content="$3" message="$4"
+  mkdir -p "$(dirname "$repository/$path")"
+  printf '%s\n' "$content" > "$repository/$path"
+  git -C "$repository" add "$path"
+  git -C "$repository" commit --quiet -m "$message"
+}
+
+squash_merge_release_branch() {
+  local repository="$1"
+  git -C "$repository" checkout --quiet main
+  git -C "$repository" merge --quiet --squash release > /dev/null
+  git -C "$repository" commit --quiet -m "chore(main): release"
+}
+
+source_id_of() {
+  (cd "$1" && "$release_scripts/source-id.sh")
+}
+
+a_source_id="$(printf 'a source tree' | sha256sum)"
+a_source_id="${a_source_id%% *}"
+readonly a_source_id
+
+# Writes the stub's artifact list of every run: one artifact of the given
+# name, expired or not.
+one_artifact() {
+  local name="$1" expired="${2-false}"
+  jq -n --arg name "$name" --argjson expired "$expired" \
+    '{artifacts: [{name: $name, expired: $expired}]}' > "$GH_DIR/artifacts.json"
+}
+
+# Makes workflow run BUILD_RUN_ID exist in the stub: a run of the prepare
+# workflow, started by hand on main of this repository at the commit
+# BUILD_RUN_COMMIT, unless a jq expression that changes it is given.
+build_run() {
+  jq -n --arg commit "$BUILD_RUN_COMMIT" '{path: ".github/workflows/prepare-release.yml", event: "workflow_dispatch",
+    head_branch: "main", head_sha: $commit,
+    repository: {full_name: "test-owner/test-repo"}, head_repository: {full_name: "test-owner/test-repo"}}
+    | '"${1-.}" > "$GH_DIR/run-$BUILD_RUN_ID.json"
+}
+
+# Prints a commit that is in the given repository but not in the history of
+# its main: where a tag or a rewritten branch named like main could point.
+# It differs from main only in a file that a release changes.
+commit_outside_main_of() {
+  local repository="$1"
+  git -C "$repository" checkout --quiet -b outside-main main
+  commit_file "$repository" "CHANGELOG.md" "# Another changelog" "docs: a commit that never reached main"
+  git -C "$repository" rev-parse HEAD
+  git -C "$repository" checkout --quiet main
+}
+
+echo "Scenario EA: the source id of a tree"
+repository="$(new_repository 3.0.0)"
+first_id="$(source_id_of "$repository")"
+if [[ "$first_id" =~ ^[0-9a-f]{64}$ ]]; then
+  pass "is a SHA-256"
+else
+  fail "is a SHA-256 (got '$first_id')"
+fi
+commit_file "$repository" "release-checksums.txt" "anything" "chore: add checksums"
+assert_equal "$(source_id_of "$repository")" "$first_id" "does not change when release-checksums.txt is added"
+commit_file "$repository" "release-checksums.txt" "something else" "chore: change checksums"
+assert_equal "$(source_id_of "$repository")" "$first_id" "does not change when release-checksums.txt changes"
+commit_file "$repository" "docs/release-checksums.txt" "a file of the same name elsewhere" "docs: add a file"
+second_id="$(source_id_of "$repository")"
+if [[ "$second_id" != "$first_id" ]]; then
+  pass "changes when a file named release-checksums.txt in another directory is added"
+else
+  fail "changes when a file named release-checksums.txt in another directory is added"
+fi
+commit_file "$repository" "src/lib.rs" "pub fn lint() { }" "fix: change a source file"
+third_id="$(source_id_of "$repository")"
+if [[ "$third_id" != "$second_id" ]]; then
+  pass "changes when a source file changes"
+else
+  fail "changes when a source file changes"
+fi
+assert_equal "$(cd "$repository/src" && "$release_scripts/source-id.sh")" "$third_id" "is the same from a subdirectory"
+chmod +x "$repository/src/lib.rs"
+git -C "$repository" commit --quiet -am "chore: make a file executable"
+if [[ "$(source_id_of "$repository")" != "$third_id" ]]; then
+  pass "changes when only the mode of a file changes"
+else
+  fail "changes when only the mode of a file changes"
+fi
+
+echo
+echo "Scenario EB: source-id.sh with a tracked file that differs from the index"
+new_sandbox
+echo "pub fn changed() {}" > "$repository/src/lib.rs"
+RUN_DIR="$repository" run_release_script source-id.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "differ from the index" "says the tracked files differ from the index"
+assert_equal "$(cat "$SANDBOX/stdout.log")" "" "prints no source id"
+
+for not_a_regular_file in "a directory" "a symlink" "an executable file"; do
+  echo
+  echo "Scenario HL: source-id.sh in a tree whose release-checksums.txt is $not_a_regular_file"
+  new_sandbox
+  repository="$(new_repository 3.0.0)"
+  case "$not_a_regular_file" in
+    "a directory") commit_file "$repository" "release-checksums.txt/build.rs" "fn main() {}" "chore: a directory" ;;
+    "a symlink")
+      ln -s src/lib.rs "$repository/release-checksums.txt"
+      git -C "$repository" add release-checksums.txt
+      git -C "$repository" commit --quiet -m "chore: a symlink"
+      ;;
+    "an executable file")
+      commit_file "$repository" "release-checksums.txt" "anything" "chore: add checksums"
+      chmod +x "$repository/release-checksums.txt"
+      git -C "$repository" commit --quiet -am "chore: make it executable"
+      ;;
+  esac
+  RUN_DIR="$repository" run_release_script source-id.sh
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "release-checksums.txt is tracked as something other than one regular file" \
+    "says release-checksums.txt is not one regular file"
+  assert_equal "$(cat "$SANDBOX/stdout.log")" "" "prints no source id"
+done
+
+echo
+echo "Scenario EC: merge-release-pr.sh when the release branch is on top of main"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+release_head="$(git -C "$repository" rev-parse release)"
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+assert_exit 0 "exits 0"
+candidate_id="$(tail -n 1 "$SANDBOX/stdout.log")"
+assert_contains "$SANDBOX/candidate/Cargo.toml" 'version = "3.0.0"' "the candidate tree has the release's version"
+assert_equal "$(git -C "$repository" rev-parse --abbrev-ref HEAD)" "main" "leaves the checkout it ran in on main"
+assert_contains "$repository/Cargo.toml" 'version = "2.17.0"' "leaves the checkout it ran in unchanged"
+squash_merge_release_branch "$repository"
+assert_equal "$candidate_id" "$(source_id_of "$repository")" "prints the source id the squash-merged commit has"
+
+echo
+echo "Scenario ED: merge-release-pr.sh when main got a commit the release branch does not have, and the checksum commit is on the branch"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+commit_file "$repository" "src/later.rs" "pub fn later() {}" "chore: a commit that changes no release note"
+release_head="$(git -C "$repository" rev-parse release)"
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+assert_exit 0 "exits 0"
+candidate_id="$(tail -n 1 "$SANDBOX/stdout.log")"
+if [[ -f "$SANDBOX/candidate/src/later.rs" ]]; then
+  pass "the candidate tree has the commit from main"
+else
+  fail "the candidate tree has the commit from main"
+fi
+assert_contains "$SANDBOX/candidate/Cargo.toml" 'version = "3.0.0"' "the candidate tree has the release's version"
+branch_only_id="$(git -C "$repository" checkout --quiet release && source_id_of "$repository")"
+git -C "$repository" checkout --quiet main
+if [[ "$candidate_id" != "$branch_only_id" ]]; then
+  pass "the source id is not the one of the release branch's head"
+else
+  fail "the source id is not the one of the release branch's head"
+fi
+git -C "$repository" checkout --quiet release
+commit_file "$repository" "release-checksums.txt" "the checksums" "chore(release): record the checksums"
+squash_merge_release_branch "$repository"
+assert_equal "$candidate_id" "$(source_id_of "$repository")" "prints the source id the squash-merged commit has, checksum commit included"
+commit_file "$repository" "src/after.rs" "pub fn after() {}" "fix: a commit after the build"
+if [[ "$candidate_id" != "$(source_id_of "$repository")" ]]; then
+  pass "a commit that reaches main after the build gives another source id"
+else
+  fail "a commit that reaches main after the build gives another source id"
+fi
+
+echo
+echo "Scenario EE: merge-release-pr.sh when the release branch conflicts with main"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+commit_file "$repository" "CHANGELOG.md" "# Another changelog" "docs: rewrite the changelog"
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/candidate"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "does not merge cleanly" "says the pull request does not merge cleanly"
+if grep -qE '^[0-9a-f]{64}$' "$SANDBOX/stdout.log"; then
+  fail "prints no source id"
+else
+  pass "prints no source id"
+fi
+
+echo
+echo "Scenario EF: merge-release-pr.sh when the head commit is not in the checkout (the branch was rewritten)"
+new_sandbox
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$OTHER_SHA" "$SANDBOX/candidate"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "the branch has been rewritten since" "says the branch was rewritten"
+if [[ -e "$SANDBOX/candidate" ]]; then
+  fail "creates no candidate tree"
+else
+  pass "creates no candidate tree"
+fi
+
+release_pr_entry() {
+  local number="$1" head_ref="$2" cross_repository="${3-false}"
+  printf '{"number": %s, "headRefName": "%s", "headRefOid": "%s", "isCrossRepository": %s}' \
+    "$number" "$head_ref" "$HEAD_COMMIT" "$cross_repository"
+}
+
+echo
+echo "Scenario EG: find-release-pr.sh with one open release pull request"
+new_sandbox
+printf '[%s]\n' "$(release_pr_entry 528 "$RELEASE_BRANCH")" > "$GH_DIR/pr-list.json"
+run_release_script find-release-pr.sh
+assert_exit 0 "exits 0"
+assert_contains "$GH_LOG" "gh pr list --repo test-owner/test-repo --state open --base main --label autorelease: pending" \
+  "asks for the open pull requests to main with release-please's label"
+assert_equal "$(output_value state)" "found" "state is found"
+assert_equal "$(output_value number)" "528" "gives the pull request's number"
+assert_equal "$(output_value head_sha)" "$HEAD_COMMIT" "gives its head commit"
+assert_equal "$(output_value head_ref)" "$RELEASE_BRANCH" "gives its branch"
+assert_not_contains "$GH_LOG" "gh api" "asks for nothing else"
+
+echo
+echo "Scenario EH: find-release-pr.sh with no open release pull request"
+new_sandbox
+run_release_script find-release-pr.sh
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$OUTPUT_FILE")" "state=none" "state is none and nothing else is written"
+
+echo
+echo "Scenario EI: find-release-pr.sh when the labelled pull requests are from a fork or from another branch"
+new_sandbox
+printf '[%s, %s]\n' "$(release_pr_entry 7 "$RELEASE_BRANCH" true)" "$(release_pr_entry 8 "some-feature")" > "$GH_DIR/pr-list.json"
+run_release_script find-release-pr.sh
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$OUTPUT_FILE")" "state=none" "takes neither for the release pull request"
+
+echo
+echo "Scenario EJ: find-release-pr.sh with two open release pull requests"
+new_sandbox
+printf '[%s, %s]\n' "$(release_pr_entry 528 "$RELEASE_BRANCH")" "$(release_pr_entry 529 "release-please--branches--main")" > "$GH_DIR/pr-list.json"
+run_release_script find-release-pr.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "More than one open pull request" "says there is more than one"
+assert_contains "$SANDBOX/stderr.log" "[528,529]" "names them"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "writes no output"
+
+echo
+echo "Scenario EL: find-release-pr.sh when the pull requests cannot be listed"
+new_sandbox
+echo "pr list" > "$GH_DIR/fail"
+run_release_script find-release-pr.sh
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "writes no output"
+
+# Makes CANDIDATE, a tree whose Cargo.toml names 3.0.0, in the current
+# sandbox, holding the given release-checksums.txt (`absent`: none), and
+# BUILD_RUN_COMMIT, its commit of main.
+new_candidate() {
+  local checksums="$1"
+  CANDIDATE="$(new_repository 3.0.0)"
+  BUILD_RUN_COMMIT="$(git -C "$CANDIDATE" rev-parse HEAD)"
+  [[ "$checksums" == absent ]] || cp "$checksums" "$CANDIDATE/release-checksums.txt"
+}
+
+checksums_file_for() {
+  local version="$1" source_id="$2" file
+  file="$(mktemp)"
+  print_release_checksums "$version" "$source_id" "$BUILD_RUN_ID" "$a_source_id" "$a_source_id" > "$file"
+  printf '%s\n' "$file"
+}
+
+echo
+echo "Scenario EM: candidate-state.sh when the pull request has no release-checksums.txt (before the first release that has one)"
+new_sandbox
+new_candidate absent
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit 0 "exits 0"
+assert_equal "$(output_value version)" "3.0.0" "gives the version of the candidate's Cargo.toml"
+assert_equal "$(output_value state)" "stale" "state is stale"
+assert_equal "$(output_value reason)" "no-checksums" "the reason is that there are no checksums"
+assert_not_contains "$GH_LOG" "gh api" "does not look for an artifact"
+
+echo
+echo "Scenario EN: candidate-state.sh when release-checksums.txt is for the previous release"
+new_sandbox
+previous_checksums="$(checksums_file_for 2.17.0 "$a_source_id")"
+new_candidate "$previous_checksums"
+build_run
+one_artifact "$(release_files_artifact_name "$previous_checksums")"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit 0 "exits 0"
+assert_equal "$(output_value state)" "stale" "state is stale, though the run still has the artifact of that file"
+assert_equal "$(output_value reason)" "no-checksums" "the reason is that there are no checksums for this version"
+
+echo
+echo "Scenario EO: candidate-state.sh when release-checksums.txt names the version but other sources"
+new_sandbox
+other_sources_checksums="$(checksums_file_for 3.0.0 "${a_source_id//a/b}")"
+new_candidate "$other_sources_checksums"
+build_run
+one_artifact "$(release_files_artifact_name "$other_sources_checksums")"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit 0 "exits 0"
+assert_equal "$(output_value state)" "stale" "state is stale, though the run still has the artifact of that file"
+assert_equal "$(output_value reason)" "other-sources" "the reason is that the files were built from other sources"
+
+echo
+echo "Scenario EP: candidate-state.sh when release-checksums.txt cannot be read"
+new_sandbox
+new_candidate absent
+echo "version 3.0.0" > "$CANDIDATE/release-checksums.txt"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit 0 "exits 0"
+assert_equal "$(output_value state)" "stale" "state is stale"
+assert_equal "$(output_value reason)" "no-checksums" "the reason is that there are no checksums that can be read"
+
+echo
+echo "Scenario EQ: candidate-state.sh when release-checksums.txt names the version and the sources and the run it names has the artifact"
+new_sandbox
+current_checksums="$(checksums_file_for 3.0.0 "$a_source_id")"
+new_candidate "$current_checksums"
+current_artifact="$(release_files_artifact_name "$current_checksums")"
+build_run
+one_artifact "$current_artifact"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit 0 "exits 0"
+assert_equal "$(output_value state)" "current" "state is current"
+assert_not_contains "$OUTPUT_FILE" "reason=" "gives no reason"
+assert_contains "$GH_LOG" "gh api repos/test-owner/test-repo/actions/runs/$BUILD_RUN_ID" \
+  "asks for the run the checksums file names"
+assert_contains "$GH_LOG" "gh api --paginate repos/test-owner/test-repo/actions/runs/$BUILD_RUN_ID/artifacts" \
+  "lists every page of that run's artifacts, and of no other run"
+assert_not_contains "$GH_LOG" "repos/test-owner/test-repo/actions/artifacts" \
+  "does not search the repository's artifacts by name"
+
+for unusable in "expired" "of another name" "in a run that no longer exists" "in a run of another branch" \
+  "in a run of a fork's code" "in a run of another workflow file" "in a run for a push" \
+  "in a run at a commit outside main's history" "in a run at a commit the checkout does not have" \
+  "in a run that names no commit" "in a run that names HEAD for its commit" \
+  "in a run at a commit of main whose tree is not main's"; do
+  echo
+  echo "Scenario ER: candidate-state.sh when the artifact is $unusable"
+  new_sandbox
+  new_candidate "$current_checksums"
+  build_run
+  one_artifact "$current_artifact"
+  case "$unusable" in
+    "expired") one_artifact "$current_artifact" true ;;
+    "of another name") one_artifact "${current_artifact}-other" ;;
+    "in a run that no longer exists") mv "$GH_DIR/run-$BUILD_RUN_ID.json" "$GH_DIR/run-gone.json" ;;
+    "in a run of another branch") build_run '.head_branch = "some-feature"' ;;
+    "in a run of a fork's code") build_run '.head_repository.full_name = "someone/test-repo"' ;;
+    "in a run of another workflow file") build_run '.path = ".github/workflows/ci.yml"' ;;
+    "in a run for a push") build_run '.event = "push"' ;;
+    "in a run at a commit outside main's history")
+      BUILD_RUN_COMMIT="$(commit_outside_main_of "$CANDIDATE")"
+      build_run
+      ;;
+    "in a run at a commit the checkout does not have") build_run ".head_sha = \"$OTHER_SHA\"" ;;
+    "in a run that names no commit") build_run 'del(.head_sha)' ;;
+    "in a run that names HEAD for its commit") build_run '.head_sha = "HEAD"' ;;
+    "in a run at a commit of main whose tree is not main's")
+      commit_file "$CANDIDATE" "scripts/release/common.sh" "changed since the run" "fix: change a release script"
+      ;;
+  esac
+  run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+  assert_exit 0 "exits 0"
+  assert_equal "$(output_value state)" "stale" "state is stale"
+  assert_equal "$(output_value reason)" "files-gone" "the reason is that the files cannot be used"
+done
+
+echo
+echo "Scenario ER: candidate-state.sh when the run cannot be asked for (API error)"
+new_sandbox
+new_candidate "$current_checksums"
+build_run
+one_artifact "$current_artifact"
+echo "actions/runs/$BUILD_RUN_ID/artifacts" > "$GH_DIR/fail"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit nonzero "fails"
+assert_not_contains "$OUTPUT_FILE" "state=" "gives no state"
+
+echo
+echo "Scenario ES: candidate-state.sh when the Cargo.toml names a version that is no release"
+new_sandbox
+CANDIDATE="$(new_repository 3.0.0-rc.1)"
+run_release_script candidate-state.sh "$CANDIDATE" "$a_source_id"
+assert_exit nonzero "fails"
+assert_not_contains "$OUTPUT_FILE" "state=" "gives no state"
+
+echo
+echo "Scenario ET: pack-release-files.sh"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+chmod 644 "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0"
+assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar pg-migration-lint-x86_64-linux.tar.gz release-checksums.txt " \
+  "the output directory holds the archive, the JAR and the checksums file, and nothing else"
+assert_equal "$(tar -tzf "$SANDBOX/release-files/pg-migration-lint-x86_64-linux.tar.gz")" "pg-migration-lint" \
+  "the archive holds the binary under its name, and nothing else"
+mkdir "$SANDBOX/extracted"
+tar -xzf "$SANDBOX/release-files/pg-migration-lint-x86_64-linux.tar.gz" -C "$SANDBOX/extracted"
+if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg-migration-lint")" == "a built binary" ]]; then
+  pass "the binary in the archive is the built one, executable"
+else
+  fail "the binary in the archive is the built one, executable"
+fi
+assert_equal "$(cat "$SANDBOX/release-files/liquibase-bridge.jar")" "a built jar" "the JAR is the built one"
+if read_release_checksums "$SANDBOX/release-files/release-checksums.txt"; then
+  pass "the checksums file is one the reader accepts"
+else
+  fail "the checksums file is one the reader accepts ($RELEASE_CHECKSUMS_ERROR)"
+fi
+assert_equal "$RELEASE_CHECKSUMS_VERSION" "3.0.0" "it names the version"
+assert_equal "$RELEASE_CHECKSUMS_SOURCE" "$a_source_id" "it names the source id"
+assert_equal "$RELEASE_CHECKSUMS_RUN_ID" "$BUILD_RUN_ID" "it names the workflow run"
+if (cd "$SANDBOX/release-files" && grep -E '^[0-9a-f]{64}  ' release-checksums.txt | sha256sum -c --quiet -); then
+  pass "sha256sum -c accepts its hash lines for the two files"
+else
+  fail "sha256sum -c accepts its hash lines for the two files"
+fi
+packed_artifact="$(output_value artifact_name)"
+assert_equal "$packed_artifact" "release-files-v3.0.0-$(sha256_of_file "$SANDBOX/release-files/release-checksums.txt")" \
+  "names the artifact after the version and the hash of the checksums file"
+assert_equal "$packed_artifact" "$(release_files_artifact_name "$SANDBOX/release-files/release-checksums.txt")" \
+  "which is the name the release job derives from the committed file"
+PACKED="$SANDBOX/release-files"
+
+echo
+echo "Scenario EU: pack-release-files.sh into a directory that holds a file already"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+mkdir "$SANDBOX/release-files"
+: > "$SANDBOX/release-files/leftover"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+
+echo
+echo "Scenario EV: pack-release-files.sh with an empty binary"
+new_sandbox
+: > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+
+for linked in binary jar; do
+  echo
+  echo "Scenario EV: pack-release-files.sh when the built $linked is a symbolic link to a regular file"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  printf 'another file' > "$SANDBOX/another-file"
+  case "$linked" in
+    binary) ln -sf "$SANDBOX/another-file" "$SANDBOX/built-binary" ;;
+    jar) ln -sf "$SANDBOX/another-file" "$SANDBOX/built.jar" ;;
+  esac
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "is not a regular file" "says the file is no regular file"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done
+
+echo
+echo "Scenario EV: pack-release-files.sh with a run id that is no number"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "4242; true" "$SANDBOX/release-files"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+
+echo
+echo "Scenario EW: commit-checksums.sh when neither branch has moved"
+new_sandbox
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit 0 "exits 0"
+assert_equal "$(jq -r .content "$GH_DIR/sent-blob.json")" "$(cat "$PACKED/release-checksums.txt")" \
+  "the blob is the checksums file"
+assert_equal "$(jq -c .tree "$GH_DIR/sent-tree.json")" '[{"path":"release-checksums.txt","mode":"100644","type":"blob","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]' \
+  "the tree changes release-checksums.txt and no other path"
+assert_equal "$(jq -r .base_tree "$GH_DIR/sent-tree.json")" "1111111111111111111111111111111111111111" \
+  "the tree is based on the tree of the head the files were built for"
+assert_contains "$GH_LOG" "gh api repos/test-owner/test-repo/git/commits/$HEAD_COMMIT" \
+  "reads that tree from the head commit"
+assert_equal "$(jq -c .parents "$GH_DIR/sent-commit.json")" "[\"$HEAD_COMMIT\"]" \
+  "the commit's only parent is the head the files were built for"
+assert_equal "$(jq -r .message "$GH_DIR/sent-commit.json")" "chore(release): record the checksums of the v3.0.0 release files" \
+  "the commit message names the version"
+assert_contains "$GH_LOG" "gh api --method PATCH repos/test-owner/test-repo/git/refs/heads/$RELEASE_BRANCH" \
+  "moves the release pull request's branch"
+assert_equal "$(jq -c . "$GH_DIR/sent-ref.json")" "{\"sha\":\"$NEW_COMMIT_SHA\",\"force\":false}" \
+  "to the new commit, without force"
+assert_not_contains "$GH_LOG" "refs/heads/main" "updates no ref of main"
+assert_equal "$(output_value commit_sha)" "$NEW_COMMIT_SHA" "gives the new commit"
+assert_equal "$(output_value base_moved)" "false" "says main has not moved"
+
+echo
+echo "Scenario HF: commit-checksums.sh when main moves between the check and the moment the commit is on the branch"
+new_sandbox
+printf '%s\n' "$OTHER_SHA" > "$GH_DIR/ref-main-after-update"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit 0 "exits 0: the commit is made"
+assert_equal "$(output_value commit_sha)" "$NEW_COMMIT_SHA" "gives the new commit"
+assert_equal "$(output_value base_moved)" "true" "says main has moved, so the commit is not ready to merge"
+
+echo
+echo "Scenario HK: commit-checksums.sh when main cannot be read once the commit is on the branch"
+new_sandbox
+echo "unreadable" > "$GH_DIR/ref-main-after-update"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit 0 "exits 0: the commit is made"
+assert_equal "$(output_value commit_sha)" "$NEW_COMMIT_SHA" "gives the new commit"
+assert_equal "$(output_value base_moved)" "true" "does not say main has not moved"
+
+echo
+echo "Scenario EX: commit-checksums.sh when main has moved since the build"
+new_sandbox
+printf '%s\n' "$OTHER_SHA" > "$GH_DIR/ref-main"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no commit"
+assert_not_contains "$GH_LOG" "--method" "creates nothing and moves no branch"
+assert_contains "$SANDBOX/stderr.log" "::error::main has moved from $MAIN_COMMIT to $OTHER_SHA while the release files were built." \
+  "says that main has moved"
+assert_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow again." "says to prepare the release again"
+
+echo
+echo "Scenario EY: commit-checksums.sh when the release branch was rewritten since the build"
+new_sandbox
+printf '%s\n' "$OTHER_SHA" > "$GH_DIR/ref-$RELEASE_BRANCH"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no commit"
+assert_not_contains "$GH_LOG" "--method" "creates nothing and moves no branch"
+assert_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow again." "says to prepare the release again"
+
+echo
+echo "Scenario EZ: commit-checksums.sh when the release branch is rewritten between the check and the update"
+new_sandbox
+echo "rejected-and-moved" > "$GH_DIR/ref-update"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no commit"
+assert_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow again." "says to prepare the release again"
+assert_equal "$(jq -r .force "$GH_DIR/sent-ref.json")" "false" "the rejected update was not forced"
+assert_equal "$(grep -c -- '--method PATCH' "$GH_LOG")" "1" "does not try the update again"
+
+echo
+echo "Scenario FA: commit-checksums.sh when the update is rejected though the release branch has not moved"
+new_sandbox
+echo "rejected" > "$GH_DIR/ref-update"
+run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no commit"
+assert_not_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow again." "does not say the branch moved"
+
+for refused_branch in "main" "some-feature" "release-please--branches--main/../../main"; do
+  echo
+  echo "Scenario FB: commit-checksums.sh when asked to commit to $refused_branch"
+  new_sandbox
+  printf '%s\n' "$HEAD_COMMIT" > "$GH_DIR/ref-some-feature"
+  SCENARIO_HEAD_REF="$refused_branch" run_release_script commit-checksums.sh "$PACKED/release-checksums.txt"
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+done
+
+echo
+echo "Scenario FC: commit-checksums.sh with a checksums file that cannot be read"
+new_sandbox
+echo "version 3.0.0" > "$SANDBOX/broken-checksums.txt"
+run_release_script commit-checksums.sh "$SANDBOX/broken-checksums.txt"
+assert_exit nonzero "fails"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+echo
+echo "Scenario FD: set-commit-status.sh"
+new_sandbox
+run_release_script set-commit-status.sh "$HEAD_COMMIT" pending "Building the release files of v3.0.0. Do not merge yet."
+assert_exit 0 "exits 0"
+assert_contains "$GH_LOG" "gh api --method POST repos/test-owner/test-repo/statuses/$HEAD_COMMIT" "posts a status for the commit"
+assert_equal "$(jq -c . "$GH_DIR/sent-status.json")" '{"state":"pending","context":"release-checksums","description":"Building the release files of v3.0.0. Do not merge yet.","target_url":"https://example.invalid/run/1"}' \
+  "with the state, the context release-checksums, the description and the run"
+
+echo
+echo "Scenario FE: set-commit-status.sh with a state that is none"
+new_sandbox
+run_release_script set-commit-status.sh "$HEAD_COMMIT" green "A description."
+assert_exit nonzero "fails"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+# Makes TAGGED, a repository whose main is the squash-merged release commit
+# of 3.0.0: built from the candidate tree of a release branch that lags
+# main, packed, and with the packed release-checksums.txt committed on the
+# release branch before the merge. FILES is a copy of the packed files, as
+# downloading the artifact gives them, ARTIFACT their artifact's name, and
+# BUILD_RUN_COMMIT the commit of main the files were built for. The checkout
+# has main as the workflow's has it, as refs/remotes/origin/main, unless
+# TAGGED_WITHOUT_FETCHED_MAIN is set. TAGGED_MAIN_HISTORY names a function
+# that adds commits to main before the files are built.
+# Starts a fresh sandbox.
+new_tagged_release() {
+  local candidate_id release_head
+  new_sandbox
+  TAGGED="$(new_repository 2.17.0)"
+  add_release_branch "$TAGGED" 3.0.0
+  commit_file "$TAGGED" "src/later.rs" "pub fn later() {}" "chore: a commit that changes no release note"
+  [[ -z "${TAGGED_MAIN_HISTORY-}" ]] || "$TAGGED_MAIN_HISTORY" "$TAGGED"
+  release_head="$(git -C "$TAGGED" rev-parse release)"
+  BUILD_RUN_COMMIT="$(git -C "$TAGGED" rev-parse main)"
+  RUN_DIR="$TAGGED" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+  candidate_id="$(tail -n 1 "$SANDBOX/stdout.log")"
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$SANDBOX/packed"
+  ARTIFACT="$(output_value artifact_name)"
+  git -C "$TAGGED" checkout --quiet release
+  cp "$SANDBOX/packed/release-checksums.txt" "$TAGGED/release-checksums.txt"
+  git -C "$TAGGED" add release-checksums.txt
+  git -C "$TAGGED" commit --quiet -m "chore(release): record the checksums"
+  squash_merge_release_branch "$TAGGED"
+  [[ -n "${TAGGED_WITHOUT_FETCHED_MAIN-}" ]] || git -C "$TAGGED" update-ref refs/remotes/origin/main main
+  FILES="$SANDBOX/files"
+  mkdir "$FILES"
+  cp "$SANDBOX/packed/"* "$FILES/"
+  : > "$OUTPUT_FILE"
+  : > "$GH_LOG"
+  build_run
+  one_artifact "$ARTIFACT"
+  : > "$GH_DIR/release-v3.0.0"
+}
+
+main_is_fetched_again() {
+  git -C "$1" update-ref refs/remotes/origin/main main
+}
+
+echo
+echo "Scenario FF: locate-release-files.sh at the merged release commit, built and committed as the workflow does"
+new_tagged_release
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit 0 "exits 0"
+assert_equal "$(output_value artifact_name)" "$ARTIFACT" "gives the artifact the files were uploaded as"
+assert_equal "$(output_value run_id)" "$BUILD_RUN_ID" "gives the run that release-checksums.txt names"
+assert_contains "$GH_LOG" "gh api --paginate repos/test-owner/test-repo/actions/runs/$BUILD_RUN_ID/artifacts" \
+  "looks for the artifact in that run"
+assert_not_contains "$GH_LOG" "repos/test-owner/test-repo/actions/artifacts" \
+  "does not search the repository's artifacts by name"
+
+echo
+echo "Scenario FG: locate-release-files.sh when the tagged commit has no release-checksums.txt"
+new_tagged_release
+git -C "$TAGGED" rm --quiet release-checksums.txt
+git -C "$TAGGED" commit --quiet -m "chore: remove the checksums"
+main_is_fetched_again "$TAGGED"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "has no release-checksums.txt: the release pull request was merged before the 'Prepare release' workflow had committed the checksums" \
+  "says the pull request was merged before the checksum commit"
+assert_says_nothing_was_published
+assert_equal "$(cat "$GH_LOG")" "" "looks for no artifact"
+
+echo
+echo "Scenario FH: locate-release-files.sh when release-checksums.txt is for the previous release (merged before the checksum commit)"
+new_tagged_release
+SCENARIO_TAG_NAME="v3.0.2" RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "release-checksums.txt in the commit of v3.0.2 is for v3.0.0" \
+  "names the version the file is for"
+assert_says_nothing_was_published
+assert_equal "$(cat "$GH_LOG")" "" "looks for no artifact"
+
+echo
+echo "Scenario FI: locate-release-files.sh when release-checksums.txt cannot be read"
+new_tagged_release
+commit_file "$TAGGED" "release-checksums.txt" "version 3.0.0" "chore: break the checksums"
+main_is_fetched_again "$TAGGED"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "cannot be read as the checksums of a release: it has no source line." \
+  "says why the file cannot be read"
+assert_says_nothing_was_published
+assert_equal "$(cat "$GH_LOG")" "" "looks for no artifact"
+
+echo
+echo "Scenario FJ: locate-release-files.sh when a commit reached main between the build and the merge"
+new_tagged_release
+commit_file "$TAGGED" "src/after.rs" "pub fn after() {}" "fix: a commit the release files were not built from"
+main_is_fetched_again "$TAGGED"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The v3.0.0 files were built from other sources than the commit of v3.0.0 holds" \
+  "says the files were built from other sources"
+assert_says_nothing_was_published
+assert_equal "$(cat "$GH_LOG")" "" "looks for no artifact"
+
+for unusable in "not in the run" "expired" "of another name" "in a run that no longer exists"; do
+  echo
+  echo "Scenario FK: locate-release-files.sh when the artifact with the files is $unusable"
+  new_tagged_release
+  case "$unusable" in
+    "not in the run") echo '{"artifacts": []}' > "$GH_DIR/artifacts.json" ;;
+    "expired") one_artifact "$ARTIFACT" true ;;
+    "of another name") one_artifact "${ARTIFACT}-other" ;;
+    "in a run that no longer exists") mv "$GH_DIR/run-$BUILD_RUN_ID.json" "$GH_DIR/run-gone.json" ;;
+  esac
+  RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Workflow run $BUILD_RUN_ID has no artifact named $ARTIFACT that can still be downloaded" \
+    "says the files cannot be found, and names the run and the artifact"
+  assert_says_nothing_was_published
+done
+
+for untrusted in '.head_branch = "some-feature"' '.head_repository.full_name = "someone/test-repo"' \
+  '.repository.full_name = "someone/test-repo"' '.path = ".github/workflows/ci.yml"' \
+  '.path = ".github/workflows/release-please.yml"' '.event = "push"' '.event = "pull_request"' \
+  "a commit outside the release's history" ".head_sha = \"$OTHER_SHA\"" 'del(.head_sha)' '.head_sha = "HEAD"'; do
+  echo
+  echo "Scenario FR: locate-release-files.sh when the run release-checksums.txt names has $untrusted"
+  new_tagged_release
+  if [[ "$untrusted" == "a commit outside the release's history" ]]; then
+    BUILD_RUN_COMMIT="$(commit_outside_main_of "$TAGGED")"
+    build_run
+  else
+    build_run "$untrusted"
+  fi
+  RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Workflow run $BUILD_RUN_ID, which release-checksums.txt in the commit of v3.0.0 names as the build of its files, is not a run of .github/workflows/prepare-release.yml started by hand on main of test-owner/test-repo at a commit in the history of v3.0.0 with the same tree" \
+    "says the run is no build of release files"
+  assert_says_nothing_was_published
+  assert_not_contains "$GH_LOG" "/artifacts" "does not look at the run's artifacts"
+done
+
+assert_refuses_the_run_as_no_build_of_release_files() {
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Workflow run $BUILD_RUN_ID, which release-checksums.txt in the commit of v3.0.0 names as the build of its files, is not a run of .github/workflows/prepare-release.yml started by hand on main of test-owner/test-repo at a commit in the history of v3.0.0 with the same tree as v3.0.0 outside the files a release changes" \
+    "says the run is no build of release files"
+  assert_says_nothing_was_published
+  assert_not_contains "$GH_LOG" "/artifacts" "does not look at the run's artifacts"
+}
+
+# Called by name, through TAGGED_MAIN_HISTORY.
+# shellcheck disable=SC2329
+workflow_changed_then_restored() {
+  local repository="$1"
+  commit_file "$repository" ".github/workflows/prepare-release.yml" "the reviewed workflow" "ci: add the workflow"
+  commit_file "$repository" ".github/workflows/prepare-release.yml" "a workflow that keeps other files" "feat: part 1 of a rebase-merged pull request"
+  COMMIT_WITH_CHANGED_WORKFLOW="$(git -C "$repository" rev-parse HEAD)"
+  commit_file "$repository" ".github/workflows/prepare-release.yml" "the reviewed workflow" "feat: part 2 of a rebase-merged pull request"
+}
+
+echo
+echo "Scenario HA: locate-release-files.sh when the run ran at a commit inside main's history whose workflow file a later commit restored"
+TAGGED_MAIN_HISTORY=workflow_changed_then_restored new_tagged_release
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit 0 "takes the run at the commit the files were built for"
+: > "$OUTPUT_FILE"
+: > "$GH_LOG"
+BUILD_RUN_COMMIT="$COMMIT_WITH_CHANGED_WORKFLOW"
+build_run
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_refuses_the_run_as_no_build_of_release_files
+
+# Called by name, through TAGGED_MAIN_HISTORY. Adds two commits to main that
+# differ in CHANGED_AFTER_THE_RUN and nothing else; RUN_COMMIT_BEFORE_THE_CHANGE
+# is the first.
+# shellcheck disable=SC2329
+main_changed_after_the_run() {
+  local repository="$1"
+  if [[ "$CHANGED_AFTER_THE_RUN" == "only the name of a file" ]]; then
+    commit_file "$repository" "scripts/old-name.sh" "echo tool" "ci: add a script"
+    RUN_COMMIT_BEFORE_THE_CHANGE="$(git -C "$repository" rev-parse HEAD)"
+    git -C "$repository" mv scripts/old-name.sh scripts/new-name.sh
+    git -C "$repository" commit --quiet -m "ci: rename the script"
+  elif [[ "$CHANGED_AFTER_THE_RUN" == "only the mode of a script" ]]; then
+    commit_file "$repository" "scripts/tool.sh" "echo tool" "ci: add a script"
+    RUN_COMMIT_BEFORE_THE_CHANGE="$(git -C "$repository" rev-parse HEAD)"
+    chmod +x "$repository/scripts/tool.sh"
+    git -C "$repository" commit --quiet -am "ci: make the script executable"
+  else
+    commit_file "$repository" "$CHANGED_AFTER_THE_RUN" "as it was" "ci: add a file"
+    RUN_COMMIT_BEFORE_THE_CHANGE="$(git -C "$repository" rev-parse HEAD)"
+    commit_file "$repository" "$CHANGED_AFTER_THE_RUN" "as it is now" "fix: change the file"
+  fi
+}
+
+for CHANGED_AFTER_THE_RUN in "scripts/release/pack-release-files.sh" "Cargo.toml.bak" "verify/lock-tests/Cargo.toml" \
+  "verify/lock-tests/Cargo.lock" "docs/CHANGELOG.md" "only the mode of a script" "only the name of a file"; do
+  echo
+  echo "Scenario HB: locate-release-files.sh when the run ran at an older commit of main, before this changed: $CHANGED_AFTER_THE_RUN"
+  TAGGED_MAIN_HISTORY=main_changed_after_the_run new_tagged_release
+  BUILD_RUN_COMMIT="$RUN_COMMIT_BEFORE_THE_CHANGE"
+  build_run
+  RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+  assert_refuses_the_run_as_no_build_of_release_files
+done
+
+echo
+echo "Scenario HC: locate-release-files.sh when the tag's commit is not on main"
+new_tagged_release
+git -C "$TAGGED" update-ref refs/remotes/origin/main "$BUILD_RUN_COMMIT"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The commit of v3.0.0 is not in the history of main" "says the tag's commit is not on main"
+assert_says_nothing_was_published
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+echo
+echo "Scenario HD: locate-release-files.sh in a checkout that does not have main"
+TAGGED_WITHOUT_FETCHED_MAIN=1 new_tagged_release
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The commit of v3.0.0 is not in the history of main" "says the tag's commit is not on main"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+echo
+echo "Scenario FL: locate-release-files.sh when the run cannot be asked for (API error)"
+new_tagged_release
+echo "actions/runs/$BUILD_RUN_ID/artifacts" > "$GH_DIR/fail"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Nothing was published and the major version tag was not moved. To try again, use 'Re-run failed jobs' on this workflow run, or start the Release Please workflow by hand on the base branch with the tag v3.0.0 ('Re-run all jobs' publishes nothing)." \
+  "says nothing was published and how to run the job again"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "writes no output"
+
+echo
+echo "Scenario FS: locate-release-files.sh when the tag has no GitHub release"
+new_tagged_release
+mv "$GH_DIR/release-v3.0.0" "$GH_DIR/release-gone"
+RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Could not read a GitHub release for the tag v3.0.0" "says the tag has no release"
+assert_contains "$SANDBOX/stderr.log" "Nothing was published and the major version tag was not moved." "says nothing was published"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "writes no output"
+assert_not_contains "$GH_LOG" "actions/runs" "looks for no artifact"
+
+echo
+echo "Scenario FM: locate-release-files.sh with a tag that is not vX.Y.Z"
+new_tagged_release
+SCENARIO_TAG_NAME="pg-migration-lint-v3.0.0" RUN_DIR="$TAGGED" run_release_script locate-release-files.sh
+assert_exit nonzero "fails"
+assert_says_nothing_was_published
+
+echo
+echo "Scenario FN: verify-release-files.sh with the files the release pull request built"
+new_tagged_release
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit 0 "exits 0"
+for asset in pg-migration-lint-x86_64-linux.tar.gz liquibase-bridge.jar; do
+  assert_equal "$(cat "$FILES/$asset.sha256")" "$(cd "$FILES" && sha256sum "$asset")" \
+    "writes $asset.sha256 as sha256sum prints it"
+done
+assert_equal "$(cat "$FILES/pg-migration-lint-x86_64-linux.tar.gz.sha256")" "$(grep 'tar.gz$' "$TAGGED/release-checksums.txt")" \
+  "the .sha256 of the archive is the committed line"
+
+for damaged in pg-migration-lint-x86_64-linux.tar.gz liquibase-bridge.jar; do
+  echo
+  echo "Scenario FO: verify-release-files.sh when $damaged is not the file with the committed hash"
+  new_tagged_release
+  printf 'x' >> "$FILES/$damaged"
+  RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$damaged from the artifact has the SHA-256 $(sha256_of_file "$FILES/$damaged"), but release-checksums.txt in the commit of v3.0.0 records" \
+    "names the file, its hash and the committed one"
+  assert_says_nothing_was_published
+  if [[ -e "$FILES/$damaged.sha256" ]]; then
+    fail "writes no .sha256 for the file"
+  else
+    pass "writes no .sha256 for the file"
+  fi
+done
+
+echo
+echo "Scenario HE: verify-release-files.sh when the JAR in the artifact is a symlink to a file with the committed hash"
+new_tagged_release
+mv "$FILES/liquibase-bridge.jar" "$SANDBOX/jar-elsewhere"
+ln -s "$SANDBOX/jar-elsewhere" "$FILES/liquibase-bridge.jar"
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The artifact with the v3.0.0 files holds no liquibase-bridge.jar." "does not take the symlink for the file"
+assert_says_nothing_was_published
+
+echo
+echo "Scenario FP: verify-release-files.sh when the artifact holds no JAR"
+new_tagged_release
+mv "$FILES/liquibase-bridge.jar" "$FILES/liquibase-bridge.jar.gone"
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "holds no liquibase-bridge.jar" "names the missing file"
+assert_says_nothing_was_published
+
+echo
+echo "Scenario FQ: verify-release-files.sh when release-checksums.txt is for another version than the tag"
+new_tagged_release
+SCENARIO_TAG_NAME="v3.0.2" RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_says_nothing_was_published
+if [[ -e "$FILES/pg-migration-lint-x86_64-linux.tar.gz.sha256" ]]; then
+  fail "writes no .sha256"
+else
+  pass "writes no .sha256"
+fi
+
+echo
+echo "Scenario GA: source-id.sh in a tree with an unresolved merge"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+commit_file "$repository" "CHANGELOG.md" "# Another changelog" "docs: rewrite the changelog"
+git -C "$repository" merge --quiet --no-commit release > /dev/null 2>&1 || true
+RUN_DIR="$repository" run_release_script source-id.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "has unmerged entries, so it has no source id" "says the index has unmerged entries"
+assert_equal "$(cat "$SANDBOX/stdout.log")" "" "prints no source id"
+
+echo
+echo "Scenario GB: check-release-pr-files.sh when the release branch changes what release-please changes, and lags main"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+commit_file "$repository" "src/later.rs" "pub fn later() {}" "chore: a commit on main after the release branch was made"
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0: the commit on main is no change of the pull request"
+
+echo
+echo "Scenario GC: check-release-pr-files.sh when the checksum commit is on the release branch"
+git -C "$repository" checkout --quiet release
+commit_file "$repository" "release-checksums.txt" "$(cat "$(checksums_file_for 3.0.0 "$a_source_id")")" "chore(release): record the checksums"
+git -C "$repository" checkout --quiet main
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0"
+
+# Makes `repository` with a release branch for 3.0.0 on which the given
+# shell command has been run and committed.
+new_release_branch_with() {
+  repository="$(new_repository 2.17.0)"
+  add_release_branch "$repository" 3.0.0
+  git -C "$repository" checkout --quiet release
+  (cd "$repository" && eval "$1")
+  git -C "$repository" add --all
+  git -C "$repository" commit --quiet -m "chore: a commit on the release branch"
+  git -C "$repository" checkout --quiet main
+}
+
+# Prints the path of a file that reads as the checksums of 3.0.0 and compiles
+# as a Rust build script: every line but the five values is a comment to the
+# checksums reader, and the values are inside a Rust block comment.
+polyglot_checksums_file() {
+  local file
+  file="$(mktemp)"
+  {
+    echo '#![allow(unused)] /*'
+    grep -v '^#' "$(checksums_file_for 3.0.0 "$a_source_id")"
+    echo '# */ fn main() { println!("run at build time"); }'
+  } > "$file"
+  printf '%s\n' "$file"
+}
+
+for hostile in "Rust code that Cargo.toml names as the build script" "a directory" "a symlink" "an executable file with checksums" \
+  "checksums and Rust code at once, which Cargo.toml names as the build script through ../candidate" \
+  "checksums with a comment line the workflow does not write" "checksums without the comment lines the workflow writes"; do
+  echo
+  echo "Scenario HM: check-release-pr-files.sh when the release branch's release-checksums.txt is $hostile"
+  new_sandbox
+  case "$hostile" in
+    "Rust code that Cargo.toml names as the build script")
+      new_release_branch_with 'echo "fn main() { println!(\"run at build time\"); }" > release-checksums.txt; echo "build = \"release-checksums.txt\"" >> Cargo.toml'
+      expected_refusal="release-checksums.txt on the release pull request's branch cannot be read as the checksums of a release"
+      ;;
+    "a directory")
+      new_release_branch_with 'mkdir release-checksums.txt; echo "fn main() {}" > release-checksums.txt/build.rs'
+      expected_refusal="changes files a release does not change: release-checksums.txt/build.rs."
+      ;;
+    "a symlink")
+      new_release_branch_with 'ln -s src/lib.rs release-checksums.txt'
+      expected_refusal="release-checksums.txt on the release pull request's branch is not a regular file"
+      ;;
+    "an executable file with checksums")
+      new_release_branch_with "cp '$(checksums_file_for 3.0.0 "$a_source_id")' release-checksums.txt; chmod +x release-checksums.txt"
+      expected_refusal="release-checksums.txt on the release pull request's branch is not a regular file"
+      ;;
+    "checksums and Rust code at once, which Cargo.toml names as the build script through ../candidate")
+      polyglot="$(polyglot_checksums_file)"
+      if read_release_checksums "$polyglot"; then
+        pass "the file reads as the checksums of a release"
+      else
+        fail "the file reads as the checksums of a release ($RELEASE_CHECKSUMS_ERROR)"
+      fi
+      new_release_branch_with "cp '$polyglot' release-checksums.txt; echo 'build = \"../candidate/release-checksums.txt\"' >> Cargo.toml"
+      expected_refusal="release-checksums.txt on the release pull request's branch is not written as the 'Prepare release' workflow writes it"
+      ;;
+    "checksums with a comment line the workflow does not write")
+      new_release_branch_with "cp '$(checksums_file_for 3.0.0 "$a_source_id")' release-checksums.txt; echo '# one more comment' >> release-checksums.txt"
+      expected_refusal="release-checksums.txt on the release pull request's branch is not written as the 'Prepare release' workflow writes it"
+      ;;
+    "checksums without the comment lines the workflow writes")
+      new_release_branch_with "grep -v '^#' '$(checksums_file_for 3.0.0 "$a_source_id")' > release-checksums.txt"
+      expected_refusal="release-checksums.txt on the release pull request's branch is not written as the 'Prepare release' workflow writes it"
+      ;;
+  esac
+  RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$expected_refusal" "says what is wrong with the file"
+done
+
+for not_regular in "Cargo.toml is a symlink out of the tree" "Cargo.lock is a symlink" "CHANGELOG.md is executable"; do
+  echo
+  echo "Scenario HU: check-release-pr-files.sh when on the release branch $not_regular"
+  new_sandbox
+  case "$not_regular" in
+    "Cargo.toml is a symlink out of the tree") new_release_branch_with 'ln -sf ../outside-the-tree/Cargo.toml Cargo.toml'; file=Cargo.toml ;;
+    "Cargo.lock is a symlink") new_release_branch_with 'ln -sf Cargo.toml Cargo.lock'; file=Cargo.lock ;;
+    "CHANGELOG.md is executable") new_release_branch_with 'chmod +x CHANGELOG.md'; file=CHANGELOG.md ;;
+  esac
+  RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$file on the release pull request's branch is not a regular file" "names the file that is not a regular file"
+done
+
+assert_no_checksums_file_under() {
+  local found
+  found="$(find "$@" -name release-checksums.txt | tr '\n' ' ')"
+  assert_equal "$found" "" "no file named release-checksums.txt is written anywhere a build could read it"
+}
+
+echo
+echo "Scenario HN: export-build-tree.sh for a release pull request that holds checksums and lags main"
+new_sandbox
+new_release_branch_with "cp '$(checksums_file_for 3.0.0 "$a_source_id")' release-checksums.txt"
+commit_file "$repository" "src/later.rs" "pub fn later() {}" "chore: a commit on main after the release branch was made"
+release_head="$(git -C "$repository" rev-parse release)"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$release_head" "$SANDBOX/build"
+assert_exit 0 "exits 0"
+exported_source_id="$(tail -n 1 "$SANDBOX/stdout.log")"
+assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./src/later.rs ./src/lib.rs " \
+  "the build tree holds the tracked files of the merge, without release-checksums.txt and git's own"
+assert_contains "$SANDBOX/build/Cargo.toml" 'version = "3.0.0"' "the build tree has the release's version"
+assert_no_checksums_file_under "$SANDBOX" "$repository"
+assert_equal "$(git -C "$repository" status --porcelain)" "" "leaves the checkout it ran in unchanged"
+assert_equal "$(git -C "$repository" worktree list | wc -l)" "1" "makes no work tree of the merge"
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+assert_equal "$exported_source_id" "$(tail -n 1 "$SANDBOX/stdout.log")" "prints the source id merge-release-pr.sh gives for the same merge"
+
+echo
+echo "Scenario HY: export-build-tree.sh in a checkout of main narrowed to its scripts, where main holds the previous release's checksums"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+commit_file "$repository" "release-checksums.txt" "$(cat "$(checksums_file_for 2.17.0 "$a_source_id")")" "chore(main): release 2.17.0"
+commit_file "$repository" "scripts/release/tool.sh" "echo tool" "ci: add a script"
+add_release_branch "$repository" 3.0.0
+git -C "$repository" sparse-checkout set --no-cone '/scripts/'
+if [[ -e "$repository/release-checksums.txt" || -e "$repository/Cargo.toml" ]]; then
+  fail "the narrowed checkout holds only scripts"
+else
+  pass "the narrowed checkout holds only scripts"
+fi
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit 0 "exits 0"
+assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./scripts/release/tool.sh ./src/lib.rs " \
+  "the build tree holds every tracked file of the merge but release-checksums.txt, not only the scripts"
+assert_no_checksums_file_under "$SANDBOX" "$repository"
+run_release_script check-no-checksums-file.sh "$SANDBOX"
+assert_exit 0 "check-no-checksums-file.sh passes for the sandbox"
+run_release_script check-no-checksums-file.sh "$repository"
+assert_exit 0 "check-no-checksums-file.sh passes for the narrowed checkout, git's directory included"
+
+echo
+echo "Scenario HO: export-build-tree.sh when the release branch's release-checksums.txt is checksums and Rust code at once and Cargo.toml names ../candidate/release-checksums.txt as the build script"
+new_sandbox
+new_release_branch_with "cp '$(polyglot_checksums_file)' release-checksums.txt; echo 'build = \"../candidate/release-checksums.txt\"' >> Cargo.toml"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Cargo.toml in the tree that merging the release pull request gives differs from the base branch's in line 5, which is not the version of the pg-migration-lint package (line 3)" \
+  "names the line of Cargo.toml that a release does not change"
+assert_no_checksums_file_under "$SANDBOX" "$repository"
+if [[ -e "$SANDBOX/build" || -e "$SANDBOX/candidate" ]]; then
+  fail "makes no build tree and no ../candidate"
+else
+  pass "makes no build tree and no ../candidate"
+fi
+
+echo
+echo "Scenario HP: export-build-tree.sh when the merged tree's release-checksums.txt is a directory"
+new_sandbox
+new_release_branch_with 'mkdir release-checksums.txt; echo "fn main() {}" > release-checksums.txt/build.rs'
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+if [[ -e "$SANDBOX/build" ]]; then
+  fail "makes no build tree"
+else
+  pass "makes no build tree"
+fi
+
+echo
+echo "Scenario HQ: export-build-tree.sh when the release branch conflicts with main"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+commit_file "$repository" "CHANGELOG.md" "# Another changelog" "docs: rewrite the changelog"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "does not merge cleanly" "says the pull request does not merge cleanly"
+if [[ -e "$SANDBOX/build" ]]; then
+  fail "makes no build tree"
+else
+  pass "makes no build tree"
+fi
+
+echo
+echo "Scenario HR: export-build-tree.sh when the build directory exists already"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+mkdir "$SANDBOX/build"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "exists already" "says the directory exists"
+
+echo
+echo "Scenario HS: export-build-tree.sh with a build directory given relative to the directory it is run in"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository/src" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "relative-build"
+assert_exit 0 "exits 0"
+if [[ -f "$repository/src/relative-build/Cargo.toml" ]]; then
+  pass "makes the build tree under the directory it was run in"
+else
+  fail "makes the build tree under the directory it was run in"
+fi
+
+echo
+echo "Scenario HV: export-build-tree.sh when a .gitattributes of the tree makes git write other bytes than the tracked ones"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+commit_file "$repository" ".gitattributes" "*.rs ident" "chore: expand ident in sources"
+ident_keyword="\$Id\$"
+commit_file "$repository" "src/id.rs" "// ${ident_keyword}" "feat: a file with an ident keyword"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "src/id.rs in the build tree does not have the bytes of the tracked file" "names the file whose bytes differ"
+
+for where in "in the directory itself" "in a subdirectory" "as a directory" "as a dangling symlink"; do
+  echo
+  echo "Scenario HT: check-no-checksums-file.sh when a release-checksums.txt is there $where"
+  new_sandbox
+  mkdir -p "$SANDBOX/workspace/candidate" "$SANDBOX/workspace/build"
+  case "$where" in
+    "in the directory itself") echo "fn main() {}" > "$SANDBOX/workspace/release-checksums.txt" ;;
+    "in a subdirectory") echo "fn main() {}" > "$SANDBOX/workspace/candidate/release-checksums.txt" ;;
+    "as a directory") mkdir "$SANDBOX/workspace/build/release-checksums.txt" ;;
+    "as a dangling symlink") ln -s nowhere "$SANDBOX/workspace/build/release-checksums.txt" ;;
+  esac
+  run_release_script check-no-checksums-file.sh "$SANDBOX/workspace"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was built." "says nothing was built"
+done
+
+echo
+echo "Scenario HW: check-no-checksums-file.sh when no release-checksums.txt is there"
+new_sandbox
+mkdir -p "$SANDBOX/workspace/build/docs"
+echo "another name" > "$SANDBOX/workspace/build/docs/release-checksums.txt.md"
+run_release_script check-no-checksums-file.sh "$SANDBOX/workspace"
+assert_exit 0 "exits 0"
+
+# Prints the path of a file that reads as a changelog and compiles as a Rust
+# build script.
+polyglot_changelog() {
+  local file
+  file="$(mktemp)"
+  printf '%s\n' '//! # Changelog' '//!' '//! ## 3.0.0' 'fn main() { println!("run at build time"); }' > "$file"
+  printf '%s\n' "$file"
+}
+
+for cargo_change in "Cargo.toml names CHANGELOG.md, a changelog and Rust code at once, as the build script" \
+  "Cargo.lock has another version of a dependency" "Cargo.toml has a [patch] table" "Cargo.toml has another edition" \
+  "Cargo.toml has a line more above the version" "Cargo.lock has another version of the package than Cargo.toml" \
+  "Cargo.toml has a version that is no X.Y.Z" "Cargo.toml has a version of two numbers" "Cargo.toml inherits its version" "Cargo.lock ends without a newline" \
+  "Cargo.toml is empty" "Cargo.lock is not there" "release-checksums.txt is of another release than Cargo.toml"; do
+  echo
+  echo "Scenario IA: check-release-pr-files.sh when on the release branch $cargo_change"
+  new_sandbox
+  case "$cargo_change" in
+    "Cargo.toml names CHANGELOG.md, a changelog and Rust code at once, as the build script")
+      new_release_branch_with "cp '$(polyglot_changelog)' CHANGELOG.md; echo 'build = \"CHANGELOG.md\"' >> Cargo.toml"
+      expected_refusal="Cargo.toml on the release pull request's branch differs from the base branch's in line 5, which is not the version of the pg-migration-lint package (line 3)"
+      ;;
+    "Cargo.lock has another version of a dependency")
+      new_release_branch_with 'sed -i "3s/.*/version = \"0.9.0\"/" Cargo.lock'
+      expected_refusal="Cargo.lock on the release pull request's branch differs from the base branch's in line 3, which is not the version of the pg-migration-lint package (line 7)"
+      ;;
+    "Cargo.toml has a [patch] table")
+      new_release_branch_with 'printf "\n[patch.crates-io]\nanyhow = { path = \"vendored\" }\n" >> Cargo.toml'
+      expected_refusal="Cargo.toml on the release pull request's branch differs from the base branch's in line 5,"
+      ;;
+    "Cargo.toml has another edition")
+      new_release_branch_with 'sed -i "s/^edition = .*/edition = \"2021\"/" Cargo.toml'
+      expected_refusal="Cargo.toml on the release pull request's branch differs from the base branch's in line 4,"
+      ;;
+    "Cargo.toml has a line more above the version")
+      new_release_branch_with 'sed -i "2a build = \"CHANGELOG.md\"" Cargo.toml'
+      expected_refusal="Line 3 of Cargo.toml on the release pull request's branch, where the base branch has the version of the pg-migration-lint package, is not 'version = \"X.Y.Z\"'"
+      ;;
+    "Cargo.lock has another version of the package than Cargo.toml")
+      new_release_branch_with 'sed -i "7s/.*/version = \"3.0.1\"/" Cargo.lock'
+      expected_refusal="Cargo.toml has the version 3.0.0 and Cargo.lock 3.0.1"
+      ;;
+    "Cargo.toml has a version that is no X.Y.Z")
+      new_release_branch_with 'sed -i "3s/.*/version = \"3.0.0-rc.1\"/" Cargo.toml'
+      expected_refusal="Line 3 of Cargo.toml on the release pull request's branch"
+      ;;
+    "Cargo.toml has a version of two numbers")
+      new_release_branch_with 'sed -i "3s/.*/version = \"3.0\"/" Cargo.toml'
+      expected_refusal="Line 3 of Cargo.toml on the release pull request's branch"
+      ;;
+    "Cargo.toml inherits its version")
+      new_release_branch_with 'sed -i "3s/.*/version.workspace = true/" Cargo.toml'
+      expected_refusal="Line 3 of Cargo.toml on the release pull request's branch"
+      ;;
+    "Cargo.lock ends without a newline")
+      new_release_branch_with 'truncate -s -1 Cargo.lock'
+      expected_refusal="Cargo.lock on the release pull request's branch differs from the base branch's in the end of its last line"
+      ;;
+    "Cargo.toml is empty")
+      new_release_branch_with 'true > Cargo.toml'
+      expected_refusal="Line 3 of Cargo.toml on the release pull request's branch"
+      ;;
+    "Cargo.lock is not there")
+      new_release_branch_with 'git mv Cargo.lock CHANGELOG.md.moved; git mv -f CHANGELOG.md.moved CHANGELOG.md'
+      expected_refusal="Cargo.lock is not a file on the release pull request's branch"
+      ;;
+    "release-checksums.txt is of another release than Cargo.toml")
+      new_release_branch_with "cp '$(checksums_file_for 3.0.1 "$a_source_id")' release-checksums.txt"
+      expected_refusal="release-checksums.txt on the release pull request's branch is of the release 3.0.1, and Cargo.toml has the version 3.0.0"
+      ;;
+  esac
+  RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$expected_refusal" "says what a release does not change"
+  assert_contains "$SANDBOX/stderr.log" "do not merge the pull request" "says not to merge"
+done
+
+echo
+echo "Scenario IB: check-release-pr-files.sh for this repository's own Cargo.toml and Cargo.lock with only the package version changed"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+cp "$repo_root/Cargo.toml" "$repo_root/Cargo.lock" "$repository/"
+git -C "$repository" commit --quiet -am "chore: the real manifest and lock file"
+git -C "$repository" checkout --quiet -b release main
+sed -i '0,/^version = .*/s//version = "999.0.0"/' "$repository/Cargo.toml"
+sed -i '/^name = "pg-migration-lint"$/{n;s/.*/version = "999.0.0"/}' "$repository/Cargo.lock"
+echo "## 999.0.0" >> "$repository/CHANGELOG.md"
+git -C "$repository" commit --quiet -am "chore(main): release 999.0.0"
+git -C "$repository" checkout --quiet main
+assert_equal "$(git -C "$repository" diff --numstat main release -- Cargo.toml Cargo.lock | tr '\t\n' '  ')" "1 1 Cargo.lock 1 1 Cargo.toml " \
+  "the release branch changes one line of each file"
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0"
+
+echo
+echo "Scenario II: check-release-pr-files.sh when Cargo.toml and Cargo.lock have a version line outside the package's own entry"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+printf '\n[package.metadata.docs]\nversion = "1.0.0"\n' >> "$repository/Cargo.toml"
+printf '\n[[patch.unused]]\nname = "pg-migration-lint"\nversion = "0.0.1"\n' >> "$repository/Cargo.lock"
+git -C "$repository" commit --quiet -am "chore: metadata with a version"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0"
+
+echo
+echo "Scenario IJ: check-release-pr-files.sh when main's Cargo.lock has no entry of the package"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+sed -i '6s/.*/name = "another-package"/' "$repository/Cargo.lock"
+git -C "$repository" commit --quiet -am "chore: a lock file of another package"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Cargo.lock on the base branch" "names the file of the base branch"
+assert_contains "$SANDBOX/stderr.log" "does not have exactly one version line of the pg-migration-lint package" "says the package's version line is not found"
+
+echo
+echo "Scenario IC: check-release-pr-files.sh when the release branch still has the checksums of the release before, from main"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+commit_file "$repository" "release-checksums.txt" "$(cat "$(checksums_file_for 2.17.0 "$a_source_id")")" "chore(main): release 2.17.0"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0"
+
+echo
+echo "Scenario ID: check-release-pr-files.sh when the release branch changes only the changelog"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+git -C "$repository" checkout --quiet -b release main
+commit_file "$repository" "CHANGELOG.md" "# Another changelog" "docs: rewrite the changelog"
+git -C "$repository" checkout --quiet main
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit 0 "exits 0"
+
+echo
+echo "Scenario IE: two commits that differ only in a file under a directory named like a file a release changes"
+new_sandbox
+repository="$(mktemp -d)"
+git init --quiet --initial-branch=main "$repository"
+commit_file "$repository" "Cargo.toml/build.rs" "fn main() {}" "feat: a directory named Cargo.toml"
+commit_file "$repository" "Cargo.toml/build.rs" "fn main() { println!(\"changed\"); }" "fix: change the file in it"
+same_tree() {
+  bash -c 'source "$1/common.sh"; same_tree_outside_release_pr_files "$2" "$3" "$4"' _ "$release_scripts" "$repository" "$1" "$2"
+}
+if same_tree HEAD~1 HEAD; then
+  fail "are not the same tree outside the files a release changes"
+else
+  pass "are not the same tree outside the files a release changes"
+fi
+if same_tree HEAD HEAD; then
+  pass "a commit is the same tree as itself"
+else
+  fail "a commit is the same tree as itself"
+fi
+if same_tree no-such-commit no-such-commit; then
+  fail "a commit that is not there is the same tree as nothing"
+else
+  pass "a commit that is not there is the same tree as nothing"
+fi
+
+commit_file "$repository" "src/lib.rs" "pub fn lint() {}" "feat: a file outside the directory"
+if (cd "$repository/Cargo.toml" && bash -c 'source "$1/common.sh"; same_tree_outside_release_pr_files . HEAD~1 HEAD' _ "$release_scripts"); then
+  fail "asked from a subdirectory, two commits that differ outside it are not the same tree"
+else
+  pass "asked from a subdirectory, two commits that differ outside it are not the same tree"
+fi
+
+# Makes `repository` whose release branch head is a merge commit of two
+# commits that main merged too, so that the two branches start from no
+# single commit. One of the two adds src/extra.rs, which main keeps and the
+# release branch's merge commit drops; the other changes only the changelog.
+# Compared with that other commit, the release branch changes only the files
+# of a release.
+new_criss_cross_release_branch() {
+  local with_extra_file with_changelog_line
+  repository="$(new_repository 2.17.0)"
+  git -C "$repository" checkout --quiet -b with-extra-file main
+  commit_file "$repository" "src/extra.rs" "pub fn extra() {}" "feat: a file main keeps"
+  with_extra_file="$(git -C "$repository" rev-parse HEAD)"
+  git -C "$repository" checkout --quiet -b with-changelog-line main
+  echo "a line" >> "$repository/CHANGELOG.md"
+  git -C "$repository" commit --quiet -am "docs: a changelog line"
+  with_changelog_line="$(git -C "$repository" rev-parse HEAD)"
+  git -C "$repository" checkout --quiet main
+  git -C "$repository" merge --quiet --no-ff -m "merge both" "$with_extra_file" "$with_changelog_line" > /dev/null
+  git -C "$repository" checkout --quiet -b release "$with_changelog_line"
+  git -C "$repository" merge --quiet --no-ff --strategy=ours -m "chore(main): release 3.0.0" "$with_extra_file" > /dev/null
+  sed -i '3s/.*/version = "3.0.0"/' "$repository/Cargo.toml"
+  sed -i '7s/.*/version = "3.0.0"/' "$repository/Cargo.lock"
+  echo "## 3.0.0" >> "$repository/CHANGELOG.md"
+  git -C "$repository" commit --quiet --amend -am "chore(main): release 3.0.0"
+  git -C "$repository" checkout --quiet main
+}
+
+echo
+echo "Scenario IK: a release branch whose head is a merge commit that shares two commits with main and drops a file main has"
+new_sandbox
+new_criss_cross_release_branch
+release_head="$(git -C "$repository" rev-parse release)"
+assert_equal "$(git -C "$repository" merge-base --all main release | wc -l)" "2" "the two branches share two commits, neither holding the other"
+assert_equal "$(git -C "$repository" diff --name-only with-changelog-line release | tr '\n' ' ')" "CHANGELOG.md Cargo.lock Cargo.toml " \
+  "compared with one of the two, the release branch changes only the files of a release"
+merged_tree="$(git -C "$repository" merge-tree --write-tree --no-messages main release)"
+if git -C "$repository" cat-file -e "$merged_tree:src/extra.rs" 2>/dev/null; then
+  fail "the tree a merge gives lacks the file main has"
+else
+  pass "the tree a merge gives lacks the file main has"
+fi
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$release_head"
+assert_exit nonzero "check-release-pr-files.sh fails"
+assert_contains "$SANDBOX/stderr.log" "does not start from one commit of the base branch" "check-release-pr-files.sh says the branch starts from no single commit"
+assert_contains "$SANDBOX/stderr.log" "do not merge the pull request" "check-release-pr-files.sh says not to merge"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$release_head" "$SANDBOX/build"
+assert_exit nonzero "export-build-tree.sh fails"
+assert_contains "$SANDBOX/stderr.log" "gives a tree that differs from that commit's in more than CHANGELOG.md Cargo.lock Cargo.toml release-checksums.txt" \
+  "export-build-tree.sh says the merge changes more than a release's files"
+if [[ -e "$SANDBOX/build" ]]; then
+  fail "export-build-tree.sh makes no build tree"
+else
+  pass "export-build-tree.sh makes no build tree"
+fi
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+assert_exit nonzero "merge-release-pr.sh fails"
+assert_contains "$SANDBOX/stderr.log" "gives a tree that differs from that commit's in more than CHANGELOG.md Cargo.lock Cargo.toml release-checksums.txt" \
+  "merge-release-pr.sh says the merge changes more than a release's files"
+assert_equal "$(tail -n 1 "$SANDBOX/stdout.log")" "" "merge-release-pr.sh prints no source id"
+
+echo
+echo "Scenario IL: a release branch that lags main, where main has since changed Cargo.lock and a source file"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+add_release_branch "$repository" 3.0.0
+sed -i '3s/.*/version = "1.0.1"/' "$repository/Cargo.lock"
+git -C "$repository" commit --quiet -am "deps: bump a dependency"
+commit_file "$repository" "src/later.rs" "pub fn later() {}" "feat: a commit on main after the release branch was made"
+release_head="$(git -C "$repository" rev-parse release)"
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$release_head"
+assert_exit 0 "check-release-pr-files.sh exits 0"
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$release_head" "$SANDBOX/build"
+assert_exit 0 "export-build-tree.sh exits 0"
+assert_contains "$SANDBOX/build/Cargo.lock" 'version = "1.0.1"' "the build tree has main's dependency version"
+assert_contains "$SANDBOX/build/Cargo.lock" 'version = "3.0.0"' "the build tree has the release's version"
+RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+assert_exit 0 "merge-release-pr.sh exits 0"
+
+for merged_cargo_change in "Cargo.lock has another version of a dependency than main's" "Cargo.lock has another version of the package than Cargo.toml"; do
+  echo
+  echo "Scenario IM: export-build-tree.sh and merge-release-pr.sh when in the tree a merge gives $merged_cargo_change"
+  new_sandbox
+  case "$merged_cargo_change" in
+    "Cargo.lock has another version of a dependency than main's")
+      new_release_branch_with 'sed -i "3s/.*/version = \"0.9.0\"/" Cargo.lock'
+      expected_refusal="Cargo.lock in the tree that merging the release pull request gives differs from the base branch's in line 3,"
+      ;;
+    "Cargo.lock has another version of the package than Cargo.toml")
+      new_release_branch_with 'sed -i "7s/.*/version = \"3.0.1\"/" Cargo.lock'
+      expected_refusal="In the tree that merging the release pull request gives, Cargo.toml has the version 3.0.0 and Cargo.lock 3.0.1"
+      ;;
+  esac
+  release_head="$(git -C "$repository" rev-parse release)"
+  RUN_DIR="$repository" run_release_script export-build-tree.sh "$release_head" "$SANDBOX/build"
+  assert_exit nonzero "export-build-tree.sh fails"
+  assert_contains "$SANDBOX/stderr.log" "$expected_refusal" "export-build-tree.sh says what a release does not change"
+  RUN_DIR="$repository" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
+  assert_exit nonzero "merge-release-pr.sh fails"
+  assert_contains "$SANDBOX/stderr.log" "$expected_refusal" "merge-release-pr.sh says what a release does not change"
+done
+
+echo
+echo "Scenario IN: check-release-pr-files.sh when main's Cargo.toml has two version lines in [package]"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+sed -i '3a version = "2.17.0"' "$repository/Cargo.toml"
+git -C "$repository" commit --quiet -am "chore: a second version line"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Cargo.toml on the base branch" "names the file of the base branch"
+assert_contains "$SANDBOX/stderr.log" "does not have exactly one version line of the pg-migration-lint package" "says the package's version line is not the only one"
+
+echo
+echo "Scenario IF: export-build-tree.sh for a tree with symlinks and an executable file"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+(cd "$repository" && ln -s lib.rs src/link-to-lib.rs && ln -s no-such-file src/dangling-link && mkdir scripts && echo "echo tool" > scripts/tool.sh && chmod +x scripts/tool.sh)
+git -C "$repository" add --all
+git -C "$repository" commit --quiet -m "chore: symlinks and an executable script"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit 0 "exits 0"
+assert_equal "$(readlink "$SANDBOX/build/src/link-to-lib.rs")" "lib.rs" "writes the symlink to a file of the tree"
+assert_equal "$(readlink "$SANDBOX/build/src/dangling-link")" "no-such-file" "writes the symlink that points nowhere"
+if [[ -x "$SANDBOX/build/scripts/tool.sh" ]]; then
+  pass "writes the executable file as executable"
+else
+  fail "writes the executable file as executable"
+fi
+
+echo
+echo "Scenario IG: export-build-tree.sh when the tree holds a submodule"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+git -C "$repository" update-index --add --cacheinfo "160000,$(git -C "$repository" rev-parse HEAD),vendored"
+git -C "$repository" commit --quiet -m "chore: add a submodule"
+mkdir "$repository/vendored"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "vendored is tracked with the mode 160000, which a build tree cannot hold" "names the submodule"
+
+echo
+echo "Scenario IH: export-build-tree.sh when a .gitattributes of the tree makes git write other bytes of an executable file"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+commit_file "$repository" ".gitattributes" "*.sh ident" "chore: expand ident in scripts"
+commit_file "$repository" "scripts/id.sh" "# ${ident_keyword}" "feat: a script with an ident keyword"
+chmod +x "$repository/scripts/id.sh"
+git -C "$repository" commit --quiet -am "chore: make the script executable"
+add_release_branch "$repository" 3.0.0
+RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "scripts/id.sh in the build tree does not have the bytes of the tracked file" "names the file whose bytes differ"
+
+echo
+echo "Scenario HX: check-no-checksums-file.sh for a directory that does not exist"
+new_sandbox
+run_release_script check-no-checksums-file.sh "$SANDBOX/no-such-directory"
+assert_exit nonzero "fails"
+
+for extra_file in "src/lib.rs" ".github/workflows/release-please.yml" "scripts/release/common.sh" "docs/CHANGELOG.md"; do
+  echo
+  echo "Scenario GD: check-release-pr-files.sh when the release branch also changes $extra_file"
+  new_sandbox
+  repository="$(new_repository 2.17.0)"
+  add_release_branch "$repository" 3.0.0
+  git -C "$repository" checkout --quiet release
+  commit_file "$repository" "$extra_file" "something else" "chore: not a commit of release-please"
+  git -C "$repository" checkout --quiet main
+  RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse release)"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "changes files a release does not change: $extra_file." "names the file"
+  assert_contains "$SANDBOX/stderr.log" "do not merge the pull request" "says not to merge"
+done
+
+echo
+echo "Scenario GE: check-release-pr-files.sh when the release branch changes nothing"
+new_sandbox
+repository="$(new_repository 2.17.0)"
+RUN_DIR="$repository" run_release_script check-release-pr-files.sh "$(git -C "$repository" rev-parse main)"
+assert_exit nonzero "fails"
+
+# Makes PR_REPOSITORY with a main that holds a release-checksums.txt and a
+# branch `change` on top of it, on which the given shell command has been
+# run and committed. PR_BASE and PR_HEAD are the two commits.
+new_pull_request() {
+  PR_REPOSITORY="$(new_repository 3.0.0)"
+  commit_file "$PR_REPOSITORY" "release-checksums.txt" "the checksums of 3.0.0" "chore(main): release 3.0.0"
+  PR_BASE="$(git -C "$PR_REPOSITORY" rev-parse main)"
+  git -C "$PR_REPOSITORY" checkout --quiet -b change
+  (cd "$PR_REPOSITORY" && eval "$1")
+  git -C "$PR_REPOSITORY" add --all
+  git -C "$PR_REPOSITORY" commit --quiet -m "feat: a change"
+  PR_HEAD="$(git -C "$PR_REPOSITORY" rev-parse change)"
+}
+
+run_checksums_guard() {
+  RUN_DIR="$PR_REPOSITORY" SCENARIO_BASE_SHA="$PR_BASE" SCENARIO_HEAD_SHA="$PR_HEAD" \
+    run_release_script check-checksums-untouched.sh
+}
+
+echo
+echo "Scenario GF: check-checksums-untouched.sh on an ordinary pull request that leaves release-checksums.txt alone"
+new_sandbox
+new_pull_request 'echo "pub fn more() {}" >> src/lib.rs; mkdir docs; echo "notes" > docs/release-checksums.txt'
+SCENARIO_HEAD_REF="some-feature" run_checksums_guard
+assert_exit 0 "exits 0"
+
+for touch_command in 'echo "edited" > release-checksums.txt' 'git rm --quiet release-checksums.txt' \
+  'git mv release-checksums.txt checksums.txt' 'chmod +x release-checksums.txt'; do
+  echo
+  echo "Scenario GG: check-checksums-untouched.sh on an ordinary pull request that runs: $touch_command"
+  new_sandbox
+  new_pull_request "$touch_command"
+  SCENARIO_HEAD_REF="some-feature" run_checksums_guard
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "This pull request adds, changes or deletes release-checksums.txt. Only the 'Prepare release' workflow writes that file" \
+    "says only the workflow that prepares a release writes the file"
+done
+
+echo
+echo "Scenario GH: check-checksums-untouched.sh on a pull request that adds release-checksums.txt where main has none"
+new_sandbox
+PR_REPOSITORY="$(new_repository 3.0.0)"
+PR_BASE="$(git -C "$PR_REPOSITORY" rev-parse main)"
+git -C "$PR_REPOSITORY" checkout --quiet -b change
+commit_file "$PR_REPOSITORY" "release-checksums.txt" "hand-written checksums" "feat: add checksums by hand"
+PR_HEAD="$(git -C "$PR_REPOSITORY" rev-parse change)"
+SCENARIO_HEAD_REF="some-feature" run_checksums_guard
+assert_exit nonzero "fails"
+
+echo
+echo "Scenario GI: check-checksums-untouched.sh on the release pull request, which changes release-checksums.txt"
+new_sandbox
+new_pull_request 'echo "the checksums of 3.0.2" > release-checksums.txt'
+run_checksums_guard
+assert_exit 0 "exits 0"
+
+echo
+echo "Scenario GJ: check-checksums-untouched.sh on a fork's pull request from a branch named like release-please's"
+new_sandbox
+new_pull_request 'echo "the checksums of 3.0.2" > release-checksums.txt'
+SCENARIO_HEAD_REPO="someone/test-repo" run_checksums_guard
+assert_exit nonzero "fails"
+
+echo
+echo "Scenario HG: check-checksums-untouched.sh on a pull request from a release-please branch of this repository that the release bot did not open"
+new_sandbox
+new_pull_request 'echo "the checksums of 3.0.2" > release-checksums.txt'
+SCENARIO_PR_AUTHOR="someone" run_checksums_guard
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "This pull request adds, changes or deletes release-checksums.txt." "says the pull request touches the file"
+
+echo
+echo "Scenario GK: choose-release-tag.sh after a push, with the tag release-please reported"
+new_sandbox
+SCENARIO_RELEASED_TAG="v3.0.0" SCENARIO_DISPATCHED_TAG="v9.9.9" run_release_script choose-release-tag.sh
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$OUTPUT_FILE")" "tag_name=v3.0.0" "gives release-please's tag, not the input"
+
+echo
+echo "Scenario GL: choose-release-tag.sh when the workflow is started by hand on main with a tag"
+new_sandbox
+SCENARIO_EVENT_NAME="workflow_dispatch" SCENARIO_DISPATCHED_TAG="v3.0.2" SCENARIO_RELEASED_TAG="v9.9.9" \
+  run_release_script choose-release-tag.sh
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$OUTPUT_FILE")" "tag_name=v3.0.2" "gives the typed tag"
+
+for bad_tag in "" "3.0.2" "v3" "v3.0" "v3.0.2-rc.1" "v03.0.2" "main" "v3.0.2 --repo other/repo" $'v3.0.2\n::error::x' "v٣.0.2"; do
+  echo
+  printf 'Scenario GM: choose-release-tag.sh when the typed tag is %q\n' "$bad_tag"
+  new_sandbox
+  SCENARIO_EVENT_NAME="workflow_dispatch" SCENARIO_DISPATCHED_TAG="$bad_tag" run_release_script choose-release-tag.sh
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no tag"
+  assert_equal "$(grep -c '^::' "$SANDBOX/stderr.log")" "1" "prints one annotation, on one line"
+done
+
+for other_ref in "refs/heads/some-feature" "refs/tags/main" "refs/tags/v3.0.2"; do
+  echo
+  echo "Scenario GN: choose-release-tag.sh when the workflow is started by hand on $other_ref"
+  new_sandbox
+  SCENARIO_EVENT_NAME="workflow_dispatch" SCENARIO_REF="$other_ref" SCENARIO_DISPATCHED_TAG="v3.0.2" \
+    run_release_script choose-release-tag.sh
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no tag"
+done
+
+echo
+echo "Scenario GO: choose-release-tag.sh after a push when release-please reported a tag that is not vX.Y.Z"
+new_sandbox
+SCENARIO_RELEASED_TAG="pg-migration-lint-v3.0.0" run_release_script choose-release-tag.sh
+assert_exit nonzero "fails"
+assert_equal "$(cat "$OUTPUT_FILE")" "" "gives no tag"
+
+echo
+echo "Scenario GP: check-default-branch.sh on the default branch"
+new_sandbox
+run_release_script check-default-branch.sh
+assert_exit 0 "exits 0"
+
+for other_ref in "refs/heads/some-feature" "refs/tags/main" "refs/heads/main/x" "refs/pull/7/merge" "main"; do
+  echo
+  echo "Scenario GQ: check-default-branch.sh when the workflow is started on $other_ref"
+  new_sandbox
+  SCENARIO_REF="$other_ref" run_release_script check-default-branch.sh
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was built or committed." "says nothing was built or committed"
+  assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+done
+
+status_description() {
+  jq -r .description "$GH_DIR/sent-status.json"
+}
+
+echo
+echo "Scenario GR: report-candidate-status.sh for a pull request whose checksums are current"
+new_sandbox
+SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+assert_exit 0 "exits 0"
+assert_contains "$GH_LOG" "repos/test-owner/test-repo/statuses/$HEAD_COMMIT" "sets the status of the pull request's head"
+assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "success" "the status is success"
+assert_equal "$(jq -r .context "$GH_DIR/sent-status.json")" "release-checksums" "of the context release-checksums"
+assert_equal "$(status_description)" "The committed checksums of the v3.0.0 release files match main at ${MAIN_COMMIT:0:12}. Ready to merge." \
+  "the description names the commit of main the checksums were compared with"
+
+echo
+echo "Scenario GS: report-candidate-status.sh for a current pull request in the run that would have built"
+new_sandbox
+SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" run_release_script report-candidate-status.sh
+assert_exit 0 "exits 0"
+assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "success" "the status is success: nothing is built"
+
+for stale_reason in "other-sources" "no-checksums" "files-gone"; do
+  echo
+  echo "Scenario GT: report-candidate-status.sh for a stale pull request, reason $stale_reason"
+  new_sandbox
+  SCENARIO_STATE="stale" SCENARIO_REASON="$stale_reason" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+  assert_exit 0 "exits 0"
+  assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "pending" "the status is pending, not success"
+  case "$stale_reason" in
+    "other-sources") expected_description="main moved since the release files were built; run 'Prepare release' again. Do not merge." ;;
+    "no-checksums") expected_description="The v3.0.0 release files are not built; run 'Prepare release'. Do not merge." ;;
+    "files-gone") expected_description="The built v3.0.0 release files can no longer be used; run 'Prepare release' again. Do not merge." ;;
+  esac
+  assert_equal "$(status_description)" "$expected_description" "the description says what happened and what to do"
+done
+
+echo
+echo "Scenario GU: report-candidate-status.sh for a stale pull request in the run that builds the files"
+new_sandbox
+SCENARIO_STATE="stale" SCENARIO_REASON="other-sources" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" \
+  run_release_script report-candidate-status.sh
+assert_exit 0 "exits 0"
+assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "pending" "the status is pending"
+assert_equal "$(status_description)" "Building the v3.0.0 release files for main at ${MAIN_COMMIT:0:12}. Do not merge yet." \
+  "the description says the files are being built, and for which commit of main"
+
+for unknown in "state" "reason"; do
+  echo
+  echo "Scenario GV: report-candidate-status.sh with a $unknown that candidate-state.sh does not give"
+  new_sandbox
+  if [[ "$unknown" == state ]]; then
+    SCENARIO_STATE="found" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+  else
+    SCENARIO_STATE="stale" SCENARIO_REASON="" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+  fi
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$GH_LOG")" "" "sets no status"
+done
+
+echo
+echo "Scenario HH: check-run-is-at-base-head.sh when main is at the commit the run was started for"
+new_sandbox
+run_release_script check-run-is-at-base-head.sh
+assert_exit 0 "exits 0"
+assert_contains "$GH_LOG" "gh api repos/test-owner/test-repo/git/ref/heads/main" "reads the head of main"
+
+echo
+echo "Scenario HI: check-run-is-at-base-head.sh in a re-run, or a run that waited, after main moved"
+new_sandbox
+printf '%s\n' "$OTHER_SHA" > "$GH_DIR/ref-main"
+run_release_script check-run-is-at-base-head.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "This run is for main at $MAIN_COMMIT, and main is now at $OTHER_SHA." "names both commits"
+assert_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow anew" "says to start the workflow anew, not to re-run"
+
+echo
+echo "Scenario HJ: check-run-is-at-base-head.sh when the head of main cannot be read"
+new_sandbox
+echo "git/ref/heads/main" > "$GH_DIR/fail"
+run_release_script check-run-is-at-base-head.sh
+assert_exit nonzero "fails"
+
+echo
+echo "Scenario IS: find-release-pr.sh when the pull requests cannot be listed"
+new_sandbox
+echo "pr list" > "$GH_DIR/fail"
+run_release_script find-release-pr.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "start a new 'Prepare release' run, never a re-run of one" "says to start a new run of the workflow that builds, not to re-run one"
+assert_not_contains "$SANDBOX/stderr.log" "Re-run this workflow run" "does not say to re-run the run"
+
+echo
+echo "Scenario IO: refuse-rerun.sh in the first attempt of a run"
+new_sandbox
+run_release_script refuse-rerun.sh
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+for rerun_case in "the release pull request's checksums name the run" "the release pull request's checksums name another run" \
+  "the release pull request has no checksums" "the release pull request's checksums cannot be read" \
+  "there is no release pull request" "the pull requests cannot be listed"; do
+  echo
+  echo "Scenario IP: refuse-rerun.sh in the second attempt of a run when $rerun_case"
+  new_sandbox
+  printf '[%s]\n' "$(release_pr_entry 528 "$RELEASE_BRANCH")" > "$GH_DIR/pr-list.json"
+  expected_status="none"
+  expected_note="No status was changed: no open release pull request holds checksums that name this run."
+  case "$rerun_case" in
+    "the release pull request's checksums name the run")
+      cp "$(checksums_file_for 3.0.0 "$a_source_id")" "$GH_DIR/contents-$HEAD_COMMIT"
+      expected_status="failure"
+      expected_note="The release-checksums status of the release pull request's head $HEAD_COMMIT, whose checksums name this run, was set to failure"
+      ;;
+    "the release pull request's checksums name another run")
+      print_release_checksums 3.0.0 "$a_source_id" 9999 "$a_source_id" "$a_source_id" > "$GH_DIR/contents-$HEAD_COMMIT"
+      ;;
+    "the release pull request has no checksums") ;;
+    "the release pull request's checksums cannot be read") echo "run $BUILD_RUN_ID" > "$GH_DIR/contents-$HEAD_COMMIT" ;;
+    "there is no release pull request") echo '[]' > "$GH_DIR/pr-list.json" ;;
+    "the pull requests cannot be listed")
+      echo "pr list" > "$GH_DIR/fail"
+      expected_note="The open release pull request could not be looked up, so no status was changed"
+      ;;
+  esac
+  SCENARIO_RUN_ATTEMPT=2 run_release_script refuse-rerun.sh
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "This is attempt 2 of workflow run $BUILD_RUN_ID," "says which attempt of which run it is"
+  assert_contains "$SANDBOX/stderr.log" "every attempt after the first is refused: it builds nothing" "says every later attempt is refused"
+  assert_contains "$SANDBOX/stderr.log" "the release files this run built may be gone" "says the files may be gone"
+  assert_contains "$SANDBOX/stderr.log" "It builds again only if the files are gone" "says a new run builds only if the files are gone"
+  assert_contains "$SANDBOX/stderr.log" "Never re-run a 'Prepare release' run: start a new one" "says to start a new run"
+  assert_contains "$SANDBOX/stderr.log" "$expected_note" "says what happened to the status"
+  if [[ "$expected_status" == failure ]]; then
+    assert_equal "$(jq -c . "$GH_DIR/sent-status.json")" \
+      "{\"state\":\"failure\",\"context\":\"release-checksums\",\"description\":\"Run $BUILD_RUN_ID was re-run: its v3.0.0 release files may be gone. Do not merge. Start 'Prepare release' anew.\",\"target_url\":\"https://example.invalid/run/1\"}" \
+      "sets the status of the pull request's head to failure, saying the files may be gone"
+    assert_contains "$GH_LOG" "repos/test-owner/test-repo/statuses/$HEAD_COMMIT" "sets it on the pull request's head"
+  elif [[ -e "$GH_DIR/sent-status.json" ]]; then
+    fail "sets no status"
+  else
+    pass "sets no status"
+  fi
+done
+
+for no_attempt in "0" "two" ""; do
+  echo
+  echo "Scenario IQ: refuse-rerun.sh when the attempt number is '$no_attempt'"
+  new_sandbox
+  SCENARIO_RUN_ATTEMPT="$no_attempt" run_release_script refuse-rerun.sh
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+done
+
+echo
+echo "Scenario IR: refuse-rerun.sh in the third attempt of a run"
+new_sandbox
+SCENARIO_RUN_ATTEMPT=3 run_release_script refuse-rerun.sh
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "This is attempt 3 of workflow run $BUILD_RUN_ID," "says which attempt of which run it is"
+
+echo
+if [[ "$failures" -eq 0 ]]; then
+  echo "All checks passed."
+  exit 0
+else
+  echo "$failures check(s) failed."
+  exit 1
+fi

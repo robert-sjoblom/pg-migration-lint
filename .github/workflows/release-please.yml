@@ -3,6 +3,16 @@ name: Release Please
 on:
   push:
     branches: [main]
+  # Publishes the files of a release that exists already: the way out when
+  # the publish jobs of the release's own run did not run or cannot be run
+  # again (RELEASING.md, "Running the publish jobs again"). It runs the same
+  # jobs with the same checks, and builds nothing.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of the existing release whose prebuilt files to publish, vX.Y.Z'
+        required: true
+        type: string
 
 # No job gets a token permission it does not ask for itself.
 permissions: {}
@@ -16,6 +26,7 @@ env:
 jobs:
   release-please:
     runs-on: ubuntu-24.04
+    if: github.event_name == 'push'
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -29,123 +40,230 @@ jobs:
         with:
           release-type: rust
 
-  build:
-    name: Build release binary (musl)
+  # The files of a release are built before its pull request is merged, by
+  # the workflow "Prepare release" (prepare-release.yml), which a maintainer
+  # starts by hand and which commits their SHA-256 onto the pull request as
+  # release-checksums.txt. A push to main builds nothing. This job only keeps
+  # the `release-checksums` status of the pull request's head honest: main
+  # has just moved, so it compares the committed checksums with the source
+  # tree that a merge gives now (main merged with the pull request's head),
+  # and leaves the status green only when they still describe that tree.
+  # RELEASING.md describes the procedure for maintainers.
+  #
+  # The checkout is the head of main when the job starts, not the pushed
+  # commit: when several pushes follow each other, every run compares with
+  # the newest main it can see, so an older run that finishes last cannot
+  # put a status for an older main on the pull request.
+  release-pr-status:
+    name: Check the release pull request against main
     runs-on: ubuntu-24.04
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    # !cancelled(): also when release-please failed. main has moved all the
+    # same, and a green status from before the push must not stay.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.release-please.outputs.release_created != 'true' }}
     permissions:
       contents: read
+      pull-requests: read
+      # To see whether the files the pull request's checksums describe are
+      # still there as a workflow artifact.
+      actions: read
+      statuses: write
+    env:
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.ref_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref }}
+          path: tools
+          # The whole history and every branch: the merge below needs the
+          # pull request's head and its merge base with main.
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Install Rust stable
-        # A commit of the master branch: the action's README says a pinned
-        # SHA must be in master's history, as the commits of its stable
-        # branch are garbage-collected. master has no default toolchain, so
-        # toolchain is set here.
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
-          targets: x86_64-unknown-linux-musl
+      - name: Find the release pull request
+        id: find
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/scripts/release/find-release-pr.sh
 
-      - name: Install musl toolchain
-        run: sudo apt-get install -y musl-tools
+      # The branch is built as it is and no CI runs on it, so anything on it
+      # besides release-please's files and the checksums fails the status.
+      - name: Check that the pull request changes only a release's files
+        if: steps.find.outputs.state == 'found'
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: scripts/release/check-release-pr-files.sh "$HEAD_SHA"
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Build release binary
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
-      - name: Upload release binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pg-migration-lint
-          path: target/x86_64-unknown-linux-musl/release/pg-migration-lint
-          if-no-files-found: error
-
-  build-bridge:
-    name: Build Liquibase bridge JAR
-    runs-on: ubuntu-24.04
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build fat JAR with Maven (via Docker)
+      - name: Merge the pull request into main, uncommitted
+        id: merge
+        if: steps.find.outputs.state == 'found'
+        working-directory: tools
+        env:
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
         run: |
-          docker run --rm \
-            -v "$PWD/bridge:/build" \
-            -w /build \
-            maven:3.9-eclipse-temurin-21 \
-            sh -c 'mvn package -q -DskipTests && cp target/liquibase-bridge-1.0.0.jar target/liquibase-bridge.jar'
+          source_id="$(scripts/release/merge-release-pr.sh "$HEAD_SHA" "$GITHUB_WORKSPACE/candidate")"
+          echo "source_id=${source_id}" >> "$GITHUB_OUTPUT"
+          echo "main_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Upload bridge JAR
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Runs `cargo metadata --no-deps` with the cargo that the ubuntu-24.04
+      # runner image ships, to read the version; nothing is built.
+      - name: See whether the pull request's checksums are of these sources
+        id: state
+        if: steps.find.outputs.state == 'found'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_ID: ${{ steps.merge.outputs.source_id }}
+        run: tools/scripts/release/candidate-state.sh candidate "$SOURCE_ID"
+
+      - name: Set the status of the pull request's head
+        if: steps.find.outputs.state == 'found'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+          MAIN_SHA: ${{ steps.merge.outputs.main_sha }}
+          STATE: ${{ steps.state.outputs.state }}
+          REASON: ${{ steps.state.outputs.reason }}
+          VERSION: ${{ steps.state.outputs.version }}
+        run: tools/scripts/release/report-candidate-status.sh
+
+      - name: Report a failure on the pull request's head
+        if: failure() && steps.find.outputs.head_sha != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: |
+          tools/scripts/release/set-commit-status.sh "$HEAD_SHA" failure \
+            "The release pull request could not be checked against main. Do not merge. See the workflow run."
+
+  # Which release the publish jobs below work on: the one release-please just
+  # made, or, when the workflow is started by hand, the tag typed in.
+  release-tag:
+    name: Choose the release to publish
+    runs-on: ubuntu-24.04
+    needs: release-please
+    # release-please is skipped when the workflow is started by hand, hence
+    # !cancelled() here and on the two jobs below.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: liquibase-bridge
-          path: bridge/target/liquibase-bridge.jar
-          if-no-files-found: error
+          persist-credentials: false
 
+      - name: Check the tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DISPATCHED_TAG: ${{ inputs.tag }}
+          RELEASED_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: scripts/release/choose-release-tag.sh
+
+  # After the release pull request is merged. Nothing is built: the job
+  # publishes the files that "Prepare release" built in the pull request, and
+  # only when the release's commit vouches for them. It fails, publishing
+  # nothing, when the commit's release-checksums.txt is missing or
+  # unreadable, names another version or other sources than the commit's
+  # own, when the release's commit is not in the history of main, when the
+  # workflow run it names is not a "Prepare release" run on main at a commit
+  # that is in the release commit's history and has the release commit's
+  # tree outside the files a release changes, when that run no longer keeps
+  # the files, or when they do not have the committed hashes.
+  # Each failure says what happened and what to do; RELEASING.md has the
+  # recovery.
+  #
+  # To run it again use "Re-run failed jobs", which keeps release-please's
+  # outputs, or start the workflow by hand with the tag. "Re-run all jobs"
+  # publishes nothing: release-please then reports no new release.
   upload-assets:
     name: Upload release assets
     runs-on: ubuntu-24.04
-    needs: [release-please, build, build-bridge]
+    needs: release-tag
+    if: ${{ !cancelled() && needs.release-tag.result == 'success' }}
     permissions:
       contents: write
+      # To download the release files from the workflow run that built them.
+      actions: read
+    env:
+      TAG_NAME: ${{ needs.release-tag.outputs.tag_name }}
     steps:
-      - name: Download release binary
+      # The scripts that run are main's, in tools/, as in the workflow that
+      # prepares a release. The release's own commit, in release/, is only
+      # read: its scripts are never executed with this job's token.
+      - name: Checkout the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Checkout the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.release-tag.outputs.tag_name }}
+          path: release
+          # The whole history and every branch: the release's commit must be
+          # in the history of main, and the run that built the files must
+          # have run at a commit in the history of the release's commit.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the files built in the release pull request
+        id: locate
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: ../tools/scripts/release/locate-release-files.sh
+
+      - name: Download them
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pg-migration-lint
-          path: artifacts
+          name: ${{ steps.locate.outputs.artifact_name }}
+          run-id: ${{ steps.locate.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-files
 
-      - name: Download bridge JAR
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: liquibase-bridge
-          path: artifacts
-
-      - name: Prepare release assets
-        run: |
-          chmod +x artifacts/pg-migration-lint
-          tar -czf pg-migration-lint-x86_64-linux.tar.gz -C artifacts pg-migration-lint
-          sha256sum pg-migration-lint-x86_64-linux.tar.gz > pg-migration-lint-x86_64-linux.tar.gz.sha256
-          cp artifacts/liquibase-bridge.jar liquibase-bridge.jar
-          sha256sum liquibase-bridge.jar > liquibase-bridge.jar.sha256
+      - name: Verify them against the committed checksums
+        working-directory: release
+        run: ../tools/scripts/release/verify-release-files.sh "$GITHUB_WORKSPACE/release-files"
 
       - name: Upload assets to release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          tag_name: ${{ needs.release-please.outputs.tag_name }}
+          tag_name: ${{ needs.release-tag.outputs.tag_name }}
+          fail_on_unmatched_files: true
           files: |
-            pg-migration-lint-x86_64-linux.tar.gz
-            pg-migration-lint-x86_64-linux.tar.gz.sha256
-            liquibase-bridge.jar
-            liquibase-bridge.jar.sha256
+            release-files/pg-migration-lint-x86_64-linux.tar.gz
+            release-files/pg-migration-lint-x86_64-linux.tar.gz.sha256
+            release-files/liquibase-bridge.jar
+            release-files/liquibase-bridge.jar.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Runs after upload-assets, so a release whose binary never got uploaded
-  # leaves the major version tag where it was. GITHUB_TOKEN cannot get the
-  # workflows permission, so moving the tag past a change to
-  # .github/workflows can fail with HTTP 403. The step then fails and prints
-  # the manual move: git fetch origin, then
+  # Runs after upload-assets, so a release whose files were not published,
+  # because they never got uploaded or because upload-assets refused them,
+  # leaves the major version tag where it was. When the move fails, the step
+  # prints the manual move: git fetch origin, then
   # git push --force origin <release sha>:refs/tags/vN
+  # GITHUB_TOKEN cannot get the workflows permission, which is said to make
+  # a move past a change to .github/workflows fail with HTTP 403. A
+  # rehearsal moved the tag past such a commit without trouble, so when
+  # that happens, if ever, is not known.
   move-major-tag:
     name: Move major version tag
     runs-on: ubuntu-24.04
-    needs: [release-please, upload-assets]
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: [release-tag, upload-assets]
+    if: ${{ !cancelled() && needs.upload-assets.result == 'success' }}
     permissions:
       contents: write
     steps:
@@ -154,7 +272,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+          TAG_NAME: ${{ needs.release-tag.outputs.tag_name }}
         run: |
           if [[ ! "$TAG_NAME" =~ ^(v[0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
             echo "::notice::Release tag '${TAG_NAME}' is not vX.Y.Z, so there is no major version tag to move."
@@ -187,12 +305,18 @@ jobs:
               exit 0
             fi
             move=(--method PATCH "repos/${REPO}/git/refs/tags/${major}" -F force=true)
+            moved="Moved"
           else
             move=(--method POST "repos/${REPO}/git/refs" -f ref="refs/tags/${major}")
+            moved="Created"
           fi
 
           if ! gh api "${move[@]}" -f sha="$sha" --silent; then
-            echo "::error::Could not move ${major} to ${TAG_NAME} (${sha}). If the error above is an HTTP 403 or mentions the workflows permission, the move probably spans a change to .github/workflows, which GITHUB_TOKEN cannot do. Move the tag by hand: run git fetch origin so the commit is available locally, then git push --force origin ${sha}:refs/tags/${major}"
+            echo "::error::Could not move ${major} to ${TAG_NAME} (${sha}). If the error above is an HTTP 403 or mentions the workflows permission, the move may span a change to .github/workflows that GITHUB_TOKEN is not allowed to move a tag past. Move the tag by hand: run git fetch origin so the commit is available locally, then git push --force origin ${sha}:refs/tags/${major}"
             exit 1
           fi
-          echo "Moved ${major} to ${TAG_NAME} (${sha})."
+          if [[ "$moved" == Created ]]; then
+            echo "Created ${major} at ${TAG_NAME} (${sha})."
+          else
+            echo "Moved ${major} to ${TAG_NAME} (${sha})."
+          fi

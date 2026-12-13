@@ -46,7 +46,10 @@
 #                              the binary, holding a file named `git`) or
 #                              `binary-is-symlink` (a symbolic link named
 #                              like the binary, to the downloaded tarball,
-#                              a regular file next to it).
+#                              a regular file next to it). The tarball of
+#                              one mode has the same bytes in every run, so
+#                              a test can know its hash before the script
+#                              under test downloads it.
 #   GH_STUB_JAR_MODE           the state of the release's liquibase-bridge.jar
 #                              asset: `ok` (the default: listed and
 #                              downloadable), `unlisted` or `download-fails`.
@@ -236,7 +239,8 @@ case "${1:-} ${2:-}" in
       printf 'extra' > "$workdir/share/extra-file"
       members=(git pg-migration-lint share)
     fi
-    tar -czf "$dir/$pattern" -C "$workdir" "${members[@]}"
+    tar --sort=name --mtime='2000-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner \
+      -cf - -C "$workdir" "${members[@]}" | gzip -n > "$dir/$pattern"
     rm -rf "$workdir"
     exit 0
     ;;
