@@ -71,7 +71,8 @@ struct SarifHelp {
 }
 
 /// A rule's default level, from its default severity. A result carries its
-/// own level, which a severity override changes.
+/// own level, which differs from it where a rule reports at several
+/// severities.
 #[derive(Serialize)]
 struct SarifDefaultConfiguration {
     level: &'static str,
@@ -128,7 +129,7 @@ struct SarifRegion {
 /// Maps a finding severity to a SARIF `level` string.
 pub fn sarif_level(severity: &Severity) -> &'static str {
     match severity {
-        Severity::Blocker | Severity::Critical => "error",
+        Severity::Critical => "error",
         Severity::Major => "warning",
         Severity::Minor | Severity::Info => "note",
     }
@@ -685,13 +686,6 @@ mod tests {
     #[test]
     fn severity_mapping_produces_correct_levels() {
         let findings = vec![
-            Finding::new(
-                RuleId::Pgm001,
-                Severity::Blocker,
-                "blocker finding".to_string(),
-                Path::new("a.sql"),
-                &SourceSpan::at(1, 1),
-            ),
             Finding::new(
                 RuleId::Pgm003,
                 Severity::Critical,

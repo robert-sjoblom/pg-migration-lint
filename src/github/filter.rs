@@ -304,7 +304,7 @@ fn with_primary_location_at(finding: &Finding, position: usize) -> Finding {
 /// disagrees with `findings.sarif`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeverityCounts {
-    /// Findings at `Blocker` or `Critical` severity.
+    /// Findings at `Critical` severity.
     pub error: usize,
     /// Findings at `Major` severity.
     pub warning: usize,

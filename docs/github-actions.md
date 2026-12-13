@@ -76,7 +76,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `github-token` | `${{ github.token }}` | Token for GitHub API calls (fetching changed files, posting comments) and for downloading the action's own release binary. Usually fine to leave at its default. |
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
-| `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `blocker`, `critical`, `major`, `minor`, `info`, `none`. |
+| `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
@@ -231,7 +231,7 @@ jobs:
 
 - **`--format sarif`** -- Writes the report to `build/reports/migration-lint/findings.sarif`. A 2.x binary writes it without the flag as well. From 3.0 on a run without the flag prints the findings in the job log as text and writes no file, so the upload step would fail. To get both from 3.0 on, leave the flag out and set `formats = ["sarif", "text"]` under `[output]` in the config file.
 
-- **`--fail-on critical`** -- The linter exits with code 1 if any finding has Critical severity or higher. This blocks the PR (when branch protection requires the check to pass). Set to `major`, `minor`, or `info` to be stricter, or `none` to never fail.
+- **`--fail-on critical`** -- The linter exits with code 1 if any finding has Critical severity. This blocks the PR (when branch protection requires the check to pass). Set to `major`, `minor`, or `info` to be stricter, or `none` to never fail. Any other value, including `blocker`, which was removed in 3.0, is an error (exit code 2) before anything is linted.
 
 - **`if: always()`** on the SARIF upload step -- The "Run linter" step exits with code 1 when it finds Critical issues, which normally causes subsequent steps to be skipped. The `always()` condition ensures the SARIF file is still uploaded, even when the lint step "fails."
 

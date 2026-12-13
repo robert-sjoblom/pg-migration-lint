@@ -22,6 +22,7 @@ pub mod files;
 pub mod filter;
 
 use anyhow::Context;
+use pg_migration_lint::config::FailOn;
 use pg_migration_lint::output::{Reporter, SarifReporter, report_written_notice};
 use pg_migration_lint::{Config, Finding};
 
@@ -50,8 +51,8 @@ pub struct ResolvedGithubReviewArgs {
     /// Path to configuration file, passed through unchanged (see
     /// `main.rs`'s `load_config` for resolution semantics).
     pub config: Option<std::path::PathBuf>,
-    /// Exit code severity threshold, passed through unchanged.
-    pub fail_on: Option<String>,
+    /// The exit code threshold `--fail-on` names, when it is given.
+    pub fail_on: Option<FailOn>,
 }
 
 impl std::fmt::Debug for ResolvedGithubReviewArgs {
@@ -85,8 +86,17 @@ impl ResolvedGithubReviewArgs {
     /// Returns an error if any of the above has neither an explicit CLI
     /// value nor a usable fallback (including: `$GITHUB_EVENT_PATH` set
     /// but unreadable or not valid JSON, or lacking
-    /// `.pull_request.number`).
+    /// `.pull_request.number`), or if `--fail-on` names no threshold.
     pub fn resolve(args: &GithubReviewArgs) -> anyhow::Result<Self> {
+        let fail_on = args
+            .fail_on
+            .as_deref()
+            .map(|value| {
+                FailOn::parse(value).map_err(|unknown| {
+                    anyhow::anyhow!(unknown.message(crate::FOR_THE_FAIL_ON_FLAG))
+                })
+            })
+            .transpose()?;
         let pr = resolve_pr(args.pr, std::env::var("GITHUB_EVENT_PATH").ok())?;
         let repo = resolve_repo(args.repo.clone(), std::env::var("GITHUB_REPOSITORY").ok())?;
         let github_token = resolve_token(
@@ -101,7 +111,7 @@ impl ResolvedGithubReviewArgs {
             github_token,
             api_base_url: resolve_api_base_url(std::env::var("GITHUB_API_URL").ok()),
             config: args.config.clone(),
-            fail_on: args.fail_on.clone(),
+            fail_on,
         })
     }
 }
@@ -277,7 +287,10 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
             .join(", "),
     );
 
-    let fail_on = resolved.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
+    let fail_on = match resolved.fail_on {
+        Some(fail_on) => fail_on,
+        None => config.cli.fail_on_threshold()?,
+    };
     post_review_and_conclude(
         &octocrab,
         comments::PullRequestRef {
@@ -344,14 +357,14 @@ struct ReviewStreams<'a> {
 ///
 /// # Errors
 ///
-/// Returns an error if posting fails for any other reason, if `fail_on` is
-/// not a severity, or if `write_outputs` fails.
+/// Returns an error if posting fails for any other reason, or if
+/// `write_outputs` fails.
 async fn post_review_and_conclude(
     octocrab: &octocrab::Octocrab,
     pr: comments::PullRequestRef<'_>,
     commit_sha: &str,
     findings: &RoutedFindings<'_>,
-    fail_on: &str,
+    fail_on: FailOn,
     streams: &mut ReviewStreams<'_>,
     write_outputs: impl FnOnce(i32, usize) -> anyhow::Result<()>,
 ) -> anyhow::Result<i32> {
@@ -407,11 +420,7 @@ async fn post_review_and_conclude(
         Err(err) => return Err(err.context("Failed to post PR comments")),
     }
 
-    let exit_code = if crate::exceeds_fail_on_threshold(findings.all, fail_on)? {
-        1
-    } else {
-        0
-    };
+    let exit_code = i32::from(fail_on.is_reached_by(findings.all));
 
     write_outputs(exit_code, findings.all.len())?;
 
@@ -1018,7 +1027,6 @@ mod tests {
             std::path::Path::new("/repo"),
         );
         let summary = [
-            summary_entry(finding_of(RuleId::Pgm001, Severity::Blocker, "a.sql", "m")),
             summary_entry(finding_of(RuleId::Pgm001, Severity::Critical, "a.sql", "m")),
             summary_entry(finding_of(RuleId::Pgm501, Severity::Major, "a.sql", "m")),
             summary_entry(finding_of(RuleId::Pgm101, Severity::Minor, "a.sql", "m")),
@@ -1028,7 +1036,6 @@ mod tests {
         assert_eq!(
             workflow_annotations(&[], &summary, &paths),
             [
-                "::error file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m",
                 "::error file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m",
                 "::warning file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM501::m",
                 "::notice file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM101::m",
@@ -1302,6 +1309,8 @@ mod tests {
             outputs: String,
         }
 
+        const FAIL_ON_CRITICAL: FailOn = FailOn::AtOrAbove(Severity::Critical);
+
         /// Runs [`post_review_and_conclude`] against `mock_server` with
         /// `inline_finding` routed inline and `summary_finding` to the
         /// summary.
@@ -1309,7 +1318,7 @@ mod tests {
             mock_server: &MockServer,
             inline_finding: Finding,
             summary_finding: Finding,
-            fail_on: &str,
+            fail_on: FailOn,
         ) -> Conclusion {
             let all = [inline_finding.clone(), summary_finding.clone()];
             let inline = [filter::InlineEntry {
@@ -1394,8 +1403,13 @@ mod tests {
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_failure(&mock_server, 403).await;
 
-            let conclusion =
-                conclude(&mock_server, info_finding(), major_finding(), "critical").await;
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                major_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
 
             assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 0);
             assert_eq!(conclusion.outputs, "exit-code=0\nfindings-count=2\n");
@@ -1407,8 +1421,13 @@ mod tests {
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_failure(&mock_server, 403).await;
 
-            let conclusion =
-                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
 
             assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 1);
             assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
@@ -1420,8 +1439,13 @@ mod tests {
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_failure(&mock_server, 403).await;
 
-            let conclusion =
-                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
 
             let listing = "  [inline] INFO PGM101 db/a.sql:3-4 -- \
                            Column 'created_at' uses timestamp without time zone\n  \
@@ -1454,8 +1478,13 @@ mod tests {
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_failure(&mock_server, 422).await;
 
-            let conclusion =
-                conclude(&mock_server, info_finding(), major_finding(), "critical").await;
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                major_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
 
             let error = conclusion.result.expect_err("a 422 is a tool error");
             assert!(format!("{error:#}").starts_with("Failed to post PR comments"));
@@ -1469,8 +1498,13 @@ mod tests {
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_success(&mock_server).await;
 
-            let conclusion =
-                conclude(&mock_server, info_finding(), critical_finding(), "critical").await;
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
 
             assert_eq!(conclusion.result.expect("posting succeeds"), 1);
             assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");

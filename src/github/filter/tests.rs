@@ -347,7 +347,7 @@ fn from_env_values_falls_back_to_the_working_directory_as_the_repo_root() {
 #[test]
 fn severity_counts_match_sarif_level_mapping() {
     let findings = vec![
-        finding_at(RuleId::Pgm001, Severity::Blocker, "a.sql", 1),
+        finding_at(RuleId::Pgm001, Severity::Critical, "a.sql", 1),
         finding_at(RuleId::Pgm003, Severity::Critical, "a.sql", 2),
         finding_at(RuleId::Pgm501, Severity::Major, "a.sql", 3),
         finding_at(RuleId::Pgm502, Severity::Minor, "a.sql", 4),

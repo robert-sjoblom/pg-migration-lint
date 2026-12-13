@@ -299,6 +299,8 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 
 **Removed rules**: PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901 (all removed in 3.0). PGM901 was a rule in the PGM9xx range (meta-behaviors), whose only rule is now PGM902. The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. The ID of a removed rule is read in any letter case, like that of an existing rule (§4.5): `pgm023` gives the same warning and the same `--explain` error as `PGM023`, both of which print `PGM023`, and is accepted silently in a suppression comment. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
+**Severities**: there are four levels, ordered `INFO < MINOR < MAJOR < CRITICAL`. Every finding has one, and `cli.fail_on` and `--fail-on` name one as the exit code threshold (§6). The `blocker` level was removed in 3.0: no rule reported at it and no setting raises a rule's severity, so no finding ever had it.
+
 ### 4.2 v1 Rules
 
 Rule sections define behaviour: severity, what triggers the rule, what does not, and the finding message. The rationale, worked examples and recommended fix for each rule live in exactly one place, `src/rules/docs/pgmXXX.md`, which is the rule's module doc, the body that `--explain` prints, and the source of its section in `docs/rules.md`. Each heading title here must equal the rule's `DESCRIPTION` and each Severity bullet must start with its `DEFAULT_SEVERITY`; `cargo test --features docgen` checks both.
@@ -1173,10 +1175,6 @@ disabled = []
 # Listing the same rule in both `enabled` and `disabled` is a config error.
 enabled = []
 
-# Per-rule severity overrides (future, not v1 — included for schema stability)
-# [rules.PGM001]
-# severity = "MAJOR"
-
 [output]
 # Formats to produce: "sarif", "text", in any letter case.
 # Any other name is a config error (exit 2), as is any other --format value.
@@ -1193,10 +1191,20 @@ dir = "build/reports/migration-lint"
 group_threshold = 5
 
 [cli]
-# Exit code threshold: "blocker", "critical", "major", "minor", "info", "none"
+# Exit code threshold: "critical", "major", "minor", "info", "none"
 # Tool returns non-zero if any finding meets or exceeds this severity
 fail_on = "critical"
 ```
+
+**Exit code threshold**: `cli.fail_on` and `--fail-on` take `critical`, `major`, `minor`, `info` or `none`, read in any letter case. A run exits 1 when a finding has that severity or a higher one, and `none` never exits 1. `--fail-on` overrides `cli.fail_on`.
+
+Any other value is an error (exit 2) before anything is linted, and its message names the valid values and says where the value was written, `in cli.fail_on` or `for --fail-on`. The value in `cli.fail_on` is a config error, so every command that loads the config file rejects it. `github-review` rejects a bad `--fail-on` before it calls the GitHub API; it loads the config file after fetching the pull request, so a bad `cli.fail_on` is reported then, before linting.
+
+`blocker` was a value in 2.x and was removed in 3.0 with the severity (§4.1). It was accepted and could never fail a run, so it behaved as `none` without saying so. The message for it says that:
+
+- `Invalid configuration: the severity 'blocker' in cli.fail_on was removed in 3.0. No finding ever had it, so it never failed a run; write none to keep that. Valid values: critical, major, minor, info, none`
+- `the severity 'blocker' for --fail-on was removed in 3.0. No finding ever had it, so it never failed a run; write none to keep that. Valid values: critical, major, minor, info, none`
+- Any other unknown value: `unknown severity 'sometimes' for --fail-on. Valid values: critical, major, minor, info, none`
 
 ---
 
@@ -1273,7 +1281,8 @@ OPTIONS:
   --changed-files-from <path>  File containing changed file paths (one per line)
   --format <fmt>               Override output format with one of
                                sarif|text (in any letter case)
-  --fail-on <severity>         Override exit code threshold
+  --fail-on <severity>         Override exit code threshold with one of
+                               critical|major|minor|info|none
   --explain <rule>             Print rule explanation and exit
 
 EXIT CODES:
@@ -1437,3 +1446,4 @@ pg-migration-lint/
 | 1.65    | 2026-12-13 | Merged PGM202 (`DROP TABLE CASCADE` on existing table) into PGM201 and PGM204 (`TRUNCATE TABLE CASCADE` on existing table) into PGM203, and removed both as rules (3.0, breaking) (#568). A statement with `CASCADE` got two findings, one from each rule of the pair. PGM201 and PGM203 report MINOR as before without `CASCADE` and MAJOR with it, in one finding whose message says what `CASCADE` adds and lists the known FK dependencies as the removed rules did. The scope is unchanged: all four rules reported only an existing table (§4.2), and the `CASCADE` messages end with the unseen-table note on an unseen table, as those of PGM202 and PGM204 did. The MINOR findings are kept once per table as before; every statement with `CASCADE` is reported, as PGM202 and PGM204 reported it. PGM202 and PGM204 are listed with the removed rules in §4.1 and are not mapped to PGM201 and PGM203: a suppression comment naming one suppresses nothing. |
 | 1.66    | 2026-12-13 | Renumbered PGM028 (statement fails to parse) → PGM902 (#606). The rule reports that the linter could not read a statement, not what the SQL does, so it belongs with the meta-behaviors and not with unsafe DDL. Its section moved from §4.2 to the new §4.4 (Meta-behavior Rules), and `--explain` and `--list-rules` are now §4.5 and §4.6. PGM9xx is a rule family again, with PGM902 its only rule (§4.1); rules are listed with it last. PGM901 is not reused: it is a removed rule, so a 2.x `rules.disabled` entry or suppression comment that names it would have turned the new rule off without a word. PGM028 was never released, so it is not a removed rule: it is an unknown ID again and the next free PGM0xx ID. Severity, triggers and messages are unchanged apart from the ID. |
 | 1.67    | 2026-12-13 | Rule IDs are read in any letter case (#480). `--explain pgm001`, `disabled` and `enabled` under `[rules]`, and suppression comments (`suppress` and `suppress-file`, SQL and XML form) accept `pgm001` for `PGM001`; they matched the upper-case form only, so `--explain pgm001` exited 2 with `Unknown rule`, a lower-case ID in `[rules]` was a config error, and a lower-case ID in a suppression comment was warned about and suppressed nothing. The ID of a removed rule is read the same way: `pgm023` gives the warning and the `--explain` error of `PGM023`, and is accepted silently in a suppression comment. Output always shows the upper-case ID, and the message for an ID that names no rule shows it as written (§4.1, §4.5, §5.1, §6). The config error for such an ID in `[rules]` now names it, `unknown rule ID 'pgm999'` after the TOML location; it said `Matching variant not found`. Only the rule IDs changed: the directive `pgm-lint:suppress` is still matched exactly. |
+| 1.68    | 2026-12-13 | Removed the `blocker` severity (3.0, breaking) (#475). There are four severities, `INFO < MINOR < MAJOR < CRITICAL` (§4.1). No rule reported at `blocker` and no setting raises a rule's severity, so `fail_on = "blocker"` was accepted and could never fail a run, and the `--fail-on` help left the value out while the config reference, the README and the error message listed it. `blocker` in `cli.fail_on` or as `--fail-on` is an error (exit 2) whose message says it was removed in 3.0 and names the valid values: `critical`, `major`, `minor`, `info`, `none` (§6). An unknown `--fail-on` value is rejected before anything is linted, and by `github-review` before it calls the GitHub API; it was rejected after the findings were reported, and by `github-review` after the comments were posted. The message for an unknown value starts `unknown severity '...' in cli.fail_on` or `for --fail-on`; it was `invalid fail_on value` and `Unknown severity`. |

@@ -3,7 +3,7 @@
 //! Reads pg-migration-lint.toml configuration files.
 
 use crate::input::TransactionMode;
-use crate::rules::WrittenRuleId;
+use crate::rules::{Finding, Severity, WrittenRuleId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
@@ -116,6 +116,81 @@ impl UnknownOutputFormat {
             }
             Self::NeverExisted(name) => {
                 format!("unknown output format '{name}' {written}. Valid values: {valid}")
+            }
+        }
+    }
+}
+
+/// The exit code threshold: what `cli.fail_on` and `--fail-on` name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailOn {
+    /// `none`: findings never change the exit code.
+    Never,
+    /// A finding at this severity or a higher one makes the run exit 1.
+    AtOrAbove(Severity),
+}
+
+/// The severity 2.x accepted as a threshold although no finding ever had it.
+const REMOVED_BLOCKER_SEVERITY: &str = "blocker";
+
+impl FailOn {
+    /// Every value [`FailOn::parse`] accepts, highest threshold first.
+    pub const VALID_VALUES: [&'static str; 5] = ["critical", "major", "minor", "info", "none"];
+
+    /// Reads a threshold, ignoring ASCII case.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UnknownFailOn`] for any other value, telling a value that
+    /// was removed from one that never existed.
+    pub fn parse(value: &str) -> Result<Self, UnknownFailOn> {
+        if value.eq_ignore_ascii_case("none") {
+            return Ok(Self::Never);
+        }
+        if let Some(severity) = Severity::parse(value) {
+            return Ok(Self::AtOrAbove(severity));
+        }
+        if value.eq_ignore_ascii_case(REMOVED_BLOCKER_SEVERITY) {
+            return Err(UnknownFailOn::Removed(value.to_string()));
+        }
+        Err(UnknownFailOn::NeverExisted(value.to_string()))
+    }
+
+    /// Whether any of `findings` reaches the threshold.
+    pub fn is_reached_by(self, findings: &[Finding]) -> bool {
+        match self {
+            Self::Never => false,
+            Self::AtOrAbove(threshold) => {
+                findings.iter().any(|finding| finding.severity >= threshold)
+            }
+        }
+    }
+}
+
+/// A value that [`FailOn::parse`] does not accept, as it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnknownFailOn {
+    /// A value an earlier version had.
+    Removed(String),
+    /// A value no version had.
+    NeverExisted(String),
+}
+
+impl UnknownFailOn {
+    /// The error message, naming the valid values. `written` says where the
+    /// value stands, such as `in cli.fail_on` or `for --fail-on`.
+    pub fn message(&self, written: &str) -> String {
+        let valid = FailOn::VALID_VALUES.join(", ");
+        match self {
+            Self::Removed(value) => {
+                format!(
+                    "the severity '{value}' {written} was removed in 3.0. No finding ever had \
+                     it, so it never failed a run; write none to keep that. \
+                     Valid values: {valid}"
+                )
+            }
+            Self::NeverExisted(value) => {
+                format!("unknown severity '{value}' {written}. Valid values: {valid}")
             }
         }
     }
@@ -293,6 +368,18 @@ pub struct CliConfig {
     /// Exit non-zero if findings meet or exceed this severity
     #[serde(default = "default_fail_on")]
     pub fail_on: String,
+}
+
+impl CliConfig {
+    /// The exit code threshold that `fail_on` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Validation`] when `fail_on` is not a threshold.
+    pub fn fail_on_threshold(&self) -> Result<FailOn, ConfigError> {
+        FailOn::parse(&self.fail_on)
+            .map_err(|unknown| ConfigError::Validation(unknown.message("in cli.fail_on")))
+    }
 }
 
 impl Default for CliConfig {
@@ -831,7 +918,7 @@ const SECTION_CLI: &str = "\
     Exit non-zero if any finding meets or exceeds this severity.
     Set to \"none\" to always exit 0.
     Type: string
-    Values: \"blocker\", \"critical\", \"major\", \"minor\", \"info\", \"none\"
+    Values: \"critical\", \"major\", \"minor\", \"info\", \"none\"
     Default: \"critical\"
 ";
 
@@ -972,14 +1059,7 @@ impl Config {
 
     /// Validate configuration values.
     fn validate(&self) -> Result<(), ConfigError> {
-        let fail_on = &self.cli.fail_on;
-        if !fail_on.eq_ignore_ascii_case("none") && crate::rules::Severity::parse(fail_on).is_none()
-        {
-            return Err(ConfigError::Validation(format!(
-                "invalid fail_on value '{}'. Valid values: blocker, critical, major, minor, info, none",
-                fail_on
-            )));
-        }
+        self.cli.fail_on_threshold()?;
 
         self.output.report_formats()?;
 
@@ -1622,26 +1702,93 @@ mod tests {
     }
 
     #[test]
-    fn test_valid_fail_on_values() {
-        for value in &["blocker", "critical", "major", "minor", "info", "none"] {
-            let toml = format!("[cli]\nfail_on = \"{}\"", value);
-            assert!(
-                parse_and_validate(&toml).is_ok(),
-                "fail_on = '{}' should be valid",
-                value
+    fn every_valid_fail_on_value_is_accepted_in_any_letter_case() {
+        for value in FailOn::VALID_VALUES {
+            let mixed_case = format!("{}{}", value[..1].to_uppercase(), &value[1..]);
+            for written in [value.to_string(), value.to_uppercase(), mixed_case] {
+                let toml = format!("[cli]\nfail_on = \"{written}\"");
+                assert!(
+                    parse_and_validate(&toml).is_ok(),
+                    "fail_on = '{written}' should be valid"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_severity_is_a_valid_fail_on_value() {
+        for severity in [
+            Severity::Info,
+            Severity::Minor,
+            Severity::Major,
+            Severity::Critical,
+        ] {
+            let value = severity.to_string().to_lowercase();
+            assert!(FailOn::VALID_VALUES.contains(&value.as_str()), "{value}");
+            assert_eq!(FailOn::parse(&value), Ok(FailOn::AtOrAbove(severity)));
+        }
+        assert_eq!(FailOn::parse("none"), Ok(FailOn::Never));
+    }
+
+    #[test]
+    fn unknown_fail_on_is_rejected_with_the_valid_values() {
+        let error = parse_and_validate("[cli]\nfail_on = \"garbage\"").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: unknown severity 'garbage' in cli.fail_on. \
+             Valid values: critical, major, minor, info, none"
+        );
+    }
+
+    #[test]
+    fn fail_on_blocker_is_rejected_as_removed_in_3_0() {
+        for written in ["blocker", "BLOCKER"] {
+            let error = parse_and_validate(&format!("[cli]\nfail_on = \"{written}\"")).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Invalid configuration: the severity '{written}' in cli.fail_on was removed \
+                     in 3.0. No finding ever had it, so it never failed a run; write none to \
+                     keep that. Valid values: critical, major, minor, info, none"
+                )
             );
         }
     }
 
     #[test]
-    fn test_invalid_fail_on_rejected() {
-        let toml = "[cli]\nfail_on = \"garbage\"";
-        let err = parse_and_validate(toml).unwrap_err();
-        assert!(
-            err.to_string().contains("invalid fail_on"),
-            "Expected validation error, got: {}",
-            err
-        );
+    fn the_cli_config_reference_lists_exactly_the_valid_fail_on_values() {
+        let values_line = SECTION_CLI
+            .lines()
+            .find(|line| line.trim_start().starts_with("Values:"))
+            .expect("the fail_on entry lists its values");
+        let listed = FailOn::VALID_VALUES
+            .map(|value| format!("\"{value}\""))
+            .join(", ");
+        assert_eq!(values_line.trim(), format!("Values: {listed}"));
+    }
+
+    #[test]
+    fn fail_on_none_is_reached_by_no_finding_and_a_severity_by_findings_at_or_above_it() {
+        let finding = |severity| {
+            Finding::new(
+                crate::rules::RuleId::Pgm001,
+                severity,
+                "m".to_string(),
+                Path::new("a.sql"),
+                &crate::parser::ir::SourceSpan {
+                    start_line: 1,
+                    end_line: 1,
+                    start_offset: 0,
+                    end_offset: 0,
+                },
+            )
+        };
+        let findings = [finding(Severity::Minor), finding(Severity::Major)];
+
+        assert!(!FailOn::Never.is_reached_by(&findings));
+        assert!(!FailOn::AtOrAbove(Severity::Critical).is_reached_by(&findings));
+        assert!(FailOn::AtOrAbove(Severity::Major).is_reached_by(&findings));
+        assert!(FailOn::AtOrAbove(Severity::Info).is_reached_by(&findings));
     }
 
     #[test]

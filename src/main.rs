@@ -28,7 +28,9 @@ use std::path::PathBuf;
 mod github;
 mod paths;
 
-use pg_migration_lint::config::{MIGRATION_STRATEGIES, OutputFormat, unknown_value_message};
+use pg_migration_lint::config::{
+    FailOn, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
+};
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::SqlLoader;
@@ -37,7 +39,7 @@ use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_wr
 use pg_migration_lint::rules::{Rule, RuleId, WrittenRuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
-use pg_migration_lint::{Config, Finding, LintPipeline, Severity};
+use pg_migration_lint::{Config, Finding, LintPipeline};
 
 /// Default config file name used when --config is not explicitly provided.
 const DEFAULT_CONFIG_FILE: &str = "pg-migration-lint.toml";
@@ -237,6 +239,7 @@ fn run(args: Args) -> Result<bool> {
     // If using the default path and it doesn't exist, warn and use defaults.
     let config = load_config(&args.config)?;
     let formats = output_formats(args.format.as_deref(), &config)?;
+    let fail_on = fail_on_threshold(args.fail_on.as_deref(), &config)?;
 
     // Handle --validate-config early exit
     if args.validate_config {
@@ -279,8 +282,24 @@ fn run(args: Args) -> Result<bool> {
 
     eprintln!("pg-migration-lint: {} finding(s)", all_findings.len());
 
-    let fail_on_str = args.fail_on.as_deref().unwrap_or(&config.cli.fail_on);
-    exceeds_fail_on_threshold(&all_findings, fail_on_str)
+    Ok(fail_on.is_reached_by(&all_findings))
+}
+
+const FOR_THE_FAIL_ON_FLAG: &str = "for --fail-on";
+
+/// The exit code threshold of this run: the one `--fail-on` names, or else
+/// `config.cli.fail_on`.
+///
+/// # Errors
+///
+/// Returns an error when `--fail-on` names no threshold, or one that was
+/// removed. The value in the config is checked by
+/// `CliConfig::fail_on_threshold`.
+fn fail_on_threshold(fail_on_arg: Option<&str>, config: &Config) -> Result<FailOn> {
+    let Some(value) = fail_on_arg else {
+        return Ok(config.cli.fail_on_threshold()?);
+    };
+    FailOn::parse(value).map_err(|unknown| anyhow::anyhow!(unknown.message(FOR_THE_FAIL_ON_FLAG)))
 }
 
 const FOR_THE_FORMAT_FLAG: &str = "for --format";
@@ -518,31 +537,6 @@ fn normalize_report_paths(findings: &mut [Finding], config: &Config) {
             config.output.strip_prefix.as_deref(),
         );
     }
-}
-
-/// Parses `fail_on_str` (`"none"` or a [`Severity`] name) and reports
-/// whether any finding in `findings` meets or exceeds it.
-///
-/// Shared between the flat CLI mode's `--fail-on`/`config.cli.fail_on` exit
-/// code (`Ok(true)`/`Ok(false)`, see `run`) and the `github-review`
-/// subcommand's identical `--fail-on` handling ([`github::run`], which maps
-/// the `bool` to a `0`/`1` process exit code), so the two exit-code
-/// semantics never drift.
-///
-/// # Errors
-///
-/// Returns an error if `fail_on_str` is neither `"none"` nor a valid
-/// [`Severity`] name.
-fn exceeds_fail_on_threshold(findings: &[Finding], fail_on_str: &str) -> Result<bool> {
-    if fail_on_str.eq_ignore_ascii_case("none") {
-        return Ok(false);
-    }
-    let threshold = Severity::parse(fail_on_str).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Unknown severity '{fail_on_str}' for --fail-on. Valid values: blocker, critical, major, minor, info, none"
-        )
-    })?;
-    Ok(findings.iter().any(|f| f.severity >= threshold))
 }
 
 /// Load configuration from file.
@@ -884,6 +878,7 @@ mod load_migrations_tests {
 #[cfg(test)]
 mod repeated_findings_tests {
     use super::*;
+    use pg_migration_lint::Severity;
     use pg_migration_lint::input::{MigrationUnit, TransactionMode};
     use pg_migration_lint::parser::{
         ColumnDef, CreateTable, DeleteFrom, QualifiedName, SourceSpan, TablePersistence, TypeName,
@@ -1042,6 +1037,7 @@ mod repeated_findings_tests {
 #[cfg(test)]
 mod suppression_before_dedup_tests {
     use super::*;
+    use pg_migration_lint::Severity;
 
     const PARTITIONED_PARENTS_SQL: &str = "\
 CREATE TABLE measurements (id bigint NOT NULL) PARTITION BY RANGE (id);

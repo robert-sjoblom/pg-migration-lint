@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ''
   fail-on:
-    description: 'Severity threshold passed through as --fail-on (blocker/critical/major/minor/info/none). Optional; the tool defaults to critical when unset.'
+    description: 'Severity threshold passed through as --fail-on (critical/major/minor/info/none). Optional; the tool defaults to critical when unset.'
     required: false
     default: ''
   version:

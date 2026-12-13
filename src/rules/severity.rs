@@ -6,7 +6,6 @@ pub enum Severity {
     Minor,
     Major,
     Critical,
-    Blocker,
 }
 
 impl Severity {
@@ -17,8 +16,6 @@ impl Severity {
             "minor" => Some(Self::Minor),
             "major" => Some(Self::Major),
             "critical" => Some(Self::Critical),
-            "blocker" => Some(Self::Blocker),
-
             _ => None,
         }
     }
@@ -30,7 +27,6 @@ impl Severity {
             Severity::Minor => "Minor",
             Severity::Major => "Major",
             Severity::Critical => "Critical",
-            Severity::Blocker => "Blocker",
         }
     }
 }
@@ -42,7 +38,6 @@ impl std::fmt::Display for Severity {
             Severity::Minor => "MINOR",
             Severity::Major => "MAJOR",
             Severity::Critical => "CRITICAL",
-            Severity::Blocker => "BLOCKER",
         })
     }
 }
