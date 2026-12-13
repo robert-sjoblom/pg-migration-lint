@@ -72,9 +72,11 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
     match previous_end {
         None => "CONCURRENTLY cannot run inside a transaction. Run this migration \
                  outside one. Liquibase: runInTransaction=\"false\" on the changeset. \
-                 Plain SQL: once the migration tool runs the file outside a transaction, \
-                 tell the linter with run_in_transaction = false in the config (all files) \
-                 or -- pgm-lint:suppress-file PGM003 (this file)."
+                 Plain SQL: when the migration tool opens no transaction around the file, \
+                 tell the linter with transaction_mode in the config (all files): \
+                 \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" \
+                 for golang-migrate with x-multi-statement=true. Or acknowledge this file \
+                 with -- pgm-lint:suppress-file PGM003."
             .to_string(),
         Some(ToolTransactionEnd { keyword, line }) => format!(
             "CONCURRENTLY cannot run inside a transaction. The {keyword} on line {line} \
@@ -89,9 +91,10 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
 fn implicit_transaction_message() -> String {
     "CONCURRENTLY cannot run inside a transaction block. The migration tool sends this \
      file as one query, and PostgreSQL runs every statement of a query of several \
-     statements in a transaction block: a BEGIN in the file changes nothing, and a \
-     statement after a COMMIT runs in a new one. Move this statement to a migration \
-     file of its own that holds nothing else, not even a SET."
+     statements in a transaction block. Move this statement to a file of its own that \
+     holds nothing else. If the migration tool sends one statement at a time \
+     (golang-migrate with x-multi-statement=true), say so in the config: \
+     transaction_mode = \"one_statement_at_a_time\"."
         .to_string()
 }
 
@@ -144,10 +147,10 @@ mod tests {
         CREATE TABLE orders (id bigint PRIMARY KEY, code text UNIQUE, status text);
         CREATE INDEX orders_status_idx ON orders (status);";
 
-    fn findings_for_change(change: &str, run_in_transaction: bool) -> Vec<Finding> {
+    fn findings_for_change(change: &str, in_tool_transaction: bool) -> Vec<Finding> {
         let before = catalog_from_sql(ORDERS);
         let after = catalog_from_sql(&format!("{ORDERS}\n{change}"));
-        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: run_in_transaction);
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: in_tool_transaction);
         RuleId::Pgm003.check(&normalized(parse_sql(change)), &ctx)
     }
 
@@ -156,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_in_a_begin_block_without_run_in_transaction_fires() {
+    fn concurrently_in_a_begin_block_under_one_statement_at_a_time_fires() {
         let change = "BEGIN;
                       CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);
                       COMMIT;";
@@ -170,7 +173,7 @@ mod tests {
     #[case::drop_index("DROP INDEX CONCURRENTLY orders_status_idx;")]
     #[case::detach_partition("ALTER TABLE orders DETACH PARTITION orders_2024 CONCURRENTLY;")]
     #[case::reindex("REINDEX TABLE CONCURRENTLY orders;")]
-    fn each_concurrently_form_in_a_begin_block_without_run_in_transaction_fires(
+    fn each_concurrently_form_in_a_begin_block_under_one_statement_at_a_time_fires(
         #[case] concurrently: &str,
     ) {
         let change = format!(
@@ -210,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_after_a_commit_under_run_in_transaction_fires() {
+    fn concurrently_after_a_commit_under_one_transaction_per_file_fires() {
         let change = "ALTER TABLE orders ADD COLUMN note text;
                       COMMIT;
                       CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);";
@@ -220,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_after_a_rollback_under_run_in_transaction_names_the_rollback() {
+    fn concurrently_after_a_rollback_under_one_transaction_per_file_names_the_rollback() {
         let change = "ALTER TABLE orders ADD COLUMN note text;
                       ROLLBACK;
                       DROP INDEX CONCURRENTLY orders_status_idx;";
@@ -238,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_in_a_begin_block_after_a_commit_under_run_in_transaction_fires() {
+    fn concurrently_in_a_begin_block_after_a_commit_under_one_transaction_per_file_fires() {
         let change = "ALTER TABLE orders ADD COLUMN note text;
                       COMMIT;
                       BEGIN;
@@ -261,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn begin_block_wrapping_the_unit_under_run_in_transaction_reports_the_tool_transaction() {
+    fn begin_block_wrapping_the_unit_under_one_transaction_per_file_reports_the_tool_transaction() {
         let change = "BEGIN;
                       CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);
                       COMMIT;";
@@ -281,7 +284,9 @@ mod tests {
     #[rstest]
     #[case::commit("COMMIT;")]
     #[case::rollback("ROLLBACK;")]
-    fn concurrently_after_a_begin_block_without_run_in_transaction_no_finding(#[case] end: &str) {
+    fn concurrently_after_a_begin_block_under_one_statement_at_a_time_no_finding(
+        #[case] end: &str,
+    ) {
         let change = format!(
             "BEGIN;
              ALTER TABLE orders ADD COLUMN note text;
@@ -294,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_in_a_second_begin_block_without_run_in_transaction_fires() {
+    fn concurrently_in_a_second_begin_block_under_one_statement_at_a_time_fires() {
         let change = "BEGIN;
                       ALTER TABLE orders ADD COLUMN note text;
                       COMMIT;
@@ -307,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrently_statements_outside_a_begin_block_without_run_in_transaction_no_finding() {
+    fn concurrently_statements_outside_a_begin_block_under_one_statement_at_a_time_no_finding() {
         let change = "ALTER TABLE orders ADD COLUMN note text;
                       CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);
                       DROP INDEX CONCURRENTLY orders_status_idx;
@@ -344,11 +349,11 @@ mod tests {
     #[case::tool_transaction(true, "DROP INDEX CONCURRENTLY orders_code_key;", 1)]
     #[case::begin_block(false, "BEGIN;\nDROP INDEX CONCURRENTLY orders_code_key;\nCOMMIT;", 2)]
     fn drop_index_concurrently_of_a_constraint_index_in_a_transaction_fires(
-        #[case] run_in_transaction: bool,
+        #[case] in_tool_transaction: bool,
         #[case] change: &str,
         #[case] expected_line: usize,
     ) {
-        let findings = findings_for_change(change, run_in_transaction);
+        let findings = findings_for_change(change, in_tool_transaction);
         assert_eq!(finding_lines(&findings), [expected_line], "{findings:?}");
     }
 
@@ -403,10 +408,10 @@ mod tests {
                 finding.message,
                 "CONCURRENTLY cannot run inside a transaction block. The migration tool sends \
                  this file as one query, and PostgreSQL runs every statement of a query of \
-                 several statements in a transaction block: a BEGIN in the file changes \
-                 nothing, and a statement after a COMMIT runs in a new one. Move this \
-                 statement to a migration file of its own that holds nothing else, not even \
-                 a SET."
+                 several statements in a transaction block. Move this statement to a file \
+                 of its own that holds nothing else. If the migration tool sends one \
+                 statement at a time (golang-migrate with x-multi-statement=true), say so \
+                 in the config: transaction_mode = \"one_statement_at_a_time\"."
             );
         }
     }

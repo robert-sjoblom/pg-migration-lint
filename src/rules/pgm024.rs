@@ -351,9 +351,9 @@ mod tests {
         )
     }
 
-    fn finding_lines(sql: &str, run_in_transaction: bool) -> Vec<usize> {
+    fn finding_lines(sql: &str, in_tool_transaction: bool) -> Vec<usize> {
         let before = measurements_and_readings_partitioned();
-        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: run_in_transaction);
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: in_tool_transaction);
         rule_id()
             .check(&normalized(parse_sql(sql)), &ctx)
             .iter()
@@ -392,9 +392,9 @@ mod tests {
     )]
     fn no_finding_when_the_unit_drops_the_parent(
         #[case] sql: &str,
-        #[values(true, false)] run_in_transaction: bool,
+        #[values(true, false)] in_tool_transaction: bool,
     ) {
-        assert_eq!(finding_lines(sql, run_in_transaction), Vec::<usize>::new());
+        assert_eq!(finding_lines(sql, in_tool_transaction), Vec::<usize>::new());
     }
 
     #[rstest]
@@ -422,17 +422,17 @@ mod tests {
     fn fires_when_the_parent_outlives_the_unit(
         #[case] sql: &str,
         #[case] expected_finding_lines: &[usize],
-        #[values(true, false)] run_in_transaction: bool,
+        #[values(true, false)] in_tool_transaction: bool,
     ) {
         assert_eq!(
-            finding_lines(sql, run_in_transaction),
+            finding_lines(sql, in_tool_transaction),
             expected_finding_lines
         );
     }
 
-    fn findings_for(sql: &str, run_in_transaction: bool) -> Vec<Finding> {
+    fn findings_for(sql: &str, in_tool_transaction: bool) -> Vec<Finding> {
         let before = measurements_and_readings_partitioned();
-        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: run_in_transaction);
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", txn: in_tool_transaction);
         rule_id().check(&normalized(parse_sql(sql)), &ctx)
     }
 
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::run_in_transaction(
+    #[case::one_transaction_per_file(
         "DROP TABLE measurements_2023;\n\
          DROP TABLE readings_2023;",
         true
@@ -472,7 +472,7 @@ mod tests {
         "DROP TABLE measurements_2023, readings_2023;",
         false
     )]
-    #[case::begin_block_under_run_in_transaction(
+    #[case::begin_block_under_one_transaction_per_file(
         "BEGIN;\n\
          DROP TABLE measurements_2023;\n\
          DROP TABLE readings_2023;\n\
@@ -481,9 +481,9 @@ mod tests {
     )]
     fn each_finding_names_both_parents_locked_in_one_transaction(
         #[case] sql: &str,
-        #[case] run_in_transaction: bool,
+        #[case] in_tool_transaction: bool,
     ) {
-        let findings = findings_for(sql, run_in_transaction);
+        let findings = findings_for(sql, in_tool_transaction);
 
         assert_eq!(
             findings
@@ -563,7 +563,7 @@ mod tests {
          COMMIT;",
         false
     )]
-    #[case::commit_between_the_parents_under_run_in_transaction(
+    #[case::commit_between_the_parents_under_one_transaction_per_file(
         "DROP TABLE measurements_2023;\n\
          COMMIT;\n\
          DROP TABLE readings_2023;",
@@ -571,9 +571,9 @@ mod tests {
     )]
     fn two_parents_locked_in_separate_transactions_keep_the_single_parent_message(
         #[case] sql: &str,
-        #[case] run_in_transaction: bool,
+        #[case] in_tool_transaction: bool,
     ) {
-        let findings = findings_for(sql, run_in_transaction);
+        let findings = findings_for(sql, in_tool_transaction);
 
         assert_eq!(
             findings

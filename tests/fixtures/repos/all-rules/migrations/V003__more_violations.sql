@@ -8,7 +8,7 @@ CREATE TABLE settings (
     UNIQUE (key)
 );
 
--- PGM003: CONCURRENTLY inside transaction (SqlLoader sets run_in_transaction=true)
+-- PGM003: CONCURRENTLY inside transaction (transaction_mode is one_transaction_per_file)
 CREATE INDEX CONCURRENTLY idx_customers_customer_id ON customers (customer_id);
 
 -- PGM016: ADD PRIMARY KEY on existing table without prior unique constraint

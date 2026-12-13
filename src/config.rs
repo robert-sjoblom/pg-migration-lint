@@ -2,6 +2,7 @@
 //!
 //! Reads pg-migration-lint.toml configuration files.
 
+use crate::input::TransactionMode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
@@ -156,11 +157,33 @@ pub struct MigrationsConfig {
     #[serde(default = "default_schema")]
     pub default_schema: String,
 
-    /// Default `run_in_transaction` for plain SQL files: whether they run
-    /// inside a transaction by default.
-    /// When `None`, defaults to `true` (backward compatible).
-    #[serde(default)]
-    pub run_in_transaction: Option<bool>,
+    /// How the migration runner sends a plain SQL file to PostgreSQL: one of
+    /// [`TransactionMode::config_values`]. The Liquibase strategy does not
+    /// read it, as each changeset carries its own setting.
+    #[serde(
+        default = "default_transaction_mode",
+        deserialize_with = "transaction_mode_as_written"
+    )]
+    pub transaction_mode: String,
+}
+
+impl MigrationsConfig {
+    /// The transaction mode that `transaction_mode` names, which every plain
+    /// SQL file gets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Validation`] listing the valid values when
+    /// `transaction_mode` is none of them.
+    pub fn plain_sql_transaction_mode(&self) -> Result<TransactionMode, ConfigError> {
+        TransactionMode::from_config_value(&self.transaction_mode).ok_or_else(|| {
+            ConfigError::Validation(unknown_value_message(
+                "migrations.transaction_mode",
+                &self.transaction_mode,
+                &TransactionMode::config_values(),
+            ))
+        })
+    }
 }
 
 impl Default for MigrationsConfig {
@@ -169,7 +192,7 @@ impl Default for MigrationsConfig {
             paths: default_paths(),
             strategy: default_strategy(),
             default_schema: default_schema(),
-            run_in_transaction: None,
+            transaction_mode: default_transaction_mode(),
         }
     }
 }
@@ -406,6 +429,25 @@ fn default_strategy() -> String {
     "filename_lexicographic".to_string()
 }
 
+fn default_transaction_mode() -> String {
+    TransactionMode::DEFAULT_FOR_PLAIN_SQL
+        .config_value()
+        .to_string()
+}
+
+/// The `transaction_mode` value as the file has it, whatever its TOML type,
+/// so that `transaction_mode = true` is rejected with the valid values like
+/// any other unknown value.
+fn transaction_mode_as_written<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match toml::Value::deserialize(deserializer)? {
+        toml::Value::String(value) => value,
+        not_a_string => not_a_string.to_string(),
+    })
+}
+
 fn default_bridge_jar_path() -> Option<PathBuf> {
     Some(PathBuf::from("tools/liquibase-bridge.jar"))
 }
@@ -463,7 +505,7 @@ struct ConfigSection {
 const CONFIG_SECTIONS: &[ConfigSection] = &[
     ConfigSection {
         name: "migrations",
-        keys: &["paths", "strategy", "default_schema", "run_in_transaction"],
+        keys: &["paths", "strategy", "default_schema", "transaction_mode"],
         reference: SECTION_MIGRATIONS,
     },
     ConfigSection {
@@ -493,18 +535,100 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
     },
 ];
 
-/// The keys 2.x read and documented and never applied, as (section, key).
-/// None is a key of its section any more.
-const KEYS_REMOVED_IN_3_0: &[(&str, &str)] =
-    &[("migrations", "include"), ("migrations", "exclude")];
+/// A key 2.x had that is no key of its section any more.
+struct RemovedKey {
+    section: &'static str,
+    key: &'static str,
+    /// What the writer of the key does now, given the value written and the
+    /// keys of the section it is written in. It follows
+    /// "{section}.{key} was removed in 3.0. " in the message.
+    advice: fn(&toml::de::DeValue<'_>, &toml::de::DeTable<'_>) -> String,
+}
 
-/// What to tell the writer of `key` in `[section]`.
-fn message_for_key_not_in_section(section: &ConfigSection, key: &str) -> String {
-    if KEYS_REMOVED_IN_3_0.contains(&(section.name, key)) {
+/// Every key removed in 3.0.
+const KEYS_REMOVED_IN_3_0: &[RemovedKey] = &[
+    RemovedKey {
+        section: "migrations",
+        key: "include",
+        advice: advice_for_a_key_that_never_had_an_effect,
+    },
+    RemovedKey {
+        section: "migrations",
+        key: "exclude",
+        advice: advice_for_a_key_that_never_had_an_effect,
+    },
+    RemovedKey {
+        section: "migrations",
+        key: "run_in_transaction",
+        advice: advice_for_run_in_transaction,
+    },
+];
+
+fn advice_for_a_key_that_never_had_an_effect(
+    _written: &toml::de::DeValue<'_>,
+    _section: &toml::de::DeTable<'_>,
+) -> String {
+    "It never had any effect; delete it from the configuration file".to_string()
+}
+
+/// What to do about a `run_in_transaction` line that has the value `written`
+/// in the `[migrations]` section `migrations`. The Liquibase strategy never
+/// read the key. For plain SQL, `true` was written both for a runner that
+/// wraps each file in a transaction and for golang-migrate, which does not,
+/// so it has no single successor.
+fn advice_for_run_in_transaction(
+    written: &toml::de::DeValue<'_>,
+    migrations: &toml::de::DeTable<'_>,
+) -> String {
+    let written_in_section = |key: &str| {
+        migrations
+            .iter()
+            .find(|(name, _)| name.get_ref() == key)
+            .map(|(_, value)| value.get_ref())
+    };
+    if written_in_section("strategy").and_then(|strategy| strategy.as_str()) == Some("liquibase") {
+        return "It was never read under strategy = \"liquibase\", where the bridge gives the \
+                setting per changeset; delete this line"
+            .to_string();
+    }
+    if written_in_section("transaction_mode").is_some() {
+        return "Delete this line; transaction_mode is already set".to_string();
+    }
+    match written.as_bool() {
+        Some(true) => "Write transaction_mode in its place. \
+             If the runner really wraps each file in a transaction: \
+             transaction_mode = \"one_transaction_per_file\". \
+             golang-migrate does not: for it write \
+             transaction_mode = \"one_query_per_file\", which is what it does unless \
+             x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" \
+             with x-multi-statement=true"
+            .to_string(),
+        Some(false) => "Write transaction_mode = \"one_statement_at_a_time\" in its place, \
+             which is the same behaviour"
+            .to_string(),
+        None => format!(
+            "Write transaction_mode in its place, with one of: {}",
+            TransactionMode::config_values().join(", ")
+        ),
+    }
+}
+
+/// What to tell the writer of `key` in `[section]`, who gave it the value
+/// `written` next to the other keys of `section_as_written`.
+fn message_for_key_not_in_section(
+    section: &ConfigSection,
+    key: &str,
+    written: &toml::de::DeValue<'_>,
+    section_as_written: &toml::de::DeTable<'_>,
+) -> String {
+    if let Some(removed) = KEYS_REMOVED_IN_3_0
+        .iter()
+        .find(|removed| removed.section == section.name && removed.key == key)
+    {
         return format!(
-            "{}.{key} was removed in 3.0. It never had any effect; \
-             delete it from the configuration file",
-            section.name
+            "{}.{key} was removed in 3.0. {}",
+            section.name,
+            (removed.advice)(written, section_as_written)
         );
     }
     format!(
@@ -578,13 +702,13 @@ fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String>
         let toml::de::DeValue::Table(keys) = value.get_ref() else {
             continue;
         };
-        for key in keys
-            .keys()
-            .filter(|key| !known.keys.contains(&key.get_ref().as_ref()))
+        for (key, written) in keys
+            .iter()
+            .filter(|(key, _)| !known.keys.contains(&key.get_ref().as_ref()))
         {
             unknown.push((
                 key.span().start,
-                message_for_key_not_in_section(known, key.get_ref()),
+                message_for_key_not_in_section(known, key.get_ref(), written.get_ref(), keys),
             ));
         }
     }
@@ -624,10 +748,27 @@ const SECTION_MIGRATIONS: &str = "\
     Type: string
     Default: \"public\"
 
-  run_in_transaction = true
-    Whether plain SQL files run inside a transaction by default.
-    Type: boolean (optional)
-    Default: true (when absent)
+  transaction_mode = \"one_transaction_per_file\"
+    How the migration runner sends a plain SQL file to PostgreSQL, which
+    decides the transaction each statement runs in. PGM003 and PGM024
+    read it. The \"liquibase\" strategy ignores it: each changeset carries
+    its own runInTransaction.
+      \"one_query_per_file\": the runner opens no transaction and sends
+        the file as one query. golang-migrate does this unless
+        x-multi-statement is on. PostgreSQL runs a file of one statement
+        outside a transaction block, and a file of several statements
+        inside one.
+      \"one_statement_at_a_time\": the runner opens no transaction and
+        sends each statement on its own. golang-migrate does this with
+        x-multi-statement=true. Each statement is a transaction of its
+        own unless the file opens one with BEGIN.
+      \"one_transaction_per_file\": the runner opens a transaction and
+        runs the file in it. golang-migrate never does.
+    Type: string
+    Values: \"one_query_per_file\", \"one_statement_at_a_time\",
+      \"one_transaction_per_file\"
+    Any other value is a config error.
+    Default: \"one_transaction_per_file\"
 ";
 
 const SECTION_LIQUIBASE: &str = "\
@@ -864,6 +1005,7 @@ impl Config {
             &self.liquibase.strategy,
             &LIQUIBASE_STRATEGIES,
         )?;
+        self.migrations.plain_sql_transaction_mode()?;
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
         let mut conflicting: Vec<String> = self
@@ -1010,7 +1152,7 @@ mod tests {
             ),
             [
                 "line 2: unknown key 'path' in [migrations]. Valid keys: paths, strategy, \
-                 default_schema, run_in_transaction",
+                 default_schema, transaction_mode",
                 "line 4: unknown key 'format' in [output]. Valid keys: formats, dir, \
                  strip_prefix, group_threshold",
                 "line 6: unknown key 'failon' in [cli]. Valid keys: fail_on",
@@ -1113,13 +1255,123 @@ mod tests {
 
     #[test]
     fn no_removed_key_is_a_key_of_its_section() {
-        for (section_name, key) in KEYS_REMOVED_IN_3_0 {
+        for removed in KEYS_REMOVED_IN_3_0 {
             let section = CONFIG_SECTIONS
                 .iter()
-                .find(|section| section.name == *section_name)
-                .unwrap_or_else(|| panic!("[{section_name}] is not a section"));
-            assert!(!section.keys.contains(key), "{section_name}.{key}");
+                .find(|section| section.name == removed.section)
+                .unwrap_or_else(|| panic!("[{}] is not a section", removed.section));
+            assert!(
+                !section.keys.contains(&removed.key),
+                "{}.{}",
+                removed.section,
+                removed.key
+            );
         }
+    }
+
+    const RUN_IN_TRANSACTION_TRUE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
+        in 3.0. Write transaction_mode in its place. If the runner really wraps each file in a \
+        transaction: transaction_mode = \"one_transaction_per_file\". golang-migrate does not: \
+        for it write transaction_mode = \"one_query_per_file\", which is what it does unless \
+        x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" with \
+        x-multi-statement=true";
+    const RUN_IN_TRANSACTION_FALSE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
+        in 3.0. Write transaction_mode = \"one_statement_at_a_time\" in its place, which is the \
+        same behaviour";
+    const RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE: &str = "migrations.run_in_transaction \
+        was removed in 3.0. It was never read under strategy = \"liquibase\", where the bridge \
+        gives the setting per changeset; delete this line";
+
+    #[rstest::rstest]
+    #[case::written_true(
+        "[migrations]\nrun_in_transaction = true\n",
+        2,
+        RUN_IN_TRANSACTION_TRUE_WAS_REMOVED
+    )]
+    #[case::written_false(
+        "[migrations]\npaths = [\"db\"]\nrun_in_transaction = false\n",
+        3,
+        RUN_IN_TRANSACTION_FALSE_WAS_REMOVED
+    )]
+    #[case::dotted_key(
+        "migrations.run_in_transaction = false\n",
+        1,
+        RUN_IN_TRANSACTION_FALSE_WAS_REMOVED
+    )]
+    #[case::inline_table(
+        "migrations = { run_in_transaction = true }\n",
+        1,
+        RUN_IN_TRANSACTION_TRUE_WAS_REMOVED
+    )]
+    #[case::not_a_boolean(
+        "[migrations]\nrun_in_transaction = \"no\"\n",
+        2,
+        "migrations.run_in_transaction was removed in 3.0. Write transaction_mode in its \
+         place, with one of: one_query_per_file, one_statement_at_a_time, \
+         one_transaction_per_file"
+    )]
+    fn run_in_transaction_is_rejected_with_the_transaction_mode_for_the_value_written(
+        #[case] toml_str: &str,
+        #[case] line: usize,
+        #[case] removed: &str,
+    ) {
+        let error = parse_and_validate(toml_str).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid configuration: line {line}: {removed}")
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::old_key_last(
+        "[migrations]\ntransaction_mode = \"one_statement_at_a_time\"\nrun_in_transaction = false\n",
+        3
+    )]
+    #[case::old_key_first(
+        "[migrations]\nrun_in_transaction = true\ntransaction_mode = \"one_query_per_file\"\n",
+        2
+    )]
+    fn run_in_transaction_next_to_transaction_mode_is_rejected_as_a_line_to_delete(
+        #[case] toml_str: &str,
+        #[case] line: usize,
+    ) {
+        assert_eq!(
+            unknown_key_messages(toml_str),
+            [format!(
+                "line {line}: migrations.run_in_transaction was removed in 3.0. \
+                 Delete this line; transaction_mode is already set"
+            )]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::written_true(
+        "[migrations]\nstrategy = \"liquibase\"\nrun_in_transaction = true\n",
+        3
+    )]
+    #[case::written_false(
+        "[migrations]\nrun_in_transaction = false\nstrategy = \"liquibase\"\n",
+        2
+    )]
+    #[case::not_a_boolean(
+        "[migrations]\nstrategy = \"liquibase\"\nrun_in_transaction = \"no\"\n",
+        3
+    )]
+    #[case::next_to_transaction_mode(
+        "[migrations]\nstrategy = \"liquibase\"\ntransaction_mode = \"one_query_per_file\"\nrun_in_transaction = true\n",
+        4
+    )]
+    fn run_in_transaction_under_the_liquibase_strategy_is_rejected_as_never_read(
+        #[case] toml_str: &str,
+        #[case] line: usize,
+    ) {
+        assert_eq!(
+            unknown_key_messages(toml_str),
+            [format!(
+                "line {line}: {RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE}"
+            )]
+        );
     }
 
     #[rstest::rstest]
@@ -1195,7 +1447,7 @@ mod tests {
                 paths: default_paths(),
                 strategy: default_strategy(),
                 default_schema: default_schema(),
-                run_in_transaction: Some(true),
+                transaction_mode: default_transaction_mode(),
             },
             liquibase: LiquibaseConfig {
                 bridge_jar_path: default_bridge_jar_path(),
@@ -1244,7 +1496,7 @@ mod tests {
             paths = [\"db\"]\n\
             strategy = \"liquibase\"\n\
             default_schema = \"app\"\n\
-            run_in_transaction = false\n\
+            transaction_mode = \"one_statement_at_a_time\"\n\
             [liquibase]\n\
             bridge_jar_path = \"bridge.jar\"\n\
             binary_path = \"liquibase\"\n\
@@ -1267,12 +1519,17 @@ mod tests {
 
     #[test]
     fn migrations_section_without_paths_gets_the_default_paths() {
-        let config = parse_and_validate("[migrations]\nrun_in_transaction = false\n").unwrap();
+        let config =
+            parse_and_validate("[migrations]\ntransaction_mode = \"one_statement_at_a_time\"\n")
+                .unwrap();
         assert_eq!(
             config.migrations.paths,
             vec![PathBuf::from("db/migrations")]
         );
-        assert_eq!(config.migrations.run_in_transaction, Some(false));
+        assert_eq!(
+            config.migrations.plain_sql_transaction_mode().unwrap(),
+            TransactionMode::OneStatementAtATime
+        );
     }
 
     #[test]
@@ -1532,31 +1789,83 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn test_run_in_transaction_defaults_to_none() {
-        let config = Config::default();
-        assert_eq!(config.migrations.run_in_transaction, None);
+    #[rstest::rstest]
+    #[case("one_query_per_file", TransactionMode::OneQueryPerFile)]
+    #[case("one_statement_at_a_time", TransactionMode::OneStatementAtATime)]
+    #[case("one_transaction_per_file", TransactionMode::OneTransactionPerFile)]
+    fn each_transaction_mode_value_names_its_mode(
+        #[case] value: &str,
+        #[case] expected: TransactionMode,
+    ) {
+        let toml = format!("[migrations]\ntransaction_mode = \"{value}\"");
+        let config = parse_and_validate(&toml).unwrap();
+        assert_eq!(
+            config.migrations.plain_sql_transaction_mode().unwrap(),
+            expected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::no_file_content("")]
+    #[case::migrations_section_without_the_key(
+        "[migrations]\nstrategy = \"filename_lexicographic\""
+    )]
+    fn absent_transaction_mode_is_one_transaction_per_file(#[case] toml: &str) {
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(
+            config.migrations.transaction_mode,
+            "one_transaction_per_file"
+        );
+        assert_eq!(
+            config.migrations.plain_sql_transaction_mode().unwrap(),
+            TransactionMode::OneTransactionPerFile
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::old_value("true")]
+    #[case::hyphenated("one-query-per-file")]
+    #[case::other_letter_case("One_Query_Per_File")]
+    #[case::empty("")]
+    fn unknown_transaction_mode_is_rejected_with_the_valid_values(#[case] value: &str) {
+        let toml = format!("[migrations]\ntransaction_mode = \"{value}\"");
+        let error = parse_and_validate(&toml).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: unknown migrations.transaction_mode '{value}'. \
+                 Valid values: one_query_per_file, one_statement_at_a_time, \
+                 one_transaction_per_file"
+            )
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::boolean("true", "true")]
+    #[case::integer("1", "1")]
+    #[case::array("[\"one_query_per_file\"]", "[\"one_query_per_file\"]")]
+    fn transaction_mode_that_is_not_a_string_is_rejected_with_the_valid_values(
+        #[case] written: &str,
+        #[case] reported: &str,
+    ) {
+        let error = parse_and_validate(&format!("[migrations]\ntransaction_mode = {written}\n"))
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: unknown migrations.transaction_mode '{reported}'. \
+                 Valid values: one_query_per_file, one_statement_at_a_time, \
+                 one_transaction_per_file"
+            )
+        );
     }
 
     #[test]
-    fn test_run_in_transaction_parses_true() {
-        let toml = "[migrations]\nrun_in_transaction = true";
-        let config = parse_and_validate(toml).unwrap();
-        assert_eq!(config.migrations.run_in_transaction, Some(true));
-    }
-
-    #[test]
-    fn test_run_in_transaction_parses_false() {
-        let toml = "[migrations]\nrun_in_transaction = false";
-        let config = parse_and_validate(toml).unwrap();
-        assert_eq!(config.migrations.run_in_transaction, Some(false));
-    }
-
-    #[test]
-    fn test_run_in_transaction_absent_is_none() {
-        let toml = "[migrations]\nstrategy = \"filename_lexicographic\"";
-        let config = parse_and_validate(toml).unwrap();
-        assert_eq!(config.migrations.run_in_transaction, None);
+    fn transaction_mode_is_accepted_under_the_liquibase_strategy() {
+        let toml =
+            "[migrations]\nstrategy = \"liquibase\"\ntransaction_mode = \"one_query_per_file\"";
+        assert!(parse_and_validate(toml).is_ok());
     }
 
     // --- resolve_paths tests ---
@@ -1775,8 +2084,8 @@ mod tests {
             "migrations.default_schema"
         );
         assert_eq!(
-            config.migrations.run_in_transaction, None,
-            "migrations.run_in_transaction"
+            config.migrations.transaction_mode, "one_transaction_per_file",
+            "migrations.transaction_mode"
         );
 
         // liquibase

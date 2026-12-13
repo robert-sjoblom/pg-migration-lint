@@ -1231,6 +1231,196 @@ fn a_removed_migrations_key_exits_2_saying_it_never_had_any_effect(
     assert!(output.stdout.is_empty());
 }
 
+const RUN_IN_TRANSACTION_TRUE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
+    in 3.0. Write transaction_mode in its place. If the runner really wraps each file in a \
+    transaction: transaction_mode = \"one_transaction_per_file\". golang-migrate does not: for \
+    it write transaction_mode = \"one_query_per_file\", which is what it does unless \
+    x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" with \
+    x-multi-statement=true";
+const RUN_IN_TRANSACTION_FALSE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
+    in 3.0. Write transaction_mode = \"one_statement_at_a_time\" in its place, which is the \
+    same behaviour";
+const RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE: &str = "migrations.run_in_transaction was \
+    removed in 3.0. It was never read under strategy = \"liquibase\", where the bridge gives the \
+    setting per changeset; delete this line";
+
+#[rstest::rstest]
+#[case::written_true("filename_lexicographic", "true", RUN_IN_TRANSACTION_TRUE_WAS_REMOVED)]
+#[case::written_false(
+    "filename_lexicographic",
+    "false",
+    RUN_IN_TRANSACTION_FALSE_WAS_REMOVED
+)]
+#[case::liquibase_written_true("liquibase", "true", RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE)]
+#[case::liquibase_written_false(
+    "liquibase",
+    "false",
+    RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE
+)]
+fn run_in_transaction_exits_2_with_the_advice_for_the_strategy_and_the_value_written(
+    #[case] strategy: &str,
+    #[case] written: &str,
+    #[case] removed: &str,
+    #[values(&[], &["--validate-config"])] flags: &[&str],
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(tmp.path().join("migrations")).expect("create migrations dir");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"migrations\"]\nstrategy = \"{strategy}\"\n\
+             run_in_transaction = {written}\n"
+        ),
+    )
+    .expect("write config");
+
+    let config = config_path.to_string_lossy();
+    let mut args = vec!["--config", &*config];
+    args.extend_from_slice(flags);
+    let output = run_lint(&args);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "Error: Failed to load configuration from {}: Invalid configuration: \
+             line 4: {removed}\n",
+            config_path.display()
+        )
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn unknown_transaction_mode_exits_2_and_lists_the_valid_ones() {
+    assert_strategy_config_exits_2(
+        "transaction_mode = \"statement_at_a_time\"\n",
+        &[],
+        "unknown migrations.transaction_mode 'statement_at_a_time'. Valid values: \
+         one_query_per_file, one_statement_at_a_time, one_transaction_per_file",
+    );
+}
+
+#[test]
+fn boolean_transaction_mode_exits_2_and_lists_the_valid_ones() {
+    assert_strategy_config_exits_2(
+        "transaction_mode = true\n",
+        &[],
+        "unknown migrations.transaction_mode 'true'. Valid values: \
+         one_query_per_file, one_statement_at_a_time, one_transaction_per_file",
+    );
+}
+
+const FILE_OF_ONE_CONCURRENTLY_STATEMENT: &str = "V002__index_orders_status.sql";
+const FILE_OF_A_SET_AND_A_CONCURRENTLY_STATEMENT: &str = "V003__index_orders_code.sql";
+
+fn files_pgm003_reports_in_the_transaction_modes_fixture(migrations_settings: &str) -> Vec<String> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = fixture_path("transaction-modes").join("migrations");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\n{migrations_settings}",
+            migrations.display()
+        ),
+    )
+    .expect("write config");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--format",
+        "text",
+        "--fail-on",
+        "none",
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("CRITICAL PGM003 "))
+        .map(|line| {
+            let location = line.rsplit('/').next().unwrap_or(line);
+            location.split(':').next().unwrap_or(location).to_string()
+        })
+        .collect()
+}
+
+#[rstest::rstest]
+#[case::key_absent("")]
+#[case::key_written("transaction_mode = \"one_transaction_per_file\"\n")]
+fn one_transaction_per_file_reports_concurrently_alone_in_a_file_and_beside_a_statement(
+    #[case] migrations_settings: &str,
+) {
+    assert_eq!(
+        files_pgm003_reports_in_the_transaction_modes_fixture(migrations_settings),
+        [
+            FILE_OF_ONE_CONCURRENTLY_STATEMENT,
+            FILE_OF_A_SET_AND_A_CONCURRENTLY_STATEMENT
+        ]
+    );
+}
+
+#[test]
+fn one_query_per_file_reports_concurrently_only_beside_another_statement() {
+    assert_eq!(
+        files_pgm003_reports_in_the_transaction_modes_fixture(
+            "transaction_mode = \"one_query_per_file\"\n"
+        ),
+        [FILE_OF_A_SET_AND_A_CONCURRENTLY_STATEMENT]
+    );
+}
+
+#[test]
+fn one_statement_at_a_time_reports_no_concurrently_statement_outside_a_begin_block() {
+    assert_eq!(
+        files_pgm003_reports_in_the_transaction_modes_fixture(
+            "transaction_mode = \"one_statement_at_a_time\"\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_query_per_file_message_names_the_setting_for_one_statement_at_a_time() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = fixture_path("transaction-modes").join("migrations");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"{}\"]\ntransaction_mode = \"one_query_per_file\"\n",
+            migrations.display()
+        ),
+    )
+    .expect("write config");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--format",
+        "text",
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "stdout: {stdout}");
+    assert!(
+        stdout.contains(
+            "  CONCURRENTLY cannot run inside a transaction block. The migration tool sends \
+             this file as one query, and PostgreSQL runs every statement of a query of several \
+             statements in a transaction block. Move this statement to a file of its own that \
+             holds nothing else. If the migration tool sends one statement at a time \
+             (golang-migrate with x-multi-statement=true), say so in the config: \
+             transaction_mode = \"one_statement_at_a_time\".\n"
+        ),
+        "stdout: {stdout}"
+    );
+}
+
 #[test]
 fn a_config_error_in_the_default_config_file_names_that_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -2006,8 +2196,11 @@ fn migrations_section_without_paths_lints_the_default_migrations_dir() {
     )
     .expect("write migration");
     let config_path = tmp.path().join("pg-migration-lint.toml");
-    std::fs::write(&config_path, "[migrations]\nrun_in_transaction = false\n")
-        .expect("write config");
+    std::fs::write(
+        &config_path,
+        "[migrations]\ntransaction_mode = \"one_statement_at_a_time\"\n",
+    )
+    .expect("write config");
 
     let output = run_lint(&[
         "--config",

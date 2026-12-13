@@ -58,9 +58,8 @@ pub fn make_ctx_with_mode<'a>(
 /// // names them (`"orders"` is `public.orders`):
 /// lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["orders"]);
 ///
-/// // With a `run_in_transaction` boolean: `true` is
-/// // `TransactionMode::OneTransactionPerFile`, `false` is
-/// // `TransactionMode::OneStatementAtATime`.
+/// // With a boolean: `txn: true` is `TransactionMode::OneTransactionPerFile`,
+/// // `txn: false` is `TransactionMode::OneStatementAtATime`.
 /// lint_ctx!(ctx, &before, &after, "migrations/001.sql", txn: false);
 ///
 /// // With an explicit transaction mode:
