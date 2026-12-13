@@ -669,7 +669,9 @@ impl fmt::Display for QualifiedName {
 pub struct ColumnDef {
     pub name: String,
     pub type_name: TypeName,
-    pub nullable: bool, // true = nullable (default), false = NOT NULL
+    /// False when the column is NOT NULL: declared so, or implicitly, as an
+    /// inline `PRIMARY KEY`, a `serial` type or an identity column.
+    pub nullable: bool,
     pub default_expr: Option<DefaultExpr>,
     /// True if this column has an inline PRIMARY KEY constraint. The parser
     /// also promotes that key to a `TableConstraint::PrimaryKey` (in

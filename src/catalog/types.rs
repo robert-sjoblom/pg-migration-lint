@@ -700,6 +700,11 @@ fn written_identifier(text: &str) -> Option<String> {
 pub struct ColumnState {
     pub name: String,
     pub type_name: TypeName, // Reuses the IR type
+    /// False for a column that is NOT NULL: declared so, made so by `SET NOT
+    /// NULL`, or created as a `serial` or identity column, which PostgreSQL
+    /// makes NOT NULL. `DROP NOT NULL` makes it true for any column, although
+    /// PostgreSQL rejects that on an identity column. A column a table-level
+    /// `PRIMARY KEY` names is not made NOT NULL here.
     pub nullable: bool,
     pub has_default: bool,
     pub default_expr: Option<DefaultExpr>, // Reuses the IR type

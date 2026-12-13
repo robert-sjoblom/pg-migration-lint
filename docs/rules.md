@@ -628,7 +628,7 @@ See also [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 
 Detects `ALTER TABLE ... ADD PRIMARY KEY` on an existing table that doesn't use `USING INDEX`. Without `USING INDEX`, PostgreSQL builds a new index under ACCESS EXCLUSIVE lock, even if a matching unique index already exists.
 
-Additionally, even with `USING INDEX`, if any PK columns are nullable, PostgreSQL implicitly runs `SET NOT NULL` under ACCESS EXCLUSIVE lock.
+Additionally, even with `USING INDEX`, if any PK columns are nullable, PostgreSQL implicitly runs `SET NOT NULL` under ACCESS EXCLUSIVE lock. A `serial` or identity column is already NOT NULL and is not reported, unless `DROP NOT NULL` was run on it.
 
 **Example** (bad):
 ```sql
@@ -1454,6 +1454,8 @@ Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg
 **Severity**: Info
 
 Detects `CREATE TABLE` (non-temporary) that results in a table without a primary key but with at least one UNIQUE constraint, or unique index that is not partial and has no expressions, where all constituent columns are NOT NULL, after the entire file is processed. This is functionally equivalent to a PK but less conventional.
+
+A `smallserial`, `serial` or `bigserial` column and a `GENERATED ... AS IDENTITY` column are NOT NULL without the keyword, so a table whose only key is `id bigserial UNIQUE` or `id bigint GENERATED ALWAYS AS IDENTITY UNIQUE` is reported too.
 
 **Example** (flagged):
 ```sql
