@@ -10,7 +10,7 @@ pub(super) const DESCRIPTION: &str =
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm508.md");
 
-pub(super) const DEFAULT_SEVERITY: Severity = Severity::Info;
+pub(super) const DEFAULT_SEVERITY: Severity = Severity::Minor;
 
 pub(super) fn check(
     rule: impl Rule,
