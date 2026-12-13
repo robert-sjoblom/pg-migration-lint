@@ -1,8 +1,11 @@
 #![doc = include_str!("docs/pgm006.md")]
 
+use crate::catalog::Catalog;
+use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::names::ResolvedName;
 use crate::parser::ir::{
-    AlterTableAction, ColumnDef, DefaultExpr, GeneratedColumn, IrNode, Located, SourceSpan,
+    AlterTable, AlterTableAction, ColumnDef, DefaultExpr, GeneratedColumn, IrNode, Located,
+    SourceSpan,
 };
 use crate::rules::fn_volatility::{self, FnVolatility};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -26,19 +29,20 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
-
-    for stmt in statements {
-        // CREATE TABLE is intentionally skipped: no existing rows means no rewrite.
-        if let IrNode::AlterTable(at) = &stmt.node {
-            // Skip tables created in this changeset — no existing rows to rewrite.
-            let table_key = at.name.relation();
-            if ctx.is_created_in_change(table_key) {
-                continue;
+    map_with_state_before_if_needed(
+        ctx.catalog_before,
+        statements,
+        has_set_expression,
+        |catalog_before_statement, stmt| {
+            let IrNode::AlterTable(at) = &stmt.node else {
+                return Vec::new();
+            };
+            if ctx.is_created_in_change(at.name.relation()) {
+                return Vec::new();
             }
-
-            for action in &at.actions {
-                let finding = match action {
+            at.actions
+                .iter()
+                .filter_map(|action| match action {
                     AlterTableAction::AddColumn(col) => {
                         check_column(col, &at.name, &rule, ctx.file, &stmt.span)
                     }
@@ -53,16 +57,116 @@ pub(super) fn check(
                         ctx.file,
                         &stmt.span,
                     ),
+                    AlterTableAction::SetExpression { column_name } => check_set_expression(
+                        column_name,
+                        at,
+                        catalog_before_statement,
+                        &rule,
+                        ctx.file,
+                        &stmt.span,
+                    ),
                     _ => None,
-                };
-                if let Some(finding) = finding {
-                    findings.push(ctx.with_unseen_table_note(&at.name, finding));
-                }
-            }
-        }
+                })
+                .map(|finding| ctx.with_unseen_table_note(&at.name, finding))
+                .collect()
+        },
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn has_set_expression(node: &IrNode) -> bool {
+    matches!(node, IrNode::AlterTable(at) if at.actions.iter().any(|action| {
+        matches!(action, AlterTableAction::SetExpression { .. })
+    }))
+}
+
+/// Check `ALTER COLUMN ... SET EXPRESSION`, which rewrites the table unless
+/// the column is a virtual generated column. The statement does not say
+/// which kind the column is, so only a column the linter knows to be
+/// virtual is let through: one that is virtual in `catalog_before_statement`
+/// or that the same `ALTER TABLE` adds as virtual. A column the catalog does
+/// not have, such as any column of an unseen table, is reported.
+///
+/// With `ONLY` on a partitioned table the statement changes the parent's
+/// expression and no partition, so nothing is rewritten. It is still
+/// reported when an index of the table depends on the column
+/// (`IndexState::depends_on_column`), because the statement then leaves
+/// that index unreadable on the existing partitions
+/// (`verify/tests/rewrites/pgm006_set_expression_rewrite.sql`).
+fn check_set_expression(
+    column_name: &str,
+    alter_table: &AlterTable,
+    catalog_before_statement: &Catalog,
+    rule: &impl Rule,
+    file: &Path,
+    span: &SourceSpan,
+) -> Option<Finding> {
+    let table = catalog_before_statement.get_table(alter_table.name.relation());
+    let column_before_statement = table.and_then(|table| table.get_column(column_name));
+    let added_by_statement = alter_table.actions.iter().find_map(|action| match action {
+        AlterTableAction::AddColumn(col) if col.name == column_name => Some(col),
+        _ => None,
+    });
+    let is_virtual = column_before_statement.is_some_and(|column| column.is_virtual_generated)
+        || added_by_statement
+            .is_some_and(|col| col.generated == Some(GeneratedColumn::VirtualExpression));
+    if is_virtual {
+        return None;
     }
 
-    findings
+    let col = column_name;
+    let table_name = alter_table.name.display_name();
+
+    if alter_table.only
+        && let Some(partitioned) = table.filter(|table| table.is_partitioned)
+    {
+        if partitioned
+            .indexes_depending_on_column(column_name)
+            .is_empty()
+        {
+            return None;
+        }
+        return Some(rule.make_finding(
+            format!(
+                "SET EXPRESSION with ONLY on stored generated column '{col}' of partitioned \
+                 table '{table_name}', which has an index that involves the column, leaves \
+                 that index unreadable on every existing partition. With a btree index, \
+                 reads and writes on such a partition then fail, plain SELECTs included, \
+                 until the partition's index is rebuilt with REINDEX. No data is lost. This \
+                 is a PostgreSQL defect, measured on PostgreSQL 17 to 19. With ONLY the \
+                 statement changes the expression of the parent alone and rewrites nothing: \
+                 existing partitions keep the old expression. Drop the index, or the \
+                 constraint it belongs to, first, or change the expression without ONLY, \
+                 which rewrites every partition under an ACCESS EXCLUSIVE lock.",
+            ),
+            file,
+            span,
+        ));
+    }
+
+    const REWRITE_AND_FIX: &str = "rewrites the whole table under an ACCESS EXCLUSIVE lock, \
+         which blocks all reads and writes until it finishes: the new expression is computed \
+         and stored for every existing row. To avoid the rewrite, add a plain column, backfill \
+         the existing rows with batched UPDATEs, keep it up to date with a trigger or in the \
+         application, then drop the generated column and rename the new one in its place.";
+
+    let message = if column_before_statement.is_some() || added_by_statement.is_some() {
+        format!(
+            "SET EXPRESSION on stored generated column '{col}' of '{table_name}' \
+             {REWRITE_AND_FIX} A VIRTUAL generated column (PostgreSQL 18 or later) is computed \
+             when it is read, and SET EXPRESSION on one rewrites nothing."
+        )
+    } else {
+        format!(
+            "SET EXPRESSION on column '{col}' of '{table_name}', unless it is a virtual \
+             generated column, {REWRITE_AND_FIX} The linter has not seen '{col}' created, so \
+             it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): \
+             SET EXPRESSION on a virtual generated column rewrites nothing."
+        )
+    };
+    Some(rule.make_finding(message, file, span))
 }
 
 /// Check an added column for a value PostgreSQL writes to every existing
@@ -238,7 +342,6 @@ fn check_set_default(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
@@ -873,6 +976,493 @@ mod tests {
                     "The linter has not seen 'legacy' created in the migration history: \
                      it assumes the table exists and knows nothing else about it."
                 ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    const ORDERS_WITH_GENERATED_COLUMNS: &str = "CREATE TABLE orders (\
+         id bigint PRIMARY KEY, \
+         total int, \
+         stored_total int GENERATED ALWAYS AS (total * 2) STORED, \
+         virtual_total int GENERATED ALWAYS AS (total * 2) VIRTUAL, \
+         unmarked_total int GENERATED ALWAYS AS (total * 2));";
+
+    const SET_EXPRESSION_MESSAGE_START: &str = "SET EXPRESSION on stored generated column";
+
+    #[test]
+    fn test_set_expression_on_stored_generated_column_of_existing_table_is_critical() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_WITH_GENERATED_COLUMNS,
+            "ALTER TABLE orders ALTER COLUMN stored_total SET EXPRESSION AS (total * 3);",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::virtual_keyword("virtual_total")]
+    #[case::no_storage_keyword("unmarked_total")]
+    fn test_set_expression_on_virtual_generated_column_no_finding(#[case] column: &str) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_WITH_GENERATED_COLUMNS,
+            &format!("ALTER TABLE orders ALTER COLUMN {column} SET EXPRESSION AS (total * 3);"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    fn set_expression_on_orders(column: &str) -> Vec<Located<IrNode>> {
+        vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
+            name: QualifiedName::unqualified("orders"),
+            actions: vec![AlterTableAction::SetExpression {
+                column_name: column.to_string(),
+            }],
+        }))]
+    }
+
+    #[test]
+    fn test_set_expression_on_column_the_catalog_does_not_know_as_virtual_is_critical() {
+        let before = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("total", "int", true)
+                    .column("doubled", "int", true);
+            })
+            .build();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let findings = RuleId::Pgm006.check(&set_expression_on_orders("doubled"), &ctx);
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("SET EXPRESSION on stored generated column 'doubled' of 'orders'"),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn test_set_expression_on_virtual_column_in_built_catalog_no_finding() {
+        let before = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("total", "int", true)
+                    .virtual_generated_column("doubled", "int");
+            })
+            .build();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let findings = RuleId::Pgm006.check(&set_expression_on_orders("doubled"), &ctx);
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_expression_on_table_created_in_same_change_no_finding() {
+        let before = Catalog::new();
+        let after = Catalog::new();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql", created: ["orders"]);
+
+        let findings = RuleId::Pgm006.check(&set_expression_on_orders("doubled"), &ctx);
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_expression_on_stored_column_of_new_table_no_finding() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "CREATE TABLE events (id bigint, doubled bigint GENERATED ALWAYS AS (id * 2) STORED); \
+             ALTER TABLE events ALTER COLUMN doubled SET EXPRESSION AS (id * 3);",
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::without_column_keyword(
+        "ALTER TABLE orders ALTER stored_total SET EXPRESSION AS (total * 3);"
+    )]
+    #[case::only(
+        "ALTER TABLE ONLY orders ALTER COLUMN stored_total SET EXPRESSION AS (total * 3);"
+    )]
+    fn test_set_expression_on_stored_column_is_critical_however_it_is_written(
+        #[case] change: &str,
+    ) {
+        let findings = findings_for_change(RuleId::Pgm006, ORDERS_WITH_GENERATED_COLUMNS, change);
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0]
+                .message
+                .starts_with(SET_EXPRESSION_MESSAGE_START),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn test_set_expression_on_unseen_table_gets_the_unseen_table_note() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE legacy ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("SET EXPRESSION on column 'doubled' of 'legacy'")
+                && messages[0].ends_with(
+                    "The linter has not seen 'legacy' created in the migration history: \
+                     it assumes the table exists and knows nothing else about it."
+                ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[rstest]
+    #[case::added_by_an_earlier_statement(
+        "ALTER TABLE orders ADD COLUMN tripled int GENERATED ALWAYS AS (total * 3) VIRTUAL; \
+         ALTER TABLE orders ALTER COLUMN tripled SET EXPRESSION AS (total * 4);"
+    )]
+    #[case::added_by_the_same_statement(
+        "ALTER TABLE orders \
+             ADD COLUMN tripled int GENERATED ALWAYS AS (total * 3) VIRTUAL, \
+             ALTER COLUMN tripled SET EXPRESSION AS (total * 4);"
+    )]
+    #[case::renamed_by_an_earlier_statement(
+        "ALTER TABLE orders RENAME COLUMN virtual_total TO tripled; \
+         ALTER TABLE orders ALTER COLUMN tripled SET EXPRESSION AS (total * 3);"
+    )]
+    fn test_set_expression_on_virtual_column_as_earlier_statements_leave_it_no_finding(
+        #[case] change: &str,
+    ) {
+        let findings = findings_for_change(RuleId::Pgm006, ORDERS_WITH_GENERATED_COLUMNS, change);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_expression_on_stored_column_that_replaced_a_virtual_one_is_critical() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_WITH_GENERATED_COLUMNS,
+            "ALTER TABLE orders DROP COLUMN virtual_total; \
+             ALTER TABLE orders RENAME COLUMN stored_total TO virtual_total; \
+             ALTER TABLE orders ALTER COLUMN virtual_total SET EXPRESSION AS (total * 3);",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "SET EXPRESSION on stored generated column 'virtual_total' of 'orders'"
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_each_set_expression_in_one_alter_table_gets_its_own_finding() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            "CREATE TABLE orders (\
+                 total int, \
+                 doubled int GENERATED ALWAYS AS (total * 2) STORED, \
+                 tripled int GENERATED ALWAYS AS (total * 3) STORED, \
+                 halved int GENERATED ALWAYS AS (total / 2) VIRTUAL);",
+            "ALTER TABLE orders \
+                 ALTER COLUMN doubled SET EXPRESSION AS (total * 4), \
+                 ALTER COLUMN halved SET EXPRESSION AS (total / 4), \
+                 ALTER COLUMN tripled SET EXPRESSION AS (total * 6);",
+        );
+
+        assert_eq!(messages.len(), 2, "got {messages:?}");
+        assert!(messages[0].contains("'doubled'"), "got {}", messages[0]);
+        assert!(messages[1].contains("'tripled'"), "got {}", messages[1]);
+    }
+
+    #[test]
+    fn test_set_expression_on_stored_column_beside_an_added_virtual_column_is_critical() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_WITH_GENERATED_COLUMNS,
+            "ALTER TABLE orders \
+                 ADD COLUMN v int GENERATED ALWAYS AS (total) VIRTUAL, \
+                 ALTER COLUMN stored_total SET EXPRESSION AS (total * 3);",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "SET EXPRESSION on stored generated column 'stored_total' of 'orders'"
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    const PARTITIONED_EVENTS: &str = "CREATE TABLE events (\
+             id bigint, \
+             total int, \
+             doubled int GENERATED ALWAYS AS (total * 2) STORED) \
+         PARTITION BY RANGE (id); \
+         CREATE TABLE events_1 PARTITION OF events FOR VALUES FROM (0) TO (1000);";
+
+    #[test]
+    fn test_set_expression_with_only_on_partitioned_table_rewrites_nothing_no_finding() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            &format!("{PARTITIONED_EVENTS} CREATE INDEX events_total_idx ON events (total);"),
+            "ALTER TABLE ONLY events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::partitioned_table_without_only(
+        "ALTER TABLE events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);"
+    )]
+    #[case::partition_with_only(
+        "ALTER TABLE ONLY events_1 ALTER COLUMN doubled SET EXPRESSION AS (total * 3);"
+    )]
+    #[case::plain_table_with_only(
+        "ALTER TABLE ONLY orders ALTER COLUMN stored_total SET EXPRESSION AS (total * 3);"
+    )]
+    fn test_set_expression_that_rewrites_existing_rows_gets_the_rewrite_message(
+        #[case] change: &str,
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            &format!("{ORDERS_WITH_GENERATED_COLUMNS} {PARTITIONED_EVENTS}"),
+            change,
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(SET_EXPRESSION_MESSAGE_START)
+                && messages[0].contains("rewrites the whole table"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[rstest]
+    #[case::unseen_table(
+        "ALTER TABLE ONLY legacy ALTER COLUMN doubled SET EXPRESSION AS (total * 3);"
+    )]
+    #[case::column_missing_from_the_catalog(
+        "ALTER TABLE orders ALTER COLUMN missing SET EXPRESSION AS (total * 3);"
+    )]
+    fn test_set_expression_on_column_the_linter_has_not_seen_says_it_cannot_tell_its_kind(
+        #[case] change: &str,
+    ) {
+        let messages = messages_for_change(RuleId::Pgm006, ORDERS_WITH_GENERATED_COLUMNS, change);
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("SET EXPRESSION on column '")
+                && messages[0].contains("unless it is a virtual generated column"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_set_expression_on_unseen_column_of_existing_table_snapshot() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_WITH_GENERATED_COLUMNS,
+            "ALTER TABLE orders ALTER COLUMN missing SET EXPRESSION AS (total * 3);",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::plain_index("CREATE INDEX events_doubled_idx ON events (doubled);")]
+    #[case::expression_index("CREATE INDEX events_doubled_idx ON events ((doubled + 1));")]
+    #[case::unique_constraint("ALTER TABLE events ADD CONSTRAINT events_key UNIQUE (id, doubled);")]
+    #[case::primary_key("ALTER TABLE events ADD PRIMARY KEY (id, doubled);")]
+    #[case::include_column("CREATE INDEX events_total_idx ON events (total) INCLUDE (doubled);")]
+    #[case::partial_index_predicate(
+        "CREATE INDEX events_total_idx ON events (total) WHERE doubled > 0;"
+    )]
+    fn test_set_expression_with_only_on_partitioned_table_with_index_on_the_column_is_critical(
+        #[case] index: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            &format!("{PARTITIONED_EVENTS} {index}"),
+            "ALTER TABLE ONLY events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(
+                "SET EXPRESSION with ONLY on stored generated column 'doubled' of partitioned \
+                 table 'events'"
+            ) && !findings[0].message.contains("rewrites the whole table"),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::other_column_in_predicate(
+        "CREATE INDEX events_total_idx ON events (total) WHERE total > 0;"
+    )]
+    #[case::column_name_only_in_a_string_literal(
+        "CREATE INDEX events_total_idx ON events (total) WHERE total::text <> 'doubled';"
+    )]
+    #[case::other_column_included("CREATE INDEX events_id_idx ON events (id) INCLUDE (total);")]
+    fn test_set_expression_with_only_on_partitioned_table_with_index_not_on_the_column_no_finding(
+        #[case] index: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            &format!("{PARTITIONED_EVENTS} {index}"),
+            "ALTER TABLE ONLY events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    const SET_EXPRESSION_ONLY_ON_EVENTS: &str =
+        "ALTER TABLE ONLY events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);";
+    const INDEX_ON_DOUBLED: &str = "CREATE INDEX events_doubled_idx ON events (doubled);";
+
+    #[rstest]
+    #[case::renamed_in_the_history("ALTER TABLE events RENAME COLUMN old_doubled TO doubled;", "")]
+    #[case::renamed_earlier_in_the_unit(
+        "",
+        "ALTER TABLE events RENAME COLUMN old_doubled TO doubled;"
+    )]
+    fn test_partial_index_predicate_follows_a_column_rename_for_set_expression_with_only(
+        #[case] rename_in_history: &str,
+        #[case] rename_in_change: &str,
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            &format!(
+                "CREATE TABLE events (\
+                     id bigint, \
+                     total int, \
+                     old_doubled int GENERATED ALWAYS AS (total * 2) STORED) \
+                 PARTITION BY RANGE (id); \
+                 CREATE INDEX events_total_idx ON events (total) WHERE old_doubled > 0; \
+                 {rename_in_history}"
+            ),
+            &format!("{rename_in_change} {SET_EXPRESSION_ONLY_ON_EVENTS}"),
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("SET EXPRESSION with ONLY on stored generated column"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_index_created_earlier_in_the_unit_counts_for_set_expression_with_only() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            PARTITIONED_EVENTS,
+            &format!("{INDEX_ON_DOUBLED} {SET_EXPRESSION_ONLY_ON_EVENTS}"),
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("SET EXPRESSION with ONLY on stored generated column"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_index_dropped_earlier_in_the_unit_does_not_count_for_set_expression_with_only() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            &format!("{PARTITIONED_EVENTS} {INDEX_ON_DOUBLED}"),
+            &format!("DROP INDEX events_doubled_idx; {SET_EXPRESSION_ONLY_ON_EVENTS}"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_index_created_later_in_the_unit_does_not_count_for_set_expression_with_only() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            PARTITIONED_EVENTS,
+            &format!("{SET_EXPRESSION_ONLY_ON_EVENTS} {INDEX_ON_DOUBLED}"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_expression_on_stored_column_added_by_the_same_statement_gets_the_stored_wording() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders \
+                 ADD COLUMN doubled int GENERATED ALWAYS AS (total * 2) STORED, \
+                 ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+
+        assert_eq!(messages.len(), 2, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("Adding stored generated column 'doubled' to 'orders'"),
+            "got {}",
+            messages[0]
+        );
+        assert!(
+            messages[1]
+                .starts_with("SET EXPRESSION on stored generated column 'doubled' of 'orders'"),
+            "got {}",
+            messages[1]
+        );
+    }
+
+    #[test]
+    fn test_set_expression_with_only_on_partitioned_table_with_index_on_the_column_snapshot() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            &format!("{PARTITIONED_EVENTS} CREATE INDEX events_doubled_idx ON events (doubled);"),
+            "ALTER TABLE ONLY events ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::drop_expression("ALTER TABLE orders ALTER COLUMN stored_total DROP EXPRESSION;")]
+    #[case::drop_expression_if_exists(
+        "ALTER TABLE orders ALTER COLUMN stored_total DROP EXPRESSION IF EXISTS;"
+    )]
+    fn test_drop_expression_rewrites_nothing_no_finding(#[case] change: &str) {
+        let findings = findings_for_change(RuleId::Pgm006, ORDERS_WITH_GENERATED_COLUMNS, change);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_set_expression_on_schema_qualified_table_is_named_with_its_schema() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            "CREATE SCHEMA audit; \
+             CREATE TABLE audit.events (id bigint, doubled bigint GENERATED ALWAYS AS (id * 2) STORED);",
+            "ALTER TABLE audit.events ALTER COLUMN doubled SET EXPRESSION AS (id * 3);",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "SET EXPRESSION on stored generated column 'doubled' of 'audit.events'"
+            ) && !messages[0].contains("The linter has not seen"),
             "got {}",
             messages[0]
         );

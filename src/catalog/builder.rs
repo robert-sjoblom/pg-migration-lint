@@ -324,6 +324,22 @@ impl TableBuilder {
             has_default: false,
             default_expr: None,
             is_identity: false,
+            is_virtual_generated: false,
+        });
+        self
+    }
+
+    /// Add a nullable virtual generated column
+    /// (`GENERATED ALWAYS AS (expr) VIRTUAL`).
+    pub fn virtual_generated_column(&mut self, name: &str, type_name: &str) -> &mut Self {
+        self.state.columns.push(ColumnState {
+            name: name.to_string(),
+            type_name: TypeName::simple(type_name),
+            nullable: true,
+            has_default: false,
+            default_expr: None,
+            is_identity: false,
+            is_virtual_generated: true,
         });
         self
     }
@@ -343,6 +359,7 @@ impl TableBuilder {
             has_default: true,
             default_expr: Some(default),
             is_identity: false,
+            is_virtual_generated: false,
         });
         self
     }

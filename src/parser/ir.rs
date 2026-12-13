@@ -391,6 +391,13 @@ pub enum AlterTableAction<N = ResolvedName> {
     DropDefault {
         column_name: String,
     },
+    /// `ALTER COLUMN ... SET EXPRESSION AS (expr)` (PostgreSQL 17+): a new
+    /// expression for a generated column. The statement does not say
+    /// whether the column is stored or virtual; the catalog does
+    /// (`ColumnState::is_virtual_generated`).
+    SetExpression {
+        column_name: String,
+    },
     /// DROP CONSTRAINT by name.
     DropConstraint {
         constraint_name: String,
@@ -436,6 +443,7 @@ impl<N> AlterTableAction<N> {
             | AlterTableAction::DropNotNull { .. }
             | AlterTableAction::SetDefault { .. }
             | AlterTableAction::DropDefault { .. }
+            | AlterTableAction::SetExpression { .. }
             | AlterTableAction::DropConstraint { .. }
             | AlterTableAction::ValidateConstraint { .. }
             | AlterTableAction::DisableTrigger { .. }

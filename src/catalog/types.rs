@@ -513,6 +513,15 @@ impl TableState {
             .collect()
     }
 
+    /// The indexes that depend on the column in any part of their
+    /// definition ([`IndexState::depends_on_column`]).
+    pub fn indexes_depending_on_column(&self, col: &str) -> Vec<&IndexState> {
+        self.indexes
+            .iter()
+            .filter(|idx| idx.depends_on_column(col))
+            .collect()
+    }
+
     /// Returns true if any CHECK constraint on this table references all of
     /// the given column names. Used by PGM005 to verify that a CHECK is
     /// relevant to the partition bound rather than an unrelated constraint.
@@ -569,6 +578,99 @@ fn expression_mentions_column(expression: &str, column: &str) -> bool {
         .any(|token| token == column)
 }
 
+/// One piece of an index `WHERE` clause as the parser deparses it: the text
+/// as written and, when the piece is an identifier, the name it stands for.
+struct PredicatePiece<'p> {
+    written: &'p str,
+    identifier: Option<String>,
+}
+
+/// Split `predicate` into its identifiers and the text between them.
+///
+/// The clause is text, so its identifiers are read, not resolved. An
+/// identifier is a bare one (letters, digits, `_`, `$`) or a double-quoted
+/// one (`""` for a quote inside). Everything else is no identifier: the
+/// contents of a single-quoted string literal (`''` for a quote inside) and
+/// a bare word directly before one, which is the literal's prefix, as in
+/// `b'0001'`, `x'1F'` or `E'a\\b'`. The deparser writes no other literal
+/// form: dollar-quoted, `E'...\''` and `U&'...'` literals all come out as
+/// these (`test_index_predicate_is_deparsed_with_quotes_doubled_and_no_dollar_quoting`).
+fn predicate_pieces(predicate: &str) -> Vec<PredicatePiece<'_>> {
+    let is_bare_identifier_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut pieces = Vec::new();
+    let mut chars = predicate.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        let mut identifier = None;
+        if is_bare_identifier_char(c) {
+            while chars
+                .next_if(|(_, next)| is_bare_identifier_char(*next))
+                .is_some()
+            {}
+            let end = chars.peek().map_or(predicate.len(), |(index, _)| *index);
+            let prefixes_a_literal = chars.peek().is_some_and(|(_, next)| *next == '\'');
+            if !prefixes_a_literal {
+                identifier = Some(predicate[start..end].to_string());
+            }
+        } else if c == '\'' || c == '"' {
+            let mut quoted = String::new();
+            while let Some((_, inner)) = chars.next() {
+                if inner != c {
+                    quoted.push(inner);
+                } else if chars.next_if(|(_, next)| *next == c).is_some() {
+                    quoted.push(c);
+                } else {
+                    break;
+                }
+            }
+            if c == '"' {
+                identifier = Some(quoted);
+            }
+        }
+        let end = chars.peek().map_or(predicate.len(), |(index, _)| *index);
+        pieces.push(PredicatePiece {
+            written: &predicate[start..end],
+            identifier,
+        });
+    }
+    pieces
+}
+
+/// True if `predicate`, an index `WHERE` clause as the parser deparses it,
+/// names `column`: one of its identifiers ([`predicate_pieces`]) equals
+/// `column` exactly, wherever it stands. A function, type or other name
+/// spelled like the column therefore counts too.
+fn predicate_references_column(predicate: &str, column: &str) -> bool {
+    predicate_pieces(predicate)
+        .iter()
+        .any(|piece| piece.identifier.as_deref() == Some(column))
+}
+
+/// `predicate` with every identifier that equals `old` ([`predicate_pieces`])
+/// written as `new`, so that [`predicate_references_column`] follows a
+/// column rename. Like that function it cannot tell a column from another
+/// name spelled the same.
+pub(crate) fn rename_column_in_predicate(predicate: &str, old: &str, new: &str) -> String {
+    let needs_quotes = new.is_empty()
+        || !new
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let written_new = if needs_quotes {
+        format!("\"{}\"", new.replace('"', "\"\""))
+    } else {
+        new.to_string()
+    };
+    predicate_pieces(predicate)
+        .iter()
+        .map(|piece| {
+            if piece.identifier.as_deref() == Some(old) {
+                written_new.as_str()
+            } else {
+                piece.written
+            }
+        })
+        .collect()
+}
+
 /// True if `expression`, a CHECK expression as the parser deparses it, is
 /// `column IS NOT NULL` and nothing more. A table-qualified column does not
 /// count.
@@ -605,6 +707,12 @@ pub struct ColumnState {
     /// IDENTITY` when it was created. `ALTER COLUMN ... ADD GENERATED ... AS
     /// IDENTITY` and `DROP IDENTITY` are not modelled and leave it as it was.
     pub is_identity: bool,
+    /// True for a column declared `GENERATED ALWAYS AS (expr) VIRTUAL`, or
+    /// with neither `STORED` nor `VIRTUAL`, when it was created: its value
+    /// is computed when read and is not in the table's rows. PostgreSQL has
+    /// no statement that makes an existing column virtual or a virtual
+    /// column anything else.
+    pub is_virtual_generated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -652,6 +760,21 @@ impl IndexState {
     /// True if any entry (plain column or expression) references the given column.
     pub fn references_column(&self, col: &str) -> bool {
         self.entries.iter().any(|e| e.references_column(col))
+    }
+
+    /// True if any part of the index definition names the column: a key
+    /// column or key expression, an `INCLUDE` column, or the `WHERE` clause
+    /// of a partial index ([`predicate_references_column`]). PostgreSQL
+    /// records a dependency on the column for each of these. The `INCLUDE`
+    /// columns of a constraint's index are not recorded (#360), so such a
+    /// column is missed.
+    pub fn depends_on_column(&self, col: &str) -> bool {
+        self.references_column(col)
+            || self.include_columns.iter().any(|included| included == col)
+            || self
+                .where_clause
+                .as_deref()
+                .is_some_and(|predicate| predicate_references_column(predicate, col))
     }
 
     /// True if this is a partial index (has a WHERE clause).
@@ -921,6 +1044,105 @@ mod tests {
         #[case] expected: bool,
     ) {
         assert_eq!(expression_mentions_column(expr, col), expected);
+    }
+
+    #[rstest]
+    #[case::bare_column("doubled > 0", "doubled", true)]
+    #[case::qualified_column("events.doubled > 0", "doubled", true)]
+    #[case::inside_a_function_call("abs(doubled) > 0", "doubled", true)]
+    #[case::cast_column("doubled::bigint > 0", "doubled", true)]
+    #[case::quoted_column("\"Doubled Total\" > 0", "Doubled Total", true)]
+    #[case::quoted_column_with_a_doubled_quote("\"say \"\"hi\"\"\" > 0", "say \"hi\"", true)]
+    #[case::other_column("total > 0", "doubled", false)]
+    #[case::longer_identifier("doubled_total > 0", "doubled", false)]
+    #[case::identifier_with_a_dollar_sign("doubled$1 > 0", "doubled", false)]
+    #[case::string_literal("status = 'doubled'", "doubled", false)]
+    #[case::string_literal_with_a_doubled_quote(
+        "status = 'it''s doubled' AND total > 0",
+        "doubled",
+        false
+    )]
+    #[case::column_after_a_string_literal("status = 'it''s' AND doubled > 0", "doubled", true)]
+    #[case::column_is_the_last_token("total > 0 AND doubled", "doubled", true)]
+    #[case::column_is_the_whole_predicate("doubled", "doubled", true)]
+    #[case::bit_string_prefix("flags = b'0001'", "b", false)]
+    #[case::hex_string_prefix("flags = x'1F'", "x", false)]
+    #[case::escape_string_prefix(r"note = E'x\\'", "E", false)]
+    #[case::column_after_an_escape_string(r"note = E'x\\''y' AND doubled > 0", "doubled", true)]
+    #[case::name_inside_an_escape_string(r"note = E'x\\'' doubled '", "doubled", false)]
+    #[case::typed_literal("note = char 'n'", "char", true)]
+    #[case::bare_word_of_a_quoted_identifier("\"doubled total\" > 0", "doubled", false)]
+    #[case::quoted_identifier_in_another_case("\"Doubled\" > 0", "doubled", false)]
+    fn test_predicate_references_column(
+        #[case] predicate: &str,
+        #[case] column: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(predicate_references_column(predicate, column), expected);
+    }
+
+    #[rstest]
+    #[case::bare("old_total > 0", "doubled", "doubled > 0")]
+    #[case::every_occurrence(
+        "old_total > 0 AND abs(old_total) < 9",
+        "doubled",
+        "doubled > 0 AND abs(doubled) < 9"
+    )]
+    #[case::last_token("total > 0 AND old_total", "doubled", "total > 0 AND doubled")]
+    #[case::not_a_longer_identifier("old_total_note > 0", "doubled", "old_total_note > 0")]
+    #[case::not_a_string_literal("note <> 'old_total'", "doubled", "note <> 'old_total'")]
+    #[case::new_name_that_needs_quotes("old_total > 0", "Doubled Total", "\"Doubled Total\" > 0")]
+    #[case::mixed_case_new_name("old_total > 0", "Doubled", "\"Doubled\" > 0")]
+    #[case::new_name_with_a_quote("old_total > 0", "say \"hi\"", "\"say \"\"hi\"\"\" > 0")]
+    fn test_rename_column_in_predicate(
+        #[case] predicate: &str,
+        #[case] new_name: &str,
+        #[case] expected: &str,
+    ) {
+        let renamed = rename_column_in_predicate(predicate, "old_total", new_name);
+
+        assert_eq!(renamed, expected);
+        assert!(predicate_references_column(&renamed, new_name) || renamed == predicate);
+    }
+
+    #[test]
+    fn test_rename_column_in_predicate_renames_a_quoted_identifier() {
+        let renamed = rename_column_in_predicate("\"Old Total\" > 0", "Old Total", "doubled");
+
+        assert_eq!(renamed, "doubled > 0");
+    }
+
+    fn index_on_total(include_columns: &[&str], where_clause: Option<&str>) -> IndexState {
+        IndexState {
+            name: "i".to_string(),
+            entries: vec![IndexColumn::Column("total".to_string())],
+            key_options: vec![],
+            include_columns: include_columns.iter().map(|c| c.to_string()).collect(),
+            unique: false,
+            where_clause: where_clause.map(str::to_string),
+            only: false,
+            access_method: IndexState::DEFAULT_ACCESS_METHOD.to_string(),
+        }
+    }
+
+    #[rstest]
+    #[case::key_column(index_on_total(&[], None), "total", true)]
+    #[case::include_column(index_on_total(&["doubled"], None), "doubled", true)]
+    #[case::partial_index_predicate(index_on_total(&[], Some("doubled > 0")), "doubled", true)]
+    #[case::unrelated(index_on_total(&["id"], Some("total > 0")), "doubled", false)]
+    fn test_index_depends_on_column_in_keys_include_and_predicate(
+        #[case] index: IndexState,
+        #[case] column: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(index.depends_on_column(column), expected);
+    }
+
+    #[test]
+    fn test_key_only_lookup_ignores_include_and_predicate() {
+        let index = index_on_total(&["doubled"], Some("doubled > 0"));
+
+        assert!(!index.references_column("doubled"));
     }
 
     #[rstest]

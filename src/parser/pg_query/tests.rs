@@ -2503,6 +2503,59 @@ fn test_parse_alter_column_drop_default() {
     }
 }
 
+fn alter_table_actions(sql: &str) -> Vec<AlterTableAction<QualifiedName>> {
+    let nodes = parse_sql(sql);
+    assert_eq!(nodes.len(), 1, "{sql}");
+    match nodes.into_iter().next().map(|located| located.node) {
+        Some(IrNode::AlterTable(alter_table)) => alter_table.actions,
+        other => panic!("Expected AlterTable, got: {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::with_column_keyword("ALTER TABLE t ALTER COLUMN doubled SET EXPRESSION AS (total * 3);")]
+#[case::without_column_keyword("ALTER TABLE t ALTER doubled SET EXPRESSION AS (total * 3);")]
+#[case::only("ALTER TABLE ONLY t ALTER COLUMN doubled SET EXPRESSION AS (total * 3);")]
+fn test_parse_alter_column_set_expression(#[case] sql: &str) {
+    assert_eq!(
+        alter_table_actions(sql),
+        vec![AlterTableAction::SetExpression {
+            column_name: "doubled".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn test_parse_set_expression_among_other_actions_keeps_written_order() {
+    let actions = alter_table_actions(
+        "ALTER TABLE t \
+             ALTER COLUMN doubled SET EXPRESSION AS (total * 3), \
+             ALTER COLUMN total SET NOT NULL;",
+    );
+
+    assert_eq!(
+        actions,
+        vec![
+            AlterTableAction::SetExpression {
+                column_name: "doubled".to_string(),
+            },
+            AlterTableAction::SetNotNull {
+                column_name: "total".to_string(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_parse_alter_column_drop_expression_is_not_modelled() {
+    let actions = alter_table_actions("ALTER TABLE t ALTER COLUMN doubled DROP EXPRESSION;");
+
+    assert!(
+        matches!(actions.as_slice(), [AlterTableAction::Other { .. }]),
+        "got {actions:?}"
+    );
+}
+
 #[test]
 fn test_parse_alter_column_set_default_string_literal() {
     let sql = "ALTER TABLE t ALTER COLUMN status SET DEFAULT 'active';";

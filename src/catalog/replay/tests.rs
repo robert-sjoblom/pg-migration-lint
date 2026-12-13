@@ -3687,3 +3687,83 @@ fn test_a_column_is_an_identity_column_when_it_is_declared_as_one(
         assert_eq!(column.is_identity, is_identity, "{table}");
     }
 }
+
+#[rstest]
+#[case::virtual_keyword(
+    "total integer, id integer GENERATED ALWAYS AS (total * 2) VIRTUAL",
+    true
+)]
+#[case::no_storage_keyword("total integer, id integer GENERATED ALWAYS AS (total * 2)", true)]
+#[case::stored(
+    "total integer, id integer GENERATED ALWAYS AS (total * 2) STORED",
+    false
+)]
+#[case::identity("id integer GENERATED ALWAYS AS IDENTITY", false)]
+#[case::plain("id integer NOT NULL", false)]
+fn test_a_column_is_a_virtual_generated_column_when_it_is_declared_as_one(
+    #[case] columns: &str,
+    #[case] is_virtual_generated: bool,
+) {
+    let created = replay_sql(&[&format!("CREATE TABLE created ({columns});")]);
+    let altered = replay_sql(&[
+        "CREATE TABLE altered (note text);",
+        &format!(
+            "ALTER TABLE altered ADD COLUMN {};",
+            columns.replace(", ", ", ADD COLUMN ")
+        ),
+    ]);
+
+    for (catalog, table) in [(&created, "created"), (&altered, "altered")] {
+        let column = catalog.table(table).get_column("id").expect("column id");
+        assert_eq!(column.is_virtual_generated, is_virtual_generated, "{table}");
+    }
+}
+
+#[test]
+fn test_a_partition_has_the_virtual_generated_columns_of_its_parent() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE parent (total integer, doubled integer GENERATED ALWAYS AS (total * 2) VIRTUAL) \
+             PARTITION BY RANGE (total);",
+        "CREATE TABLE child PARTITION OF parent FOR VALUES FROM (0) TO (10);",
+    ]);
+
+    let doubled = catalog
+        .table("child")
+        .get_column("doubled")
+        .expect("column doubled");
+    assert!(doubled.is_virtual_generated);
+}
+
+#[rstest]
+#[case::stored("STORED")]
+#[case::virtual_keyword("VIRTUAL")]
+fn test_set_expression_changes_nothing_the_catalog_holds(#[case] storage: &str) {
+    let create = format!(
+        "CREATE TABLE t (total integer, doubled integer GENERATED ALWAYS AS (total * 2) {storage});"
+    );
+    let before = replay_sql(&[&create]);
+
+    let after = replayed_on(
+        &before,
+        "ALTER TABLE t ALTER COLUMN doubled SET EXPRESSION AS (total * 3);",
+    );
+
+    after.assert_same_state_as(&before);
+}
+
+#[test]
+fn test_rename_column_renames_it_in_a_partial_index_predicate() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE t (id integer, total integer, old_total integer);",
+        "CREATE INDEX t_total_idx ON t (total) WHERE old_total > 0 AND old_total_note(id) <> 'old_total';",
+        "ALTER TABLE t RENAME COLUMN old_total TO doubled;",
+    ]);
+
+    let index = &catalog.table("t").indexes[0];
+    assert_eq!(
+        index.where_clause.as_deref(),
+        Some("doubled > 0 AND old_total_note(id) <> 'old_total'")
+    );
+    assert!(index.depends_on_column("doubled"));
+    assert!(!index.depends_on_column("old_total"));
+}

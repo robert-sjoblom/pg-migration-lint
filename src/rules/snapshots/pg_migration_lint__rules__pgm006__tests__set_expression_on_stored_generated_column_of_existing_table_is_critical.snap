@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm006.rs
+expression: findings
+---
+- rule_id: PGM006
+  severity: Critical
+  message: "SET EXPRESSION on stored generated column 'stored_total' of 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the new expression is computed and stored for every existing row. To avoid the rewrite, add a plain column, backfill the existing rows with batched UPDATEs, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place. A VIRTUAL generated column (PostgreSQL 18 or later) is computed when it is read, and SET EXPRESSION on one rewrites nothing."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

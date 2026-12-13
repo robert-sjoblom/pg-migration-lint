@@ -90,7 +90,7 @@ Supporting types:
 - `TypeName { name, modifiers }` - e.g., `varchar(100)` has modifiers `[100]`
 - `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }`, `Other`
 - `TableConstraint` - enum: `PrimaryKey`, `ForeignKey`, `Unique`, `Check`, `Exclude`
-- `AlterTableAction` - enum: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition { child, mode }`, `DisableTrigger`, `Other`
+- `AlterTableAction` - enum: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `SetExpression`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition { child, mode }`, `DisableTrigger`, `Other`
 - `DetachPartitionMode` - enum: `Plain`, `Concurrently`, `Finalize` (`DETACH PARTITION child [CONCURRENTLY | FINALIZE]`). PGM004 reports only `Plain`, PGM003 only `Concurrently`; replay clears `parent_table` for all three
 - `ConstraintOrigin` - enum: `AddColumn` (written inline in an `ADD COLUMN`; directly follows that `AddColumn`), `AddConstraint` (an `ADD CONSTRAINT` subcommand). Rules ignore it; replay uses it to name constraints in Postgres's creation order. Build with `AlterTableAction::add_constraint` / `add_column_constraint`
 

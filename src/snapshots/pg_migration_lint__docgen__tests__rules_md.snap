@@ -295,11 +295,16 @@ Two more kinds of `ADD COLUMN` have no `DEFAULT` and rewrite the table in the sa
 
 A virtual generated column (`GENERATED ALWAYS AS (expression) VIRTUAL`, PostgreSQL 18+) is computed when it is read and rewrites nothing, so it is not reported. Neither is a generated column with neither keyword: PostgreSQL 18 makes it virtual, and earlier versions reject the statement. `ALTER COLUMN ... ADD GENERATED ... AS IDENTITY`, which makes an existing column an identity column, rewrites nothing and is not reported either.
 
+`ALTER COLUMN ... SET EXPRESSION AS (expression)` (PostgreSQL 17+) on a stored generated column of an existing table is reported as well. It rewrites the table in the same way: the new expression is computed and stored for every existing row, also when the expression is the one the column already has, and every index of the table is rebuilt. On a partitioned table every partition is rewritten. On a virtual generated column the statement rewrites nothing and is not reported, although it still takes the ACCESS EXCLUSIVE lock for a moment. The statement does not say which kind the column is, so the rule looks the column up in the schema the migration history builds. It skips a column that was declared virtual there, and reports every other one. When the linter has not seen the table or the column created, it cannot tell the column's kind, and the finding says so. `ALTER COLUMN ... DROP EXPRESSION`, which turns a stored generated column into a plain one, rewrites nothing and is not reported.
+
+`ALTER TABLE ONLY parent ALTER COLUMN ... SET EXPRESSION` on a partitioned table is the one form that rewrites nothing for a stored column, and it is not reported. It changes the expression of the parent alone: every existing partition keeps the old expression, for the rows it has and for the rows inserted into it later, and only a partition created afterwards gets the new one. The exception is a partitioned table with an index that involves the column: as a key column, in a key expression, in `INCLUDE`, in the `WHERE` clause of a partial index, or as the index of a `PRIMARY KEY` or `UNIQUE` constraint. There the statement succeeds and leaves that index unreadable on every existing partition. With a btree index, reads and writes on such a partition then fail, a plain `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `VACUUM` included, until the partition's index is rebuilt with `REINDEX`; `ANALYZE` still works. To use the form safely, first drop the index, or the constraint it belongs to. No data is lost. This is a defect in PostgreSQL, measured on PostgreSQL 17 to 19. That form is reported, with a message of its own. `ONLY` on a table that is not partitioned changes nothing: the table is rewritten.
+
 Note: `now()` and `current_timestamp` are **STABLE** in PostgreSQL, not volatile. They are evaluated once at ALTER TABLE time and the single value is stored in the catalog, so no table rewrite occurs.
 
 **Severity levels per finding**:
 - **Critical**: `ADD COLUMN` with a known volatile function (`random`, `gen_random_uuid`, `clock_timestamp`, `timeofday`, `nextval`, etc.)
 - **Critical**: `ADD COLUMN` of an identity column or a stored generated column
+- **Critical**: `ALTER COLUMN ... SET EXPRESSION` on a column that is not known to be a virtual generated column, except with `ONLY` on a partitioned table that has no index on the column
 - **Info**: `ADD COLUMN` with an unknown function call, whose volatility the developer should verify
 - **Info**: `ALTER COLUMN ... SET DEFAULT` with a volatile or unknown function. It rewrites nothing and existing rows are not backfilled
 - **No finding**: Stable functions (`now`, `current_timestamp`, `statement_timestamp`, etc.) and literal defaults. A volatile call inside a larger expression (a cast, arithmetic) is not detected
@@ -368,6 +373,13 @@ ALTER TABLE orders ADD COLUMN amount_text text GENERATED ALWAYS AS (amount::text
 ```
 
 A virtual generated column cannot be indexed. Before PostgreSQL 18, or when the value has to be stored, add a plain column, backfill the existing rows in batches as above, and keep it up to date with a trigger or in the application.
+
+**Example** (flagged, a new expression for a stored generated column):
+```sql
+ALTER TABLE orders ALTER COLUMN amount_text SET EXPRESSION AS (round(amount, 2)::text);
+```
+
+On a table that is not partitioned, no form of this statement avoids the rewrite of a stored column, and `ONLY` on a partitioned table leaves the existing partitions on the old expression. To change the expression for existing rows without the rewrite, replace the column: add a plain column, backfill the existing rows in batches as above, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place.
 
 Does not fire on `CREATE TABLE`, or on a table created in the same change (no existing rows to rewrite).
 
