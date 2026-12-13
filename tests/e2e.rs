@@ -4688,3 +4688,67 @@ fn replay_warning_of_a_later_changeset_is_printed_once_when_an_earlier_one_is_ju
         "stderr: {stderr}"
     );
 }
+
+/// The lines of the PGM001 findings of a text report, whose headings read
+/// `SEVERITY RULE path:line`.
+fn pgm001_lines(output: &Output) -> Vec<usize> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .filter_map(|heading| heading.split_once(" PGM001 "))
+        .filter_map(|(_severity, location)| location.rsplit_once(':'))
+        .map(|(_path, line)| line.trim().parse().expect("a line number"))
+        .collect()
+}
+
+fn lint_plain_sql_file_written_as_a_formatted_sql_changelog(changelog: &str) -> Output {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let migrations = repo.path().join("migrations");
+    std::fs::create_dir(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__create_notes.sql"),
+        "CREATE TABLE notes (id bigint PRIMARY KEY, title text, body text);\n",
+    )
+    .expect("write V001");
+    std::fs::write(migrations.join("V002__index_notes.sql"), changelog).expect("write V002");
+    std::fs::write(
+        repo.path().join("pg-migration-lint.toml"),
+        "[migrations]\npaths = [\"migrations\"]\n",
+    )
+    .expect("write config");
+
+    Command::new(binary_path())
+        .args(["--changed-files", "migrations/V002__index_notes.sql"])
+        .args(["--format", "text", "--fail-on", "none"])
+        .current_dir(repo.path())
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[test]
+fn suppress_comment_above_a_changeset_line_of_a_plain_sql_file_covers_the_next_statement_only() {
+    let output = lint_plain_sql_file_written_as_a_formatted_sql_changelog(
+        "--liquibase formatted sql\n\
+         \n\
+         -- pgm-lint:suppress PGM001\n\
+         --changeset dev:index-notes\n\
+         CREATE INDEX notes_title_idx ON notes (title);\n\
+         CREATE INDEX notes_body_idx ON notes (body);\n",
+    );
+
+    assert_eq!(pgm001_lines(&output), [6], "{output:?}");
+}
+
+#[test]
+fn suppress_comment_above_a_statement_of_a_plain_sql_file_written_as_a_changelog_covers_it() {
+    let output = lint_plain_sql_file_written_as_a_formatted_sql_changelog(
+        "--liquibase formatted sql\n\
+         \n\
+         --changeset dev:index-notes\n\
+         CREATE INDEX notes_title_idx ON notes (title);\n\
+         -- pgm-lint:suppress PGM001\n\
+         CREATE INDEX notes_body_idx ON notes (body);\n",
+    );
+
+    assert_eq!(pgm001_lines(&output), [4], "{output:?}");
+}

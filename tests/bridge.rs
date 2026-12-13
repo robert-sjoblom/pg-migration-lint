@@ -9,7 +9,7 @@ mod tests {
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
     use pg_migration_lint::input::liquibase_updatesql::UpdateSqlLoader;
     use pg_migration_lint::rules::Severity;
-    use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
+    use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
     use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
 
     use super::common;
@@ -53,7 +53,7 @@ mod tests {
                 let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-                let suppressions = parse_suppressions(&source);
+                let suppressions = parse_suppressions_of_file(&source, &unit.source_file);
                 let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
                 unit_findings
                     .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
@@ -486,7 +486,7 @@ mod tests {
                 let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-                let suppressions = parse_suppressions(&source);
+                let suppressions = parse_suppressions_of_file(&source, &unit.source_file);
                 let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
                 unit_findings
                     .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
@@ -1021,6 +1021,240 @@ mod tests {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains("001-create-accounts.sql"),
+            "{output:?}"
+        );
+    }
+
+    const LINE_NUMBER_FIXTURE_CHANGED_FILES: [&str; 3] = [
+        "changelog/001-accounts.sql",
+        "changelog/002-orders.yaml",
+        "changelog/003-shipments.json",
+    ];
+
+    fn repo_with_bridge_config(changelog_files: &[(&str, &str)]) -> tempfile::TempDir {
+        let repo = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(repo.path().join("changelog")).expect("create changelog dir");
+        for (name, content) in changelog_files {
+            std::fs::write(repo.path().join("changelog").join(name), content)
+                .expect("write changelog file");
+        }
+        std::fs::write(
+            repo.path().join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\n\
+                 paths = [\"changelog/master.yaml\"]\n\
+                 strategy = \"liquibase\"\n\
+                 [liquibase]\n\
+                 strategy = \"bridge\"\n\
+                 bridge_jar_path = {:?}\n",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+        repo
+    }
+
+    fn copy_of_line_number_fixture_with_bridge_config() -> tempfile::TempDir {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repos/liquibase-line-numbers/changelog");
+        let files: Vec<(String, String)> = [
+            "master.yaml",
+            "000-customers.sql",
+            "001-accounts.sql",
+            "002-orders.yaml",
+            "003-shipments.json",
+        ]
+        .iter()
+        .map(|name| {
+            let content = std::fs::read_to_string(fixture.join(name)).expect("read fixture file");
+            (name.to_string(), content)
+        })
+        .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, content)| (name.as_str(), content.as_str()))
+            .collect();
+        repo_with_bridge_config(&files)
+    }
+
+    /// The lines of the findings of `rule` in `file`, from a text report
+    /// whose headings read `SEVERITY RULE path:line`.
+    fn reported_lines(output: &std::process::Output, rule: &str, file: &str) -> Vec<usize> {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let heading_start = format!("{rule} {file}:");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.starts_with(' '))
+            .filter_map(|heading| heading.split_once(' '))
+            .filter_map(|(_severity, rest)| rest.strip_prefix(&heading_start))
+            .map(|line| line.trim().parse().expect("a line number"))
+            .collect()
+    }
+
+    fn lint_changed_files_of_the_line_number_fixture() -> std::process::Output {
+        let repo = copy_of_line_number_fixture_with_bridge_config();
+        run_lint_in(
+            repo.path(),
+            &[
+                "--changed-files",
+                &LINE_NUMBER_FIXTURE_CHANGED_FILES.join(","),
+            ],
+        )
+    }
+
+    #[test]
+    fn test_bridge_formatted_sql_findings_are_on_the_lines_of_their_statements() {
+        let output = lint_changed_files_of_the_line_number_fixture();
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
+            [45, 48],
+            "{output:?}"
+        );
+        assert_eq!(
+            reported_lines(&output, "PGM508", "changelog/001-accounts.sql"),
+            [36, 41],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_yaml_findings_are_on_the_lines_of_their_changes_and_sql_statements() {
+        let output = lint_changed_files_of_the_line_number_fixture();
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/002-orders.yaml"),
+            [44, 53],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_json_findings_are_on_the_lines_of_their_changes() {
+        let output = lint_changed_files_of_the_line_number_fixture();
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/003-shipments.json"),
+            [53],
+            "{output:?}"
+        );
+    }
+
+    const MASTER_OF_CUSTOMERS_AND_INDEXES: &str = "\
+databaseChangeLog:
+  - include:
+      file: 000-customers.sql
+  - include:
+      file: 001-indexes.sql
+  - include:
+      file: 002-indexes.yaml
+";
+
+    const CUSTOMERS_TABLE: &str = "\
+--liquibase formatted sql
+
+--changeset dev:create-customers
+CREATE TABLE customers (id bigint PRIMARY KEY, name text, email text, city text);
+";
+
+    const FORMATTED_SQL_WITH_SUPPRESSIONS: &str = "\
+--liquibase formatted sql
+
+-- pgm-lint:suppress PGM001
+--changeset dev:suppressed-as-a-whole
+--comment: both statements are covered
+CREATE INDEX customers_name_idx ON customers (name);
+CREATE INDEX customers_email_idx ON customers (email);
+
+--changeset dev:one-statement-suppressed
+CREATE INDEX customers_city_idx ON customers (city);
+-- pgm-lint:suppress PGM001
+CREATE INDEX customers_city_name_idx ON customers (city, name);
+
+--changeset dev:not-suppressed
+CREATE INDEX customers_email_name_idx ON customers (email, name);
+";
+
+    const YAML_WITH_SUPPRESSIONS: &str = "\
+databaseChangeLog:
+  # pgm-lint:suppress PGM001
+  - changeSet:
+      id: suppressed-as-a-whole
+      author: dev
+      changes:
+        - createIndex:
+            indexName: customers_name_city_idx
+            tableName: customers
+            columns:
+              - column:
+                  name: name
+              - column:
+                  name: city
+        - sql:
+            sql: |
+              CREATE INDEX customers_name_email_idx ON customers (name, email);
+  - changeSet:
+      id: one-change-suppressed
+      author: dev
+      changes:
+        - createIndex:
+            indexName: customers_email_city_idx
+            tableName: customers
+            columns:
+              - column:
+                  name: email
+              - column:
+                  name: city
+        # pgm-lint:suppress PGM001
+        - createIndex:
+            indexName: customers_city_email_idx
+            tableName: customers
+            columns:
+              - column:
+                  name: city
+              - column:
+                  name: email
+        # pgm-lint:suppress PGM001
+        - sql:
+            sql: CREATE INDEX customers_name_id_idx ON customers (name, id)
+        - sql:
+            sql: CREATE INDEX customers_id_city_idx ON customers (id, city)
+";
+
+    fn lint_changed_files_with_suppressions() -> std::process::Output {
+        let repo = repo_with_bridge_config(&[
+            ("master.yaml", MASTER_OF_CUSTOMERS_AND_INDEXES),
+            ("000-customers.sql", CUSTOMERS_TABLE),
+            ("001-indexes.sql", FORMATTED_SQL_WITH_SUPPRESSIONS),
+            ("002-indexes.yaml", YAML_WITH_SUPPRESSIONS),
+        ]);
+        run_lint_in(
+            repo.path(),
+            &[
+                "--changed-files",
+                "changelog/001-indexes.sql,changelog/002-indexes.yaml",
+            ],
+        )
+    }
+
+    #[test]
+    fn test_bridge_comment_above_a_formatted_sql_changeset_or_statement_suppresses_it() {
+        let output = lint_changed_files_with_suppressions();
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/001-indexes.sql"),
+            [10, 15],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_comment_above_a_yaml_change_set_or_change_suppresses_it() {
+        let output = lint_changed_files_with_suppressions();
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/002-indexes.yaml"),
+            [22, 43],
             "{output:?}"
         );
     }

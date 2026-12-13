@@ -1,0 +1,66 @@
+{
+  "databaseChangeLog": [
+    {
+      "changeSet": {
+        "id": "create-shipments",
+        "author": "carol",
+        "changes": [
+          {
+            "createTable": {
+              "tableName": "shipments",
+              "columns": [
+                {
+                  "column": {
+                    "name": "id",
+                    "type": "bigint",
+                    "constraints": { "primaryKey": true }
+                  }
+                },
+                { "column": { "name": "order_id", "type": "bigint" } }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "changeSet": {
+        "id": "index-shipments-order",
+        "author": "carol",
+        "changes": [
+          {
+            "dropNotNullConstraint": {
+              "tableName": "shipments",
+              "columnName": "order_id"
+            }
+          },
+          {
+            "createIndex": {
+              "indexName": "shipments_order_idx",
+              "tableName": "shipments",
+              "columns": [{ "column": { "name": "order_id" } }]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "changeSet": {
+        "id": "index-customers-email-city",
+        "author": "carol",
+        "changes": [
+          {
+            "createIndex": {
+              "indexName": "customers_email_city_idx",
+              "tableName": "customers",
+              "columns": [
+                { "column": { "name": "email" } },
+                { "column": { "name": "city" } }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

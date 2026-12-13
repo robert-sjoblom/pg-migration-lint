@@ -1,9 +1,9 @@
 ---
 layout: default
-title: Liquibase XML Support
+title: Liquibase Support
 ---
 
-# Liquibase XML Support
+# Liquibase Support
 
 If your migrations are managed by Liquibase XML changelogs, set the strategy in your config file:
 
@@ -106,6 +106,96 @@ When the JAR is not at a path that the variable set, the error names the variabl
 
 The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. With `strategy = "bridge"` it is the error of the run. With `strategy = "auto"` the linter then tries `liquibase update-sql`, and the message is part of the error only when that fails too. When `update-sql` succeeds and the JAR's path came from `PG_MIGRATION_LINT_BRIDGE_JAR`, the run goes on and prints one warning on stderr, `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` followed by the bridge's error, whatever made the bridge fail (`..., <path>, is not there` when the JAR is missing). The one exception is a JAR older than this release that ignored `search_paths`: it gets the warning that says so, and no second one. Set `strategy = "bridge"` when you install the JAR with the GitHub Action, so that a bridge that cannot run fails the run instead.
 
+## Line numbers
+
+With the bridge JAR a finding is on a line of the changelog file. How exact that line is depends on the format of the file:
+
+| Format | A finding is on |
+|--------|-----------------|
+| Formatted SQL (`--liquibase formatted sql`) | The line its statement starts on. |
+| YAML, JSON | The line that names the change that generates the statement, such as `- createIndex:`. All statements of one change are on that line. A statement of a `sql` change is on the line where its text starts: the line of the inner `sql:` key, or its own line of a block (`sql: \|`). |
+| XML | The changeset's line (the line that holds `id="..."`) for its first statement, and one line further down for each statement after it. |
+
+The lines of a formatted SQL changeset are found by looking for each statement in the file. `--rollback`, `--preconditions`, `--comment` and other comment lines, blank lines, `splitStatements:false` and `endDelimiter` do not shift them, and two statements written on one line are both on that line. Liquibase hands over the statements with their comments removed and their properties filled in. Each statement is therefore looked for in the lines with their comments taken out, so a copy of it inside a comment is not taken for it. A statement that is still not found is placed on the first line after the statement before it that holds its first keyword.
+
+In YAML and JSON a change that is not written under `changes:` is on the line of its `changeSet` key, and so is every change of a changeset whose changes Liquibase reports differently from the way the file lists them. A change that generates SQL of several lines, such as a `createView` with a query of several lines, takes those lines from its own line down; a change after it is still on its own line.
+
+A plain SQL file that a changelog includes, one without a `--changeset` line, is reported on its own lines too.
+
+A changeset the bridge cannot find in its file has every finding on line 1 of the file, never on a line counted from the changeset, and the bridge prints `Warning: N changeset(s) of formatted SQL, YAML or JSON changelogs were not found in their files` on stderr. That happens when Liquibase records the changeset under a path that is not a file (a `logicalFilePath`). A YAML or JSON `id` that YAML reads as a number, a boolean or a date (`002`, `1.10`, `yes`, `2024-01-15`) is found: the bridge compares it the way Liquibase reports it, and takes a changeset by its place in the file when the file holds as many changesets as Liquibase reports for it. A YAML or JSON changeset written once per database under one `id` (`dbms: oracle`, `dbms: postgresql`) is found at the one whose `dbms` allows PostgreSQL; when the file still holds more changesets of that `id` and author than Liquibase reports, none is picked and they are reported on line 1. A changelog that is not UTF-8 is read as ISO-8859-1.
+
+This needs the `liquibase-bridge.jar` of v3.0.0 or later. An older JAR reports a formatted SQL, YAML or JSON changeset at line 1 with its statements on the lines after it, so its findings are numbered from the start of the changeset, not of the file, as they were before. Nothing fails and no warning is printed: replace the JAR when findings in such a file are reported near line 1.
+
+`liquibase update-sql` does not say where a changeset stands in its file. With that strategy every changeset's statements are numbered from line 1, in every format.
+
+## Suppression comments
+
+`pgm-lint:suppress-file` works in every format that has comments, with both strategies. `pgm-lint:suppress` needs the bridge JAR, and what it covers depends on the format:
+
+A directive reaches over blank lines and comment lines (`--` lines, single-line `<!-- ... -->` comments and, in YAML, `#` lines) to the next line that is none of these. A line that holds a `/* ... */` comment is not passed over: it is the line the directive covers. A directive left at the end of a changeset, above its `--rollback` lines or as a dangling `#` comment before the next `- changeSet:`, therefore covers that next changeset.
+
+**Formatted SQL.** A `-- pgm-lint:suppress` comment directly above a `--changeset` line covers every statement of that changeset. Directly above a statement it covers that statement, as in a plain SQL file. Other comment lines and blank lines may stand in between. In a formatted SQL file that is linted as a plain SQL file (`[migrations] strategy = "filename_lexicographic"`, the default), a comment above a `--changeset` line covers the statement after it, as any comment above a statement does.
+
+```sql
+--liquibase formatted sql
+
+-- pgm-lint:suppress PGM001
+--changeset dev:index-orders
+CREATE INDEX orders_status_idx ON orders (status);
+CREATE INDEX orders_created_idx ON orders (created_at);
+
+--changeset dev:index-customers
+CREATE INDEX customers_name_idx ON customers (name);
+-- pgm-lint:suppress PGM001
+CREATE INDEX customers_email_idx ON customers (email);
+```
+
+Here only `customers_name_idx` is still reported.
+
+**YAML.** A `# pgm-lint:suppress` comment covers the YAML node it stands directly above: every line from the next line down to the next line that is indented no deeper. The items of a list written in the column of its key (`changes:` with `- createIndex:` directly under the `c`) belong to that key. Directly above the `- changeSet:` line that is every change of the changeset. Directly above a change (`- createIndex:`, `- sql:`) it is every statement of that change, however the change is written. A changeset written wholly in flow style (`- {changeSet: {...}}`) is the exception: a `#` comment above it covers nothing, so use `# pgm-lint:suppress-file` for it. `# pgm-lint:suppress-file` covers the file.
+
+```yaml
+databaseChangeLog:
+  # pgm-lint:suppress PGM001
+  - changeSet:
+      id: index-orders
+      author: dev
+      changes:
+        - createIndex:
+            indexName: orders_status_idx
+            tableName: orders
+            columns:
+              - column:
+                  name: status
+  - changeSet:
+      id: index-customers
+      author: dev
+      changes:
+        # pgm-lint:suppress PGM001
+        - createIndex:
+            indexName: customers_email_idx
+            tableName: customers
+            columns:
+              - column:
+                  name: email
+```
+
+To cover one statement of a `sql` change that holds several, write a SQL comment above the statement, inside the block:
+
+```yaml
+        - sql:
+            sql: |
+              CREATE INDEX CONCURRENTLY customers_name_idx ON customers (name);
+              -- pgm-lint:suppress PGM001
+              CREATE INDEX customers_city_idx ON customers (city);
+```
+
+**JSON.** JSON has no comments, so a JSON changelog cannot hold a suppression comment. Disable the rule in the configuration (`[rules] disabled`), or move the changeset to a changelog of another format.
+
+**XML.** A `<!-- pgm-lint:suppress PGM001 -->` comment directly above a `<changeSet>`, or inside it, suppresses the rule for every statement of that changeset. The `<changeSet` tag may be wrapped over several lines, but its `id` must be written `id="..."`, with double quotes and no spaces around `=`: otherwise the bridge does not find the changeset's line and the comment does nothing.
+
+With `liquibase update-sql`, and with a bridge JAR older than v3.0.0 for formatted SQL and YAML, the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing. Use `pgm-lint:suppress-file` there.
+
 ## Notes
 
 > **Note:** Rollback SQL is never linted. Both strategies read only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. The filename rule that makes the SQL loader ignore down migrations (`.down.sql`) is not applied to Liquibase changelogs or to the files they include.
@@ -113,8 +203,6 @@ The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be o
 > **Note:** A changed changelog that no changeset was loaded from is not linted. When such a file lies under the master changelog's directory and holds a changeset, the linter prints `Warning: changed file '...' is under the changelog directory but no changeset was loaded from it` on stderr. The usual causes are a new changelog file that no changelog includes yet, and a `logicalFilePath` that makes Liquibase record the changesets under a path other than the file's. A changelog that only includes other files gets no warning.
 
 > **Note:** With `strategy = "auto"`, when both the bridge JAR and `update-sql` fail, the error lists what each of them reported, with a loader's output indented under its name. The hint to check the JRE, `bridge_jar_path` and `binary_path` is printed only when neither `java` nor `liquibase` could be run; once one of them ran, what it reported is the cause.
-
-> **Note:** A `<!-- pgm-lint:suppress PGM001 -->` comment directly above a `<changeSet>`, or inside it, suppresses the rule for every statement of that changeset. The `<changeSet` tag may be wrapped over several lines, but its `id` must be written `id="..."`, with double quotes and no spaces around `=`: otherwise the bridge does not find the changeset's line and the comment does nothing. This needs the bridge JAR. `liquibase update-sql` does not report where a changeset starts in the XML, so with it only `<!-- pgm-lint:suppress-file ... -->` works.
 
 > **Note:** `liquibase update-sql` rejects changelogs that `<include>` the same file more than once ("duplicate identifiers" validation error). The bridge JAR does not have this limitation. In production, Liquibase silently skips already-applied changesets, so duplicate includes are harmless. Prefer the bridge JAR for maximum compatibility.
 

@@ -2,6 +2,10 @@ package com.pgmigrationlint;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import liquibase.Scope;
+import liquibase.change.Change;
+import liquibase.change.ChangeFactory;
+import liquibase.change.core.RawSQLChange;
 import liquibase.changelog.ChangeLogParameters;
 import liquibase.changelog.ChangeSet;
 import liquibase.changelog.DatabaseChangeLog;
@@ -28,6 +32,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 /**
  * Minimal CLI that embeds Liquibase and produces JSON output mapping changesets
@@ -44,6 +52,14 @@ import java.util.Map;
  * relative to a root, and its search_path is the --search-path directory the
  * file was found in, as it was given, or null when none has it (a
  * logicalFilePath). Without --search-path the output has no search_path.
+ *
+ * Each entry's xml_line is the line its changeset opens on in xml_file, for
+ * every changelog format, and line N of its sql stands for line
+ * xml_line + N - 1 of that file. For XML that is the line holding id="..."
+ * and one statement per line after it. For formatted SQL, YAML and JSON the
+ * sql is laid out on the lines of the file, see sqlOnTheLinesOfTheFile. A
+ * changeset that is not found in its file has xml_line 1; unless it is an
+ * XML one, all its statements are then on that line, see layOutSql.
  *
  * Exits 2 on an argument it does not know or that lacks its value, so that a
  * caller passing an option of a later release is told, not ignored.
@@ -182,36 +198,42 @@ public class LiquibaseBridge {
 
         ChangeLogParser parser = ChangeLogParserFactory.getInstance()
                 .getParser(relativeChangelog, resourceAccessor);
-        DatabaseChangeLog changeLog = parser.parse(relativeChangelog,
-                new ChangeLogParameters(database), resourceAccessor);
+        ChangeLogParameters parameters = new ChangeLogParameters(database);
+        DatabaseChangeLog changeLog = parser.parse(relativeChangelog, parameters, resourceAccessor);
 
         List<ChangesetEntry> entries = new ArrayList<>();
+        Map<Path, ChangelogFile> changelogFiles = new HashMap<>();
+        Map<String, List<ChangeSet>> changeSetsByFile = new HashMap<>();
+        for (ChangeSet changeSet : changeLog.getChangeSets()) {
+            changeSetsByFile.computeIfAbsent(changeSet.getFilePath(), file -> new ArrayList<>())
+                .add(changeSet);
+        }
         int skippedCount = 0;
+        int notFoundCount = 0;
 
         for (ChangeSet changeSet : changeLog.getChangeSets()) {
             try {
-                StringBuilder sqlBuilder = new StringBuilder();
-
                 // Forward changes only, the SQL `update` runs. Liquibase keeps
                 // <rollback> contents in changeSet.getRollback() and derives
                 // automatic rollbacks only when rolling back, so neither is
                 // emitted.
-                for (var change : changeSet.getChanges()) {
-                    SqlStatement[] statements = change.generateStatements(database);
-                    for (SqlStatement statement : statements) {
+                List<Change> changes = changeSet.getChanges();
+                List<List<String>> statementsOfEachChange = new ArrayList<>();
+                boolean hasSql = false;
+                for (Change change : changes) {
+                    List<String> statementsOfChange = new ArrayList<>();
+                    for (SqlStatement statement : change.generateStatements(database)) {
                         Sql[] sqls = SqlGeneratorFactory.getInstance()
                                 .generateSql(statement, database);
                         for (Sql sql : sqls) {
-                            if (sqlBuilder.length() > 0) {
-                                sqlBuilder.append("\n");
-                            }
-                            sqlBuilder.append(sql.toSql()).append(";");
+                            statementsOfChange.add(sql.toSql());
+                            hasSql = true;
                         }
                     }
+                    statementsOfEachChange.add(statementsOfChange);
                 }
 
-                String generatedSql = sqlBuilder.toString();
-                if (generatedSql.isEmpty()) {
+                if (!hasSql) {
                     // Skip changesets that produce no SQL (e.g., preconditions-only).
                     continue;
                 }
@@ -219,7 +241,6 @@ public class LiquibaseBridge {
                 ChangesetEntry entry = new ChangesetEntry();
                 entry.changeset_id = changeSet.getId();
                 entry.author = changeSet.getAuthor() != null ? changeSet.getAuthor() : "";
-                entry.sql = generatedSql;
 
                 // Resolve the XML file path relative to the original changelog location,
                 // preserving the path the user provided.
@@ -240,9 +261,16 @@ public class LiquibaseBridge {
                     }
                 }
 
-                // Liquibase does not expose the XML line number directly in all versions,
-                // so we default to 1 if unavailable. The Rust side handles this gracefully.
-                entry.xml_line = 1;
+                List<ChangeSet> changeSetsOfFile = changeSetsByFile.get(changeSet.getFilePath());
+                boolean isOnALineOfItsFile = layOutSql(
+                    entry, changes, statementsOfEachChange,
+                    text -> withPropertiesFilledIn(text, parameters, changeSet.getChangeLog()),
+                    file -> changelogFiles.computeIfAbsent(file, ChangelogFile::read),
+                    indexOfSame(changeSetsOfFile, changeSet), changeSetsOfFile.size(),
+                    countWithTheIdAndAuthorOf(changeSet, changeSetsOfFile));
+                if (!isOnALineOfItsFile && ChangelogFile.isOfAFormatReadForLines(entry.xml_file)) {
+                    notFoundCount++;
+                }
 
                 entry.run_in_transaction = changeSet.isRunInTransaction();
 
@@ -260,9 +288,185 @@ public class LiquibaseBridge {
                 + " changeset(s) skipped due to SQL generation errors");
         }
 
+        if (notFoundCount > 0) {
+            System.err.println("Warning: " + notFoundCount
+                + " changeset(s) of formatted SQL, YAML or JSON changelogs were not found in"
+                + " their files; their findings are reported on line 1 of the file");
+        }
+
         resolveXmlLineNumbers(entries);
 
         return entries;
+    }
+
+    private static int countWithTheIdAndAuthorOf(ChangeSet changeSet, List<ChangeSet> changeSets) {
+        return (int) changeSets.stream()
+            .filter(other -> Objects.equals(other.getId(), changeSet.getId())
+                && Objects.equals(other.getAuthor(), changeSet.getAuthor()))
+            .count();
+    }
+
+    private static int indexOfSame(List<ChangeSet> changeSets, ChangeSet changeSet) {
+        for (int i = 0; i < changeSets.size(); i++) {
+            if (changeSets.get(i) == changeSet) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Sets the entry's sql and xml_line, and returns whether the changeset
+     * was found in its file, so that the two name lines of that file.
+     *
+     * A changeset that is not found, or whose lines cannot be worked out,
+     * is still reported: an XML one with a statement per line, for
+     * resolveXmlLineNumbers to place, and one of another format with every
+     * statement on line 1 of its file, which says that the place is not
+     * known and is never taken for a line counted from the changeset.
+     *
+     * @param changelogFileAt reads a changelog file for its lines
+     * @param position the changeset's place among those Liquibase reports for its file
+     * @param countReported how many changesets Liquibase reports for its file
+     * @param countReportedWithTheSameIdAndAuthor how many of those have its id and author
+     */
+    static boolean layOutSql(
+            ChangesetEntry entry,
+            List<Change> changes,
+            List<List<String>> statementsOfEachChange,
+            UnaryOperator<String> expanded,
+            Function<Path, ChangelogFile> changelogFileAt,
+            int position,
+            int countReported,
+            int countReportedWithTheSameIdAndAuthor) {
+        try {
+            ChangelogFile file = entry.fileOnDisk == null ? null
+                : changelogFileAt.apply(entry.fileOnDisk);
+            ChangelogFile.ChangesetLines changeset = file == null ? null
+                : file.take(entry.changeset_id, entry.author, expanded, position, countReported,
+                    countReportedWithTheSameIdAndAuthor);
+            if (changeset != null) {
+                entry.sql = sqlOnTheLinesOfTheFile(
+                    file.lines(), changeset, changes, statementsOfEachChange, expanded);
+                entry.xml_line = changeset.firstLine;
+                entry.xmlLineIsSet = true;
+                return true;
+            }
+        } catch (RuntimeException e) {
+            System.err.println("Warning: could not work out the lines of changeset '"
+                + entry.changeset_id + "' (" + entry.xml_file + "): " + e);
+        }
+
+        List<String> statements = statementsOfEachChange.stream()
+            .flatMap(List::stream)
+            .collect(Collectors.toList());
+        entry.xml_line = 1;
+        if (ChangelogFile.isOfAFormatReadForLines(entry.xml_file)) {
+            LineAlignedSql onLineOne = new LineAlignedSql(1);
+            for (String statement : statements) {
+                onLineOne.place(onOneLine(statement), 1);
+            }
+            entry.sql = onLineOne.toString();
+            entry.xmlLineIsSet = true;
+        } else {
+            entry.sql = statements.stream()
+                .map(statement -> statement + ";")
+                .collect(Collectors.joining("\n"));
+        }
+        return false;
+    }
+
+    /**
+     * The statement with its line breaks turned into spaces. One that holds
+     * a `--` comment keeps its lines, as the comment would take in what
+     * follows it.
+     */
+    private static String onOneLine(String statement) {
+        return statement.contains("--") ? statement : statement.replaceAll("\\s*\\R\\s*", " ");
+    }
+
+    /**
+     * The sql of a formatted SQL, YAML or JSON changeset, each statement on
+     * the line of the file it is best known to stand on:
+     *
+     * - a statement written as SQL (a formatted SQL changeset, a `sql`
+     *   change) on its own line, when the text of its first line is found;
+     * - a statement Liquibase generates from a YAML or JSON change on the
+     *   line that names the change;
+     * - on the changeset's line when the changes written in the file are not
+     *   the changes Liquibase reports, one for one.
+     */
+    private static String sqlOnTheLinesOfTheFile(
+            List<String> lines,
+            ChangelogFile.ChangesetLines changeset,
+            List<Change> changes,
+            List<List<String>> statementsOfEachChange,
+            UnaryOperator<String> expanded) {
+        LineAlignedSql sql = new LineAlignedSql(changeset.firstLine);
+
+        if (changeset.isFormattedSql) {
+            int firstLine = changeset.firstLineOfStatements();
+            StatementFinder finder = new StatementFinder(lines, firstLine, changeset.lastLine,
+                StatementFinder.firstCodeLine(
+                    lines, firstLine, changeset.lastLine, changeset.firstLine),
+                expanded);
+            for (List<String> statements : statementsOfEachChange) {
+                for (String statement : statements) {
+                    sql.place(statement, finder.lineOf(statement));
+                }
+            }
+            return sql.toString();
+        }
+
+        boolean changesAreTheOnesWritten = areTheChangesWritten(changes, changeset.changes);
+        for (int i = 0; i < changes.size(); i++) {
+            if (!changesAreTheOnesWritten) {
+                for (String statement : statementsOfEachChange.get(i)) {
+                    sql.place(statement, changeset.firstLine);
+                }
+                continue;
+            }
+            ChangelogFile.ChangeLines change = changeset.changes.get(i);
+            StatementFinder finder = changes.get(i) instanceof RawSQLChange
+                ? new StatementFinder(
+                    lines, change.firstLine, change.lastLine, change.firstLine, expanded)
+                : null;
+            for (String statement : statementsOfEachChange.get(i)) {
+                sql.place(statement, finder == null ? change.firstLine : finder.lineOf(statement));
+            }
+        }
+        return sql.toString();
+    }
+
+    private static boolean areTheChangesWritten(
+            List<Change> changes, List<ChangelogFile.ChangeLines> written) {
+        if (changes.size() != written.size()) {
+            return false;
+        }
+        ChangeFactory changeFactory = Scope.getCurrentScope().getSingleton(ChangeFactory.class);
+        for (int i = 0; i < changes.size(); i++) {
+            String name = changeFactory.getChangeMetaData(changes.get(i)).getName();
+            if (!written.get(i).name.equals(name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Text of the changelog file as Liquibase reads it, with `${property}`
+     * replaced, or the text itself when Liquibase refuses to expand it.
+     */
+    private static String withPropertiesFilledIn(
+            String text, ChangeLogParameters parameters, DatabaseChangeLog changeLog) {
+        if (!text.contains("${")) {
+            return text;
+        }
+        try {
+            return parameters.expandExpressions(text, changeLog);
+        } catch (Exception e) {
+            return text;
+        }
     }
 
     private static List<Path> realDirectories(List<String> searchPaths) throws IOException {
@@ -344,7 +548,9 @@ public class LiquibaseBridge {
         // Group entries by xml_file to avoid re-reading the same file
         Map<String, List<ChangesetEntry>> byFile = new HashMap<>();
         for (ChangesetEntry entry : entries) {
-            byFile.computeIfAbsent(entry.xml_file, k -> new ArrayList<>()).add(entry);
+            if (!entry.xmlLineIsSet) {
+                byFile.computeIfAbsent(entry.xml_file, k -> new ArrayList<>()).add(entry);
+            }
         }
 
         for (Map.Entry<String, List<ChangesetEntry>> group : byFile.entrySet()) {
@@ -383,6 +589,7 @@ public class LiquibaseBridge {
         String xml_file;
         String search_path;
         transient Path fileOnDisk;
+        transient boolean xmlLineIsSet;
         int xml_line;
         boolean run_in_transaction;
     }

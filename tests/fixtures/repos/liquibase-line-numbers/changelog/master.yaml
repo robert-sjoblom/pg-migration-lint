@@ -1,0 +1,9 @@
+databaseChangeLog:
+  - include:
+      file: 000-customers.sql
+  - include:
+      file: 001-accounts.sql
+  - include:
+      file: 002-orders.yaml
+  - include:
+      file: 003-shipments.json
