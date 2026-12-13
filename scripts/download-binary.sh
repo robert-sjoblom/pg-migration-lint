@@ -2,9 +2,9 @@
 #
 # download-binary.sh — download the pg-migration-lint release binary that
 # the action's `version` input names or, without it, the one that matches
-# this composite action's own pinned ref, extract it, and add its directory
-# to PATH so later composite-action steps can call `pg-migration-lint`
-# directly.
+# this composite action's own pinned ref, verify it, extract the binary and
+# nothing else, and add its directory to PATH so later composite-action steps
+# can call `pg-migration-lint` directly.
 #
 # Required environment:
 #   ACTION_REPOSITORY  owner/repo hosting *this action* (NOT the consumer
@@ -78,17 +78,28 @@
 #                             testing outside a real runner).
 #
 # Checksum verification: .github/workflows/release-please.yml publishes a
-# `.sha256` asset alongside pg-migration-lint-x86_64-linux.tar.gz, and this
-# script downloads and verifies it (`sha256sum -c`) before extracting.
-# Whether a release has the `.sha256` is read from its asset list, never
-# inferred from a failed download: when it is listed, failing to download or
-# verify it is fatal. Releases before v2.16.0 never got one, so an exact tag
-# older than that installs unverified, with a warning. From v2.16.0 on, a
-# release without it is an error.
-# A major-version ref such as `v2`, and a ref that is no release tag at all,
-# only resolve to a release that has both assets, so the unverified install
-# applies only to an exact release tag ref older than v2.16.0. BINARY_VERSION
-# never installs unverified: it accepts no release older than v2.16.0.
+# `.sha256` asset alongside pg-migration-lint-x86_64-linux.tar.gz. Nothing is
+# installed from an archive that was not verified against it: a release
+# without the `.sha256` in its asset list is an error, and so is a `.sha256`
+# that cannot be downloaded or does not start with a SHA-256 hash, the format
+# `sha256sum` writes. Only that hash is read from the file. It is checked
+# against the downloaded archive itself, whatever file name the `.sha256`
+# gives, so a `.sha256` that describes another file verifies nothing.
+# The checksum guards against a corrupted or mismatched download, not against
+# a compromised release: whoever can replace the archive can replace its
+# `.sha256` too.
+# Releases before v2.16.0 have no `.sha256`. No ref leads this script to one:
+# a major-version ref such as `v2`, and a ref that is no release tag at all,
+# only resolve to a release that has both assets, BINARY_VERSION accepts no
+# release older than v2.16.0, and an exact release tag ref runs the script of
+# its own release.
+#
+# Only the member named `pg-migration-lint` is extracted from the archive,
+# after any binary a previous run left in the install directory is removed,
+# so the directory added to PATH never holds another member of the archive
+# or a binary that this run did not verify. A member of that name that is
+# not a regular file, such as a symbolic link or a directory, is an error
+# and is removed again.
 
 set -euo pipefail
 
@@ -98,11 +109,9 @@ readonly ASSET_RUNNER_ARCH='X64'
 readonly BINARY_NAME='pg-migration-lint'
 readonly RELEASE_TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly BINARY_VERSION_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+$'
-# v2.16.0 is the first release of robert-sjoblom/pg-migration-lint that
-# published a .sha256 asset; v2.15.0 and everything older has none.
-readonly FIRST_RELEASE_WITH_CHECKSUM='v2.16.0'
 # v2.16.0 is the first release whose binary has the `github-review`
-# subcommand that action.yml runs.
+# subcommand that action.yml runs. It is also the first with a .sha256 asset,
+# so every release the `version` input accepts can be verified.
 readonly MINIMUM_BINARY_VERSION='v2.16.0'
 
 : "${ACTION_REPOSITORY:?ACTION_REPOSITORY is required — see header comment}"
@@ -116,9 +125,9 @@ if [[ "$RUNNER_OS" != "$ASSET_RUNNER_OS" || "$RUNNER_ARCH" != "$ASSET_RUNNER_ARC
   exit 1
 fi
 
-for required_tool in gh tar sha256sum; do
+for required_tool in gh tar sha256sum sort grep; do
   if ! command -v "$required_tool" >/dev/null 2>&1; then
-    echo "ERROR: ${required_tool} is not installed or not on PATH. The ${BINARY_NAME} action needs gh, tar and sha256sum on the runner." >&2
+    echo "ERROR: ${required_tool} is not installed or not on PATH. The ${BINARY_NAME} action needs gh, tar, sha256sum, sort and grep on the runner." >&2
     exit 1
   fi
 done
@@ -127,7 +136,7 @@ done
 # assets, so the newest release can lack the binary or its checksum for a few
 # minutes. Requiring both keeps a `vN` ref, or a ref that is no release tag,
 # on the previous release of its major during that window instead of
-# installing unverified. The first release of a major has no previous one:
+# failing. The first release of a major has no previous one:
 # until its assets are uploaded the run fails and says to run the job again.
 readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")) | .tag_name"
 
@@ -260,49 +269,62 @@ release_has_asset() {
   grep -Fxq -- "$1" <<<"$release_assets"
 }
 
-if ! release_has_asset "$ASSET_PATTERN"; then
-  echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
-  exit 1
-fi
+# Downloads the named asset of the release into the given directory and
+# verifies it against the hash in the release's `<asset>.sha256`. Fails,
+# having said why, unless the file now in the directory has that hash.
+download_verified_asset() {
+  local asset="$1" dir="$2" expected_hash=""
+  local checksum_asset="${asset}.sha256"
 
-verify_checksum=true
-if ! release_has_asset "$ASSET_PATTERN.sha256"; then
-  if is_at_least "$tag" "$FIRST_RELEASE_WITH_CHECKSUM"; then
-    echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${ASSET_PATTERN}.sha256 asset, which every release from ${FIRST_RELEASE_WITH_CHECKSUM} on must have. Refusing to install without verification. If ${tag} was just released, its assets may still be uploading: run the job again." >&2
-    exit 1
+  if ! release_has_asset "$asset"; then
+    echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${asset} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
+    return 1
   fi
-  echo "WARNING: no ${ASSET_PATTERN}.sha256 asset on ${tag}; this release predates checksum publishing (${FIRST_RELEASE_WITH_CHECKSUM}). Installing ${BINARY_NAME} without verification." >&2
-  verify_checksum=false
-fi
+  if ! release_has_asset "$checksum_asset"; then
+    echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${checksum_asset} asset, so ${asset} cannot be verified. Refusing to install without verification. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
+    return 1
+  fi
+
+  if ! gh release download "$tag" \
+    --repo "$ACTION_REPOSITORY" \
+    --pattern "$asset" \
+    --dir "$dir" \
+    --clobber; then
+    echo "ERROR: could not download ${asset} from release ${tag} of ${ACTION_REPOSITORY}." >&2
+    return 1
+  fi
+  if ! gh release download "$tag" \
+    --repo "$ACTION_REPOSITORY" \
+    --pattern "$checksum_asset" \
+    --dir "$dir" \
+    --clobber; then
+    echo "ERROR: release ${tag} lists ${checksum_asset} but it could not be downloaded. Refusing to install without verification." >&2
+    return 1
+  fi
+
+  read -r expected_hash _ < "$dir/$checksum_asset" || true
+  if [[ ! "$expected_hash" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "ERROR: ${checksum_asset} of release ${tag} does not start with a SHA-256 hash, so ${asset} cannot be verified. Refusing to install." >&2
+    return 1
+  fi
+  if ! (cd "$dir" && printf '%s  %s\n' "$expected_hash" "$asset" | sha256sum -c -); then
+    echo "ERROR: checksum verification failed for ${asset} (release ${tag}). Refusing to install." >&2
+    return 1
+  fi
+}
 
 install_dir="${RUNNER_TEMP:-$(mktemp -d)}/pg-migration-lint-bin"
 mkdir -p "$install_dir"
+rm -rf -- "${install_dir:?}/$BINARY_NAME"
 
-if ! gh release download "$tag" \
-  --repo "$ACTION_REPOSITORY" \
-  --pattern "$ASSET_PATTERN" \
-  --dir "$install_dir" \
-  --clobber; then
-  echo "ERROR: could not download ${ASSET_PATTERN} from release ${tag} of ${ACTION_REPOSITORY}." >&2
+download_verified_asset "$ASSET_PATTERN" "$install_dir" || exit 1
+
+if ! tar -xzf "$install_dir/$ASSET_PATTERN" -C "$install_dir" "$BINARY_NAME" \
+  || [[ ! -f "$install_dir/$BINARY_NAME" || -L "$install_dir/$BINARY_NAME" ]]; then
+  rm -rf -- "${install_dir:?}/$BINARY_NAME"
+  echo "ERROR: could not extract ${BINARY_NAME} from ${ASSET_PATTERN} of release ${tag}: the archive must hold the binary as a regular file named ${BINARY_NAME}. Nothing was installed." >&2
   exit 1
 fi
-
-if [[ "$verify_checksum" == true ]]; then
-  if ! gh release download "$tag" \
-    --repo "$ACTION_REPOSITORY" \
-    --pattern "$ASSET_PATTERN.sha256" \
-    --dir "$install_dir" \
-    --clobber; then
-    echo "ERROR: release ${tag} lists ${ASSET_PATTERN}.sha256 but it could not be downloaded. Refusing to install without verification." >&2
-    exit 1
-  fi
-  if ! (cd "$install_dir" && sha256sum -c "$ASSET_PATTERN.sha256"); then
-    echo "ERROR: checksum verification failed for ${ASSET_PATTERN} (release ${tag}). Refusing to install." >&2
-    exit 1
-  fi
-fi
-
-tar -xzf "$install_dir/$ASSET_PATTERN" -C "$install_dir"
 chmod +x "$install_dir/$BINARY_NAME"
 
 echo "$install_dir" >> "$GITHUB_PATH"

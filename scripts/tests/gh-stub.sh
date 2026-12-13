@@ -22,11 +22,31 @@
 #                                           as on a release published before
 #                                           checksums existed.
 #                          download-fails - listed, but downloading it fails.
+#                          empty          - listed; downloads an empty file.
+#                          names-another-file - listed; downloads the correct
+#                                           hash and name of another file,
+#                                           /dev/null, which `sha256sum -c`
+#                                           on the file itself would accept.
+#                          truncated-hash - listed; the tarball's hash without
+#                                           its last character, then its name.
+#                          bsd-tag        - listed; the correct hash in the
+#                                           `SHA256 (name) = hash` format of
+#                                           `sha256sum --tag`.
+#                          crlf           - listed; the correct `sha256sum`
+#                                           line, ended by CRLF.
 #
 # Optional environment:
 #   GH_STUB_TARBALL_MODE       the state of the release's tarball asset: `ok`
 #                              (the default: listed and downloadable),
-#                              `unlisted` or `download-fails`, as above.
+#                              `unlisted` or `download-fails`, as above,
+#                              `extra-members` (the binary plus a file named
+#                              `git` and one in a `share` directory),
+#                              `without-binary` (only a file named `git`),
+#                              `binary-is-directory` (a directory named like
+#                              the binary, holding a file named `git`) or
+#                              `binary-is-symlink` (a symbolic link named
+#                              like the binary, to the downloaded tarball,
+#                              a regular file next to it).
 #   GH_STUB_RELEASE_VIEW_ERROR makes every `gh release view <tag>` fail with
 #                              this message on stderr, known tag or not, like
 #                              an API error or a rate limit.
@@ -47,11 +67,11 @@ set -euo pipefail
 tarball_mode="${GH_STUB_TARBALL_MODE:-ok}"
 
 case "$GH_STUB_SHA256_MODE" in
-  match|mismatch|unlisted|download-fails) ;;
+  match|mismatch|unlisted|download-fails|empty|names-another-file|truncated-hash|bsd-tag|crlf) ;;
   *) echo "gh-stub: unknown GH_STUB_SHA256_MODE: $GH_STUB_SHA256_MODE" >&2; exit 99 ;;
 esac
 case "$tarball_mode" in
-  ok|unlisted|download-fails) ;;
+  ok|unlisted|download-fails|extra-members|without-binary|binary-is-directory|binary-is-symlink) ;;
   *) echo "gh-stub: unknown GH_STUB_TARBALL_MODE: $tarball_mode" >&2; exit 99 ;;
 esac
 
@@ -138,21 +158,51 @@ case "${1:-} ${2:-}" in
 
     if [[ "$pattern" == *.sha256 ]]; then
       tarball_name="${pattern%.sha256}"
-      if [[ "$GH_STUB_SHA256_MODE" == match ]]; then
-        (cd "$dir" && sha256sum "$tarball_name") > "$dir/$pattern"
-      else
-        real_line="$(cd "$dir" && sha256sum "$tarball_name")"
-        bad_line="0${real_line:1}"
-        [[ "$bad_line" == "$real_line" ]] && bad_line="1${real_line:1}"
-        printf '%s\n' "$bad_line" > "$dir/$pattern"
-      fi
+      real_line="$(cd "$dir" && sha256sum "$tarball_name")"
+      real_hash="${real_line%% *}"
+      case "$GH_STUB_SHA256_MODE" in
+        match) printf '%s\n' "$real_line" > "$dir/$pattern" ;;
+        mismatch)
+          bad_line="0${real_line:1}"
+          [[ "$bad_line" == "$real_line" ]] && bad_line="1${real_line:1}"
+          printf '%s\n' "$bad_line" > "$dir/$pattern"
+          ;;
+        empty) : > "$dir/$pattern" ;;
+        names-another-file) sha256sum /dev/null > "$dir/$pattern" ;;
+        truncated-hash) printf '%s  %s\n' "${real_hash%?}" "$tarball_name" > "$dir/$pattern" ;;
+        bsd-tag) printf 'SHA256 (%s) = %s\n' "$tarball_name" "$real_hash" > "$dir/$pattern" ;;
+        crlf) printf '%s\r\n' "$real_line" > "$dir/$pattern" ;;
+      esac
       exit 0
     fi
 
     workdir="$(mktemp -d)"
-    printf 'fake-binary-contents' > "$workdir/pg-migration-lint"
-    chmod 644 "$workdir/pg-migration-lint"
-    tar -czf "$dir/$pattern" -C "$workdir" pg-migration-lint
+    members=(pg-migration-lint)
+    case "$tarball_mode" in
+      without-binary)
+        members=(git)
+        ;;
+      binary-is-directory)
+        mkdir "$workdir/pg-migration-lint"
+        printf 'not-the-real-git' > "$workdir/pg-migration-lint/git"
+        ;;
+      binary-is-symlink)
+        ln -s "$pattern" "$workdir/pg-migration-lint"
+        ;;
+      *)
+        printf 'fake-binary-contents' > "$workdir/pg-migration-lint"
+        chmod 644 "$workdir/pg-migration-lint"
+        ;;
+    esac
+    if [[ "$tarball_mode" == extra-members || "$tarball_mode" == without-binary ]]; then
+      printf 'not-the-real-git' > "$workdir/git"
+    fi
+    if [[ "$tarball_mode" == extra-members ]]; then
+      mkdir "$workdir/share"
+      printf 'extra' > "$workdir/share/extra-file"
+      members=(git pg-migration-lint share)
+    fi
+    tar -czf "$dir/$pattern" -C "$workdir" "${members[@]}"
     rm -rf "$workdir"
     exit 0
     ;;
