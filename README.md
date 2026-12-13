@@ -8,7 +8,7 @@ Static analyzer for PostgreSQL migration files.
 
 ## What it does
 
-pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 48 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
+pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 49 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
 
 Findings are printed as human-readable text by default. A SARIF report (for GitHub Code Scanning inline PR annotations) is written when you ask for it; the GitHub Action writes one on every run.
 
@@ -146,14 +146,14 @@ Seven details matter here:
 
 pg-migration-lint targets currently supported PostgreSQL versions (14+). Rule advice (e.g. recommending `REINDEX CONCURRENTLY` or `DETACH PARTITION CONCURRENTLY`) assumes a modern PostgreSQL release. Running against migrations intended for older, unsupported versions may produce false positives.
 
-Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax such as a table-level `NOT NULL column` constraint is understood. A migration file or Liquibase changeset that uses syntax added after PostgreSQL 18 cannot be parsed: its statements are neither linted nor replayed into the catalog.
+Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax such as a table-level `NOT NULL column` constraint is understood. A statement that uses syntax added after PostgreSQL 18 fails to parse: PGM028 reports it, and it is neither linted nor replayed into the catalog.
 
 ## Rules
 
-pg-migration-lint ships with 48 rules across six categories. 44 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 49 rules across six categories. 45 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
-- **Unsafe DDL (PGM001-PGM024)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
-`VACUUM FULL`, `CLUSTER`.
+- **Unsafe DDL (PGM001-PGM028)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
+`VACUUM FULL`, `CLUSTER`, statements that fail to parse.
 - **Type Anti-patterns (PGM101-PGM109)** -- mostly Minor/Info (PGM107 is Major). `timestamp` without time zone, `char(n)`, `money`, `serial`, `json`, `integer` primary keys fed by a sequence, `varchar(n)`, floating-point columns.
 Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is opt-in (off by default), as a length limit is often a deliberate constraint. Enable it with `enabled = ["PGM108"]` under `[rules]`.
 - **Destructive Operations (PGM201-PGM205)** -- Minor/Major/Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
@@ -495,7 +495,7 @@ Format names are read in any letter case, on the command line and in the config 
 | 1 | One or more findings at or above the threshold (blocks CI) |
 | 2 | Tool error (invalid config, missing files, I/O error) |
 
-**Known limitation:** a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the run can still exit 0 ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
+A SQL statement that fails to parse is not a tool error. In a changed file it is a Critical finding (PGM028) on that statement, and the rest of the file is linted as usual. In a file that is not changed it gives a warning on stderr and no finding, so a file that was merged long ago does not fail every later run. Either way the statement is not replayed, so later migrations are linted as if it changed nothing. A statement that holds a placeholder such as `${name}`, which is replaced before the SQL runs, fails to parse too: the finding names the placeholder, and the answer is to define the value where the linter can see it (a `<property>` tag in a Liquibase changelog) or to suppress the finding. A suppression comment does not silence the stderr warning of an unchanged file: it suppresses findings, and the warning says that the schema the linter builds is missing that statement, which stays true. Until 3.0 the whole file was skipped without a finding or a warning.
 
 ## Building from Source
 

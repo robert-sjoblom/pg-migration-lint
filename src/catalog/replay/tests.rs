@@ -550,6 +550,7 @@ fn test_unparseable_changes_nothing() {
             create_table,
             IrNode::Unparseable {
                 raw_sql: "DO $$ BEGIN ALTER TABLE t ADD COLUMN x int; END $$".to_string(),
+                parse_error: None,
             },
         ]),
     );

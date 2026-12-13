@@ -1,0 +1,1 @@
+GRANT SELECT ON orders TO ${APP_ROLE};

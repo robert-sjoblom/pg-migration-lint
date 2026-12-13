@@ -4,6 +4,7 @@ use rstest::rstest;
 
 mod constraints;
 mod indexes;
+mod statement_by_statement;
 mod transactions;
 
 #[rstest]
@@ -550,7 +551,9 @@ fn test_parse_do_block_as_unparseable() {
     let sql = "DO $$ BEGIN RAISE NOTICE 'hello'; END $$;";
     let nodes = parse_sql(sql);
     match &nodes[0].node {
-        IrNode::Unparseable { .. } => {} // Expected
+        IrNode::Unparseable {
+            parse_error: None, ..
+        } => {}
         other => panic!("Expected Unparseable for DO block, got: {:?}", other),
     }
 }
@@ -576,7 +579,13 @@ fn test_parse_invalid_sql() {
     let sql = "THIS IS NOT VALID SQL AT ALL;";
     let nodes = parse_sql(sql);
     assert_eq!(nodes.len(), 1);
-    assert!(matches!(nodes[0].node, IrNode::Unparseable { .. }));
+    assert!(matches!(
+        nodes[0].node,
+        IrNode::Unparseable {
+            parse_error: Some(_),
+            ..
+        }
+    ));
 }
 
 #[test]

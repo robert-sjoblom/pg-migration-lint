@@ -82,8 +82,11 @@ use crate::parser::ir::{IrNode, Located, TransactionControl};
 ///   another, also when it is the only statement left
 ///   (`verify/lock-tests/tests/migration_file_transaction_modes.rs`). The
 ///   count is of the whole unit, by span: the nodes of `DROP TABLE a, b` are
-///   one statement, and so are the two of `COMMIT AND CHAIN`. A file the
-///   parser rejects is one `Unparseable` node, so one statement.
+///   one statement, and so are the two of `COMMIT AND CHAIN`. A statement
+///   that fails to parse is an `Unparseable` node with a span of its own,
+///   so it counts as the statement it was written as. A file the parser
+///   cannot split into statements (an unterminated string, comment or
+///   dollar quote) is one `Unparseable` node, so one statement.
 /// - `COMMIT AND CHAIN` and `ROLLBACK AND CHAIN` arrive as the end followed
 ///   by a `Begin` with the same span, so the end closes its window and the
 ///   `Begin` opens the next. PostgreSQL rejects `AND CHAIN` outside a
@@ -935,18 +938,45 @@ mod tests {
     }
 
     #[test]
-    fn one_query_the_parser_rejects_is_one_statement_outside_a_transaction_block() {
-        let rejected = "CREATE TABLE a (id int);
-                        NOT A STATEMENT;
-                        DROP TABLE b;";
-        let unit_statements = statements(rejected);
+    fn a_statement_that_fails_to_parse_counts_as_a_statement_of_one_query() {
+        let one_rejected = "CREATE TABLE a (id int);
+                            NOT A STATEMENT;
+                            DROP TABLE b;";
+        let unit_statements = statements(one_rejected);
+        assert!(
+            matches!(
+                unit_statements.as_slice(),
+                [_, rejected, _] if matches!(rejected.node, IrNode::Unparseable { .. })
+            ),
+            "{unit_statements:?}"
+        );
+
+        assert_eq!(
+            window_shapes_in_mode(one_rejected, OneQueryPerFile),
+            [(0..3, ImplicitTransaction)]
+        );
+        assert_eq!(
+            window_shapes_in_mode(
+                "NOT A STATEMENT; CREATE INDEX CONCURRENTLY idx_a ON a (id);",
+                OneQueryPerFile
+            ),
+            [(0..2, ImplicitTransaction)]
+        );
+    }
+
+    #[test]
+    fn one_query_the_parser_cannot_split_is_one_statement_outside_a_transaction_block() {
+        let unterminated_string = "CREATE TABLE a (id int);
+                                   COMMENT ON TABLE a IS 'oops;
+                                   DROP TABLE b;";
+        let unit_statements = statements(unterminated_string);
         assert!(
             matches!(unit_statements.as_slice(), [stmt] if matches!(stmt.node, IrNode::Unparseable { .. })),
             "{unit_statements:?}"
         );
 
         assert_eq!(
-            window_shapes_in_mode(rejected, OneQueryPerFile),
+            window_shapes_in_mode(unterminated_string, OneQueryPerFile),
             [(0..1, Autocommit)]
         );
     }

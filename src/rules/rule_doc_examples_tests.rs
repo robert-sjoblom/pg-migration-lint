@@ -541,9 +541,12 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             .copied()
             .chain(migrations.iter().map(String::as_str))
         {
-            if parse_sql(migration)
-                .iter()
-                .any(|statement| matches!(statement.node, IrNode::Unparseable { .. }))
+            let shows_a_statement_that_fails_to_parse =
+                rule == RuleId::Pgm028 && example.kind != ExampleKind::Fix;
+            if !shows_a_statement_that_fails_to_parse
+                && parse_sql(migration)
+                    .iter()
+                    .any(|statement| matches!(statement.node, IrNode::Unparseable { .. }))
             {
                 check.problems.push(format!(
                     "{title}: a statement does not parse in:\n{migration}"

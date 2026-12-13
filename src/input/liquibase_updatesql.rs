@@ -354,6 +354,40 @@ INSERT INTO DATABASECHANGELOG (ID, AUTHOR) VALUES ('create-orders', 'bob');
     }
 
     #[test]
+    fn a_statement_that_fails_to_parse_is_located_by_its_line_in_the_changeset_sql() {
+        let output = "\
+-- Changeset changelog.xml::add-note::dev
+ALTER TABLE orders ADD COLUMN note text;
+ALTER TABLE orders ADD COLUM reviewer text;
+
+-- Changeset changelog.xml::index-note::dev
+CREATE INDEX orders_note ON orders (note);
+";
+        let units = parse_updatesql_output(output).expect("update-sql output parses");
+
+        let failures: Vec<(String, usize)> = units
+            .into_iter()
+            .flat_map(|raw_unit| {
+                let unit = raw_unit.into_migration_unit();
+                let id = unit.id.clone();
+                unit.statements
+                    .into_iter()
+                    .filter(|statement| {
+                        matches!(
+                            statement.node,
+                            crate::parser::ir::IrNode::Unparseable {
+                                parse_error: Some(_),
+                                ..
+                            }
+                        )
+                    })
+                    .map(move |statement| (id.clone(), statement.span.start_line))
+            })
+            .collect();
+        assert_eq!(failures, [("add-note".to_string(), 2)]);
+    }
+
+    #[test]
     fn test_parse_updatesql_empty_output() {
         let output = "";
         let units = parse_updatesql_output(output).expect("Should handle empty output");
