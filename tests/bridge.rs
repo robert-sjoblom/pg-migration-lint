@@ -1033,10 +1033,11 @@ mod tests {
 
     fn repo_with_bridge_config(changelog_files: &[(&str, &str)]) -> tempfile::TempDir {
         let repo = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(repo.path().join("changelog")).expect("create changelog dir");
         for (name, content) in changelog_files {
-            std::fs::write(repo.path().join("changelog").join(name), content)
-                .expect("write changelog file");
+            let file = repo.path().join("changelog").join(name);
+            std::fs::create_dir_all(file.parent().expect("changelog file has a parent"))
+                .expect("create changelog dir");
+            std::fs::write(file, content).expect("write changelog file");
         }
         std::fs::write(
             repo.path().join("pg-migration-lint.toml"),
@@ -1054,27 +1055,40 @@ mod tests {
         repo
     }
 
-    fn copy_of_line_number_fixture_with_bridge_config() -> tempfile::TempDir {
+    fn copy_of_fixture_changelog_with_bridge_config(
+        fixture_repo: &str,
+        changelog_files: &[&str],
+    ) -> tempfile::TempDir {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-line-numbers/changelog");
-        let files: Vec<(String, String)> = [
-            "master.yaml",
-            "000-customers.sql",
-            "001-accounts.sql",
-            "002-orders.yaml",
-            "003-shipments.json",
-        ]
-        .iter()
-        .map(|name| {
-            let content = std::fs::read_to_string(fixture.join(name)).expect("read fixture file");
-            (name.to_string(), content)
-        })
-        .collect();
+            .join("tests/fixtures/repos")
+            .join(fixture_repo)
+            .join("changelog");
+        let files: Vec<(String, String)> = changelog_files
+            .iter()
+            .map(|name| {
+                let content =
+                    std::fs::read_to_string(fixture.join(name)).expect("read fixture file");
+                (name.to_string(), content)
+            })
+            .collect();
         let files: Vec<(&str, &str)> = files
             .iter()
             .map(|(name, content)| (name.as_str(), content.as_str()))
             .collect();
         repo_with_bridge_config(&files)
+    }
+
+    fn copy_of_line_number_fixture_with_bridge_config() -> tempfile::TempDir {
+        copy_of_fixture_changelog_with_bridge_config(
+            "liquibase-line-numbers",
+            &[
+                "master.yaml",
+                "000-customers.sql",
+                "001-accounts.sql",
+                "002-orders.yaml",
+                "003-shipments.json",
+            ],
+        )
     }
 
     /// The lines of the findings of `rule` in `file`, from a text report
@@ -1256,6 +1270,139 @@ databaseChangeLog:
             reported_lines(&output, "PGM001", "changelog/002-indexes.yaml"),
             [22, 43],
             "{output:?}"
+        );
+    }
+
+    fn skipped_change_fixture_changelog() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repos/liquibase-skipped-change/changelog/master.yaml")
+    }
+
+    fn lint_changed_files_of_the_skipped_change_fixture(
+        changed_files: &[&str],
+    ) -> std::process::Output {
+        let repo = copy_of_fixture_changelog_with_bridge_config(
+            "liquibase-skipped-change",
+            &[
+                "master.yaml",
+                "000-countries.xml",
+                "001-regions.yaml",
+                "002-country-indexes.json",
+                "003-region-indexes.xml",
+                "data/countries.csv",
+                "data/regions.csv",
+            ],
+        );
+        run_lint_in(repo.path(), &["--changed-files", &changed_files.join(",")])
+    }
+
+    #[test]
+    fn test_bridge_changeset_with_a_load_data_keeps_its_create_table_and_create_index() {
+        let raw_units = BridgeLoader::new(bridge_jar_path())
+            .load(&skipped_change_fixture_changelog())
+            .expect("Failed to load via bridge");
+
+        let unit = raw_units
+            .into_iter()
+            .find(|unit| unit.id == "create-and-load-countries")
+            .expect("create-and-load-countries is emitted by the bridge")
+            .into_migration_unit();
+
+        assert!(
+            matches!(
+                unit.statements
+                    .iter()
+                    .map(|statement| &statement.node)
+                    .collect::<Vec<_>>()[..],
+                [IrNode::CreateTable(_), IrNode::CreateIndex(_)]
+            ),
+            "Got: {:#?}",
+            unit.statements
+        );
+    }
+
+    #[test]
+    fn test_bridge_table_created_beside_a_load_data_is_not_reported_as_never_seen_created() {
+        let output =
+            lint_changed_files_of_the_skipped_change_fixture(&["changelog/001-regions.yaml"]);
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/001-regions.yaml"),
+            [49],
+            "{output:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("has not seen"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_json_findings_around_a_skipped_change_are_on_the_lines_of_their_changes() {
+        let output = lint_changed_files_of_the_skipped_change_fixture(&[
+            "changelog/002-country-indexes.json",
+        ]);
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/002-country-indexes.json"),
+            [9, 26],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_xml_findings_around_a_skipped_change_follow_the_change_set_line() {
+        let output =
+            lint_changed_files_of_the_skipped_change_fixture(&["changelog/003-region-indexes.xml"]);
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/003-region-indexes.xml"),
+            [7, 8],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_skipped_change_is_named_with_its_changeset_on_stderr() {
+        let output =
+            lint_changed_files_of_the_skipped_change_fixture(&["changelog/001-regions.yaml"]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.lines().any(|line| line
+                == "Warning: Skipped change 'loadData' of changeset 'reload-and-index-countries' \
+                    (001-regions.yaml): the bridge does not read the file data/countries.csv, \
+                    so the SQL of the change is not known"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn test_updatesql_changeset_with_a_load_data_keeps_its_create_table_and_loads_the_rows() {
+        let master = skipped_change_fixture_changelog();
+        let raw_units = UpdateSqlLoader::new(liquibase_binary_path())
+            .load(&master)
+            .expect("Failed to load via update-sql");
+
+        let unit = raw_units
+            .into_iter()
+            .find(|unit| unit.id == "create-and-load-countries")
+            .expect("create-and-load-countries is emitted by update-sql")
+            .into_migration_unit();
+
+        assert!(
+            unit.statements
+                .iter()
+                .any(|statement| matches!(statement.node, IrNode::CreateTable(_))),
+            "Got: {:#?}",
+            unit.statements
+        );
+        assert!(
+            unit.statements
+                .iter()
+                .any(|statement| matches!(statement.node, IrNode::InsertInto(_))),
+            "Got: {:#?}",
+            unit.statements
         );
     }
 

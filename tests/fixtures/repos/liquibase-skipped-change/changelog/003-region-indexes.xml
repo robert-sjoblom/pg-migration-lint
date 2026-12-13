@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <changeSet id="index-reload-and-index-regions" author="dave">
+        <createIndex tableName="regions" indexName="regions_name_idx">
+            <column name="name"/>
+        </createIndex>
+        <loadUpdateData tableName="regions" file="data/regions.csv" relativeToChangelogFile="true"
+                        primaryKey="code"/>
+        <createIndex tableName="regions" indexName="regions_name_code_idx">
+            <column name="name"/>
+            <column name="code"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

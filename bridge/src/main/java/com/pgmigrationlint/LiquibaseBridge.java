@@ -6,8 +6,12 @@ import liquibase.GlobalConfiguration;
 import liquibase.Scope;
 import liquibase.change.Change;
 import liquibase.change.ChangeFactory;
+import liquibase.change.core.CreateProcedureChange;
+import liquibase.change.core.CreateViewChange;
 import liquibase.change.core.ExecuteShellCommandChange;
+import liquibase.change.core.LoadDataChange;
 import liquibase.change.core.RawSQLChange;
+import liquibase.change.core.SQLFileChange;
 import liquibase.change.custom.CustomChangeWrapper;
 import liquibase.changelog.ChangeLogParameters;
 import liquibase.changelog.ChangeSet;
@@ -71,6 +75,13 @@ import java.util.stream.Collectors;
  * changelog names: see withNothingRun, generateSqlAsUpdateSqlDoes,
  * isNeverRun and RefusingChangeLogParameters. Preconditions are parsed and
  * never checked.
+ *
+ * A change whose SQL the bridge does not have is left out with one line on
+ * stderr that names it and its changeset: one that is never run, one whose
+ * SQL is in a file the bridge does not read (fileNotReadBy), and one for
+ * which Liquibase throws. The other changes of its changeset are emitted,
+ * on the lines they would have had with it. A changeset left without any
+ * SQL has no entry.
  *
  * Exits 2 on an argument it does not know or that lacks its value, so that a
  * caller passing an option of a later release is told, not ignored. Exits 3
@@ -347,6 +358,7 @@ public class LiquibaseBridge {
             || change instanceof CustomChangeNotLoaded;
     }
 
+    /** The name a changelog writes the change under, such as loadData. */
     private static String nameOf(Change change) {
         try {
             return Scope.getCurrentScope().getSingleton(ChangeFactory.class)
@@ -394,6 +406,7 @@ public class LiquibaseBridge {
                 .add(changeSet);
         }
         int skippedCount = 0;
+        int skippedChangeCount = 0;
         int notFoundCount = 0;
 
         for (ChangeSet changeSet : changeLog.getChangeSets()) {
@@ -406,26 +419,27 @@ public class LiquibaseBridge {
                 List<List<String>> statementsOfEachChange = new ArrayList<>();
                 boolean hasSql = false;
                 for (Change change : changes) {
-                    List<String> statementsOfChange = new ArrayList<>();
+                    List<String> statementsOfChange = List.of();
+                    String fileNotRead = fileNotReadBy(change);
                     if (isNeverRun(change)) {
-                        System.err.println("Warning: Skipped change '" + nameOf(change)
-                            + "' of changeset '" + changeSet.getId() + "' ("
-                            + changeSet.getFilePath() + "): " + NEVER_RUN);
-                        statementsOfEachChange.add(statementsOfChange);
-                        continue;
-                    }
-                    SqlStatement[] statements = change.generateStatements(database);
-                    for (SqlStatement statement
-                            : statements == null ? SqlStatement.EMPTY_SQL_STATEMENT : statements) {
-                        // A statement that only acts when it is run, such as
-                        // that of an output change, has no SQL: null.
-                        Sql[] sqls = SqlGeneratorFactory.getInstance()
-                                .generateSql(statement, database);
-                        for (Sql sql : sqls == null ? new Sql[0] : sqls) {
-                            statementsOfChange.add(sql.toSql());
-                            hasSql = true;
+                        warnOfSkipped(change, changeSet, NEVER_RUN);
+                    } else if (fileNotRead != null) {
+                        skippedChangeCount++;
+                        warnOfSkipped(change, changeSet,
+                            "the bridge does not read the file " + fileNotRead
+                            + ", so the SQL of the change is not known");
+                    } else {
+                        try {
+                            statementsOfChange = sqlOf(change, database);
+                        } catch (Exception e) {
+                            if (refusalIn(e) != null) {
+                                throw e;
+                            }
+                            skippedChangeCount++;
+                            warnOfSkipped(change, changeSet, reasonOnOneLine(e));
                         }
                     }
+                    hasSql |= !statementsOfChange.isEmpty();
                     statementsOfEachChange.add(statementsOfChange);
                 }
 
@@ -478,8 +492,14 @@ public class LiquibaseBridge {
                 skippedCount++;
                 System.err.println("Warning: Skipped changeset '"
                     + changeSet.getId() + "' (" + changeSet.getFilePath()
-                    + "): " + e.getMessage());
+                    + "): " + reasonOnOneLine(e));
             }
+        }
+
+        if (skippedChangeCount > 0) {
+            System.err.println("Warning: " + skippedChangeCount
+                + " change(s) were skipped; their SQL is neither linted nor replayed."
+                + " The other changes of their changesets are read as usual");
         }
 
         if (skippedCount > 0) {
@@ -496,6 +516,67 @@ public class LiquibaseBridge {
         resolveXmlLineNumbers(entries);
 
         return entries;
+    }
+
+    /**
+     * The SQL of one change, all of it or an exception: a change that fails
+     * part way contributes nothing. A change or statement without SQL, for
+     * which Liquibase answers null (an output change), has none here.
+     */
+    private static List<String> sqlOf(Change change, Database database) {
+        List<String> sqlOfChange = new ArrayList<>();
+        SqlStatement[] statements = change.generateStatements(database);
+        if (statements == null) {
+            return sqlOfChange;
+        }
+        for (SqlStatement statement : statements) {
+            Sql[] sqls = SqlGeneratorFactory.getInstance().generateSql(statement, database);
+            if (sqls == null) {
+                continue;
+            }
+            for (Sql sql : sqls) {
+                sqlOfChange.add(sql.toSql());
+            }
+        }
+        return sqlOfChange;
+    }
+
+    /**
+     * The file that holds the SQL or the rows of the change, as the
+     * changelog writes it, or null when the change has none. The bridge does
+     * not read such a file. Liquibase would look for it through an accessor
+     * the bridge does not provide, which has only what is on the bridge's
+     * own classpath, so a file of the changelog is not found there whether
+     * it exists or not. The change is skipped without being asked, so that
+     * its stderr line says what is true and a path can never be answered
+     * from inside the JAR.
+     */
+    static String fileNotReadBy(Change change) {
+        if (change instanceof LoadDataChange) {
+            return ((LoadDataChange) change).getFile();
+        }
+        if (change instanceof SQLFileChange) {
+            return ((SQLFileChange) change).getPath();
+        }
+        if (change instanceof CreateProcedureChange) {
+            return ((CreateProcedureChange) change).getPath();
+        }
+        if (change instanceof CreateViewChange) {
+            return ((CreateViewChange) change).getPath();
+        }
+        return null;
+    }
+
+    private static void warnOfSkipped(Change change, ChangeSet changeSet, String reason) {
+        System.err.println("Warning: Skipped change '" + nameOf(change)
+            + "' of changeset '" + changeSet.getId() + "' ("
+            + changeSet.getFilePath() + "): " + reason);
+    }
+
+    private static String reasonOnOneLine(Exception e) {
+        String reason = e.getMessage() == null || e.getMessage().isBlank()
+            ? e.toString() : e.getMessage();
+        return reason.strip().replaceAll("\\s*\\R\\s*", " ");
     }
 
     private static int countWithTheIdAndAuthorOf(ChangeSet changeSet, List<ChangeSet> changeSets) {

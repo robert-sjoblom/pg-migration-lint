@@ -238,7 +238,7 @@ mod bridge {
     }
 
     #[test]
-    fn a_sql_file_changeset_is_skipped_by_the_bridge_so_its_create_index_without_concurrently_gets_no_finding()
+    fn a_sql_file_change_is_skipped_by_the_bridge_so_its_create_index_without_concurrently_gets_no_finding()
      {
         let emitted = load_changesets()
             .iter()

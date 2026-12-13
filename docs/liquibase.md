@@ -75,7 +75,7 @@ search_paths = ["src/main/resources"]
 - `--validate-config` checks that every root is a directory and that each changelog is under one of them.
 - The warning for a changed changelog that no changeset was loaded from (see the notes below) then covers every changelog under a root, not only those under the master's directory.
 
-You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The setting does not change what the bridge can read: it still skips a changeset that holds a `sqlFile`.
+You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The setting does not change what the bridge can read: it still skips a `sqlFile` change (see [Changes the bridge skips](#changes-the-bridge-skips)).
 
 Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with either strategy and with `search_paths` set. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
 
@@ -161,6 +161,35 @@ A changeset the bridge cannot find in its file has every finding on line 1 of th
 This needs the `liquibase-bridge.jar` of v3.0.0 or later. An older JAR reports a formatted SQL, YAML or JSON changeset at line 1 with its statements on the lines after it, so its findings are numbered from the start of the changeset, not of the file, as they were before. Nothing fails and no warning is printed: replace the JAR when findings in such a file are reported near line 1.
 
 `liquibase update-sql` does not say where a changeset stands in its file. With that strategy every changeset's statements are numbered from line 1, in every format.
+
+## Changes the bridge skips
+
+The bridge takes the SQL of each change of a changeset from Liquibase, without a database. A change whose SQL it does not have is skipped, alone: the other changes of its changeset are read, linted and replayed as usual.
+
+Before v3.0.0 one such change made the bridge skip its whole changeset, so a table created next to a `loadData` was unknown to the linter, and findings on it said the linter had not seen it created. Those changesets are now read, so a run can report findings that it did not report before: on the other changes of such a changeset, and on later statements that work on what it creates.
+
+For each skipped change the bridge prints one line on stderr that names the change, its changeset and the file. At the end it prints one line with a count. The count leaves out the `executeCommand` and `customChange` changes, which have no SQL to miss:
+
+```text
+Warning: Skipped change 'loadData' of changeset 'create-and-load-countries' (db/changelog/001-countries.xml): the bridge does not read the file data/countries.csv, so the SQL of the change is not known
+Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed. The other changes of their changesets are read as usual
+```
+
+| Change | What happens |
+|--------|--------------|
+| `loadData`, `loadUpdateData` | Always skipped, whether the CSV file exists or not: the bridge does not read it. The rows are not seen as `INSERT` statements, so PGM301 does not report them. |
+| `sqlFile` | Always skipped: the bridge does not read the file ([#623](https://github.com/robert-sjoblom/pg-migration-lint/issues/623)). |
+| `createProcedure`, `createView` with `path` | Always skipped, for the same reason. Written with the SQL inline, they are read. |
+| `stop` | Always skipped. The changes before and after it in the changeset, and the changesets after it, are read, though Liquibase would stop there. |
+| `executeCommand`, `customChange` | Always skipped: the bridge never runs them. See [What the bridge runs](#what-the-bridge-runs). |
+| `output` | Not skipped: it has no SQL, prints nothing and gets no warning. |
+| Any other change | Skipped when Liquibase fails to generate its SQL. The line on stderr gives Liquibase's message. |
+
+The SQL of a skipped change is absent from the schema the linter builds. What a skipped `sqlFile`, `createProcedure` or `createView` creates, alters or drops is not known to later changesets: a statement on a table it creates is reported as one on a table the linter has not seen created, and a table it alters is judged as it was before. A `loadData` only inserts rows, so skipping it leaves the schema as it is.
+
+A changeset whose changes are all skipped, or have no SQL, gives nothing to lint. The statements that remain keep their lines: in YAML and JSON each is on the line of its own change, and in XML they follow the changeset's line one after the other, without a line for the skipped change.
+
+`liquibase update-sql` reads these files itself: with that strategy the rows of a `loadData` arrive as `INSERT` statements and the SQL of a `sqlFile` is linted. A `loadData` whose CSV file does not exist makes `update-sql` fail, as it makes Liquibase fail.
 
 ## Suppression comments
 

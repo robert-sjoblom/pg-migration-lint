@@ -58,7 +58,8 @@ class LiquibaseBridgeTest {
 
         String stderr = errCapture.toString();
         assertTrue(stderr.contains("skip-2"), "Warning should mention skipped changeset id");
-        for (String expected : List.of("Skipped changeset 'skip-2'", "1 changeset(s) skipped")) {
+        for (String expected : List.of(
+                "Skipped change 'loadData' of changeset 'skip-2'", "1 change(s) were skipped")) {
             String line = stderr.lines()
                 .filter(l -> l.contains(expected))
                 .findFirst()
