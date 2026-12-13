@@ -10,6 +10,7 @@ use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 pub mod liquibase_bridge;
+pub mod liquibase_search_paths;
 pub mod liquibase_updatesql;
 pub mod sql;
 
@@ -513,4 +514,9 @@ pub enum LoadError {
 
     #[error("Configuration error: {message}")]
     Config { message: String },
+
+    /// The bridge JAR is from before `[liquibase] search_paths` existed and
+    /// ignored the configured search paths. `message` is the whole error.
+    #[error("{message}")]
+    OlderBridgeJar { message: String },
 }

@@ -21,6 +21,62 @@ strategy = "auto"
 
 For Liquibase, `paths` must point to the root changelog file (e.g. `migrations.xml`), not the directory containing it. The tool follows `<include>` elements from this entrypoint to discover changesets in order.
 
+## Where includes are resolved from
+
+Liquibase opens a changelog, and every file it includes, by a name relative to a resource root. There are two common layouts, and the second needs a setting.
+
+**Includes relative to the changelog file.** The master changelog and the files it includes are in one directory tree, and the includes are written relative to the master's directory:
+
+```text
+db/changelog/master.xml
+db/changelog/001-create-accounts.xml
+```
+
+```xml
+<include file="001-create-accounts.xml"/>
+```
+
+This needs no setting: the directory of each `paths` entry is the resource root.
+
+**Includes relative to the resource root.** The changelogs are on the application's classpath, and includes are written relative to the classpath root, not to the master. This is the usual Spring Boot layout:
+
+```text
+src/main/resources/db/changelog/db.changelog-master.yaml
+src/main/resources/db/changelog/001-create-accounts.sql
+src/main/resources/db/migration/002-create-invoices.sql
+```
+
+```yaml
+databaseChangeLog:
+  - include:
+      file: db/changelog/001-create-accounts.sql
+  - includeAll:
+      path: db/migration/
+```
+
+Here `db/changelog/001-create-accounts.sql` is not a path under the master's directory, and without a setting the changelog fails to load. Name the resource root in `search_paths`:
+
+```toml
+[migrations]
+paths = ["src/main/resources/db/changelog/db.changelog-master.yaml"]
+strategy = "liquibase"
+
+[liquibase]
+search_paths = ["src/main/resources"]
+```
+
+- `paths` still names the real master changelog. It must be under one of the `search_paths`, and is opened by its path relative to that root.
+- List several roots when the includes span them, such as a shared changelog module. Includes resolve against all of them, and an `includeAll` directory that exists in several roots is read from all of them. A file that two roots have under the same relative path is refused by Liquibase by default, and the run exits 2. When Liquibase is told to warn instead (`LIQUIBASE_DUPLICATE_FILE_MODE=WARN`), the file of the first root in `search_paths` order is used, with both strategies.
+- Findings name the files on disk (`src/main/resources/db/changelog/001-create-accounts.sql`), and `--changed-files` takes the same paths, as without the setting.
+- Both strategies take the setting. `liquibase update-sql` gets the roots as its `--search-path`, which separates them with commas, so a root with a comma in its path is a config error (exit 2) with that strategy. `--validate-config` reports it as an error under `strategy = "update-sql"` and as a note under `"auto"`, where the run fails on it only when the bridge does not load the changelog.
+- The bridge JAR must be the one released with this version of pg-migration-lint or later. An older JAR ignores the roots: with `strategy = "bridge"` the run then fails with a message that says the JAR is older than this release. With `"auto"` the run falls back to `liquibase update-sql` when that works, and prints a warning on stderr that names the JAR.
+- `--validate-config` checks that every root is a directory and that each changelog is under one of them.
+- The warning for a changed changelog that no changeset was loaded from (see the notes below) then covers every changelog under a root, not only those under the master's directory.
+
+You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The setting does not change what the bridge can read: it still skips a changeset that holds a `sqlFile`.
+
+Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with either strategy and with `search_paths` set. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
+
 ## Two-tier processing
 
 The tool uses a two-tier approach for Liquibase XML processing (JRE required):

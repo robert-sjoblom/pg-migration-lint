@@ -1,0 +1,5 @@
+databaseChangeLog:
+  - include:
+      file: db/changelog/001-create-accounts.sql
+  - includeAll:
+      path: db/migration/

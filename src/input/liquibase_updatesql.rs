@@ -14,6 +14,8 @@
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::TransactionMode;
+use crate::input::liquibase_search_paths::{locate_changelog, unusable_by_update_sql};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,6 +38,9 @@ pub struct UpdateSqlLoader {
     pub binary_path: PathBuf,
     /// Optional path to a liquibase properties file (--defaults-file).
     pub properties_file: Option<PathBuf>,
+    /// Resource roots passed as `--search-path`. Empty: the directory of the
+    /// changelog is the only root.
+    pub search_paths: Vec<PathBuf>,
 }
 
 impl UpdateSqlLoader {
@@ -44,6 +49,7 @@ impl UpdateSqlLoader {
         Self {
             binary_path,
             properties_file: None,
+            search_paths: Vec::new(),
         }
     }
 
@@ -52,6 +58,7 @@ impl UpdateSqlLoader {
         Self {
             binary_path,
             properties_file,
+            search_paths: Vec::new(),
         }
     }
 
@@ -61,6 +68,7 @@ impl UpdateSqlLoader {
     /// has been applied to any real database. An empty `databasechangelog.csv`
     /// is created automatically in a temp directory.
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
+        let (search_path, changelog_name) = self.search_path_and_changelog_name(changelog_path)?;
         let mut cmd = Command::new(&self.binary_path);
         if let Some(ref props) = self.properties_file {
             cmd.arg("--defaults-file").arg(props);
@@ -86,17 +94,6 @@ impl UpdateSqlLoader {
         let offline_url = format!("offline:postgresql?changeLogFile={}", csv_path.display());
         cmd.arg("--url").arg(&offline_url);
 
-        // Liquibase resolves --changelog-file relative to its search path.
-        // Set --search-path to the changelog's parent directory and pass
-        // just the filename so Liquibase can find it (and any included files).
-        let search_path = changelog_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let changelog_name = changelog_path
-            .file_name()
-            .map(Path::new)
-            .unwrap_or(changelog_path);
         cmd.arg("--search-path").arg(search_path);
         let output = cmd
             .arg("update-sql")
@@ -134,6 +131,52 @@ impl UpdateSqlLoader {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         parse_updatesql_output(&stdout)
+    }
+}
+
+impl UpdateSqlLoader {
+    /// Liquibase resolves `--changelog-file` relative to its search path.
+    /// Without configured search paths, the search path is the changelog's
+    /// parent directory and the changelog is named by its file name, so
+    /// Liquibase can find it (and any included files). With them, Liquibase
+    /// gets all of them, comma-separated as it takes them, and the changelog
+    /// is named relative to the one that contains it.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Config`] when a search path contains a comma, which
+    /// Liquibase would split into two, or when none contains the changelog.
+    fn search_path_and_changelog_name(
+        &self,
+        changelog_path: &Path,
+    ) -> Result<(OsString, PathBuf), LoadError> {
+        if self.search_paths.is_empty() {
+            let search_path = changelog_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let changelog_name = changelog_path
+                .file_name()
+                .map(Path::new)
+                .unwrap_or(changelog_path);
+            return Ok((search_path.into(), changelog_name.to_path_buf()));
+        }
+
+        if let Some(message) = self
+            .search_paths
+            .iter()
+            .find_map(|root| unusable_by_update_sql(root))
+        {
+            return Err(LoadError::Config { message });
+        }
+
+        let changelog = locate_changelog(changelog_path, &self.search_paths)?;
+        let roots: Vec<&OsStr> = self
+            .search_paths
+            .iter()
+            .map(|root| root.as_os_str())
+            .collect();
+        Ok((roots.join(OsStr::new(",")), changelog.relative_path))
     }
 }
 
@@ -268,6 +311,74 @@ fn is_liquibase_internal_comment(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_search_paths_the_changelog_directory_is_the_search_path() {
+        let loader = UpdateSqlLoader::new(PathBuf::from("liquibase"));
+
+        let (search_path, changelog_name) = loader
+            .search_path_and_changelog_name(Path::new("db/changelog/master.xml"))
+            .expect("no search path to match");
+
+        assert_eq!(search_path, OsString::from("db/changelog"));
+        assert_eq!(changelog_name, PathBuf::from("master.xml"));
+    }
+
+    #[test]
+    fn search_path_with_a_comma_is_a_config_error_as_liquibase_would_split_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("resources,shared");
+        std::fs::create_dir_all(&root).expect("create root");
+        let master = root.join("master.yaml");
+        std::fs::write(&master, "").expect("write master");
+        let loader = UpdateSqlLoader {
+            binary_path: PathBuf::from("liquibase"),
+            properties_file: None,
+            search_paths: vec![root.clone()],
+        };
+
+        let error = loader.load(&master).expect_err("the root holds a comma");
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Configuration error: liquibase.search_paths entry contains a comma, which \
+                 liquibase update-sql reads as a separator between search paths: {}. Use the \
+                 bridge JAR, or a directory without a comma in its path",
+                root.display()
+            )
+        );
+    }
+
+    #[test]
+    fn with_search_paths_liquibase_gets_all_of_them_and_the_changelog_relative_to_its_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main_resources = dir.path().join("src/main/resources");
+        let test_resources = dir.path().join("src/test/resources");
+        std::fs::create_dir_all(main_resources.join("db/changelog")).expect("create dirs");
+        std::fs::create_dir_all(&test_resources).expect("create dirs");
+        let master = main_resources.join("db/changelog/master.yaml");
+        std::fs::write(&master, "").expect("write master");
+        let loader = UpdateSqlLoader {
+            binary_path: PathBuf::from("liquibase"),
+            properties_file: None,
+            search_paths: vec![main_resources.clone(), test_resources.clone()],
+        };
+
+        let (search_path, changelog_name) = loader
+            .search_path_and_changelog_name(&master)
+            .expect("the first search path contains the master");
+
+        assert_eq!(
+            search_path,
+            OsString::from(format!(
+                "{},{}",
+                main_resources.display(),
+                test_resources.display()
+            ))
+        );
+        assert_eq!(changelog_name, PathBuf::from("db/changelog/master.yaml"));
+    }
 
     #[test]
     fn test_parse_changeset_marker_standard() {

@@ -36,18 +36,27 @@ const CHANGESET_MARKERS: [&str; 5] = [
 /// name: `.sql`, and not a down migration.
 ///
 /// With Liquibase it is warned about when it lies in the directory tree of a
-/// `migrations.paths` changelog, has a changelog extension, and either does
+/// `migrations.paths` changelog or, when `liquibase_search_paths` are
+/// configured, in one of them (a changelog may include files from anywhere in
+/// its resource roots), has a changelog extension, and either does
 /// not exist or opens a changeset ([`opens_a_changeset`]). A changelog that
 /// only includes other files (usually the master changelog) is therefore
 /// left alone. A file with another extension is never opened.
 pub fn unmatched_changed_file_warning(
     entry: &Path,
     migrations: &MigrationsConfig,
+    liquibase_search_paths: &[PathBuf],
 ) -> Option<String> {
     let liquibase = migrations.strategy == "liquibase";
-    let file = migrations.paths.iter().find_map(|path| {
+    let under_search_paths = liquibase && !liquibase_search_paths.is_empty();
+    let scopes = if under_search_paths {
+        liquibase_search_paths
+    } else {
+        &migrations.paths
+    };
+    let file = scopes.iter().find_map(|path| {
         let path = std::fs::canonicalize(path).ok()?;
-        let dir = if liquibase {
+        let dir = if liquibase && !under_search_paths {
             path.parent()?
         } else {
             path.as_path()
@@ -74,11 +83,16 @@ pub fn unmatched_changed_file_warning(
     });
     (has_changelog_extension && (!file.exists() || opens_a_changeset(&file))).then(|| {
         format!(
-            "Warning: changed file '{}' is under the changelog directory but no changeset \
+            "Warning: changed file '{}' is under {} but no changeset \
              was loaded from it, so it was not linted. Either no changelog includes it, or \
              its changesets are recorded under another path (logicalFilePath). \
              A deleted file needs no linting.",
-            entry.display()
+            entry.display(),
+            if under_search_paths {
+                "liquibase.search_paths"
+            } else {
+                "the changelog directory"
+            }
         )
     })
 }
@@ -177,7 +191,7 @@ mod tests {
             let mut migrations = pg_migration_lint::Config::default().migrations;
             migrations.strategy = strategy.to_string();
             migrations.paths = vec![self.root.path().join(path)];
-            unmatched_changed_file_warning(entry, &migrations)
+            unmatched_changed_file_warning(entry, &migrations, &[])
         }
 
         fn sql_warning(&self, entry: &str) -> Option<String> {
@@ -191,6 +205,65 @@ mod tests {
         fn liquibase_warning(&self, entry: &str) -> Option<String> {
             self.warning("liquibase", "db/changelog/master.xml", Path::new(entry))
         }
+    }
+
+    fn spring_boot_layout_warning(search_paths: &[&str], entry: &str) -> Option<String> {
+        let repo = Repo::with_files(&[
+            (
+                "src/main/resources/db/changelog/master.yaml",
+                "databaseChangeLog:\n  - includeAll:\n      path: db/migration/\n",
+            ),
+            (
+                "src/main/resources/db/migration/001.sql",
+                "--changeset a:1\nSELECT 1;\n",
+            ),
+            ("src/test/resources/db/fixture.sql", "--changeset a:2\n"),
+        ]);
+        let mut migrations = pg_migration_lint::Config::default().migrations;
+        migrations.strategy = "liquibase".to_string();
+        migrations.paths = vec![
+            repo.root
+                .path()
+                .join("src/main/resources/db/changelog/master.yaml"),
+        ];
+        let search_paths: Vec<PathBuf> = search_paths
+            .iter()
+            .map(|root| repo.root.path().join(root))
+            .collect();
+        unmatched_changed_file_warning(&repo.root.path().join(entry), &migrations, &search_paths)
+    }
+
+    #[test]
+    fn a_changelog_under_a_search_path_but_beside_the_masters_directory_is_warned_about() {
+        let warning = spring_boot_layout_warning(
+            &["src/main/resources"],
+            "src/main/resources/db/migration/001.sql",
+        )
+        .expect("the file is under a search path");
+
+        assert!(
+            warning.contains("is under liquibase.search_paths but no changeset was loaded"),
+            "{warning}"
+        );
+    }
+
+    #[test]
+    fn without_search_paths_a_changelog_beside_the_masters_directory_gets_no_warning() {
+        assert_eq!(
+            spring_boot_layout_warning(&[], "src/main/resources/db/migration/001.sql"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_changelog_outside_every_search_path_gets_no_warning() {
+        assert_eq!(
+            spring_boot_layout_warning(
+                &["src/main/resources"],
+                "src/test/resources/db/fixture.sql"
+            ),
+            None
+        );
     }
 
     #[rstest]

@@ -287,6 +287,11 @@ pub struct LiquibaseConfig {
     /// Path to liquibase properties file (passed as --defaults-file to liquibase CLI)
     pub properties_file: Option<PathBuf>,
 
+    /// Resource roots that changelog includes are relative to, such as
+    /// `src/main/resources`. Empty: the directory of each master changelog.
+    #[serde(default)]
+    pub search_paths: Vec<PathBuf>,
+
     /// Strategy: "auto", "bridge", "update-sql"
     #[serde(default = "default_liquibase_strategy")]
     pub strategy: String,
@@ -298,6 +303,7 @@ impl Default for LiquibaseConfig {
             bridge_jar_path: default_bridge_jar_path(),
             binary_path: default_liquibase_binary_path(),
             properties_file: None,
+            search_paths: Vec::new(),
             strategy: default_liquibase_strategy(),
         }
     }
@@ -584,6 +590,7 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
             "bridge_jar_path",
             "binary_path",
             "properties_file",
+            "search_paths",
             "strategy",
         ],
         reference: SECTION_LIQUIBASE,
@@ -863,6 +870,21 @@ const SECTION_LIQUIBASE: &str = "\
     Type: path (optional)
     Default: none
 
+  search_paths = [\"src/main/resources\"]
+    Resource roots of the changelogs, for includes written relative to
+    the classpath (the Spring Boot layout): a master at
+    src/main/resources/db/changelog/master.yaml that includes
+    \"db/changelog/001.sql\". Each migrations.paths entry must be under one
+    of them; it is opened by its path relative to that root, and its
+    includes resolve against all of them. Findings and --changed-files
+    keep using the paths of the files on disk. Both sub-strategies take
+    it (update-sql as --search-path, where a root with a comma in its
+    path is a config error). An empty entry is a config error.
+    Leave it out when includes are relative to the master changelog's
+    directory.
+    Type: array of paths (directories)
+    Default: [] (the directory of each master changelog)
+
   strategy = \"auto\"
     Liquibase sub-strategy: which method to use for SQL extraction.
     Any other value is a config error, whatever [migrations] strategy is.
@@ -1042,6 +1064,12 @@ impl Config {
             *p = config_dir.join(&*p);
         }
 
+        for p in &mut self.liquibase.search_paths {
+            if p.is_relative() {
+                *p = config_dir.join(&*p);
+            }
+        }
+
         // output.dir
         if self.output.dir.is_relative() {
             self.output.dir = config_dir.join(&self.output.dir);
@@ -1074,6 +1102,18 @@ impl Config {
             &LIQUIBASE_STRATEGIES,
         )?;
         self.migrations.plain_sql_transaction_mode()?;
+        if self
+            .liquibase
+            .search_paths
+            .iter()
+            .any(|root| root.as_os_str().is_empty())
+        {
+            return Err(ConfigError::Validation(
+                "liquibase.search_paths has an empty entry (\"\"). Name a directory, or \".\" \
+                 for the directory of the config file"
+                    .to_string(),
+            ));
+        }
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
         let mut conflicting: Vec<String> = self
@@ -1524,6 +1564,7 @@ mod tests {
                 bridge_jar_path: default_bridge_jar_path(),
                 binary_path: default_liquibase_binary_path(),
                 properties_file: Some(PathBuf::from("liquibase.properties")),
+                search_paths: vec![PathBuf::from("src/main/resources")],
                 strategy: default_liquibase_strategy(),
             },
             output: OutputConfig {
@@ -1572,6 +1613,7 @@ mod tests {
             bridge_jar_path = \"bridge.jar\"\n\
             binary_path = \"liquibase\"\n\
             properties_file = \"liquibase.properties\"\n\
+            search_paths = [\"src/main/resources\"]\n\
             strategy = \"bridge\"\n\
             [output]\n\
             formats = [\"text\"]\n\
@@ -1688,6 +1730,16 @@ mod tests {
                 "Invalid configuration: unknown migrations.strategy '{strategy}'. \
                  Valid values: filename_lexicographic, liquibase"
             )
+        );
+    }
+
+    #[test]
+    fn empty_liquibase_search_path_is_rejected() {
+        let error = parse_and_validate("[liquibase]\nsearch_paths = [\"src\", \"\"]").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: liquibase.search_paths has an empty entry (\"\"). Name a \
+             directory, or \".\" for the directory of the config file"
         );
     }
 
@@ -2060,9 +2112,21 @@ mod tests {
         config.migrations.paths = vec![PathBuf::from("db/migrations")];
         config.liquibase.bridge_jar_path = Some(PathBuf::from("tools/bridge.jar"));
         config.liquibase.properties_file = Some(PathBuf::from("liquibase.properties"));
+        config.liquibase.search_paths = vec![
+            PathBuf::from("src/main/resources"),
+            PathBuf::from("/abs/resources"),
+        ];
         config.output.dir = PathBuf::from("build/reports");
 
         config.resolve_paths(Path::new("/project/impl"));
+
+        assert_eq!(
+            config.liquibase.search_paths,
+            vec![
+                PathBuf::from("/project/impl/src/main/resources"),
+                PathBuf::from("/abs/resources"),
+            ]
+        );
 
         assert_eq!(
             config.migrations.paths,
@@ -2286,6 +2350,11 @@ mod tests {
         assert_eq!(
             config.liquibase.properties_file, None,
             "liquibase.properties_file"
+        );
+        assert_eq!(
+            config.liquibase.search_paths,
+            Vec::<PathBuf>::new(),
+            "liquibase.search_paths"
         );
         assert_eq!(config.liquibase.strategy, "auto", "liquibase.strategy");
 
