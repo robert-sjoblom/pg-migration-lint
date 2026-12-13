@@ -159,7 +159,7 @@ Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is 
 - **Destructive Operations (PGM201-PGM205)** -- Minor/Major/Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
 - **DML in Migrations (PGM302)** -- Minor, or Major without a `WHERE` clause. `UPDATE`, `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
-- **Schema Design (PGM501-PGM509)** -- Major/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
+- **Schema Design (PGM501-PGM509)** -- Major/Minor/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
 
 Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why it is dangerous and how to fix it:
 

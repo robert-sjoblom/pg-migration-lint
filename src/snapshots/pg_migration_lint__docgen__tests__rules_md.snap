@@ -1476,7 +1476,7 @@ CREATE UNLOGGED TABLE scratch_data (id int, payload text);
 ### PGM508 — Duplicate or redundant index detected (prefix of another index)
 {: #pgm508}
 
-**Severity**: Info
+**Severity**: Minor
 
 Detects `CREATE INDEX` where the new index's columns are an exact duplicate or a leading prefix of another index on the same table. Redundant indexes waste disk space, slow writes, and add vacuum overhead.
 
@@ -1593,5 +1593,5 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM504](#pgm504) | Major | On | RENAME TABLE on existing table |
 | [PGM505](#pgm505) | Major | On | RENAME COLUMN on existing table |
 | [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
-| [PGM508](#pgm508) | Info | On | Duplicate or redundant index detected (prefix of another index) |
+| [PGM508](#pgm508) | Minor | On | Duplicate or redundant index detected (prefix of another index) |
 | [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
