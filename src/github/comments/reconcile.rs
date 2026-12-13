@@ -11,11 +11,17 @@
 //! carries the finding's [`finding_key`], which leaves out the line, so a
 //! finding keeps its comment, and with it the thread's replies and resolved
 //! state, when lines above it are added or removed.
+//!
+//! The marker also carries the [`CommentScope`] of the run that wrote it.
+//! A run plans only for the comments of its own scope and for those
+//! without one; a comment of another scope belongs to another run on the
+//! same pull request and is not in the plan at all.
 
 use octocrab::models::CommentId;
 use pg_migration_lint::output::{also_at_lines, sarif_level};
 
 use super::super::filter::InlineEntry;
+use super::scope::{CommentScope, fnv1a_64, split_scope_attribute};
 
 const INLINE_MARKER_START: &str = "<!-- pg-migration-lint:inline";
 const KEY_ATTRIBUTE: &str = " key=";
@@ -30,13 +36,25 @@ pub(super) const UNKEYED_INLINE_MARKER: &str = "<!-- pg-migration-lint:inline --
 /// alone.
 pub(super) const RESOLVED_MARKER: &str = "<!-- pg-migration-lint:inline-resolved -->";
 
-/// What the hidden marker of a live inline comment says about its finding.
+/// What the hidden marker of a live inline comment says about its run and
+/// its finding. [`UNKEYED_INLINE_MARKER`] has neither field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum InlineMarker {
-    /// The [`finding_key`] of the finding the comment was posted for.
-    Keyed(String),
-    /// [`UNKEYED_INLINE_MARKER`].
-    Unkeyed,
+pub(super) struct InlineMarker {
+    /// The token of the [`CommentScope`] of the run that wrote the comment,
+    /// or `None` for a comment from before scopes existed.
+    pub(super) scope: Option<String>,
+    /// The [`finding_key`] of the finding the comment was posted for, or
+    /// `None` for a comment from before keys existed.
+    pub(super) key: Option<String>,
+}
+
+impl InlineMarker {
+    fn of(scope: &CommentScope, entry: &InlineEntry) -> Self {
+        Self {
+            scope: Some(scope.token().to_string()),
+            key: Some(finding_key(entry)),
+        }
+    }
 }
 
 /// How every inline comment body of this tool starts: the badge of one of
@@ -50,8 +68,9 @@ impl InlineMarker {
     ///
     /// Anything else is not the tool's comment and is never edited or
     /// deleted: a quoted copy (it starts with `> `), a comment with text
-    /// after the marker, and a marker with an attribute or a key shape this
-    /// version does not know, which a later version may have written.
+    /// after the marker, and a marker with an attribute, a scope without a
+    /// key, or a scope or key shape this version does not know, which a
+    /// later version may have written.
     pub(super) fn parse(body: &str) -> Option<Self> {
         let starts_with_badge = LEVEL_BADGES
             .iter()
@@ -69,14 +88,23 @@ fn marker_span(body: &str) -> Option<(InlineMarker, std::ops::Range<usize>)> {
     let start = text.rfind(INLINE_MARKER_START)?;
     let attributes = text[start + INLINE_MARKER_START.len()..].strip_suffix(MARKER_END)?;
     if attributes.is_empty() {
-        return Some((InlineMarker::Unkeyed, start..body.len()));
+        let unkeyed = InlineMarker {
+            scope: None,
+            key: None,
+        };
+        return Some((unkeyed, start..body.len()));
     }
-    let key = attributes.strip_prefix(KEY_ATTRIBUTE)?;
+    let (scope, after_scope) = split_scope_attribute(attributes)?;
+    let key = after_scope.strip_prefix(KEY_ATTRIBUTE)?;
     let is_key = !key.is_empty()
         && key
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '-');
-    is_key.then(|| (InlineMarker::Keyed(key.to_string()), start..body.len()))
+    let marker = InlineMarker {
+        scope: scope.map(str::to_string),
+        key: Some(key.to_string()),
+    };
+    is_key.then_some((marker, start..body.len()))
 }
 
 /// What identifies an inline finding from one run to the next: its rule,
@@ -87,25 +115,20 @@ fn marker_span(body: &str) -> Option<(InlineMarker, std::ops::Range<usize>)> {
 /// ([`with_line_numbers_as_placeholder`]), so a shifted line or a changed
 /// severity override keeps the key.
 ///
-/// The message is hashed with FNV-1a, which this module implements itself:
-/// a key written by one release has to be read by every later one, and
-/// `std`'s hasher makes no such promise.
+/// The message is hashed with [`fnv1a_64`], not with `std`'s hasher: a key
+/// written by one release has to be read by every later one.
 pub(super) fn finding_key(entry: &InlineEntry) -> String {
-    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
     let rule_id = entry.finding.rule_id.to_string();
     let message = with_line_numbers_as_placeholder(&entry.finding.message);
-    let hash = [
-        rule_id.as_bytes(),
-        entry.path.as_bytes(),
-        message.as_bytes(),
-    ]
-    .into_iter()
-    .flat_map(|part| part.iter().copied().chain(std::iter::once(0)))
-    .fold(FNV_OFFSET_BASIS, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-    });
+    let hash = fnv1a_64(
+        [
+            rule_id.as_bytes(),
+            entry.path.as_bytes(),
+            message.as_bytes(),
+        ]
+        .into_iter()
+        .flat_map(|part| part.iter().copied().chain(std::iter::once(0))),
+    );
     format!("{rule_id}-{hash:016x}")
 }
 
@@ -146,14 +169,16 @@ fn with_line_numbers_as_placeholder(message: &str) -> String {
 
 /// Builds one inline review comment's body: a severity badge, the finding's
 /// message, its rule id, for a grouped finding a paragraph naming the lines
-/// of its other statements, and the hidden marker with the finding's key.
-/// The rule's explanation is in the summary comment, once per rule.
+/// of its other statements, and the hidden marker with the run's `scope`
+/// and the finding's key. The rule's explanation is in the summary comment,
+/// once per rule.
 ///
 /// The badge is [`sarif_level`], the vocabulary of the summary comment's
 /// severity table, so the two never disagree on what counts as an error.
-pub(super) fn inline_comment_body(entry: &InlineEntry) -> String {
+pub(super) fn inline_comment_body(entry: &InlineEntry, scope: &CommentScope) -> String {
     let marker = format!(
-        "{INLINE_MARKER_START}{KEY_ATTRIBUTE}{}{MARKER_END}",
+        "{INLINE_MARKER_START}{}{KEY_ATTRIBUTE}{}{MARKER_END}",
+        scope.marker_attribute(),
         finding_key(entry)
     );
     inline_comment_body_with_marker(entry, &marker)
@@ -236,7 +261,7 @@ pub(super) struct CommentUpdate<'a> {
 struct WantedComment<'a> {
     entry: &'a InlineEntry,
     body: String,
-    key: InlineMarker,
+    marker: InlineMarker,
     /// The body an earlier release, which wrote no key, gave the finding.
     unkeyed_body: String,
     comment: Option<usize>,
@@ -265,7 +290,8 @@ impl WantedComment<'_> {
 enum Fit {
     /// The comment already has the body this run would write.
     SameBody,
-    /// The comment has the finding's key and another body.
+    /// The comment has the finding's key and another body: the finding's
+    /// message or other lines changed, or the comment has no scope yet.
     SameKey,
     /// The comment has no key and the body an earlier release would have
     /// written for the finding.
@@ -276,12 +302,11 @@ impl Fit {
     fn holds(self, comment: &ExistingComment, wanted: &WantedComment<'_>) -> bool {
         match self {
             Self::SameBody => {
-                comment.marker == wanted.key && same_text(&comment.body, &wanted.body)
+                comment.marker == wanted.marker && same_text(&comment.body, &wanted.body)
             }
-            Self::SameKey => comment.marker == wanted.key,
+            Self::SameKey => comment.marker.key == wanted.marker.key,
             Self::UnkeyedSameBody => {
-                comment.marker == InlineMarker::Unkeyed
-                    && same_text(&comment.body, &wanted.unkeyed_body)
+                comment.marker.key.is_none() && same_text(&comment.body, &wanted.unkeyed_body)
             }
         }
     }
@@ -296,6 +321,12 @@ enum Place {
 
 /// Matches `existing` comments to the `inline` findings of this run.
 ///
+/// Only the comments `scope` owns take part: those of the run's own scope
+/// and those without one. A comment of another scope is another run's. It
+/// is not matched, counted, edited or deleted, whatever this run reports.
+/// A comment without a scope that a finding takes is edited, which gives
+/// it the run's scope, so that no other run takes it afterwards.
+///
 /// A finding takes a comment on its path whose line lies in the finding's
 /// statement and that is not outdated. GitHub moves a comment's line along
 /// with the diff, so the comment of an unchanged finding is on the lines
@@ -309,8 +340,10 @@ enum Place {
 /// elsewhere in the statement; the comment with the finding's key, in the
 /// same two places; the unkeyed comment with the body an earlier release
 /// would have written, again in the same two places. Among the comments
-/// one pass can hand a finding, one whose thread has replies goes first, so
-/// that of two identical comments the bare one is the one deleted.
+/// one pass can hand a finding, one that already has the run's scope goes
+/// before one without a scope, and then one whose thread has replies goes
+/// first, so that of two identical comments the bare one is the one
+/// deleted.
 ///
 /// A matched comment is kept when its body is already the one this run
 /// would write and updated otherwise; it is never moved. A finding without
@@ -320,13 +353,18 @@ enum Place {
 pub(super) fn plan_inline_comments<'a>(
     existing: &[ExistingComment],
     inline: &'a [InlineEntry],
+    scope: &CommentScope,
 ) -> InlinePlan<'a> {
+    let existing: Vec<&ExistingComment> = existing
+        .iter()
+        .filter(|comment| scope.owns(comment.marker.scope.as_deref()))
+        .collect();
     let mut wanted: Vec<WantedComment<'a>> = inline
         .iter()
         .map(|entry| WantedComment {
             entry,
-            body: inline_comment_body(entry),
-            key: InlineMarker::Keyed(finding_key(entry)),
+            body: inline_comment_body(entry, scope),
+            marker: InlineMarker::of(scope, entry),
             unkeyed_body: inline_comment_body_with_marker(entry, UNKEYED_INLINE_MARKER),
             comment: None,
         })
@@ -355,7 +393,13 @@ pub(super) fn plan_inline_comments<'a>(
                         })
                         && fit.holds(comment, wanted)
                 })
-                .min_by_key(|(position, comment)| (!comment.has_replies, *position))
+                .min_by_key(|(position, comment)| {
+                    (
+                        comment.marker.scope.is_none(),
+                        !comment.has_replies,
+                        *position,
+                    )
+                })
                 .map(|(position, _)| position);
             if let Some(position) = found {
                 taken[position] = true;
@@ -366,7 +410,7 @@ pub(super) fn plan_inline_comments<'a>(
 
     let mut plan = InlinePlan::default();
     for wanted in wanted {
-        match wanted.comment.map(|position| &existing[position]) {
+        match wanted.comment.map(|position| existing[position]) {
             Some(comment) if same_text(&comment.body, &wanted.body) => plan.kept += 1,
             Some(comment) => plan.update.push(CommentUpdate {
                 id: comment.id,

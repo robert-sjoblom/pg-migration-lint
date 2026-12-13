@@ -26,6 +26,17 @@ inputs:
     description: 'Severity threshold passed through as --fail-on (critical/major/minor/info/none). Optional; the tool defaults to critical when unset.'
     required: false
     default: ''
+  comment-scope:
+    description: >-
+      Names the comments this run owns on the pull request, passed through
+      as --comment-scope. A run edits and deletes only the comments of its
+      own scope, so several jobs can lint one pull request. Optional;
+      without it the scope is where the run lints, relative to the
+      repository root: the `config-path` file when one is given, the
+      `working-directory` otherwise. Set it when two jobs on one pull
+      request lint with the same `working-directory` and `config-path`.
+    required: false
+    default: ''
   version:
     description: >-
       Release of pg-migration-lint whose binary to run, for example `v2.16.2`
@@ -116,6 +127,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         CONFIG_PATH: ${{ inputs.config-path }}
         FAIL_ON: ${{ inputs.fail-on }}
+        COMMENT_SCOPE: ${{ inputs.comment-scope }}
       run: |
         args=(github-review)
 
@@ -125,6 +137,10 @@ runs:
 
         if [[ -n "$FAIL_ON" ]]; then
           args+=(--fail-on "$FAIL_ON")
+        fi
+
+        if [[ -n "$COMMENT_SCOPE" ]]; then
+          args+=(--comment-scope "$COMMENT_SCOPE")
         fi
 
         # pg-migration-lint itself writes exit-code/findings-count to

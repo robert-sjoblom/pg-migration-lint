@@ -10,11 +10,16 @@
 //!   (`POST /repos/{owner}/{repo}/pulls/{pr}/reviews`); a run with nothing
 //!   new submits no review.
 //! - The summary comment (a PR "conversation"/issue comment, tagged with
-//!   [`SUMMARY_MARKER`]) is found by its shape, never as "the last comment
+//!   [`summary_marker`]) is found by its shape, never as "the last comment
 //!   of the current actor", and edited in place only when its body differs.
 //!
 //! A comment is the tool's own only when its body has the exact shape the
 //! tool writes, so a comment that quotes or copies a marker is left alone.
+//!
+//! Every marker names the run's [`CommentScope`], and a run reconciles only
+//! the comments of its own scope and those without one, so several runs on
+//! one pull request each keep their own inline comments and their own
+//! summary comment.
 //!
 //! Three `octocrab` API quirks in the pinned version (see `Cargo.toml`)
 //! shaped the implementation below:
@@ -43,17 +48,32 @@ use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
 use super::{github_path, single_line};
 
 mod reconcile;
+mod scope;
 #[cfg(test)]
 mod tests;
 
+pub use scope::CommentScope;
+#[cfg(test)]
+use scope::MAX_TOKEN_BYTES;
+
 use reconcile::{ExistingComment, InlineMarker, InlinePlan, same_text};
 
-/// Hidden marker embedded in the bot-posted PR summary (issue) comment's
-/// body, used to find it on later runs so it can be updated in place
-/// instead of duplicated. It is not an inline marker ([`reconcile`]): the
-/// two comment kinds live in different GitHub APIs (review comments vs.
-/// issue comments) and are never searched for together.
-const SUMMARY_MARKER: &str = "<!-- pg-migration-lint:summary -->";
+/// How the hidden marker of the bot-posted PR summary (issue) comment
+/// starts. The marker is how later runs find the comment, so it can be
+/// updated in place instead of duplicated. It is not an inline marker
+/// ([`reconcile`]): the two comment kinds live in different GitHub APIs
+/// (review comments vs. issue comments) and are never searched for
+/// together.
+const SUMMARY_MARKER_START: &str = "<!-- pg-migration-lint:summary";
+const MARKER_END: &str = " -->";
+
+/// The marker that ends the summary comment of a run with `scope`.
+fn summary_marker(scope: &CommentScope) -> String {
+    format!(
+        "{SUMMARY_MARKER_START}{}{MARKER_END}",
+        scope.marker_attribute()
+    )
+}
 
 /// Upper bound on the summary comment's body, in bytes of UTF-8.
 ///
@@ -103,8 +123,9 @@ impl NotInlineReason {
 }
 
 /// The repository and pull request every helper in this module posts
-/// comments against. Grouping these three (otherwise repeated on every
-/// call) also keeps [`post_comments`] under clippy's argument-count limit.
+/// comments against, and the scope of the comments this run owns there.
+/// Grouping these four (otherwise repeated on every call) also keeps
+/// [`post_comments`] under clippy's argument-count limit.
 #[derive(Debug, Clone, Copy)]
 pub struct PullRequestRef<'a> {
     /// Repository owner (user or organization login).
@@ -113,6 +134,8 @@ pub struct PullRequestRef<'a> {
     pub repo: &'a str,
     /// Pull request number.
     pub number: u64,
+    /// Which of the tool's comments on the pull request are this run's.
+    pub scope: &'a CommentScope,
 }
 
 impl std::fmt::Display for PullRequestRef<'_> {
@@ -243,6 +266,11 @@ pub enum SummaryChange {
 /// or, on a run with no findings at all, deleted. Extra summary comments,
 /// which two runs racing each other can leave, are deleted.
 ///
+/// All of this touches only the comments `pr.scope` owns: those of the
+/// run's own scope and those without a scope. The inline comments and the
+/// summary comment of another scope stay exactly as they are, also on a
+/// run with no findings.
+///
 /// `commit_sha` is the PR's head commit SHA -- the `commit_id` GitHub's
 /// "create a review" endpoint anchors each inline comment's `path`+`line`
 /// against.
@@ -274,7 +302,7 @@ pub async fn post_comments(
             written_before: PostedComments::default(),
             error,
         })?;
-    let plan = reconcile::plan_inline_comments(&existing, inline);
+    let plan = reconcile::plan_inline_comments(&existing, inline, pr.scope);
     let applied = apply_to_existing_comments(octocrab, pr, &plan).await;
     let without_comment: Vec<&InlineEntry> = plan
         .post
@@ -317,7 +345,7 @@ pub async fn post_comments(
         error,
         unposted: &without_comment,
     });
-    let body = summary_comment_body(summary, severity_counts, rule_ids, inline_failure);
+    let body = summary_comment_body(summary, severity_counts, rule_ids, inline_failure, pr.scope);
     let (summary_change, failed_duplicate_deletions) = upsert_summary_comment(octocrab, pr, &body)
         .await
         .map_err(|error| PostingError {
@@ -331,7 +359,8 @@ pub async fn post_comments(
 }
 
 /// Lists the pull request's top-level review comments that are this tool's
-/// own ([`InlineMarker::parse`]), each with whether its thread has replies.
+/// own ([`InlineMarker::parse`]), of every scope, each with whether its
+/// thread has replies.
 ///
 /// Ownership goes by the body, not by the comment's author/login: this must
 /// keep working regardless of which token/identity posted the previous
@@ -530,7 +559,7 @@ async fn post_inline_review(
                 "path": entry.path,
                 "line": entry.anchor_line,
                 "side": "RIGHT",
-                "body": reconcile::inline_comment_body(entry),
+                "body": reconcile::inline_comment_body(entry, pr.scope),
             })
         })
         .collect();
@@ -624,7 +653,7 @@ async fn upsert_summary_comment(
     Ok((change, failed_deletions))
 }
 
-/// Deletes every summary comment of `pr`.
+/// Deletes every summary comment `pr.scope` owns.
 ///
 /// Called on a clean (zero-finding) run: this run has nothing to say, but a
 /// previous run's summary comment may still be sitting on the pull request
@@ -663,28 +692,64 @@ async fn delete_issue_comment(
     }
 }
 
-/// An issue comment that is this tool's summary comment
-/// ([`is_own_summary_comment`]).
+/// An issue comment that is a summary comment of this run's scope, or one
+/// without a scope ([`summary_comment_scope`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SummaryComment {
     id: CommentId,
     body: String,
 }
 
-/// How every summary comment body of this tool starts.
-const SUMMARY_TITLE: &str = "## pg-migration-lint\n";
+/// How the title line of every summary comment of this tool starts.
+const SUMMARY_TITLE: &str = "## pg-migration-lint";
 
-/// Whether `body` has the exact shape of this tool's summary comment: it
-/// starts with [`SUMMARY_TITLE`] and ends with [`SUMMARY_MARKER`]. A comment
-/// that merely contains the marker, such as a quoted copy or one with text
-/// after it, is someone else's and is never edited or deleted.
-fn is_own_summary_comment(body: &str) -> bool {
-    let text = body.trim().replace("\r\n", "\n");
-    text.starts_with(SUMMARY_TITLE) && text.ends_with(SUMMARY_MARKER)
+/// The title line of the summary comment of a run with `scope`: the tool's
+/// name and, for any scope but the root one, the scope's name, so that a
+/// reader of a pull request with several summary comments can tell which
+/// is for what.
+fn summary_title(scope: &CommentScope) -> String {
+    format!("{SUMMARY_TITLE}{}", scope.title_suffix())
 }
 
-/// Finds `pr`'s summary comments, oldest first, by walking every issue
-/// comment on the PR. There is one unless two runs raced each other.
+/// The scope of a summary comment of this tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SummaryScope {
+    /// A release before scopes existed wrote the comment.
+    Unscoped,
+    /// The token of the [`CommentScope`] of the run that wrote the comment.
+    Scoped(String),
+}
+
+/// The scope of `body` when `body` has the exact shape of this tool's
+/// summary comment: its first line is [`SUMMARY_TITLE`], alone or followed
+/// by a scope's name in parentheses, and it ends with a summary marker
+/// that has a scope attribute or no attribute at all. A comment that
+/// merely contains the marker, such as a quoted copy or one with text
+/// after it, and one whose marker has a form this version does not know,
+/// is not the tool's and is never edited or deleted.
+fn summary_comment_scope(body: &str) -> Option<SummaryScope> {
+    let text = body.trim();
+    let title_line = text.lines().next()?;
+    let scope_name = title_line.strip_prefix(SUMMARY_TITLE)?;
+    let has_title =
+        scope_name.is_empty() || (scope_name.starts_with(" (`") && scope_name.ends_with("`)"));
+    if !has_title {
+        return None;
+    }
+
+    let marker_start = text.rfind(SUMMARY_MARKER_START)?;
+    let attributes = text[marker_start + SUMMARY_MARKER_START.len()..].strip_suffix(MARKER_END)?;
+    match scope::split_scope_attribute(attributes)? {
+        (None, "") => Some(SummaryScope::Unscoped),
+        (Some(token), "") => Some(SummaryScope::Scoped(token.to_string())),
+        _ => None,
+    }
+}
+
+/// Finds the summary comments `pr.scope` owns by walking every issue
+/// comment on the PR: those of the run's own scope, oldest first, and then
+/// those without a scope. There is one unless two runs raced each other or
+/// a release before scopes existed left its own.
 async fn find_summary_comments(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
@@ -702,16 +767,25 @@ async fn find_summary_comments(
         .await
         .with_context(|| format!("Failed to walk paginated issue comments on {pr}"))?;
 
-    Ok(comments
+    let mut owned: Vec<(SummaryScope, SummaryComment)> = comments
         .into_iter()
         .filter_map(|comment| {
             let body = comment.body?;
-            is_own_summary_comment(&body).then_some(SummaryComment {
+            let scope = summary_comment_scope(&body)?;
+            let summary = SummaryComment {
                 id: comment.id,
                 body,
-            })
+            };
+            match &scope {
+                SummaryScope::Unscoped => Some((scope, summary)),
+                SummaryScope::Scoped(token) => {
+                    pr.scope.owns(Some(token)).then_some((scope, summary))
+                }
+            }
         })
-        .collect())
+        .collect();
+    owned.sort_by_key(|(scope, _)| *scope == SummaryScope::Unscoped);
+    Ok(owned.into_iter().map(|(_, summary)| summary).collect())
 }
 
 /// Builds the summary comment's body: a severity-count table, then a list
@@ -719,7 +793,7 @@ async fn find_summary_comments(
 /// finding once, naming its other lines), then one `<details>` block per
 /// *unique* triggered rule (`rule_ids` is already deduped, so `.explain()`
 /// runs once per rule regardless of how many findings it produced), then
-/// [`SUMMARY_MARKER`].
+/// the [`summary_marker`] of `scope`, whose name the title carries.
 ///
 /// The findings listed are the `summary`-routed ones and, when
 /// `inline_failure` is present, the inline-routed ones the failed review
@@ -736,9 +810,14 @@ fn summary_comment_body(
     severity_counts: SeverityCounts,
     rule_ids: &[RuleId],
     inline_failure: Option<InlineFailure<'_>>,
+    scope: &CommentScope,
 ) -> String {
-    let header = summary_header(severity_counts, inline_failure.map(|failure| failure.error));
-    let footer = format!("{SUMMARY_MARKER}\n");
+    let header = summary_header(
+        scope,
+        severity_counts,
+        inline_failure.map(|failure| failure.error),
+    );
+    let footer = format!("{}\n", summary_marker(scope));
 
     let unposted = inline_failure.map_or(&[][..], |failure| failure.unposted);
     let mut findings: Vec<(&Finding, NotInlineReason)> = summary
@@ -781,12 +860,15 @@ fn summary_comment_body(
 /// The part of the summary body above the finding list: the title, the
 /// severity-count table and, after a failed inline review, a warning
 /// quoting `inline_error` on one line, cut to [`INLINE_ERROR_MAX_CHARS`].
-fn summary_header(severity_counts: SeverityCounts, inline_error: Option<&str>) -> String {
+fn summary_header(
+    scope: &CommentScope,
+    severity_counts: SeverityCounts,
+    inline_error: Option<&str>,
+) -> String {
     use std::fmt::Write as _;
 
-    let mut header = String::new();
-    header.push_str(SUMMARY_TITLE);
-    header.push('\n');
+    let mut header = summary_title(scope);
+    header.push_str("\n\n");
     header.push_str("| Severity | Count |\n|---|---|\n");
     let _ = writeln!(header, "| Error | {} |", severity_counts.error);
     let _ = writeln!(header, "| Warning | {} |", severity_counts.warning);

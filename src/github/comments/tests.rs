@@ -1,10 +1,48 @@
-use super::reconcile::{
-    RESOLVED_MARKER, UNKEYED_INLINE_MARKER, finding_key, inline_comment_body, plan_inline_comments,
-};
+use super::reconcile::{RESOLVED_MARKER, UNKEYED_INLINE_MARKER, finding_key};
 use super::*;
 use pg_migration_lint::Severity;
 use pg_migration_lint::parser::SourceSpan;
 use std::path::Path;
+
+fn inline_comment_body(entry: &InlineEntry) -> String {
+    reconcile::inline_comment_body(entry, &CommentScope::root())
+}
+
+fn plan_inline_comments<'a>(
+    existing: &[ExistingComment],
+    inline: &'a [InlineEntry],
+) -> InlinePlan<'a> {
+    reconcile::plan_inline_comments(existing, inline, &CommentScope::root())
+}
+
+fn summary_comment_body(
+    summary: &[SummaryEntry],
+    severity_counts: SeverityCounts,
+    rule_ids: &[RuleId],
+    inline_failure: Option<InlineFailure<'_>>,
+) -> String {
+    super::summary_comment_body(
+        summary,
+        severity_counts,
+        rule_ids,
+        inline_failure,
+        &CommentScope::root(),
+    )
+}
+
+const SUMMARY_MARKER: &str = "<!-- pg-migration-lint:summary scope=. -->";
+const UNSCOPED_SUMMARY_MARKER: &str = "<!-- pg-migration-lint:summary -->";
+
+fn unscoped_and_unkeyed() -> InlineMarker {
+    InlineMarker {
+        scope: None,
+        key: None,
+    }
+}
+
+fn scope(name: &str) -> CommentScope {
+    CommentScope::named(name).expect("a scope name that is not blank")
+}
 
 fn finding(rule_id: RuleId, severity: Severity, file: &str, start: usize, end: usize) -> Finding {
     Finding::new(
@@ -144,15 +182,20 @@ struct Planned {
     posted_on: Vec<usize>,
 }
 
-fn planned(existing: &[ExistingComment], inline: &[InlineEntry]) -> Planned {
-    let plan = plan_inline_comments(existing, inline);
-    Planned {
-        kept: plan.kept,
-        updated: plan.update.iter().map(|update| *update.id).collect(),
-        deleted: plan.delete.iter().map(|id| **id).collect(),
-        marked_resolved: plan.mark_resolved.iter().map(|(id, _)| **id).collect(),
-        posted_on: plan.post.iter().map(|entry| entry.anchor_line).collect(),
+impl Planned {
+    fn of(plan: &InlinePlan<'_>) -> Self {
+        Self {
+            kept: plan.kept,
+            updated: plan.update.iter().map(|update| *update.id).collect(),
+            deleted: plan.delete.iter().map(|id| **id).collect(),
+            marked_resolved: plan.mark_resolved.iter().map(|(id, _)| **id).collect(),
+            posted_on: plan.post.iter().map(|entry| entry.anchor_line).collect(),
+        }
     }
+}
+
+fn planned(existing: &[ExistingComment], inline: &[InlineEntry]) -> Planned {
+    Planned::of(&plan_inline_comments(existing, inline))
 }
 
 fn partition_index_entry(partition: &str, line: usize) -> InlineEntry {
@@ -206,7 +249,7 @@ fn with_replies(comment: ExistingComment) -> ExistingComment {
 fn unkeyed(comment: ExistingComment, body: String) -> ExistingComment {
     ExistingComment {
         body,
-        marker: InlineMarker::Unkeyed,
+        marker: unscoped_and_unkeyed(),
         ..comment
     }
 }
@@ -254,7 +297,7 @@ mod pure_body_tests {
         assert!(body.contains("PGM001"), "must carry the rule id");
         assert!(
             body.ends_with(&format!(
-                "<!-- pg-migration-lint:inline key={} -->",
+                "<!-- pg-migration-lint:inline scope=. key={} -->",
                 finding_key(&entry)
             )),
             "must end with the keyed inline marker so a later run can find it"
@@ -270,7 +313,9 @@ mod pure_body_tests {
         let body = inline_comment_body(&inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3));
 
         assert!(body.starts_with("**note** PGM401 test finding (PGM401)\n\n"));
-        assert!(body.contains("Also at lines 8, 13.\n\n<!-- pg-migration-lint:inline key="));
+        assert!(
+            body.contains("Also at lines 8, 13.\n\n<!-- pg-migration-lint:inline scope=. key=")
+        );
     }
 
     #[test]
@@ -743,7 +788,17 @@ mod reconcile_tests {
     use super::*;
 
     fn keyed(key: &str) -> Option<InlineMarker> {
-        Some(InlineMarker::Keyed(key.to_string()))
+        Some(InlineMarker {
+            scope: None,
+            key: Some(key.to_string()),
+        })
+    }
+
+    fn scoped(scope: &str, key: &str) -> Option<InlineMarker> {
+        Some(InlineMarker {
+            scope: Some(scope.to_string()),
+            key: Some(key.to_string()),
+        })
     }
 
     #[test]
@@ -891,7 +946,7 @@ mod reconcile_tests {
         let inline = [create_index_entry(20), create_index_entry(30)];
         let unkeyed = |id: u64, line: u64| ExistingComment {
             body: unkeyed_body_of(&inline[0]),
-            marker: InlineMarker::Unkeyed,
+            marker: unscoped_and_unkeyed(),
             ..existing_comment(id, &inline[0], line)
         };
         let existing = [unkeyed(1, 10), unkeyed(2, 30)];
@@ -1308,14 +1363,38 @@ mod reconcile_tests {
         );
         assert_eq!(
             InlineMarker::parse("**warning** m (PGM501)\n\n<!-- pg-migration-lint:inline -->"),
-            Some(InlineMarker::Unkeyed)
+            Some(unscoped_and_unkeyed())
+        );
+        assert_eq!(
+            InlineMarker::parse(
+                "**error** m (PGM001)\n\n<!-- pg-migration-lint:inline scope=. key=PGM001-00ff -->"
+            ),
+            scoped(".", "PGM001-00ff")
+        );
+        assert_eq!(
+            InlineMarker::parse(
+                "**error** m (PGM001)\n\n\
+                 <!-- pg-migration-lint:inline scope=services/order-api%20v2 key=PGM001-00ff -->"
+            ),
+            scoped("services/order-api%20v2", "PGM001-00ff")
         );
     }
 
     #[rstest::rstest]
     #[case::attribute_after_the_key("<!-- pg-migration-lint:inline key=PGM001-00ff v=2 -->")]
-    #[case::attribute_before_the_key("<!-- pg-migration-lint:inline scope=a key=PGM001-00ff -->")]
-    #[case::unknown_attribute_alone("<!-- pg-migration-lint:inline scope=a -->")]
+    #[case::attribute_before_the_key("<!-- pg-migration-lint:inline v=2 key=PGM001-00ff -->")]
+    #[case::attribute_between_scope_and_key(
+        "<!-- pg-migration-lint:inline scope=a v=2 key=PGM001-00ff -->"
+    )]
+    #[case::scope_after_the_key("<!-- pg-migration-lint:inline key=PGM001-00ff scope=a -->")]
+    #[case::scope_without_a_key("<!-- pg-migration-lint:inline scope=a -->")]
+    #[case::empty_scope("<!-- pg-migration-lint:inline scope= key=PGM001-00ff -->")]
+    #[case::scope_with_a_character_no_token_has(
+        "<!-- pg-migration-lint:inline scope=a:b key=PGM001-00ff -->"
+    )]
+    #[case::scope_with_two_hyphens_in_a_row(
+        "<!-- pg-migration-lint:inline scope=a--b key=PGM001-00ff -->"
+    )]
     #[case::key_of_another_shape("<!-- pg-migration-lint:inline key=v2:PGM001/00ff -->")]
     #[case::text_inside_after_the_key("<!-- pg-migration-lint:inline key=PGM001-00ff anything -->")]
     #[case::empty_key("<!-- pg-migration-lint:inline key= -->")]
@@ -1356,18 +1435,45 @@ mod reconcile_tests {
         "FYI\n\n## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary -->"
     )]
     #[case::marker_alone("<!-- pg-migration-lint:summary -->")]
+    #[case::other_text_in_the_title_line(
+        "## pg-migration-lint is noisy\n\ntable\n\n<!-- pg-migration-lint:summary -->"
+    )]
+    #[case::unknown_attribute(
+        "## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary v=2 -->"
+    )]
+    #[case::attribute_after_the_scope(
+        "## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary scope=a v=2 -->"
+    )]
+    #[case::empty_scope(
+        "## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary scope= -->"
+    )]
+    #[case::scope_with_a_character_no_token_has(
+        "## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary scope=a>b -->"
+    )]
     fn an_issue_comment_without_the_shape_of_the_summary_is_not_the_tools_own(#[case] body: &str) {
-        assert!(!is_own_summary_comment(body));
+        assert_eq!(summary_comment_scope(body), None);
+    }
+
+    #[test]
+    fn a_summary_comment_of_a_release_before_scopes_is_the_tools_own_and_has_no_scope() {
+        assert_eq!(
+            summary_comment_scope(&format!(
+                "## pg-migration-lint\n\ntable\n\n{UNSCOPED_SUMMARY_MARKER}\n"
+            )),
+            Some(SummaryScope::Unscoped)
+        );
     }
 
     #[test]
     fn the_summary_body_the_tool_writes_is_its_own_however_github_stored_it() {
         let body = summary_comment_body(&[], SeverityCounts::default(), &[], None);
 
-        assert!(is_own_summary_comment(&body));
-        assert!(is_own_summary_comment(
-            &body.trim_end().replace('\n', "\r\n")
-        ));
+        let root = Some(SummaryScope::Scoped(".".to_string()));
+        assert_eq!(summary_comment_scope(&body), root);
+        assert_eq!(
+            summary_comment_scope(&body.trim_end().replace('\n', "\r\n")),
+            root
+        );
     }
 }
 
@@ -1385,10 +1491,17 @@ mod http_tests {
     }
 
     fn pr_ref() -> PullRequestRef<'static> {
+        static ROOT: std::sync::LazyLock<CommentScope> =
+            std::sync::LazyLock::new(CommentScope::root);
+        pr_ref_of(&ROOT)
+    }
+
+    fn pr_ref_of(scope: &CommentScope) -> PullRequestRef<'_> {
         PullRequestRef {
             owner: "o",
             repo: "r",
             number: 1,
+            scope,
         }
     }
 
@@ -2665,14 +2778,14 @@ mod http_tests {
             .map(|line| format!("> {line}\n"))
             .collect();
         let with_text_after = format!("{}\n\nI do not agree", inline_comment_body(&fixed));
-        let of_a_later_version = "**error** PGM001 test finding (PGM001)\n\n\
+        let of_another_scope = "**error** PGM001 test finding (PGM001)\n\n\
              <!-- pg-migration-lint:inline scope=backend key=PGM001-00ff -->";
 
         let (mock_server, posted) = reconcile_against(
             serde_json::json!([
                 review_comment_json(10, "a.sql", Some(3), &quoted, None),
                 review_comment_json(11, "a.sql", Some(3), &with_text_after, None),
-                review_comment_json(13, "a.sql", Some(3), of_a_later_version, None),
+                review_comment_json(13, "a.sql", Some(3), of_another_scope, None),
                 comment_of(12, &inline[0], Some(8)),
             ]),
             serde_json::json!([summary_of(&inline)]),
@@ -3240,6 +3353,914 @@ mod http_tests {
                 body: format!("## pg-migration-lint\n\nsummary here\n\n{SUMMARY_MARKER}"),
             }],
             "the marker comment on page 2 must be found, proving pagination is walked"
+        );
+    }
+
+    /// Runs [`post_comments`] as a run with `scope` for `inline` against a
+    /// pull request that already has `review_comments` and
+    /// `issue_comments`.
+    async fn reconcile_as(
+        scope: &CommentScope,
+        review_comments: &[serde_json::Value],
+        issue_comments: &[serde_json::Value],
+        inline: &[InlineEntry],
+    ) -> (MockServer, PostedComments) {
+        let mock_server = MockServer::start().await;
+        mount_comment_listings(
+            &mock_server,
+            serde_json::json!(review_comments),
+            serde_json::json!(issue_comments),
+        )
+        .await;
+        mount_writes(&mock_server).await;
+
+        let posted = post_comments(
+            &test_client(&mock_server.uri()),
+            pr_ref_of(scope),
+            "deadbeef",
+            inline,
+            &[],
+            severity_counts_of(inline),
+            &rule_ids_of(inline),
+        )
+        .await
+        .expect("reconciling should succeed");
+        (mock_server, posted)
+    }
+
+    fn comment_in(
+        scope: &CommentScope,
+        id: u64,
+        entry: &InlineEntry,
+        line: u64,
+    ) -> serde_json::Value {
+        review_comment_json(
+            id,
+            &entry.path,
+            Some(line),
+            &reconcile::inline_comment_body(entry, scope),
+            None,
+        )
+    }
+
+    fn summary_in(scope: &CommentScope, id: u64, inline: &[InlineEntry]) -> serde_json::Value {
+        issue_comment_json(
+            id,
+            &super::super::summary_comment_body(
+                &[],
+                severity_counts_of(inline),
+                &rule_ids_of(inline),
+                None,
+                scope,
+            ),
+        )
+    }
+
+    /// The review comments the review a run sent leaves on the pull
+    /// request, with ids counting up from `first_id`.
+    fn comments_of_review(review: &wiremock::Request, first_id: u64) -> Vec<serde_json::Value> {
+        sent_body(review)["comments"]
+            .as_array()
+            .expect("comments array")
+            .iter()
+            .zip(first_id..)
+            .map(|(comment, id)| {
+                review_comment_json(
+                    id,
+                    comment["path"].as_str().expect("path"),
+                    comment["line"].as_u64(),
+                    comment["body"].as_str().expect("body"),
+                    None,
+                )
+            })
+            .collect()
+    }
+
+    fn comment_with_sent_body(id: u64, request: &wiremock::Request) -> serde_json::Value {
+        issue_comment_json(id, sent_body(request)["body"].as_str().expect("body"))
+    }
+
+    #[tokio::test]
+    async fn a_run_leaves_the_comments_and_the_summary_of_another_scope_untouched() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let billing_findings = [create_index_entry(3)];
+        let orders_findings = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_as(
+            &billing,
+            &[
+                comment_in(&billing, 10, &billing_findings[0], 3),
+                comment_in(&orders, 20, &orders_findings[0], 8),
+            ],
+            &[
+                summary_in(&orders, 43, &orders_findings),
+                summary_in(&billing, 42, &billing_findings),
+            ],
+            &billing_findings,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(
+            posted,
+            PostedComments {
+                inline_kept: 1,
+                summary: SummaryChange::Unchanged,
+                ..PostedComments::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fixed_finding_deletes_only_the_comment_of_its_own_scope() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let fixed_in_billing = create_index_entry(3);
+        let billing_findings = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_as(
+            &billing,
+            &[
+                comment_in(&billing, 10, &fixed_in_billing, 3),
+                comment_in(&orders, 20, &fixed_in_billing, 3),
+                comment_in(&billing, 11, &billing_findings[0], 8),
+            ],
+            &[
+                summary_in(&billing, 42, &billing_findings),
+                summary_in(&orders, 43, std::slice::from_ref(&fixed_in_billing)),
+            ],
+            &billing_findings,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!((posted.inline_kept, posted.inline_removed), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_clean_run_deletes_its_own_comments_and_summary_and_leaves_those_of_another_scope() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let fixed_in_billing = create_index_entry(3);
+        let orders_findings = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_as(
+            &billing,
+            &[
+                comment_in(&orders, 20, &orders_findings[0], 8),
+                comment_in(&billing, 10, &fixed_in_billing, 3),
+            ],
+            &[
+                summary_in(&orders, 43, &orders_findings),
+                summary_in(&billing, 42, std::slice::from_ref(&fixed_in_billing)),
+            ],
+            &[],
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "DELETE /repos/o/r/pulls/comments/10",
+                "DELETE /repos/o/r/issues/comments/42"
+            ]
+        );
+        assert_eq!(posted.summary, SummaryChange::Deleted);
+    }
+
+    #[tokio::test]
+    async fn a_clean_run_on_a_pull_request_with_only_another_scopes_comments_makes_no_write_call() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let orders_findings = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_as(
+            &billing,
+            &[comment_in(&orders, 20, &orders_findings[0], 8)],
+            &[summary_in(&orders, 43, &orders_findings)],
+            &[],
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert!(posted.is_unchanged());
+        assert_eq!(posted.summary, SummaryChange::Absent);
+    }
+
+    #[tokio::test]
+    async fn a_finding_another_scope_already_commented_on_gets_this_scopes_own_comment_and_summary()
+    {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let shared = [create_index_entry(3)];
+
+        let (mock_server, posted) = reconcile_as(
+            &billing,
+            &[comment_in(&orders, 20, &shared[0], 3)],
+            &[summary_in(&orders, 43, &shared)],
+            &shared,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        assert_eq!(
+            sent_body(&writes[0])["comments"][0]["body"],
+            reconcile::inline_comment_body(&shared[0], &billing)
+        );
+        let summary = sent_body(&writes[1])["body"]
+            .as_str()
+            .expect("body")
+            .to_string();
+        assert!(summary.starts_with("## pg-migration-lint (`services/billing`)\n"));
+        assert!(summary.ends_with("<!-- pg-migration-lint:summary scope=services/billing -->\n"));
+        assert_eq!(
+            (posted.inline_posted, posted.summary),
+            (1, SummaryChange::Created)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_scope_to_run_adopts_the_comments_of_an_earlier_release_and_the_second_posts_its_own()
+     {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let shared = [create_index_entry(3)];
+        let of_earlier_release =
+            review_comment_json(10, "a.sql", Some(3), &unkeyed_body_of(&shared[0]), None);
+        let summary_of_earlier_release = issue_comment_json(
+            42,
+            &format!("## pg-migration-lint\n\nold summary\n\n{UNSCOPED_SUMMARY_MARKER}"),
+        );
+
+        let (billing_run, _) = reconcile_as(
+            &billing,
+            std::slice::from_ref(&of_earlier_release),
+            std::slice::from_ref(&summary_of_earlier_release),
+            &shared,
+        )
+        .await;
+
+        let billing_writes = writes(&billing_run).await;
+        assert_eq!(
+            write_routes(&billing_run).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "PATCH /repos/o/r/issues/comments/42"
+            ]
+        );
+        assert_eq!(
+            sent_body(&billing_writes[0]),
+            serde_json::json!({ "body": reconcile::inline_comment_body(&shared[0], &billing) })
+        );
+        let adopted_comment = comment_in(&billing, 10, &shared[0], 3);
+        let adopted_summary = comment_with_sent_body(42, &billing_writes[1]);
+
+        let (orders_run, _) = reconcile_as(
+            &orders,
+            std::slice::from_ref(&adopted_comment),
+            std::slice::from_ref(&adopted_summary),
+            &shared,
+        )
+        .await;
+
+        let orders_writes = writes(&orders_run).await;
+        assert_eq!(
+            write_routes(&orders_run).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        let mut review_comments = comments_of_review(&orders_writes[0], 100);
+        review_comments.push(adopted_comment);
+        let summaries = [
+            adopted_summary,
+            comment_with_sent_body(43, &orders_writes[1]),
+        ];
+
+        for later_run_of in [&billing, &orders] {
+            let (later_run, posted) =
+                reconcile_as(later_run_of, &review_comments, &summaries, &shared).await;
+
+            assert_eq!(write_routes(&later_run).await, [] as [&str; 0]);
+            assert!(posted.is_unchanged());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_run_of_each_of_two_scopes_makes_no_write_call() {
+        let (billing, orders) = (scope("services/billing"), CommentScope::root());
+        let billing_findings = [create_index_entry(3), missing_fk_index_entry(8)];
+        let orders_findings = [
+            create_index_entry(3),
+            inline_entry(grouped_finding(&[20, 22, 24]), "a.sql", 20),
+        ];
+
+        let (billing_run, _) = reconcile_as(&billing, &[], &[], &billing_findings).await;
+        let billing_writes = writes(&billing_run).await;
+        let mut review_comments = comments_of_review(&billing_writes[0], 100);
+        let mut summaries = vec![comment_with_sent_body(42, &billing_writes[1])];
+
+        let (orders_run, orders_posted) =
+            reconcile_as(&orders, &review_comments, &summaries, &orders_findings).await;
+        let orders_writes = writes(&orders_run).await;
+        assert_eq!(
+            write_routes(&orders_run).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        assert_eq!(orders_posted.inline_posted, 2);
+        review_comments.extend(comments_of_review(&orders_writes[0], 200));
+        summaries.push(comment_with_sent_body(43, &orders_writes[1]));
+
+        for (later_run_of, findings) in [(&billing, &billing_findings), (&orders, &orders_findings)]
+        {
+            let (later_run, posted) =
+                reconcile_as(later_run_of, &review_comments, &summaries, findings).await;
+
+            assert_eq!(write_routes(&later_run).await, [] as [&str; 0]);
+            assert!(posted.is_unchanged());
+            assert_eq!(posted.inline_kept, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn of_a_scoped_summary_and_one_of_an_earlier_release_the_scoped_one_is_kept() {
+        let billing = scope("services/billing");
+        let inline = [create_index_entry(3)];
+        let summary_of_earlier_release = issue_comment_json(
+            41,
+            &format!("## pg-migration-lint\n\nold summary\n\n{UNSCOPED_SUMMARY_MARKER}"),
+        );
+
+        let (mock_server, _) = reconcile_as(
+            &billing,
+            &[comment_in(&billing, 10, &inline[0], 3)],
+            &[
+                summary_of_earlier_release,
+                summary_in(&billing, 42, &inline),
+            ],
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/issues/comments/41"]
+        );
+    }
+}
+
+mod scope_tests {
+    use super::*;
+    use crate::github::comments::scope::RunScope;
+    use crate::github::filter::PathNormalizer;
+
+    fn checkout_with(directories: &[&str]) -> tempfile::TempDir {
+        let checkout = tempfile::tempdir().expect("a temporary directory");
+        for directory in directories {
+            std::fs::create_dir_all(checkout.path().join(directory)).expect("a directory");
+        }
+        checkout
+    }
+
+    fn scope_of_run_in(
+        working_directory: &str,
+        config: Option<&str>,
+        explicit: Option<&str>,
+    ) -> String {
+        let checkout = checkout_with(&["services/billing/ci", "ci"]);
+        let paths = PathNormalizer::new(checkout.path(), &checkout.path().join(working_directory));
+        CommentScope::of_run(explicit, config.map(Path::new), &paths)
+            .expect("a scope within the limit")
+            .scope
+            .name()
+            .to_string()
+    }
+
+    fn derived_scope(paths: &PathNormalizer, config: Option<&Path>) -> RunScope {
+        CommentScope::of_run(None, config, paths).expect("a derived scope is never refused")
+    }
+
+    #[rstest::rstest]
+    #[case::cut_inside_an_escape(" ", "%")]
+    #[case::cut_after_a_hyphen("-", "-")]
+    fn a_derived_scope_over_the_token_limit_is_recognised_in_its_own_markers_wherever_the_cut_falls(
+        #[case] character_at_the_cut: &str,
+        #[case] last_kept_byte: &str,
+    ) {
+        let directory = format!(
+            "{}/{}{character_at_the_cut}{}",
+            "a".repeat(100),
+            "b".repeat(81),
+            "c".repeat(30)
+        );
+        let checkout = checkout_with(&[&directory]);
+        let paths = PathNormalizer::new(checkout.path(), &checkout.path().join(&directory));
+
+        let scope = derived_scope(&paths, None).scope;
+
+        let token = scope.token().to_string();
+        assert_eq!(token.len(), MAX_TOKEN_BYTES);
+        assert!(token[..183].ends_with(last_kept_byte), "{token}");
+        let inline = reconcile::inline_comment_body(&create_index_entry(3), &scope);
+        assert_eq!(
+            InlineMarker::parse(&inline).and_then(|marker| marker.scope),
+            Some(token.clone())
+        );
+        let summary =
+            super::super::summary_comment_body(&[], SeverityCounts::default(), &[], None, &scope);
+        assert_eq!(
+            summary_comment_scope(&summary),
+            Some(SummaryScope::Scoped(token))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_services_whose_config_files_are_symlinks_to_one_shared_file_have_two_scopes() {
+        let checkout = checkout_with(&["services/a", "services/b", "shared"]);
+        std::fs::write(checkout.path().join("shared/lint.toml"), "").expect("a config file");
+        let scope_of_service = |service: &str| {
+            let directory = checkout.path().join("services").join(service);
+            std::os::unix::fs::symlink("../../shared/lint.toml", directory.join("lint.toml"))
+                .expect("a symlink");
+            let paths = PathNormalizer::new(checkout.path(), &directory);
+            derived_scope(&paths, Some(Path::new("lint.toml")))
+                .scope
+                .name()
+                .to_string()
+        };
+
+        assert_eq!(scope_of_service("a"), "services/a/lint.toml");
+        assert_eq!(scope_of_service("b"), "services/b/lint.toml");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_config_path_through_a_symlink_to_the_repository_is_named_relative_to_its_root() {
+        let checkout = checkout_with(&["repository/ci"]);
+        let linked_root = checkout.path().join("linked");
+        std::os::unix::fs::symlink(checkout.path().join("repository"), &linked_root)
+            .expect("a symlink");
+        let paths = PathNormalizer::new(&linked_root, &linked_root);
+
+        let run_scope = derived_scope(&paths, Some(&linked_root.join("ci/lint.toml")));
+
+        assert_eq!(run_scope.scope.name(), "ci/lint.toml");
+        assert_eq!(run_scope.warning, None);
+    }
+
+    #[test]
+    fn a_config_file_outside_the_repository_gives_an_absolute_scope_and_a_warning_naming_the_fix() {
+        let checkout = checkout_with(&["repository", "runner-temp"]);
+        let paths = PathNormalizer::new(
+            &checkout.path().join("repository"),
+            &checkout.path().join("repository"),
+        );
+        let config = checkout.path().join("runner-temp/lint.toml");
+
+        let run_scope = derived_scope(&paths, Some(&config));
+
+        let name = crate::github::github_path(&config);
+        assert_eq!(run_scope.scope.name(), name);
+        assert_eq!(
+            run_scope.warning,
+            Some(format!(
+                "Warning: the comment scope '{name}' is an absolute path, because this run lints \
+                 from outside the repository root. A runner with another checkout or temporary \
+                 directory gets another scope and does not find this run's comments. Set \
+                 --comment-scope (the action's comment-scope input) to a name of your own."
+            ))
+        );
+    }
+
+    #[test]
+    fn a_scope_inside_the_repository_and_an_explicit_absolute_one_get_no_warning() {
+        let checkout = checkout_with(&["services/billing"]);
+        let paths = PathNormalizer::new(checkout.path(), &checkout.path().join("services/billing"));
+
+        assert_eq!(derived_scope(&paths, None).warning, None);
+        assert_eq!(
+            CommentScope::of_run(Some("/opt/lint"), None, &paths)
+                .expect("a short scope")
+                .warning,
+            None
+        );
+    }
+
+    #[test]
+    fn an_explicit_scope_at_the_token_limit_is_accepted_and_one_byte_over_is_an_error_naming_the_limit()
+     {
+        let checkout = checkout_with(&[]);
+        let paths = PathNormalizer::new(checkout.path(), checkout.path());
+        let at_the_limit = "a".repeat(MAX_TOKEN_BYTES);
+        let over_the_limit = format!("{} ", "a".repeat(MAX_TOKEN_BYTES - 3)) + "b";
+
+        let accepted =
+            CommentScope::of_run(Some(&at_the_limit), None, &paths).expect("a scope at the limit");
+        let refused = CommentScope::of_run(Some(&over_the_limit), None, &paths)
+            .expect_err("a scope over the limit");
+
+        assert_eq!(accepted.scope.token(), at_the_limit);
+        assert_eq!(
+            refused.to_string(),
+            "--comment-scope is too long: it takes 201 bytes in a comment's marker and the limit \
+             is 200. A letter, a digit and each of `.`, `_`, `/` and `-` takes one byte, any \
+             other byte of the scope takes three"
+        );
+    }
+
+    #[test]
+    fn a_derived_scope_over_the_token_limit_keeps_a_readable_start_and_ends_in_a_hash() {
+        let deep = |last: &str| format!("{}/{last}", ["directory"; 25].join("/"));
+        let checkout = checkout_with(&[&deep("billing"), &deep("orders")]);
+        let scope_in = |directory: &str| {
+            let paths = PathNormalizer::new(checkout.path(), &checkout.path().join(directory));
+            derived_scope(&paths, None).scope
+        };
+
+        let (billing, orders) = (scope_in(&deep("billing")), scope_in(&deep("orders")));
+
+        assert_eq!(billing.name(), deep("billing"));
+        assert_eq!(billing.token().len(), MAX_TOKEN_BYTES);
+        assert!(billing.token().starts_with("directory/directory/"));
+        assert_ne!(billing.token(), orders.token());
+        assert_eq!(billing, scope_in(&deep("billing")));
+        let body = reconcile::inline_comment_body(&create_index_entry(3), &billing);
+        assert_eq!(
+            InlineMarker::parse(&body).and_then(|marker| marker.scope),
+            Some(billing.token().to_string())
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::repository_root(".", ".")]
+    #[case::service_directory("services/billing", "services/billing")]
+    fn the_scope_of_a_run_without_a_config_flag_is_its_working_directory_in_the_repository(
+        #[case] working_directory: &str,
+        #[case] scope: &str,
+    ) {
+        assert_eq!(scope_of_run_in(working_directory, None, None), scope);
+    }
+
+    #[rstest::rstest]
+    #[case::at_the_root(".", "ci/lint.toml", "ci/lint.toml")]
+    #[case::written_with_a_leading_dot(".", "./ci/lint.toml", "ci/lint.toml")]
+    #[case::in_a_service_directory(
+        "services/billing",
+        "ci/lint.toml",
+        "services/billing/ci/lint.toml"
+    )]
+    #[case::above_the_working_directory("services/billing", "../../ci/lint.toml", "ci/lint.toml")]
+    #[case::another_name_in_the_working_directory(".", "strict.toml", "strict.toml")]
+    fn the_scope_of_a_run_with_a_config_flag_is_the_config_file_in_the_repository(
+        #[case] working_directory: &str,
+        #[case] config: &str,
+        #[case] scope: &str,
+    ) {
+        assert_eq!(
+            scope_of_run_in(working_directory, Some(config), None),
+            scope
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::at_the_root(".", "pg-migration-lint.toml", ".")]
+    #[case::written_with_a_leading_dot(
+        "services/billing",
+        "./pg-migration-lint.toml",
+        "services/billing"
+    )]
+    fn a_config_flag_that_names_the_default_config_file_does_not_change_the_scope(
+        #[case] working_directory: &str,
+        #[case] config: &str,
+        #[case] scope: &str,
+    ) {
+        assert_eq!(
+            scope_of_run_in(working_directory, Some(config), None),
+            scope
+        );
+    }
+
+    #[test]
+    fn the_default_config_file_name_in_another_directory_is_a_scope_of_its_own() {
+        assert_eq!(
+            scope_of_run_in(".", Some("ci/pg-migration-lint.toml"), None),
+            "ci/pg-migration-lint.toml"
+        );
+    }
+
+    #[test]
+    fn an_explicit_scope_wins_over_the_working_directory_and_the_config_file() {
+        assert_eq!(
+            scope_of_run_in(
+                "services/billing",
+                Some("ci/lint.toml"),
+                Some(" postgres 16 ")
+            ),
+            "postgres 16"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::empty("")]
+    #[case::whitespace(" \n ")]
+    fn a_blank_explicit_scope_is_the_same_as_none(#[case] explicit: &str) {
+        assert_eq!(
+            scope_of_run_in("services/billing", None, Some(explicit)),
+            "services/billing"
+        );
+    }
+
+    #[test]
+    fn a_working_directory_outside_the_repository_is_named_by_its_absolute_path() {
+        let checkout = checkout_with(&["repository", "elsewhere"]);
+        let elsewhere = checkout.path().join("elsewhere");
+        let paths = PathNormalizer::new(&checkout.path().join("repository"), &elsewhere);
+
+        let scope = derived_scope(&paths, None).scope;
+
+        let canonical = std::fs::canonicalize(&elsewhere).expect("an existing directory");
+        assert_eq!(scope.name(), crate::github::github_path(&canonical));
+    }
+
+    #[test]
+    fn the_scope_named_dot_is_the_root_scope() {
+        assert_eq!(scope("."), CommentScope::root());
+    }
+
+    const AWKWARD_SCOPE_NAMES: [&str; 14] = [
+        "a-->b",
+        "-->",
+        "x -- y",
+        "---",
+        "trailing-",
+        "naïve/ö",
+        "a`b",
+        "<!-- pg-migration-lint:inline -->",
+        "billing key=PGM001-0000000000000000",
+        "a b",
+        "a%20b",
+        "%41",
+        "A",
+        "services/order-api_v2.1",
+    ];
+
+    #[test]
+    fn an_inline_marker_with_an_awkward_scope_is_read_back_as_that_scope() {
+        let entry = create_index_entry(3);
+
+        for name in AWKWARD_SCOPE_NAMES {
+            let scope = scope(name);
+            let body = reconcile::inline_comment_body(&entry, &scope);
+
+            assert_eq!(
+                InlineMarker::parse(&body),
+                Some(InlineMarker {
+                    scope: Some(scope.token().to_string()),
+                    key: Some(finding_key(&entry)),
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_summary_marker_with_an_awkward_scope_is_read_back_as_that_scope() {
+        for name in AWKWARD_SCOPE_NAMES {
+            let scope = scope(name);
+            let body = super::super::summary_comment_body(
+                &[],
+                SeverityCounts::default(),
+                &[],
+                None,
+                &scope,
+            );
+
+            assert_eq!(
+                summary_comment_scope(&body),
+                Some(SummaryScope::Scoped(scope.token().to_string())),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marker_holds_no_double_hyphen_but_the_ones_that_open_and_close_it() {
+        let entry = create_index_entry(3);
+
+        for name in AWKWARD_SCOPE_NAMES {
+            let body = reconcile::inline_comment_body(&entry, &scope(name));
+            let marker = &body[body.rfind("<!--").expect("a marker")..];
+            let inside = marker
+                .strip_prefix("<!--")
+                .and_then(|rest| rest.strip_suffix("-->"))
+                .expect("a whole HTML comment");
+
+            assert!(!inside.contains("--") && !inside.contains('>'), "{marker}");
+        }
+    }
+
+    #[test]
+    fn different_scope_names_have_different_marker_tokens() {
+        let tokens: std::collections::HashSet<String> = AWKWARD_SCOPE_NAMES
+            .iter()
+            .map(|name| scope(name).token().to_string())
+            .collect();
+
+        assert_eq!(tokens.len(), AWKWARD_SCOPE_NAMES.len());
+    }
+
+    #[test]
+    fn a_scope_of_path_characters_is_its_own_marker_token() {
+        assert_eq!(
+            scope("services/order-api_v2.1").token(),
+            "services/order-api_v2.1"
+        );
+        assert_eq!(scope("a-->b c").token(), "a-%2D%3Eb%20c");
+    }
+
+    #[test]
+    fn the_summary_title_names_every_scope_but_the_root_one() {
+        let title_of = |scope: &CommentScope| {
+            let body = super::super::summary_comment_body(
+                &[],
+                SeverityCounts::default(),
+                &[],
+                None,
+                scope,
+            );
+            body.lines().next().expect("a title line").to_string()
+        };
+
+        assert_eq!(title_of(&CommentScope::root()), "## pg-migration-lint");
+        assert_eq!(
+            title_of(&scope("services/billing")),
+            "## pg-migration-lint (`services/billing`)"
+        );
+        assert_eq!(title_of(&scope("a`b\nc")), "## pg-migration-lint (`a'b c`)");
+    }
+
+    fn comment_in(
+        scope: &CommentScope,
+        id: u64,
+        entry: &InlineEntry,
+        line: u64,
+    ) -> ExistingComment {
+        let body = reconcile::inline_comment_body(entry, scope);
+        ExistingComment {
+            marker: InlineMarker::parse(&body).expect("the tool's own body"),
+            body,
+            ..existing_comment(id, entry, line)
+        }
+    }
+
+    fn planned_as(
+        scope: &CommentScope,
+        existing: &[ExistingComment],
+        inline: &[InlineEntry],
+    ) -> Planned {
+        Planned::of(&reconcile::plan_inline_comments(existing, inline, scope))
+    }
+
+    #[test]
+    fn a_comment_of_another_scope_for_the_same_finding_is_not_taken_and_not_deleted() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let inline = [create_index_entry(3)];
+        let existing = [comment_in(&orders, 20, &inline[0], 3)];
+
+        assert_eq!(
+            planned_as(&billing, &existing, &inline),
+            Planned {
+                posted_on: vec![3],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_run_without_findings_plans_nothing_for_the_comments_of_another_scope() {
+        let (billing, orders) = (scope("services/billing"), scope("services/orders"));
+        let fixed = create_index_entry(3);
+        let existing = [
+            comment_in(&orders, 20, &fixed, 3),
+            with_replies(comment_in(&orders, 21, &fixed, 9)),
+            outdated(comment_in(&orders, 22, &fixed, 3)),
+            comment_in(&billing, 10, &fixed, 3),
+        ];
+
+        assert_eq!(
+            planned_as(&billing, &existing, &[]),
+            Planned {
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_root_scope_and_a_named_scope_keep_their_comments_apart() {
+        let (root, billing) = (CommentScope::root(), scope("services/billing"));
+        let inline = [create_index_entry(3)];
+        let existing = [
+            comment_in(&billing, 20, &inline[0], 3),
+            comment_in(&root, 10, &inline[0], 3),
+        ];
+
+        for scope in [&root, &billing] {
+            assert_eq!(
+                planned_as(scope, &existing, &inline),
+                Planned {
+                    kept: 1,
+                    ..Planned::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_keyed_comment_without_a_scope_is_given_the_runs_scope_in_place() {
+        let billing = scope("services/billing");
+        let inline = [create_index_entry(3)];
+        let unscoped_body = format!(
+            "**error** PGM001 test finding (PGM001)\n\n<!-- pg-migration-lint:inline key={} -->",
+            finding_key(&inline[0])
+        );
+        let existing = [ExistingComment {
+            marker: InlineMarker::parse(&unscoped_body).expect("the tool's own body"),
+            body: unscoped_body,
+            ..existing_comment(10, &inline[0], 3)
+        }];
+
+        let plan = reconcile::plan_inline_comments(&existing, &inline, &billing);
+
+        assert_eq!(
+            Planned::of(&plan),
+            Planned {
+                updated: vec![10],
+                ..Planned::default()
+            }
+        );
+        assert_eq!(
+            plan.update[0].body,
+            reconcile::inline_comment_body(&inline[0], &billing)
+        );
+    }
+
+    #[test]
+    fn of_a_comment_with_the_runs_scope_and_one_without_a_scope_the_scoped_one_is_kept() {
+        let billing = scope("services/billing");
+        let inline = [concurrently_in_block_entry(3, 1)];
+        let earlier_message = concurrently_in_block_entry(3, 2);
+        let unscoped_body = unkeyed_body_of(&earlier_message).replace(
+            UNKEYED_INLINE_MARKER,
+            &format!(
+                "<!-- pg-migration-lint:inline key={} -->",
+                finding_key(&inline[0])
+            ),
+        );
+        let existing = [
+            with_replies(ExistingComment {
+                marker: InlineMarker::parse(&unscoped_body).expect("the tool's own body"),
+                body: unscoped_body,
+                ..existing_comment(10, &inline[0], 3)
+            }),
+            comment_in(&billing, 11, &earlier_message, 3),
+        ];
+
+        assert_eq!(
+            planned_as(&billing, &existing, &inline),
+            Planned {
+                updated: vec![11],
+                marked_resolved: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_comment_of_an_earlier_release_without_a_finding_is_deleted_by_the_scope_that_sees_it() {
+        let billing = scope("services/billing");
+        let fixed = create_index_entry(3);
+        let existing = [unkeyed(
+            existing_comment(10, &fixed, 3),
+            unkeyed_body_of(&fixed),
+        )];
+
+        assert_eq!(
+            planned_as(&billing, &existing, &[]),
+            Planned {
+                deleted: vec![10],
+                ..Planned::default()
+            }
         );
     }
 }

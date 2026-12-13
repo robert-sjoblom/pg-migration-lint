@@ -53,6 +53,9 @@ pub struct ResolvedGithubReviewArgs {
     pub config: Option<std::path::PathBuf>,
     /// The exit code threshold `--fail-on` names, when it is given.
     pub fail_on: Option<FailOn>,
+    /// `--comment-scope` as given; [`comments::CommentScope::of_run`]
+    /// derives the scope when it is absent or blank.
+    pub comment_scope: Option<String>,
 }
 
 impl std::fmt::Debug for ResolvedGithubReviewArgs {
@@ -67,6 +70,7 @@ impl std::fmt::Debug for ResolvedGithubReviewArgs {
             .field("api_base_url", &self.api_base_url)
             .field("config", &self.config)
             .field("fail_on", &self.fail_on)
+            .field("comment_scope", &self.comment_scope)
             .finish()
     }
 }
@@ -112,6 +116,7 @@ impl ResolvedGithubReviewArgs {
             api_base_url: resolve_api_base_url(std::env::var("GITHUB_API_URL").ok()),
             config: args.config.clone(),
             fail_on,
+            comment_scope: args.comment_scope.clone(),
         })
     }
 }
@@ -233,6 +238,16 @@ fn build_api_client(
 pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let resolved = ResolvedGithubReviewArgs::resolve(args)?;
     let (owner, repo) = split_owner_repo(&resolved.repo)?;
+    let paths = filter::PathNormalizer::from_env();
+    let run_scope = comments::CommentScope::of_run(
+        resolved.comment_scope.as_deref(),
+        resolved.config.as_deref(),
+        &paths,
+    )?;
+    if let Some(warning) = &run_scope.warning {
+        eprintln!("{warning}");
+    }
+    let comment_scope = run_scope.scope;
 
     let octocrab = build_api_client(
         resolved.github_token.clone(),
@@ -258,7 +273,6 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
 
     // Must route findings against `hunks` before `crate::normalize_report_paths`
     // runs below -- `hunks`' keys are never stripped.
-    let paths = filter::PathNormalizer::from_env();
     let (inline, summary) = filter::split_findings(&all_findings, &hunks, &paths);
     let severity_counts = filter::count_by_severity(&all_findings);
     let rule_ids = filter::unique_rule_ids(&all_findings);
@@ -269,10 +283,11 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     write_sarif_report(&all_findings, &config)?;
 
     eprintln!(
-        "github-review: PR #{} ({owner}/{repo}) -- {} changed file(s), {} finding(s) \
-          ({} inline-eligible, {} summary-only); severities: {} error, {} warning, {} note; \
-          rules: [{}]",
+        "github-review: PR #{} ({owner}/{repo}), comment scope '{}' -- {} changed file(s), \
+          {} finding(s) ({} inline-eligible, {} summary-only); severities: {} error, \
+          {} warning, {} note; rules: [{}]",
         resolved.pr,
+        comment_scope.name(),
         changed_files.len(),
         all_findings.len(),
         inline.len(),
@@ -297,6 +312,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
             owner,
             repo,
             number: resolved.pr,
+            scope: &comment_scope,
         },
         &commit_sha,
         &RoutedFindings {
@@ -883,6 +899,7 @@ mod tests {
             api_base_url: None,
             config: None,
             fail_on: None,
+            comment_scope: None,
         };
 
         let debug_output = format!("{resolved:?}");
@@ -1390,6 +1407,7 @@ mod tests {
                     owner: "o",
                     repo: "r",
                     number: 1,
+                    scope: &comments::CommentScope::root(),
                 },
                 "deadbeef",
                 &RoutedFindings {
