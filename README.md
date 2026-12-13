@@ -134,7 +134,7 @@ Eight details matter here:
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the consumer repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
-| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
+| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
 

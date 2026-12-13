@@ -15,16 +15,20 @@
 #      never to a release of another major; failing clearly when there is
 #      none or a lookup fails;
 #   2. it invokes `gh` with the right --repo / --pattern;
-#   3. it extracts the tarball and chmods the binary executable, unless
-#      a download or checksum verification failed, in which case it must not.
-#   4. checksum verification behaves correctly: a matching .sha256 lets the
-#      install proceed; a mismatching one, or a listed one that cannot be
-#      downloaded, hard-fails before extraction; a release without one
-#      installs unverified with a warning only when it is older than v2.16.0,
-#      and is an error otherwise.
+#   3. it extracts the binary, and no other member of the tarball, in place
+#      of any binary already in the install directory, and chmods it
+#      executable, unless a download or checksum verification failed or the
+#      tarball does not hold the binary, in which case it must leave no
+#      binary behind.
+#   4. checksum verification behaves correctly: a .sha256 that starts with
+#      the tarball's hash lets the install proceed; one with another hash,
+#      one that is empty or starts with anything else, one that describes
+#      another file, a listed one that cannot be downloaded, and a release
+#      without one all hard-fail before extraction.
 #   5. a runner other than Linux x86_64, or a missing RUNNER_OS /
 #      RUNNER_ARCH, fails with a clear error before any `gh` call.
-#   6. a missing `gh` or `sha256sum` fails with an error naming the tool.
+#   6. a missing `gh`, `sha256sum`, `sort` or `grep` fails with an error
+#      naming the tool.
 #   7. the action's `version` input (BINARY_VERSION) chooses the release
 #      whatever the ref is, written `vX.Y.Z` or `X.Y.Z`, and behaves like an
 #      exact release tag: that release or a failure, never a release listing.
@@ -77,8 +81,9 @@ assert_not_contains() {
 # One entry of a `gh api repos/<repo>/releases` response. The kind is
 # `published` (the default: a full release with the binary and its
 # checksum), `draft`, `prerelease`, `no-binary` (published, but no assets
-# uploaded yet) or `no-checksum` (the binary is uploaded, its .sha256 not
-# yet, or never, as on releases before v2.16.0).
+# uploaded yet), `no-checksum` (the binary is uploaded, its .sha256 not
+# yet, or never, as on releases before v2.16.0) or `checksum-only` (the
+# .sha256 is uploaded, the binary is not).
 release_entry() {
   local tag="$1" kind="${2:-published}"
   local draft=false prerelease=false
@@ -89,6 +94,7 @@ release_entry() {
     prerelease) prerelease=true ;;
     no-binary) assets='[]' ;;
     no-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}]' ;;
+    checksum-only) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]' ;;
     *) echo "release_entry: unknown kind: $kind" >&2; exit 99 ;;
   esac
   printf '{"tag_name": "%s", "draft": %s, "prerelease": %s, "assets": %s}' \
@@ -130,7 +136,10 @@ MANIFEST
 # SCENARIO_RELEASE_VIEW_ERROR (GH_STUB_RELEASE_VIEW_ERROR) or SCENARIO_PATH
 # (the whole PATH, instead of the stub directory in front of the caller's
 # PATH) or SCENARIO_VERSION (BINARY_VERSION, the action's `version` input;
-# empty without it, as action.yml passes an input that is not set).
+# empty without it, as action.yml passes an input that is not set) or
+# SCENARIO_STALE_BINARY (any value: the install directory already holds an
+# executable binary, with the contents `stale-binary-contents`, and a file
+# named `leftover`).
 #
 # The script runs from a copy in the sandbox that stands in for the action's
 # checkout, so the Cargo.toml it reads its own major version from is the
@@ -169,6 +178,13 @@ run_scenario() {
     "") manifest_with_package_version "${SCENARIO_ACTION_VERSION-2.17.0}" > "$action_checkout/Cargo.toml" ;;
     *) cp "$SCENARIO_ACTION_MANIFEST" "$action_checkout/Cargo.toml" ;;
   esac
+
+  if [[ -n "${SCENARIO_STALE_BINARY-}" ]]; then
+    mkdir -p "$INSTALL_DIR"
+    printf 'stale-binary-contents' > "$INSTALL_DIR/pg-migration-lint"
+    chmod +x "$INSTALL_DIR/pg-migration-lint"
+    : > "$INSTALL_DIR/leftover"
+  fi
 
   local consumer_workspace="$SANDBOX/workspace"
   mkdir -p "$consumer_workspace"
@@ -290,34 +306,15 @@ directory_with_only() {
 echo "Scenario A: ACTION_REF is itself an existing release tag (v2.15.0); no .sha256 asset listed (old release)"
 run_scenario "v2.15.0" "unlisted"
 
-if [[ "$RUN_EXIT" -eq 0 ]]; then
-  pass "script exits 0"
-else
-  fail "script exits 0 (got $RUN_EXIT)"
-  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
-fi
-
 assert_contains "$GH_LOG" "gh release view v2.15.0 --repo test-owner/test-repo --json assets" \
   "reads the asset list of the pinned release tag"
-assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
-  "does not announce a fallback to the newest release"
 assert_not_contains "$GH_LOG" "gh api" \
   "does not list releases when the pinned ref is an exact release tag"
-assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
-  "invokes gh release download with the right tag/repo/pattern"
-assert_not_contains "$GH_LOG" "--pattern pg-migration-lint-x86_64-linux.tar.gz.sha256" \
-  "does not try to download a .sha256 asset the release does not list"
-assert_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
-  "warns that this release predates checksum publishing"
-
-if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
-  pass "extracted binary exists and is executable"
-else
-  fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
-fi
-
-assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
-  "adds the install directory to \$GITHUB_PATH"
+assert_contains "$SANDBOX/stderr.log" "release v2.15.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset, so pg-migration-lint-x86_64-linux.tar.gz cannot be verified. Refusing to install without verification." \
+  "says the release cannot be verified"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
 
 echo
 echo "Scenario B: ACTION_REF is a branch (main) of the v2 action; installs the newest v2 release, with a notice, though a newer major exists"
@@ -352,8 +349,8 @@ assert_not_contains "$SANDBOX/stderr.log" "supports only Linux x86_64" \
   "does not reject the runner"
 assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
   "invokes gh release download for the .sha256 asset"
-assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
-  "does not warn about a missing checksum when one was verified"
+assert_not_contains "$SANDBOX/stderr.log" "cannot be verified" \
+  "does not complain about a missing checksum when one was verified"
 assert_not_contains "$GH_LOG" "gh api" \
   "does not list releases when the pinned ref is an exact release tag"
 assert_contains "$GH_LOG" "gh release download v2.15.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
@@ -555,18 +552,18 @@ assert_contains "$GH_LOG" "gh release download v2.16.2 --repo test-owner/test-re
   "tries to download the .sha256 asset"
 assert_contains "$SANDBOX/stderr.log" "lists pg-migration-lint-x86_64-linux.tar.gz.sha256 but it could not be downloaded" \
   "says the listed checksum could not be downloaded"
-assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
+assert_not_contains "$SANDBOX/stderr.log" "has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset" \
   "does not take the failed download for a release without a checksum"
 assert_failed_without_installing
 
 echo
-echo "Scenario S: no .sha256 asset listed on a release from v2.16.0 on (v2.17.0)"
+echo "Scenario S: no .sha256 asset listed on a release that should have one (v2.17.0)"
 run_scenario "v2.17.0" "unlisted"
 
-assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset, which every release from v2.16.0 on must have" \
-  "says the release must have a checksum"
-assert_not_contains "$SANDBOX/stderr.log" "predates checksum publishing" \
-  "does not call the release older than checksum publishing"
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset, so pg-migration-lint-x86_64-linux.tar.gz cannot be verified. Refusing to install without verification." \
+  "says the release cannot be verified"
+assert_contains "$SANDBOX/stderr.log" "if v2.17.0 was just released, run the job again, otherwise pin the action to a release that has the asset" \
+  "says what to do about it"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 assert_failed_without_installing
@@ -762,17 +759,17 @@ for unsupported_version in "v2.15.0" "2.15.9" "v1.0.0" "v0.0.1"; do
 
   assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action is $unsupported_version, but the action cannot run a release older than v2.16.0" \
     "says the version input is below the minimum"
-  assert_not_contains "$SANDBOX/stderr.log" "Installing pg-migration-lint without verification" \
-    "does not install without verification"
   assert_stopped_before_any_gh_call
 done
 
 echo
-echo "Scenario AI: version names a release from v2.16.0 on whose .sha256 is not listed"
+echo "Scenario AI: version names a release whose .sha256 is not listed"
 SCENARIO_VERSION="v2.17.0" run_scenario "$commit_sha_ref" "unlisted"
 
-assert_contains "$SANDBOX/stderr.log" "which every release from v2.16.0 on must have" \
-  "says the release must have a checksum"
+assert_contains "$SANDBOX/stderr.log" "so pg-migration-lint-x86_64-linux.tar.gz cannot be verified" \
+  "says the release cannot be verified"
+assert_contains "$SANDBOX/stderr.log" "otherwise set the action's 'version' input to a release that has the asset" \
+  "points at the version input, not at the action ref"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 assert_failed_without_installing
@@ -989,6 +986,145 @@ for manifest_without_package_version in \
     "says the action's major is unknown"
   assert_contains "$SANDBOX/stderr.log" "Set the action's 'version' input to the release to install" \
     "says to set the version input"
+  assert_stopped_before_any_gh_call
+done
+
+assert_install_dir_holds_only_the_binary_and_the_downloads() {
+  local unexpected
+  unexpected="$(cd "$INSTALL_DIR" && find . -mindepth 1 \
+    ! -name pg-migration-lint \
+    ! -name pg-migration-lint-x86_64-linux.tar.gz \
+    ! -name pg-migration-lint-x86_64-linux.tar.gz.sha256 \
+    ! -name leftover)"
+  if [[ -z "$unexpected" ]]; then
+    pass "puts nothing but the binary on PATH"
+  else
+    fail "puts nothing but the binary on PATH (found: ${unexpected//$'\n'/ })"
+  fi
+}
+
+assert_installed_binary_is_the_downloaded_one() {
+  if [[ -f "$INSTALL_DIR/pg-migration-lint" && "$(< "$INSTALL_DIR/pg-migration-lint")" == "fake-binary-contents" ]]; then
+    pass "the installed binary is the one from the archive"
+  else
+    fail "the installed binary is the one from the archive"
+  fi
+}
+
+echo
+echo "Scenario AT: the release lists the .sha256 but not the tarball"
+SCENARIO_TARBALL_MODE="unlisted" run_scenario "v2.17.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz asset" \
+  "says the release has no tarball"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario AU: ACTION_REF is v2; the newest v2.x release has its .sha256 uploaded but not its tarball"
+run_scenario "v2" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0 checksum-only)" \
+  "$(release_entry v2.16.2)")"
+
+assert_resolved_major_ref_to "v2.16.2"
+assert_not_contains "$GH_LOG" "gh release download v2.17.0" \
+  "does not download from the release whose tarball is not uploaded yet"
+
+for unusable_checksum in empty truncated-hash bsd-tag; do
+  echo
+  echo "Scenario AV: the .sha256 does not start with a SHA-256 hash ($unusable_checksum)"
+  run_scenario "v2.16.2" "$unusable_checksum"
+
+  assert_contains "$SANDBOX/stderr.log" "pg-migration-lint-x86_64-linux.tar.gz.sha256 of release v2.16.2 does not start with a SHA-256 hash" \
+    "says the checksum file holds no hash"
+  assert_failed_without_installing
+done
+
+echo
+echo "Scenario AW: the .sha256 holds the correct hash and name of another file (/dev/null)"
+run_scenario "v2.16.2" "names-another-file"
+
+assert_contains "$SANDBOX/stderr.log" "checksum verification failed for pg-migration-lint-x86_64-linux.tar.gz" \
+  "says the tarball failed verification"
+assert_failed_without_installing
+
+echo
+echo "Scenario AX: the .sha256 line ends with CRLF"
+run_scenario "v2.16.2" "crlf"
+
+assert_installed_exactly "v2.16.2"
+
+echo
+echo "Scenario AY: the tarball holds other members besides the binary"
+SCENARIO_TARBALL_MODE="extra-members" run_scenario "v2.16.2" "match"
+
+assert_installed_exactly "v2.16.2"
+assert_installed_binary_is_the_downloaded_one
+assert_install_dir_holds_only_the_binary_and_the_downloads
+
+echo
+echo "Scenario AZ: the install directory already holds a binary"
+SCENARIO_STALE_BINARY=1 run_scenario "v2.16.2" "match"
+
+assert_installed_exactly "v2.16.2"
+assert_installed_binary_is_the_downloaded_one
+
+echo
+echo "Scenario BA: the tarball does not hold the binary and the install directory already holds one"
+SCENARIO_STALE_BINARY=1 SCENARIO_TARBALL_MODE="without-binary" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not extract pg-migration-lint from pg-migration-lint-x86_64-linux.tar.gz of release v2.16.2" \
+  "says the tarball does not hold the binary"
+assert_not_contains "$SANDBOX/stdout.log" "Installed" \
+  "does not report an install"
+assert_failed_without_installing
+assert_install_dir_holds_only_the_binary_and_the_downloads
+
+echo
+echo "Scenario BB: the tarball holds a directory named like the binary"
+SCENARIO_TARBALL_MODE="binary-is-directory" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not extract pg-migration-lint from pg-migration-lint-x86_64-linux.tar.gz of release v2.16.2" \
+  "says the tarball does not hold the binary"
+assert_not_contains "$SANDBOX/stdout.log" "Installed" \
+  "does not report an install"
+assert_failed_without_installing
+
+echo
+echo "Scenario BD: the tarball holds a symbolic link named like the binary, to a regular file"
+SCENARIO_TARBALL_MODE="binary-is-symlink" run_scenario "v2.16.2" "match"
+
+assert_contains "$SANDBOX/stderr.log" "could not extract pg-migration-lint from pg-migration-lint-x86_64-linux.tar.gz of release v2.16.2" \
+  "says the tarball does not hold the binary"
+assert_not_contains "$SANDBOX/stdout.log" "Installed" \
+  "does not report an install"
+assert_failed_without_installing
+if [[ -L "$INSTALL_DIR/pg-migration-lint" ]]; then
+  fail "leaves no symbolic link named like the binary"
+else
+  pass "leaves no symbolic link named like the binary"
+fi
+
+for failing_checksum in mismatch download-fails unlisted; do
+  echo
+  echo "Scenario BC: verification fails ($failing_checksum) and the install directory already holds a binary"
+  SCENARIO_STALE_BINARY=1 run_scenario "v2.16.2" "$failing_checksum"
+
+  assert_failed_without_installing
+done
+
+for missing_tool in sort grep; do
+  echo
+  echo "Scenario BE: $missing_tool is not installed"
+  other_tool=grep
+  [[ "$missing_tool" == grep ]] && other_tool=sort
+  path_without_tool="$(directory_with_only env bash tar sha256sum "$other_tool")"
+  ln -s "$gh_stub" "$path_without_tool/gh"
+  SCENARIO_PATH="$path_without_tool" run_scenario "v2.16.2" "match"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: $missing_tool is not installed or not on PATH." \
+    "names $missing_tool as the missing tool"
   assert_stopped_before_any_gh_call
 done
 
