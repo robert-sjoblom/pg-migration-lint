@@ -23,6 +23,7 @@ pub(super) fn check(
                 column_name,
                 new_type,
                 old_type,
+                using,
             } = action
             else {
                 return vec![];
@@ -38,12 +39,14 @@ pub(super) fn check(
                     .map(|c| &c.type_name)
             });
 
-            let safety = match resolved_old_type {
-                Some(old) => is_safe_cast(old, new_type),
-                None => {
-                    // Cannot determine old type — assume unsafe.
-                    CastSafety::Unsafe
-                }
+            let safety = match (using, resolved_old_type) {
+                // An expression computes every row's new value, whatever
+                // the two types are
+                // (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
+                (Some(_), _) => CastSafety::Unsafe,
+                (None, Some(old)) => is_safe_cast(old, new_type),
+                // Cannot determine old type: assume unsafe.
+                (None, None) => CastSafety::Unsafe,
             };
 
             let severity = match safety {
@@ -61,7 +64,7 @@ pub(super) fn check(
                 severity,
                 format!(
                     "Changing column type on existing table '{table}' \
-                     ('{col}': {old} \u{2192} {new}) rewrites the entire table \
+                     ('{col}': {old} \u{2192} {new}){with_using} rewrites the entire table \
                      under an ACCESS EXCLUSIVE lock. For large tables, this causes \
                      extended downtime. Consider creating a new column, backfilling, \
                      and swapping instead.",
@@ -69,6 +72,11 @@ pub(super) fn check(
                     col = column_name,
                     old = old_display,
                     new = new_type,
+                    with_using = if using.is_some() {
+                        " with a USING expression"
+                    } else {
+                        ""
+                    },
                 ),
                 ctx.file,
                 &stmt.span,
@@ -217,8 +225,9 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::{CatalogBuilder, rel};
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
     use rstest::rstest;
 
     #[rstest]
@@ -271,6 +280,83 @@ mod tests {
         let old = TypeName::with_modifiers(old_name, old_mods.to_vec());
         let new = TypeName::with_modifiers(new_name, new_mods.to_vec());
         assert_eq!(is_safe_cast(&old, &new), expected);
+    }
+
+    fn pgm007_findings(existing_schema: &str, sql: &str) -> Vec<Finding> {
+        let before = catalog_from_sql(existing_schema);
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        RuleId::Pgm007.check(&normalized(parse_sql(sql)), &ctx)
+    }
+
+    #[rstest]
+    #[case::safe_pair(
+        "code varchar(10)",
+        "code TYPE text USING upper(code)",
+        "varchar(10) \u{2192} text"
+    )]
+    #[case::widening(
+        "code varchar(10)",
+        "code TYPE varchar(20) USING trim(code)",
+        "varchar(10) \u{2192} varchar(20)"
+    )]
+    #[case::info_pair(
+        "code timestamp",
+        "code TYPE timestamptz USING code AT TIME ZONE 'UTC'",
+        "timestamp \u{2192} timestamptz"
+    )]
+    #[case::rewriting_pair("code text", "code TYPE int USING length(code)", "text \u{2192} int4")]
+    fn using_expression_is_critical_whatever_the_types(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+        #[case] types_in_message: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Changing column type on existing table 'orders' ('code': {types_in_message}) \
+                 with a USING expression rewrites the entire table"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::the_column("code TYPE text USING code")]
+    #[case::the_column_in_parentheses("code TYPE text USING (code)")]
+    #[case::the_column_qualified_by_its_table("code TYPE text USING orders.code")]
+    #[case::the_column_cast_to_the_new_type("code TYPE text USING code::text")]
+    fn using_that_is_just_the_column_is_judged_by_the_types_alone(#[case] alter_column: &str) {
+        let findings = pgm007_findings(
+            "CREATE TABLE orders (id bigint, code varchar(10));",
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn rewriting_type_change_without_using_keeps_the_plain_message() {
+        let findings = pgm007_findings(
+            "CREATE TABLE orders (id bigint, code int);",
+            "ALTER TABLE orders ALTER COLUMN code TYPE bigint;",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert!(
+            findings[0].message.starts_with(
+                "Changing column type on existing table 'orders' ('code': int4 \u{2192} int8) \
+                 rewrites the entire table"
+            ),
+            "got {}",
+            findings[0].message
+        );
     }
 
     #[rstest]
@@ -339,6 +425,7 @@ mod tests {
                 column_name: "name".to_string(),
                 new_type: TypeName::with_modifiers("varchar", vec![100]),
                 old_type: None,
+                using: None,
             }],
         }))];
 
@@ -363,6 +450,7 @@ mod tests {
                 column_name: "name".to_string(),
                 new_type: TypeName::with_modifiers("varchar", vec![100]),
                 old_type: Some(TypeName::with_modifiers("varchar", vec![50])),
+                using: None,
             }],
         }))];
 
@@ -390,6 +478,7 @@ mod tests {
                 column_name: "nonexistent".to_string(),
                 new_type: TypeName::simple("text"),
                 old_type: None,
+                using: None,
             }],
         }))];
 
@@ -414,6 +503,7 @@ mod tests {
                 column_name: "amount".to_string(),
                 new_type: TypeName::simple("bigint"),
                 old_type: None,
+                using: None,
             }],
         }))];
 
@@ -437,6 +527,7 @@ mod tests {
                 column_name: "created_at".to_string(),
                 new_type: TypeName::simple("timestamptz"),
                 old_type: None,
+                using: None,
             }],
         }))];
 
@@ -460,6 +551,7 @@ mod tests {
                 column_name: "amount".to_string(),
                 new_type: TypeName::simple("bigint"),
                 old_type: None,
+                using: None,
             }],
         }))];
 

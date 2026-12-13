@@ -330,15 +330,16 @@ fn create_table_if_not_exists_after_drop_table_cascade_is_reported_as_a_no_op_th
 }
 
 #[test]
-fn timestamp_to_timestamptz_using_at_time_zone_is_reported_only_at_info_though_it_rewrites_the_table()
- {
+fn timestamp_to_timestamptz_using_at_time_zone_is_reported_as_a_critical_rewrite() {
     let file_name = "000022_members_enrolled_at_with_time_zone.up.sql";
 
     assert_eq!(reported(file_name), [(RuleId::Pgm007, 3)]);
     let rewrite = the_one_finding_of(RuleId::Pgm007, file_name);
-    assert_eq!(rewrite.severity, Severity::Info);
+    assert_eq!(rewrite.severity, Severity::Critical);
     assert!(
-        rewrite.message.contains("rewrites the entire table"),
+        rewrite
+            .message
+            .contains("with a USING expression rewrites the entire table"),
         "Got: {}",
         rewrite.message
     );
