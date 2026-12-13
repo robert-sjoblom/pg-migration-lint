@@ -14,10 +14,10 @@
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::TransactionMode;
+use crate::input::child_environment;
 use crate::input::liquibase_search_paths::{locate_changelog, unusable_by_update_sql};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Start of the error for a `liquibase` binary that could not be started.
@@ -41,6 +41,9 @@ pub struct UpdateSqlLoader {
     /// Resource roots passed as `--search-path`. Empty: the directory of the
     /// changelog is the only root.
     pub search_paths: Vec<PathBuf>,
+    /// The environment variables Liquibase gets beside those every child
+    /// gets ([`child_environment::command`]).
+    pub pass_env: Vec<String>,
 }
 
 impl UpdateSqlLoader {
@@ -50,6 +53,7 @@ impl UpdateSqlLoader {
             binary_path,
             properties_file: None,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
         }
     }
 
@@ -59,6 +63,7 @@ impl UpdateSqlLoader {
             binary_path,
             properties_file,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
         }
     }
 
@@ -67,9 +72,13 @@ impl UpdateSqlLoader {
     /// Runs in offline mode so all changesets produce SQL regardless of what
     /// has been applied to any real database. An empty `databasechangelog.csv`
     /// is created automatically in a temp directory.
+    ///
+    /// Liquibase is started with the cut-down environment of
+    /// [`child_environment::command`]. It fills every variable it gets, and
+    /// every Java system property, into `${...}` in a changelog.
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
         let (search_path, changelog_name) = self.search_path_and_changelog_name(changelog_path)?;
-        let mut cmd = Command::new(&self.binary_path);
+        let mut cmd = child_environment::command(&self.binary_path, &self.pass_env);
         if let Some(ref props) = self.properties_file {
             cmd.arg("--defaults-file").arg(props);
         }
@@ -335,6 +344,7 @@ mod tests {
             binary_path: PathBuf::from("liquibase"),
             properties_file: None,
             search_paths: vec![root.clone()],
+            pass_env: Vec::new(),
         };
 
         let error = loader.load(&master).expect_err("the root holds a comma");
@@ -363,6 +373,7 @@ mod tests {
             binary_path: PathBuf::from("liquibase"),
             properties_file: None,
             search_paths: vec![main_resources.clone(), test_resources.clone()],
+            pass_env: Vec::new(),
         };
 
         let (search_path, changelog_name) = loader

@@ -856,6 +856,7 @@ mod tests {
                 fixture.join("src/main/resources"),
                 fixture.join("shared-changelogs"),
             ],
+            pass_env: Vec::new(),
             strategy: strategy.to_string(),
         };
         let master = fixture.join("src/main/resources/db/changelog/db.changelog-master.yaml");
@@ -936,7 +937,8 @@ mod tests {
         strategy_and_tool: &str,
     ) -> std::process::Output {
         let repo = copy_of_search_path_fixture_with_config(&format!(
-            "{strategy_and_tool}{TWO_SEARCH_PATHS}"
+            "{strategy_and_tool}{TWO_SEARCH_PATHS}\
+             pass_env = [\"LIQUIBASE_DUPLICATE_FILE_MODE\"]\n"
         ));
         let duplicate = repo
             .path()
@@ -1647,6 +1649,273 @@ databaseChangeLog:
             .expect("failed to execute java");
 
         assert_eq!(output.status.code(), Some(3), "{output:?}");
+    }
+
+    const VARIABLE_OF_THE_LINT_JOB: &str = "PGML_TEST_DEPLOY_TOKEN";
+    const VALUE_OF_THE_VARIABLE: &str = "deploytokenvalue0x1";
+    const SYSTEM_PROPERTY_OF_THE_JVM: &str = "pgml.test.signing.key";
+    const VALUE_OF_THE_SYSTEM_PROPERTY: &str = "signingkeyvalue0x2";
+    const VALUE_OF_HOME: &str = "homevalue0x3";
+
+    /// A changelog that writes a variable of the lint job, a variable the
+    /// JVM is started with and a system property of the JVM into the names
+    /// of tables without a primary key, which findings quote, and into a
+    /// changeset id, which the warning for an unfilled variable quotes.
+    fn changelog_that_reads_the_environment() -> String {
+        format!(
+            "{XML_CHANGELOG_HEADER}    <changeSet id=\"create-${{JAVA_TOOL_OPTIONS}}-${{{variable}}}\" author=\"dev\">
+        <createTable tableName=\"orders_${{{variable}}}_${{{lower_case_variable}}}\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+    <changeSet id=\"create-invoices\" author=\"dev\">
+        <createTable tableName=\"invoices_${{{property}}}\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+    <changeSet id=\"create-archive\" author=\"dev\">
+        <createTable tableName=\"archive_${{HOME}}\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
+",
+            variable = VARIABLE_OF_THE_LINT_JOB,
+            lower_case_variable = VARIABLE_OF_THE_LINT_JOB.to_lowercase(),
+            property = SYSTEM_PROPERTY_OF_THE_JVM,
+        )
+    }
+
+    fn repo_whose_changelog_reads_the_environment(liquibase_keys: &str) -> tempfile::TempDir {
+        let repo =
+            repo_with_bridge_config(&[("master.xml", &changelog_that_reads_the_environment())]);
+        std::fs::write(
+            repo.path().join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\
+                 [output]\ndir = \"reports\"\n\
+                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n{liquibase_keys}",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+        repo
+    }
+
+    fn lint_with_the_variable_and_the_system_property_set(
+        repo: &std::path::Path,
+        format: &str,
+    ) -> std::process::Output {
+        std::process::Command::new(lint_binary())
+            .args(["--changed-files", "changelog/master.xml"])
+            .args(["--format", format, "--fail-on", "none"])
+            .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE)
+            .env("HOME", VALUE_OF_HOME)
+            .env(
+                "JAVA_TOOL_OPTIONS",
+                format!("-D{SYSTEM_PROPERTY_OF_THE_JVM}={VALUE_OF_THE_SYSTEM_PROPERTY}"),
+            )
+            .current_dir(repo)
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    /// Everything a run wrote: stdout, stderr and its report files. The
+    /// JVM's own note of the options it was started with is left out: it
+    /// repeats what the caller set, whatever the changelog holds.
+    fn everything_written_by(output: &std::process::Output, repo: &std::path::Path) -> String {
+        let mut written = String::from_utf8_lossy(&output.stdout).into_owned();
+        written.extend(
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .filter(|line| !line.starts_with("Picked up JAVA_TOOL_OPTIONS:"))
+                .map(|line| format!("{line}\n")),
+        );
+        if let Ok(reports) = std::fs::read_dir(repo.join("reports")) {
+            for report in reports {
+                let report = report.expect("report file").path();
+                written.push_str(&std::fs::read_to_string(report).expect("read report"));
+            }
+        }
+        written
+    }
+
+    #[rstest::rstest]
+    fn test_bridge_value_of_an_unlisted_variable_or_a_system_property_is_in_no_output(
+        #[values("text", "sarif")] format: &str,
+    ) {
+        let repo = repo_whose_changelog_reads_the_environment("");
+
+        let output = lint_with_the_variable_and_the_system_property_set(repo.path(), format);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let written = everything_written_by(&output, repo.path());
+        assert!(!written.contains(VALUE_OF_THE_VARIABLE), "{written}");
+        assert!(!written.contains(VALUE_OF_THE_SYSTEM_PROPERTY), "{written}");
+        assert!(!written.contains(VALUE_OF_HOME), "{written}");
+        assert!(
+            written.contains("${HOME}"),
+            "the findings should quote the placeholder as it is written: {written}"
+        );
+        assert!(
+            written.contains("${PGML_TEST_DEPLOY_TOKEN}"),
+            "the findings should quote the placeholder as it is written: {written}"
+        );
+        assert_eq!(
+            format == "sarif",
+            repo.path().join("reports/findings.sarif").exists()
+        );
+    }
+
+    #[test]
+    fn test_bridge_unlisted_variable_a_changelog_reads_is_named_with_the_setting_on_stderr() {
+        let repo = repo_whose_changelog_reads_the_environment("");
+
+        let output = lint_with_the_variable_and_the_system_property_set(repo.path(), "text");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("not filled in"))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                "Warning: the changelog reads ${pgml.test.signing.key}, which was not filled \
+                 in: the bridge fills in no Java system property. Define \
+                 'pgml.test.signing.key' as a property of the changelog",
+                "Warning: changeset 'create-${JAVA_TOOL_OPTIONS}-${PGML_TEST_DEPLOY_TOKEN}' \
+                 (./changelog/master.xml) holds ${PGML_TEST_DEPLOY_TOKEN}, which was not filled \
+                 in. PGML_TEST_DEPLOY_TOKEN is an environment variable of this run, and a \
+                 changelog reads an environment variable only when [liquibase] pass_env lists \
+                 it: pass_env = [\"PGML_TEST_DEPLOY_TOKEN\"]",
+                "Warning: changeset 'create-archive' (./changelog/master.xml) holds ${HOME}, \
+                 which was not filled in. HOME is an environment variable of this run, and a \
+                 changelog reads an environment variable only when [liquibase] pass_env lists \
+                 it: pass_env = [\"HOME\"]",
+            ],
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_variable_listed_in_pass_env_is_filled_in_and_the_system_property_is_not() {
+        let repo =
+            repo_whose_changelog_reads_the_environment("pass_env = [\"PGML_TEST_DEPLOY_TOKEN\"]\n");
+
+        let output = lint_with_the_variable_and_the_system_property_set(repo.path(), "text");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let written = everything_written_by(&output, repo.path());
+        assert!(
+            written.contains(&format!(
+                "orders_{VALUE_OF_THE_VARIABLE}_{VALUE_OF_THE_VARIABLE}"
+            )),
+            "{written}"
+        );
+        assert!(!written.contains("${PGML_TEST_DEPLOY_TOKEN}"), "{written}");
+        assert!(!written.contains(VALUE_OF_THE_SYSTEM_PROPERTY), "{written}");
+        assert!(!written.contains(VALUE_OF_HOME), "{written}");
+    }
+
+    #[test]
+    fn test_bridge_unlisted_variable_in_an_include_path_gets_a_hint_with_the_setting() {
+        let repo = repo_with_bridge_config(&[(
+            "master.yaml",
+            "databaseChangeLog:\n  - include:\n      file: ${PGML_TEST_DEPLOY_TOKEN}/001.yaml\n",
+        )]);
+
+        let output = std::process::Command::new(lint_binary())
+            .args(["--format", "text", "--fail-on", "none"])
+            .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE)
+            .current_dir(repo.path())
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.lines().any(|line| line
+                == "Hint: ${PGML_TEST_DEPLOY_TOKEN} was not filled in. PGML_TEST_DEPLOY_TOKEN is \
+                    an environment variable of this run, and a changelog reads an environment \
+                    variable only when [liquibase] pass_env lists it: \
+                    pass_env = [\"PGML_TEST_DEPLOY_TOKEN\"]"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(VALUE_OF_THE_VARIABLE), "{stderr}");
+    }
+
+    /// A changelog under each name a tool might read unasked. Reading one
+    /// fails: none of them is a changelog.
+    const CHANGELOGS_NOBODY_ASKED_FOR: [&str; 4] = [
+        "master.xml",
+        "changelog.xml",
+        "db.changelog-master.xml",
+        "db.changelog-master.yaml",
+    ];
+
+    #[test]
+    fn test_bridge_jar_answers_the_protocol_argument_with_its_protocol_and_reads_no_changelog() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        for name in CHANGELOGS_NOBODY_ASKED_FOR {
+            std::fs::write(directory.path().join(name), "this is not a changelog <")
+                .expect("write file");
+        }
+
+        let output = std::process::Command::new("java")
+            .env_remove("JAVA_TOOL_OPTIONS")
+            .env_remove("JDK_JAVA_OPTIONS")
+            .env_remove("_JAVA_OPTIONS")
+            .arg("-jar")
+            .arg(bridge_jar_path())
+            .arg("--bridge-protocol")
+            .current_dir(directory.path())
+            .output()
+            .expect("failed to execute java");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "pg-migration-lint bridge protocol 2\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    }
+
+    #[test]
+    fn test_bridge_jar_takes_the_protocol_argument_only_alone() {
+        let output = std::process::Command::new("java")
+            .arg("-jar")
+            .arg(bridge_jar_path())
+            .args(["--bridge-protocol", "--changelog", "master.xml"])
+            .output()
+            .expect("failed to execute java");
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    }
+
+    #[test]
+    fn test_bridge_under_a_jvm_that_logs_on_stdout_is_not_called_an_older_jar() {
+        let repo = repo_whose_changelog_reads_the_environment("");
+
+        let output = std::process::Command::new(lint_binary())
+            .args(["--changed-files", "changelog/master.xml"])
+            .args(["--format", "text", "--fail-on", "none"])
+            .env("JAVA_TOOL_OPTIONS", "-Xlog:gc")
+            .current_dir(repo.path())
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            stderr.contains(
+                "The bridge prints only JSON on stdout. A JVM that logs there breaks it: check \
+                 JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option such as -Xlog."
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("older than this release"), "{stderr}");
     }
 
     #[test]

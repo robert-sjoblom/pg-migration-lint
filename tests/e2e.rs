@@ -4757,6 +4757,209 @@ fn update_sql_project(update_sql_output: &str) -> tempfile::TempDir {
     tmp
 }
 
+/// A project whose `liquibase` binary, found on `PATH`, writes the names of
+/// the environment variables it was started with to `started-with` beside
+/// the config file, one file per way it was started.
+#[cfg(unix)]
+fn project_whose_liquibase_records_its_environment(pass_env: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    std::fs::create_dir(tmp.path().join("bin")).expect("create the PATH directory");
+    std::fs::create_dir(tmp.path().join("started-with")).expect("create the record directory");
+    let liquibase = tmp.path().join("bin/liquibase");
+    std::fs::write(
+        &liquibase,
+        "#!/bin/sh\n\
+         case \"$*\" in *--version*) record=version ;; *) record=update-sql ;; esac\n\
+         env | sed 's/=.*//' > \"$(dirname \"$0\")/../started-with/$record\"\n",
+    )
+    .expect("write liquibase script");
+    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
+        .expect("make liquibase script executable");
+    std::fs::write(
+        tmp.path().join("pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+             [liquibase]\nstrategy = \"update-sql\"\n{pass_env}"
+        ),
+    )
+    .expect("write config");
+    tmp
+}
+
+#[cfg(unix)]
+fn run_with_a_token_and_a_region_in_the_environment(project: &Path, args: &[&str]) -> Output {
+    let path = std::env::join_paths(std::iter::once(project.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("join PATH");
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(project)
+        .env("PATH", path)
+        .env("PGML_TEST_DEPLOY_TOKEN", "value-of-the-deploy-token")
+        .env("LIQUIBASE_COMMAND_PASSWORD", "value-of-the-password")
+        .env("PGML_TEST_REGION", "north")
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(unix)]
+fn variables_liquibase_was_started_with(project: &Path, record: &str) -> Vec<String> {
+    std::fs::read_to_string(project.join("started-with").join(record))
+        .unwrap_or_else(|error| panic!("no program was started for {record}: {error}"))
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::update_sql(&[], "update-sql")]
+#[case::version_probe_of_validate_config(&["--validate-config"], "version")]
+fn liquibase_binary_is_started_without_the_variables_pass_env_does_not_list(
+    #[case] args: &[&str],
+    #[case] record: &str,
+) {
+    let project =
+        project_whose_liquibase_records_its_environment("pass_env = [\"PGML_TEST_REGION\"]\n");
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), args);
+
+    let variables = variables_liquibase_was_started_with(project.path(), record);
+    assert!(
+        !variables.contains(&"PGML_TEST_DEPLOY_TOKEN".to_string())
+            && !variables.contains(&"LIQUIBASE_COMMAND_PASSWORD".to_string()),
+        "{variables:?} {output:?}"
+    );
+    assert!(
+        variables.contains(&"PGML_TEST_REGION".to_string())
+            && variables.contains(&"PATH".to_string()),
+        "{variables:?} {output:?}"
+    );
+}
+
+#[cfg(unix)]
+fn project_whose_java_records_its_environment(pass_env: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    std::fs::write(tmp.path().join("liquibase-bridge.jar"), "").expect("write JAR");
+    std::fs::create_dir(tmp.path().join("bin")).expect("create the PATH directory");
+    std::fs::create_dir(tmp.path().join("started-with")).expect("create the record directory");
+    let java = tmp.path().join("bin/java");
+    std::fs::write(
+        &java,
+        "#!/bin/sh\n\
+         case \"$*\" in *--bridge-protocol*) record=protocol ;; *) record=changelog ;; esac\n\
+         env | sed 's/=.*//' > \"$(dirname \"$0\")/../started-with/$record\"\n\
+         case $record in protocol) echo 'pg-migration-lint bridge protocol 2' ;; *) echo '[]' ;; esac\n",
+    )
+    .expect("write java script");
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+        .expect("make java script executable");
+    std::fs::write(
+        tmp.path().join("pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+             [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n\
+             {pass_env}"
+        ),
+    )
+    .expect("write config");
+    tmp
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::asked_for_its_protocol("protocol")]
+#[case::given_the_changelog("changelog")]
+fn java_of_the_bridge_is_started_without_the_variables_pass_env_does_not_list(
+    #[case] record: &str,
+) {
+    let project = project_whose_java_records_its_environment("pass_env = [\"PGML_TEST_REGION\"]\n");
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
+
+    let variables = variables_liquibase_was_started_with(project.path(), record);
+    assert!(
+        !variables.contains(&"PGML_TEST_DEPLOY_TOKEN".to_string())
+            && !variables.contains(&"LIQUIBASE_COMMAND_PASSWORD".to_string()),
+        "{variables:?} {output:?}"
+    );
+    assert!(
+        variables.contains(&"PGML_TEST_REGION".to_string())
+            && variables.contains(&"PATH".to_string()),
+        "{variables:?} {output:?}"
+    );
+}
+
+#[cfg(unix)]
+fn project_whose_java_is(stand_in: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(tmp.path().join("bin")).expect("create bin dir");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/liquibase-bin")
+            .join(stand_in),
+        tmp.path().join("bin/java"),
+    )
+    .expect("copy the stand-in for java");
+    std::fs::write(tmp.path().join("liquibase-bridge.jar"), "").expect("write JAR");
+    std::fs::write(tmp.path().join("changelog.xml"), "").expect("write changelog");
+    std::fs::write(
+        tmp.path().join("pg-migration-lint.toml"),
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+         [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n",
+    )
+    .expect("write config");
+    tmp
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::that_ends_with_a_stack_overflow_after_logging_what_it_filled_in(
+    "older-bridge-overflows-its-stack.sh"
+)]
+#[case::that_its_changelog_kills_after_printing_what_it_filled_in("older-bridge-is-killed.sh")]
+#[case::whose_changelog_prints_a_json_object_before_it_fails(
+    "older-bridge-prints-a-forged-object-and-fails.sh"
+)]
+#[case::that_reads_its_changelog_without_a_failure("older-bridge-prints-changesets.sh")]
+fn older_bridge_jar_is_given_no_changelog_and_nothing_it_would_print_is_shown(
+    #[case] stand_in: &str,
+) {
+    let project = project_whose_java_is(stand_in);
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr.contains(
+            "is older than this release of pg-migration-lint: it fills every environment \
+             variable and Java system property it is started with into ${...} in a changelog"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !format!("{output:?}").contains("value-an-older-bridge-filled-in"),
+        "{output:?}"
+    );
+    assert!(
+        !project
+            .path()
+            .join("liquibase-bridge.jar.read-a-changelog")
+            .exists(),
+        "the older JAR was run on the changelog"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn every_changeset_of_a_changed_changelog_file_is_linted() {

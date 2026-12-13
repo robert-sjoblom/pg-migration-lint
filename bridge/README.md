@@ -10,7 +10,7 @@ The bridge takes a Liquibase changelog XML file as input, iterates through all c
 [
   {
     "changeset_id": "20240315-1",
-    "author": "robert",
+    "author": "dev",
     "sql": "CREATE TABLE orders (id INTEGER, status TEXT);",
     "xml_file": "db/changelog/20240315-create-orders.xml",
     "xml_line": 1,
@@ -89,6 +89,22 @@ java -jar tools/liquibase-bridge.jar \
   --search-path src/main/resources
 ```
 
+A `${name}` in a changelog is filled in from the properties of the changelogs and from the environment variables named with `--pass-env`, one argument per variable, and from no other environment variable and no Java system property:
+
+```bash
+java -jar tools/liquibase-bridge.jar \
+  --changelog db/changelog/changelog-master.xml \
+  --pass-env DEPLOY_REGION
+```
+
+Run with `--bridge-protocol` as its only argument, the bridge reads no changelog, prints `pg-migration-lint bridge protocol 2` on stdout and exits 0:
+
+```bash
+java -jar tools/liquibase-bridge.jar --bridge-protocol
+```
+
+Protocol 2 is: a `${name}` is filled in only from the changelogs and from the variables `--pass-env` names. pg-migration-lint asks this once per run, before it gives the JAR a changelog. A bridge from before v3.0.0 does not know the argument and exits 2 with its usage text, so pg-migration-lint never runs it on a changelog: such a bridge fills all of its environment into the changelog, and nothing it prints while it reads one, on stdout or stderr, could prove which bridge it is.
+
 ## What it does not do
 
 The bridge reads changelogs and generates SQL. It is built to run no command and no code that a changelog names:
@@ -101,8 +117,9 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
 - A refused changelog (such a value, or an `includeAll` filter) ends the run with exit status 3, wherever the value sits. Every other failure exits 1, an argument error 2. pg-migration-lint reads status 3 together with the `Error processing changelog: ` line as "do not hand this changelog to another loader" (a JVM can exit 3 for reasons of its own): with `strategy = "auto"` it then does not fall back to `liquibase update-sql`, and exits 2.
 - Preconditions are parsed and never checked. An `output` change prints nothing.
 - `liquibase.secureParsing` is on, whatever the environment says.
+- Environment variables and Java system properties are not filled into `${...}`. Liquibase's `ChangeLogParameters` copies all of them into a list it looks a name up in before the changelog's own properties; `RefusingChangeLogParameters` empties that list, checks that none of them is still answered, and answers a name the changelogs do not define only from the variables `--pass-env` names. The names of Liquibase's own tables and schema are set on the offline database, so `${database.databaseChangeLogTableName}` and its like do not echo `liquibase.*` system properties. This is about `${...}` only: the files a changelog reads are not limited (see "Not controlled" below), and a file that holds environment variables is readable as a properties file. A system property a changelog asks for gets a `Warning:` line that names it. `EnvironmentKeptOutTest` pins this, with one test that fails when a Liquibase upgrade holds the environment elsewhere.
 
-Not controlled: `strategy = "update-sql"`, and `"auto"` when the bridge cannot run or fails without refusing, hand the changelog to the Liquibase CLI, which applies Liquibase's own rules and constructs the classes a changelog names; set `strategy = "bridge"` for changelogs that are not trusted. An `include`, `includeAll` or `<property file="...">` path with `..` is followed out of the changelog's directory, with or without `--search-path` (`<include file="../outside/other.xml"/>`), and Liquibase fills environment variables and Java system properties into `${...}` in a changelog, so their values can appear in the generated SQL.
+Not controlled: `strategy = "update-sql"`, and `"auto"` when the bridge cannot run or fails without refusing, hand the changelog to the Liquibase CLI, which applies Liquibase's own rules and constructs the classes a changelog names; set `strategy = "bridge"` for changelogs that are not trusted. An `include`, `includeAll` or `<property file="...">` path with `..` is followed out of the changelog's directory, with or without `--search-path` (`<include file="../outside/other.xml"/>`). The Liquibase CLI also fills every environment variable it is started with and every Java system property into `${...}` in a changelog.
 
 ## How it works
 
