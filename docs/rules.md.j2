@@ -6,14 +6,15 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with {{ rule_count }} lint rules across six categories:
+`pg-migration-lint` ships with {{ rule_count }} lint rules across seven categories:
 
-- **Unsafe DDL** (PGM001-PGM028) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
+- **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations. `DROP TABLE` and `TRUNCATE` are MAJOR with `CASCADE`.
 - **DML in Migrations** (PGM302) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
+- **Meta-behavior** (PGM902) — a statement that fails to parse, which the linter could not check.
 
 ## How to use
 

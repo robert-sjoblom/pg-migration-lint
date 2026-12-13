@@ -381,6 +381,7 @@ Rule IDs follow the pattern `PGM<family><number>`:
 | 3xx | DML in migrations | UPDATE/DELETE in migration files |
 | 4xx | Idempotency | Missing IF EXISTS / IF NOT EXISTS |
 | 5xx | Schema design | Schema quality & informational |
+| 9xx | Meta-behavior | What the linter could not read or check |
 
 All variants live in a single flat `RuleId` enum (no per-family sub-enums). Gaps within a family are intentional. Do not reuse retired IDs.
 
@@ -437,4 +438,4 @@ make docs-sync
 - The `EXPLAIN` markdown must follow the contract in step 6, which `src/rules/rule_docs_tests.rs` checks for every rule.
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`).
 - Down migrations (name ends in `.down.sql`, any letter case) are dropped by the SQL loader, so rules never see one. A `_down.sql` file is a forward migration.
-- Error paths: a statement that fails to parse becomes `IrNode::Unparseable` with its `parse_error` set, and the statements around it are parsed as usual. Replay skips it, PGM028 reports it in a changed file, and a file that is only replayed gets a stderr warning (`MigrationUnit::parse_failure_warning`). No other rule sees what it says.
+- Error paths: a statement that fails to parse becomes `IrNode::Unparseable` with its `parse_error` set, and the statements around it are parsed as usual. Replay skips it, PGM902 reports it in a changed file, and a file that is only replayed gets a stderr warning (`MigrationUnit::parse_failure_warning`). No other rule sees what it says.

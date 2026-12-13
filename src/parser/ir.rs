@@ -99,7 +99,7 @@ pub enum IrNode<N = ResolvedName> {
     /// Replay skips it.
     Unparseable {
         raw_sql: String,
-        /// Why the statement failed to parse, which PGM028 reports. `None`
+        /// Why the statement failed to parse, which PGM902 reports. `None`
         /// for a statement that parsed and is opaque.
         parse_error: Option<ParseFailure>,
     },

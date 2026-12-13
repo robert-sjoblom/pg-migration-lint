@@ -541,7 +541,7 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             .chain(migrations.iter().map(String::as_str))
         {
             let shows_a_statement_that_fails_to_parse =
-                rule == RuleId::Pgm028 && example.kind != ExampleKind::Fix;
+                rule == RuleId::Pgm902 && example.kind != ExampleKind::Fix;
             if !shows_a_statement_that_fails_to_parse
                 && parse_sql(migration)
                     .iter()

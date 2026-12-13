@@ -129,7 +129,7 @@ fn the_statement_that_fails_is_reported_and_the_one_after_it_is_still_linted() {
         sarif_results(&run, "V003__index_notes.sql"),
         [
             result("PGM001", "error", &[2]),
-            result("PGM028", "error", &[1]),
+            result("PGM902", "error", &[1]),
         ]
     );
 }
@@ -143,7 +143,7 @@ fn the_sarif_report_describes_the_rule() {
         .expect("rules array");
     let described: Vec<&str> = rules
         .iter()
-        .filter(|rule| rule["id"] == "PGM028")
+        .filter(|rule| rule["id"] == "PGM902")
         .map(|rule| {
             rule["shortDescription"]["text"]
                 .as_str()
@@ -166,7 +166,7 @@ fn five_statements_that_fail_in_one_file_are_one_grouped_finding() {
 
     assert_eq!(
         sarif_results(&run, "V005__five_typos.sql"),
-        [result("PGM028", "error", &[1, 2, 3, 4, 6])]
+        [result("PGM902", "error", &[1, 2, 3, 4, 6])]
     );
 }
 
@@ -176,7 +176,7 @@ fn a_file_with_an_unterminated_string_is_one_finding_at_its_first_line_and_nothi
 
     assert_eq!(
         sarif_results(&run, "V006__unterminated_string.sql"),
-        [result("PGM028", "error", &[1])]
+        [result("PGM902", "error", &[1])]
     );
 }
 
@@ -192,7 +192,7 @@ fn a_run_with_the_rule_disabled_reports_nothing_for_the_statement_and_exits_0() 
     let run = lint(
         Some(&["V006__unterminated_string.sql"]),
         "critical",
-        "[rules]\ndisabled = [\"PGM028\"]\n",
+        "[rules]\ndisabled = [\"PGM902\"]\n",
     );
 
     assert_eq!(run.exit_code, Some(0), "stderr: {}", run.stderr);
@@ -276,7 +276,7 @@ fn a_statement_with_an_unresolved_placeholder_is_one_critical_finding() {
 
     assert_eq!(
         sarif_results(&run, "V009__grant_to_placeholder_role.sql"),
-        [result("PGM028", "error", &[1])]
+        [result("PGM902", "error", &[1])]
     );
 }
 
@@ -298,7 +298,7 @@ fn linting_every_file_reports_the_statement_of_the_history_file_and_warns_about_
 
     assert_eq!(
         sarif_results(&run, "V002__create_notes.sql"),
-        [result("PGM028", "error", &[2])]
+        [result("PGM902", "error", &[2])]
     );
     assert_eq!(parse_failure_warnings(&run), [] as [&str; 0]);
 }

@@ -83,9 +83,6 @@ pub enum RuleId {
     /// `DROP TABLE` or `CREATE TABLE ... PARTITION OF` locking a pre-existing parent.
     #[strum(serialize = "PGM024")]
     Pgm024,
-    /// A statement that fails to parse.
-    #[strum(serialize = "PGM028")]
-    Pgm028,
 
     // 1xx — Type anti-patterns
     /// `timestamp` without time zone.
@@ -168,6 +165,11 @@ pub enum RuleId {
     /// Mixed-case identifier or reserved word requires double-quoting.
     #[strum(serialize = "PGM509")]
     Pgm509,
+
+    // 9xx — Meta-behavior
+    /// A statement that fails to parse.
+    #[strum(serialize = "PGM902")]
+    Pgm902,
 }
 
 impl RuleId {
@@ -308,7 +310,6 @@ dispatch_rules! {
     Pgm021 => pgm021,
     Pgm022 => pgm022,
     Pgm024 => pgm024,
-    Pgm028 => pgm028,
     // 1xx — Type anti-patterns
     Pgm101 => pgm101,
     Pgm102 => pgm102,
@@ -338,4 +339,6 @@ dispatch_rules! {
     Pgm506 => pgm506,
     Pgm508 => pgm508,
     Pgm509 => pgm509,
+    // 9xx — Meta-behavior
+    Pgm902 => pgm902,
 }

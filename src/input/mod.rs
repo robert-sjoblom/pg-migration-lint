@@ -145,7 +145,7 @@ impl<N> MigrationUnit<N> {
     /// statement parsed. `displayed_file` is the unit's source file as the
     /// reports write it.
     ///
-    /// A changed unit gets a PGM028 finding per such statement instead. A
+    /// A changed unit gets a PGM902 finding per such statement instead. A
     /// unit of the history gets no finding, so that a file merged long ago
     /// does not fail every later run.
     pub fn parse_failure_warning(&self, displayed_file: &Path) -> Option<String> {

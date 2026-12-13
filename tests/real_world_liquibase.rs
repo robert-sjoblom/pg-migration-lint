@@ -276,7 +276,7 @@ mod bridge {
         );
         assert_eq!(
             reported("024-delete-closed-branch.xml"),
-            [(RuleId::Pgm028, 6), (RuleId::Pgm028, 7)]
+            [(RuleId::Pgm902, 6), (RuleId::Pgm902, 7)]
         );
     }
 
