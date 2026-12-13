@@ -130,12 +130,9 @@ pub enum RuleId {
     Pgm205,
 
     // 3xx — DML in migrations
-    /// `UPDATE` on existing table in migration.
+    /// `UPDATE` or `DELETE` on existing table in migration.
     #[strum(serialize = "PGM302")]
     Pgm302,
-    /// `DELETE FROM` existing table in migration.
-    #[strum(serialize = "PGM303")]
-    Pgm303,
 
     // 4xx — Idempotency guards
     /// Missing `IF EXISTS` on `DROP TABLE` / `DROP INDEX`.
@@ -331,7 +328,6 @@ dispatch_rules! {
     Pgm205 => pgm205,
     // 3xx — DML in migrations
     Pgm302 => pgm302,
-    Pgm303 => pgm303,
     // 4xx — Idempotency guards
     Pgm401 => pgm401,
     Pgm402 => pgm402,

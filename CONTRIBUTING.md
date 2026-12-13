@@ -252,7 +252,7 @@ pub fn check_column_types(
 
 ### `existing_table_check::check_existing_table`
 
-For rules that flag one kind of statement on a pre-existing table (PGM201, PGM203, PGM302, PGM303 and PGM505). `extract` matches the `IrNode` variant the rule cares about and returns the table name with the finding's message, or `None` for every other statement. A finding is emitted when `ctx.is_existing_table()` holds, and carries the table as its dedup key, so the rule reports each table at most once per unit:
+For rules that flag one kind of statement on a pre-existing table (PGM201, PGM203 and PGM505). `extract` matches the `IrNode` variant the rule cares about and returns the table name with the finding's message, or `None` for every other statement. A finding is emitted when `ctx.is_existing_table()` holds, and carries the table as its dedup key, so the rule reports each table at most once per unit:
 
 ```rust
 pub fn check_existing_table(

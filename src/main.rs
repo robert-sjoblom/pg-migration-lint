@@ -881,7 +881,8 @@ mod repeated_findings_tests {
     use super::*;
     use pg_migration_lint::input::MigrationUnit;
     use pg_migration_lint::parser::{
-        ColumnDef, CreateTable, QualifiedName, SourceSpan, TablePersistence, TypeName,
+        ColumnDef, CreateTable, DeleteFrom, QualifiedName, SourceSpan, TablePersistence, TypeName,
+        UpdateTable,
     };
     use pg_migration_lint::{IrNode, Located};
     use std::path::Path;
@@ -956,6 +957,80 @@ mod repeated_findings_tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].locations().count(), 6);
         assert_eq!(findings[0].file, Path::new("changelog.xml"));
+    }
+
+    fn at_line(line: usize, node: IrNode<QualifiedName>) -> Located<IrNode<QualifiedName>> {
+        Located {
+            node,
+            span: SourceSpan::at(line, line),
+        }
+    }
+
+    fn update_orders_without_where(line: usize) -> Located<IrNode<QualifiedName>> {
+        at_line(
+            line,
+            IrNode::UpdateTable(UpdateTable {
+                table_name: QualifiedName::unqualified("orders"),
+                has_where_clause: false,
+            }),
+        )
+    }
+
+    fn delete_from_orders_without_where(line: usize) -> Located<IrNode<QualifiedName>> {
+        at_line(
+            line,
+            IrNode::DeleteFrom(DeleteFrom {
+                table_name: QualifiedName::unqualified("orders"),
+                has_where_clause: false,
+            }),
+        )
+    }
+
+    #[test]
+    fn updates_and_deletes_without_where_in_one_file_form_one_major_group_that_keeps_each_message()
+    {
+        let history = MigrationHistory {
+            units: vec![
+                unit("V001.sql", create_table_with_timestamps("orders", 0, 1)),
+                MigrationUnit {
+                    id: "V002.sql".to_string(),
+                    statements: vec![
+                        update_orders_without_where(1),
+                        delete_from_orders_without_where(2),
+                        update_orders_without_where(3),
+                        delete_from_orders_without_where(4),
+                        update_orders_without_where(5),
+                    ],
+                    source_file: PathBuf::from("V002.sql"),
+                    source_line_offset: 1,
+                    transaction_mode: TransactionMode::OneTransactionPerFile,
+                },
+            ],
+        };
+        let changed_files = [PathBuf::from("V002.sql")];
+
+        let findings = lint_history(history, &Config::default(), Some(&changed_files));
+
+        let row_changes: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.rule_id == RuleId::Pgm302)
+            .collect();
+        assert_eq!(row_changes.len(), 1, "{row_changes:?}");
+        let group = row_changes[0];
+        assert_eq!(group.severity, Severity::Major);
+        assert!(group.message.starts_with("UPDATE without a WHERE clause"));
+        let first_words_of_the_other_messages: Vec<(usize, &str)> = group
+            .additional_locations
+            .iter()
+            .map(|location| {
+                let first_word = location.message.split(' ').next().unwrap_or_default();
+                (location.start_line, first_word)
+            })
+            .collect();
+        assert_eq!(
+            first_words_of_the_other_messages,
+            [(2, "DELETE"), (3, "UPDATE"), (4, "DELETE"), (5, "UPDATE")]
+        );
     }
 }
 

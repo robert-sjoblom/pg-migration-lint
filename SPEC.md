@@ -151,8 +151,8 @@ IR node types (non-exhaustive):
 | `VacuumFull { table }` | `VacuumStmt` (FULL option) |
 | `Reindex { kind, target, concurrent }` | `ReindexStmt` |
 | `InsertInto { table_name }` | `InsertStmt` |
-| `UpdateTable { table_name }` | `UpdateStmt` |
-| `DeleteFrom { table_name }` | `DeleteStmt` |
+| `UpdateTable { table_name, has_where_clause }` | `UpdateStmt` |
+| `DeleteFrom { table_name, has_where_clause }` | `DeleteStmt` |
 | `TruncateTable { table_name, cascade }` | `TruncateStmt` |
 | `TransactionControl(Begin \| Commit \| Rollback)` | `TransactionStmt` (BEGIN/START, COMMIT/END, ROLLBACK/ABORT) |
 
@@ -280,7 +280,7 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM4xx**: Idempotency guard rules
 - **PGM5xx**: Schema design & informational rules
 
-**Removed rules**: PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM507 and PGM901 (all removed in 3.0). PGM901 was the only rule in the PGM9xx range (meta-behaviors), which is now empty. The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+**Removed rules**: PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM303, PGM507 and PGM901 (all removed in 3.0). PGM901 was the only rule in the PGM9xx range (meta-behaviors), which is now empty. The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
 ### 4.2 v1 Rules
 
@@ -656,23 +656,22 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Message (no known tables)**: `DROP SCHEMA '{schema}' CASCADE drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible.`
 - **Message (with known tables)**: `DROP SCHEMA '{schema}' CASCADE drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible. Known affected tables: {table_list}.`
 
-#### PGM302 — `UPDATE` on existing table in migration
+#### PGM302 — `UPDATE` or `DELETE` on existing table in migration
 
-- **Severity**: MINOR
-- **Triggers**: `UPDATE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Severity**: MINOR when the statement has a `WHERE` clause. MAJOR when it has none.
+- **Triggers**: `UPDATE` or `DELETE FROM` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **WHERE clause**: only its presence is read, never the condition, so `WHERE true` and `WHERE CURRENT OF` are MINOR. `UPDATE ... FROM` and `DELETE ... USING` without `WHERE` are MAJOR: the joined tables are not a filter.
+- **Findings per table**: the MINOR findings carry the table as dedup key, so a unit keeps one per table, its first `UPDATE` or `DELETE` with a `WHERE` clause. A MAJOR finding has no dedup key: every statement without a `WHERE` clause is reported, also on a table that has a MINOR finding.
+- **Grouped findings**: a grouped PGM302 finding (§7.3) can list both statement kinds, because grouping is by file, rule and severity: its message is that of its lowest-line statement, and each other location in `additional_locations` keeps its own `UPDATE` or `DELETE` message.
 - **Does not fire when**:
-  - The target table is created in the same set of changed files.
+  - The target table is created in the same set of changed files, with or without a `WHERE` clause.
   - The table does not exist in `catalog_before`.
-- **Message**: `UPDATE on existing table '{table}' in a migration. Unbatched updates hold row locks for the full statement duration. Verify row volume and consider batched execution.`
-
-#### PGM303 — `DELETE FROM` existing table in migration
-
-- **Severity**: MINOR
-- **Triggers**: `DELETE FROM` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
-- **Does not fire when**:
-  - The target table is created in the same set of changed files.
-  - The table does not exist in `catalog_before`.
-- **Message**: `DELETE FROM existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`
+  - The `UPDATE` or `DELETE` is in a `WITH` clause (`WITH d AS (DELETE FROM orders RETURNING id) INSERT INTO ...`). Only the statement itself is read, never a data-modifying CTE inside it. This is a known limit: such a statement changes rows of an existing table and is not reported.
+- **Replaces PGM303**: `DELETE FROM` was PGM303 until 3.0. PGM303 is a removed rule ID (§4.1) and is not mapped to PGM302: a suppression comment that names PGM303 is read silently and suppresses nothing, so a `DELETE` it used to suppress is reported under PGM302, and `rules.disabled = ["PGM303"]` warns and disables nothing.
+- **Message (`UPDATE` with `WHERE`)**: `UPDATE on existing table '{table}' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution.`
+- **Message (`DELETE` with `WHERE`)**: `DELETE FROM existing table '{table}' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.`
+- **Message (`UPDATE` without `WHERE`)**: `UPDATE without a WHERE clause on existing table '{table}' in a migration. It updates every row of the table in one statement, holding the row locks until the transaction ends and writing a new version of every row. Add a WHERE clause, or update in batches if every row must change.`
+- **Message (`DELETE` without `WHERE`)**: `DELETE FROM without a WHERE clause on existing table '{table}' in a migration. It deletes every row of the table in one statement, holding the row locks until the transaction ends and generating WAL for every row. Add a WHERE clause, or delete in batches if every row must go.`
 
 #### PGM402 — Missing `IF NOT EXISTS` on `CREATE TABLE` / `CREATE INDEX`
 
@@ -1000,7 +999,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM303, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 disabled = []
 
@@ -1260,3 +1259,4 @@ pg-migration-lint/
 | 1.51    | 2026-12-13 | Raised PGM016 (`ADD PRIMARY KEY` on existing table without `USING INDEX`) from MAJOR to CRITICAL (3.0, breaking). It reports the same hazard as PGM017 (`ADD UNIQUE` without `USING INDEX`), a unique index built under ACCESS EXCLUSIVE, with the same fix, and PGM017 was already CRITICAL; a primary key can also scan the table to set NOT NULL. Both rule IDs stay. A run with the default `--fail-on critical` now fails on a PGM016 finding. In SARIF the rule's level is `error` instead of `warning`. |
 | 1.52    | 2026-12-13 | Text on stdout is the default output (3.0, breaking). `output.formats` defaults to `["text"]`, was `["sarif"]`: a run with no `--format` and no `output.formats` prints its findings on stdout and writes no file. It used to write `build/reports/migration-lint/findings.sarif` and print only the count of findings. The SARIF report is written when `--format sarif` or `output.formats` asks for it, and a run that writes a report file prints `pg-migration-lint: wrote <path>` on stderr, a relative path without a leading `./`. `github-review` is unchanged but for that line: it writes the SARIF report on every run, whatever `output.formats` says, as `output.formats` applies to the plain lint run only. |
 | 1.53    | 2026-12-13 | PGM006 reports `ADD COLUMN` with a known volatile default at CRITICAL (3.0, breaking). It was MINOR, although the statement rewrites the table under an ACCESS EXCLUSIVE lock, which PGM007 reports at CRITICAL. This includes `nextval()`, so adding a `smallserial`, `serial` or `bigserial` column to an existing table is CRITICAL. The rule's default severity is now CRITICAL. An unknown function stays INFO, and so does every `SET DEFAULT` finding. The known volatile and sequence messages open with the rewrite and the lock, and end with the three steps that avoid it: add the column without a default, set the default with `SET DEFAULT`, backfill in batches. Neither sequence message calls the statement standard usage any more; the `SET DEFAULT` one says it applies to new rows only and rewrites nothing. The section now also specifies the `SET DEFAULT` findings and lists their three messages, and no longer lists `now()`, `current_timestamp` or `CREATE TABLE`, which the rule never reported. |
+| 1.54    | 2026-12-13 | Merged PGM303 (`DELETE FROM` existing table in migration) into PGM302 and removed it as a rule (3.0, breaking) (#567). The two were one rule with one piece of advice. PGM302 reports `UPDATE` and `DELETE` on an existing table: MINOR as before when the statement has a `WHERE` clause, MAJOR when it has none, with a message of its own. Only the presence of the clause is read. The MINOR findings of a unit are kept once per table across both statements, so a filtered `UPDATE` and a filtered `DELETE` of one table give one finding where they gave two; every statement without a `WHERE` clause is reported. The MINOR `UPDATE` message says the row locks are held until the transaction ends, where it said for the full statement duration. `UpdateTable` and `DeleteFrom` get `has_where_clause` (§3.2). PGM303 is listed with the removed rules in §4.1 and is not mapped to PGM302: a suppression comment naming it suppresses nothing. |

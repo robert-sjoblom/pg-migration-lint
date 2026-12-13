@@ -90,7 +90,6 @@ mod pgm205;
 
 // 3xx — DML in migrations
 mod pgm302;
-mod pgm303;
 
 // 4xx — Idempotency guards
 mod pgm401;
@@ -201,7 +200,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 49);
+        assert_eq!(RuleId::iter().count(), 48);
     }
 
     #[test]
@@ -218,7 +217,7 @@ mod tests {
         assert!(RuleId::Pgm017 < RuleId::Pgm101);
         assert!(RuleId::Pgm106 < RuleId::Pgm201);
         assert!(RuleId::Pgm201 < RuleId::Pgm302);
-        assert!(RuleId::Pgm303 < RuleId::Pgm401);
+        assert!(RuleId::Pgm302 < RuleId::Pgm401);
         assert!(RuleId::Pgm402 < RuleId::Pgm501);
         // Within a family
         assert!(RuleId::Pgm001 < RuleId::Pgm017);

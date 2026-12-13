@@ -1413,6 +1413,69 @@ fn test_parse_delete() {
     }
 }
 
+fn update_has_where_clause(sql: &str) -> bool {
+    match parse_sql(sql).as_slice() {
+        [
+            Located {
+                node: IrNode::UpdateTable(update),
+                ..
+            },
+        ] => update.has_where_clause,
+        other => panic!("Expected one UpdateTable, got: {:?}", other),
+    }
+}
+
+fn delete_has_where_clause(sql: &str) -> bool {
+    match parse_sql(sql).as_slice() {
+        [
+            Located {
+                node: IrNode::DeleteFrom(delete),
+                ..
+            },
+        ] => delete.has_where_clause,
+        other => panic!("Expected one DeleteFrom, got: {:?}", other),
+    }
+}
+
+#[test]
+fn update_records_whether_it_has_a_where_clause() {
+    assert!(update_has_where_clause(
+        "UPDATE foo SET bar = 1 WHERE id = 2;"
+    ));
+    assert!(update_has_where_clause(
+        "UPDATE foo SET bar = b.bar FROM b WHERE b.id = foo.id;"
+    ));
+    assert!(update_has_where_clause(
+        "UPDATE foo SET bar = 1 WHERE true;"
+    ));
+
+    assert!(!update_has_where_clause("UPDATE foo SET bar = 1;"));
+    assert!(!update_has_where_clause(
+        "UPDATE foo SET bar = b.bar FROM b;"
+    ));
+    assert!(!update_has_where_clause(
+        "UPDATE foo SET bar = 1 RETURNING id;"
+    ));
+}
+
+#[test]
+fn delete_records_whether_it_has_a_where_clause() {
+    assert!(delete_has_where_clause("DELETE FROM foo WHERE id = 1;"));
+    assert!(delete_has_where_clause(
+        "DELETE FROM foo USING b WHERE b.id = foo.id;"
+    ));
+    assert!(delete_has_where_clause("DELETE FROM foo WHERE true;"));
+    assert!(delete_has_where_clause(
+        "DELETE FROM foo WHERE CURRENT OF foo_cursor;"
+    ));
+
+    assert!(!delete_has_where_clause("DELETE FROM foo;"));
+    assert!(!delete_has_where_clause("DELETE FROM foo USING b;"));
+    assert!(!delete_has_where_clause(
+        "DELETE FROM ONLY foo RETURNING id;"
+    ));
+}
+
 #[test]
 fn test_parse_alter_table_enable_trigger_as_other() {
     // ALTER TABLE with an unrecognized subtype produces AlterTable with Other actions, not Ignored
