@@ -3,7 +3,7 @@ source: src/rules/pgm505.rs
 expression: findings
 ---
 - rule_id: PGM505
-  severity: Info
+  severity: Major
   message: "Renaming column 'status' to 'order_status' on existing table 'orders' will break queries referencing the old column name."
   file: migrations/002.sql
   start_line: 1

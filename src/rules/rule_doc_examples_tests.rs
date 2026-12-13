@@ -335,7 +335,13 @@ struct KeptFinding {
 /// The findings at MAJOR or above that a `**Fix**` is documented to keep.
 /// The doc has to say so next to the fix; `because` says why the fix is
 /// shown all the same.
-const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[];
+const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[KeptFinding {
+    doc: RuleId::Pgm007,
+    fix: "**Fix** (the swap ends in a column rename",
+    keeps: RuleId::Pgm505,
+    because: "the swap avoids the table rewrite PGM007 is about, and the new column can only \
+              take the old name through a rename; the doc says PGM505 reports it",
+}];
 
 struct BlockNotLinted {
     doc: RuleId,

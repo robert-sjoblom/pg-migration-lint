@@ -3,7 +3,7 @@ source: src/rules/pgm504.rs
 expression: findings
 ---
 - rule_id: PGM504
-  severity: Info
+  severity: Major
   message: "Renaming existing table 'orders' to 'orders_archive' will break all queries, views, and functions referencing the old name."
   file: migrations/002.sql
   start_line: 1
