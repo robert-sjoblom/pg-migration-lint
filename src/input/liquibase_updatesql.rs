@@ -13,6 +13,7 @@
 
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
+use crate::input::TransactionMode;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -193,7 +194,8 @@ pub fn parse_updatesql_output(output: &str) -> Result<Vec<RawMigrationUnit>, Loa
                 sql,
                 source_file: PathBuf::from(cs.source_file),
                 source_line_offset: 1,
-                run_in_transaction: true, // update-sql doesn't reliably expose this
+                // update-sql doesn't reliably expose this
+                transaction_mode: TransactionMode::OneTransactionPerFile,
             }
         })
         .collect();

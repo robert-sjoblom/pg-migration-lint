@@ -2441,3 +2441,89 @@ fn generated_clause_of_a_column_is_recorded(
         assert_eq!(parsed.nullable, !column.contains("NOT NULL"), "{parsed:?}");
     }
 }
+
+const ONE_STATEMENT_OF_EACH_KIND: &[&str] = &[
+    "CREATE TABLE orders (id bigint PRIMARY KEY, status text)",
+    "CREATE TEMPORARY TABLE staging AS SELECT * FROM orders",
+    "ALTER TABLE orders ADD COLUMN note text, ALTER COLUMN status SET NOT NULL",
+    "ALTER TABLE orders RENAME TO purchases",
+    "ALTER TABLE orders RENAME COLUMN status TO state",
+    "ALTER TABLE orders RENAME CONSTRAINT orders_pkey TO purchases_pkey",
+    "ALTER INDEX orders_status_idx RENAME TO purchases_status_idx",
+    "ALTER INDEX orders_parent_idx ATTACH PARTITION orders_child_idx",
+    "ALTER INDEX orders_status_idx SET (fillfactor = 70)",
+    "ALTER SEQUENCE orders_id_seq RESTART WITH 1000",
+    "CREATE INDEX CONCURRENTLY orders_status_idx ON orders (status)",
+    "DROP INDEX orders_status_idx",
+    "DROP INDEX CONCURRENTLY orders_status_idx, orders_note_idx",
+    "DROP TABLE orders",
+    "DROP TABLE orders, customers CASCADE",
+    "DROP SCHEMA audit CASCADE",
+    "DROP SCHEMA audit, staging",
+    "DROP VIEW open_orders",
+    "DROP FUNCTION order_total(int)",
+    "TRUNCATE orders",
+    "TRUNCATE TABLE orders, customers, audit.events CASCADE",
+    "TRUNCATE ONLY orders RESTART IDENTITY",
+    "INSERT INTO orders (id) VALUES (1)",
+    "UPDATE orders SET status = 'done'",
+    "DELETE FROM orders",
+    "SELECT count(*) FROM orders",
+    "CLUSTER orders USING orders_status_idx",
+    "CLUSTER",
+    "VACUUM FULL",
+    "VACUUM (FULL, ANALYZE)",
+    "VACUUM FULL orders",
+    "VACUUM FULL orders, customers",
+    "VACUUM",
+    "VACUUM orders",
+    "ANALYZE orders",
+    "REINDEX TABLE orders",
+    "REINDEX INDEX CONCURRENTLY orders_status_idx",
+    "BEGIN",
+    "START TRANSACTION",
+    "SAVEPOINT before_backfill",
+    "ROLLBACK TO SAVEPOINT before_backfill",
+    "RELEASE SAVEPOINT before_backfill",
+    "COMMIT",
+    "END",
+    "ROLLBACK",
+    "ABORT",
+    "COMMIT AND CHAIN",
+    "ROLLBACK AND CHAIN",
+    "PREPARE TRANSACTION 'gid_1'",
+    "COMMIT PREPARED 'gid_1'",
+    "DO $$ BEGIN PERFORM 1; END $$",
+    "SET lock_timeout = '5s'",
+    "RESET lock_timeout",
+    "LOCK TABLE orders IN ACCESS EXCLUSIVE MODE",
+    "GRANT SELECT ON orders TO readonly",
+    "REVOKE SELECT ON orders FROM readonly",
+    "COMMENT ON TABLE orders IS 'Order table'",
+    "CREATE VIEW open_orders AS SELECT * FROM orders",
+    "CREATE FUNCTION one() RETURNS int AS 'SELECT 1' LANGUAGE sql",
+    "CREATE SEQUENCE order_seq START 1",
+    "CREATE EXTENSION IF NOT EXISTS pgcrypto",
+    "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')",
+    "CREATE SCHEMA audit",
+    "CREATE TRIGGER trg BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION audit()",
+];
+
+#[rstest]
+#[case::one_statement_per_line(";\n")]
+#[case::all_statements_on_one_line("; ")]
+fn every_statement_of_a_multi_statement_source_yields_at_least_one_node(#[case] separator: &str) {
+    let source = format!("{};", ONE_STATEMENT_OF_EACH_KIND.join(separator));
+
+    let mut statement_spans: Vec<SourceSpan> = parse_sql(&source)
+        .into_iter()
+        .map(|node| node.span)
+        .collect();
+    statement_spans.dedup();
+    let statements_with_a_node: Vec<&str> = statement_spans
+        .iter()
+        .map(|span| source[span.start_offset..span.end_offset].trim())
+        .collect();
+
+    assert_eq!(statements_with_a_node, ONE_STATEMENT_OF_EACH_KIND);
+}

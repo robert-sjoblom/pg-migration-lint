@@ -104,6 +104,7 @@ mod tests {
     use super::*;
     use crate::catalog::Catalog;
     use crate::catalog::builder::{CatalogBuilder, rel};
+    use crate::input::TransactionMode;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
@@ -493,6 +494,57 @@ mod tests {
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS),
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS)
             ]
+        );
+    }
+
+    fn findings_for_sql_sent_as_one_query(sql: &str) -> Vec<Finding> {
+        let before = measurements_and_readings_partitioned();
+        lint_ctx!(ctx, &before, &before, "migrations/010.sql", mode: TransactionMode::OneQueryPerFile);
+        rule_id().check(&normalized(parse_sql(sql)), &ctx)
+    }
+
+    #[rstest]
+    #[case::one_statement_per_parent(
+        "DROP TABLE measurements_2023;\n\
+         DROP TABLE readings_2023;"
+    )]
+    #[case::one_drop_table_alone_in_the_query("DROP TABLE measurements_2023, readings_2023;")]
+    #[case::one_begin_block_per_parent_without_a_commit_between(
+        "BEGIN;\n\
+         DROP TABLE measurements_2023;\n\
+         BEGIN;\n\
+         DROP TABLE readings_2023;\n\
+         COMMIT;"
+    )]
+    fn each_finding_names_both_parents_locked_in_one_query(#[case] sql: &str) {
+        let findings = findings_for_sql_sent_as_one_query(sql);
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [
+                Some(HOLDS_MEASUREMENTS_THEN_READINGS),
+                Some(HOLDS_MEASUREMENTS_THEN_READINGS)
+            ]
+        );
+    }
+
+    #[test]
+    fn commit_between_two_parents_in_one_query_keeps_the_single_parent_message() {
+        let findings = findings_for_sql_sent_as_one_query(
+            "DROP TABLE measurements_2023;\n\
+             COMMIT;\n\
+             DROP TABLE readings_2023;",
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [None, None]
         );
     }
 

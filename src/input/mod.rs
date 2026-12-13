@@ -18,6 +18,64 @@ pub fn without_byte_order_mark(source: &str) -> &str {
     source.strip_prefix('\u{feff}').unwrap_or(source)
 }
 
+/// How a migration unit's statements reach PostgreSQL, which decides the
+/// transaction each of them runs in.
+///
+/// `TransactionWindows` (`src/rules/transaction_window.rs`) turns a unit's
+/// mode into the transactions its statements share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransactionMode {
+    /// The runner opens no transaction and sends the whole file as one
+    /// simple-protocol query, as golang-migrate does by default.
+    ///
+    /// PostgreSQL runs a query of one statement outside a transaction block.
+    /// It runs a query of two or more statements in an implicit transaction
+    /// block, the first statement included, whatever `BEGIN` the file holds.
+    /// A `COMMIT` or `ROLLBACK` in the file ends that block, and the
+    /// statements after it run in a new one, also when only one follows
+    /// (`verify/lock-tests/tests/migration_file_transaction_modes.rs`;
+    /// `verify/lock-tests/tests/pgm003_concurrently_after_commit.rs` has the
+    /// `COMMIT` that ends a transaction with work in it).
+    ///
+    /// No loader produces this mode yet.
+    OneQueryPerFile,
+
+    /// The runner opens no transaction and sends each statement as a query of
+    /// its own, as golang-migrate does with `x-multi-statement=true` and
+    /// Liquibase does for a changeset with `runInTransaction="false"`.
+    ///
+    /// PostgreSQL runs each statement in a transaction of its own, unless the
+    /// file opens a transaction block with `BEGIN`: the statements from there
+    /// through the `COMMIT` or `ROLLBACK` that ends it share that block
+    /// (`verify/lock-tests/tests/migration_file_transaction_modes.rs`).
+    OneStatementAtATime,
+
+    /// The runner opens a transaction and runs the unit's statements in it:
+    /// a plain SQL file under a runner that wraps each file, or a Liquibase
+    /// changeset without `runInTransaction="false"`.
+    ///
+    /// No statement runs outside a transaction block, a unit of one statement
+    /// included. A `BEGIN` in the unit does nothing, as a transaction is
+    /// already open. A `COMMIT` or `ROLLBACK` in the unit ends the runner's
+    /// transaction, and the statements after it run in a new one.
+    OneTransactionPerFile,
+}
+
+impl TransactionMode {
+    /// The mode a `run_in_transaction` boolean stands for, as the
+    /// `[migrations] run_in_transaction` config key and the Liquibase bridge's
+    /// per-changeset field carry it: `true` is
+    /// [`OneTransactionPerFile`](Self::OneTransactionPerFile), `false` is
+    /// [`OneStatementAtATime`](Self::OneStatementAtATime).
+    pub fn from_run_in_transaction(run_in_transaction: bool) -> Self {
+        if run_in_transaction {
+            Self::OneTransactionPerFile
+        } else {
+            Self::OneStatementAtATime
+        }
+    }
+}
+
 /// A single migration unit: one changeset (Liquibase) or one file (go-migrate).
 ///
 /// Generic over the IR's name type like [`IrNode`]: loaders produce
@@ -38,10 +96,10 @@ pub struct MigrationUnit<N = ResolvedName> {
     /// For raw SQL files this is 1. For Liquibase XML, it's the <changeSet> line.
     pub source_line_offset: usize,
 
-    /// Whether this unit executes inside a transaction.
-    /// Liquibase: derived from runInTransaction attribute.
+    /// How this unit's statements reach PostgreSQL.
+    /// Liquibase: derived from the changeset's runInTransaction attribute.
     /// Plain SQL files: `[migrations] run_in_transaction`, true when absent.
-    pub run_in_transaction: bool,
+    pub transaction_mode: TransactionMode,
 }
 
 /// An ordered sequence of migration units representing the full history,
@@ -70,8 +128,8 @@ pub struct RawMigrationUnit {
     /// Line offset in the source file where this unit starts.
     pub source_line_offset: usize,
 
-    /// Whether this unit executes inside a transaction.
-    pub run_in_transaction: bool,
+    /// How this unit's statements reach PostgreSQL.
+    pub transaction_mode: TransactionMode,
 }
 
 impl RawMigrationUnit {
@@ -101,7 +159,7 @@ impl RawMigrationUnit {
             statements,
             source_file: self.source_file,
             source_line_offset: self.source_line_offset,
-            run_in_transaction: self.run_in_transaction,
+            transaction_mode: self.transaction_mode,
         }
     }
 }
@@ -117,7 +175,7 @@ mod tests {
             sql: sql.to_string(),
             source_file: PathBuf::from("test.sql"),
             source_line_offset: offset,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
 
@@ -245,13 +303,13 @@ mod tests {
             sql: "SELECT 1;".to_string(),
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 7,
-            run_in_transaction: false,
+            transaction_mode: TransactionMode::OneStatementAtATime,
         };
         let unit = raw.into_migration_unit();
         assert_eq!(unit.id, "cs-42");
         assert_eq!(unit.source_file, PathBuf::from("db/changelog.xml"));
         assert_eq!(unit.source_line_offset, 7);
-        assert!(!unit.run_in_transaction);
+        assert_eq!(unit.transaction_mode, TransactionMode::OneStatementAtATime);
     }
 }
 

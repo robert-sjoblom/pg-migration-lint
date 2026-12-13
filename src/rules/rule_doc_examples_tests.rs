@@ -26,6 +26,7 @@ use std::collections::HashSet;
 
 use strum::IntoEnumIterator;
 
+use crate::input::TransactionMode;
 use crate::parser::ir::IrNode;
 use crate::parser::pg_query::parse_sql;
 use crate::rules::test_helpers::{ChangedMigration, fenced_blocks, findings_per_changed_migration};
@@ -533,7 +534,9 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
                 .zip(&outside_a_transaction)
                 .map(|(sql, outside)| ChangedMigration {
                     sql,
-                    run_in_transaction: !(as_documented && *outside),
+                    transaction_mode: TransactionMode::from_run_in_transaction(
+                        !(as_documented && *outside),
+                    ),
                 })
                 .collect();
             findings_per_changed_migration(&rules, &history, &changes)

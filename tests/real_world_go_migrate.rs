@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use pg_migration_lint::input::TransactionMode;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::rules::dedup_findings;
 use pg_migration_lint::{Finding, LintPipeline, RuleId, Severity, normalize};
@@ -19,7 +20,7 @@ fn migrations_dir() -> PathBuf {
 }
 
 fn lint_only(file_name: &str, run_in_transaction: bool) -> Vec<Finding> {
-    let history = SqlLoader::new(run_in_transaction)
+    let history = SqlLoader::new(TransactionMode::from_run_in_transaction(run_in_transaction))
         .load(&[migrations_dir()])
         .expect("Failed to load go-migrate-real-world fixture");
     let units = normalize::resolve_units(history.units, "public");

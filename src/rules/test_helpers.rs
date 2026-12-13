@@ -2,7 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::builder::TEST_DEFAULT_SCHEMA;
-use crate::input::MigrationUnit;
+use crate::input::{MigrationUnit, TransactionMode};
 use crate::names::RelationName;
 use crate::normalize::{SessionNames, resolve_node};
 use crate::parser::ir::*;
@@ -22,24 +22,24 @@ pub fn make_ctx<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
-        run_in_transaction: true,
+        transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
     }
 }
 
-/// Build a `LintContext` with an explicit `run_in_transaction` flag.
-pub fn make_ctx_with_txn<'a>(
+/// Build a `LintContext` with an explicit transaction mode.
+pub fn make_ctx_with_mode<'a>(
     before: &'a Catalog,
     after: &'a Catalog,
     file: &'a Path,
     created: &'a HashSet<RelationName>,
-    run_in_transaction: bool,
+    transaction_mode: TransactionMode,
 ) -> LintContext<'a> {
     LintContext {
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
-        run_in_transaction,
+        transaction_mode,
         file,
     }
 }
@@ -58,8 +58,13 @@ pub fn make_ctx_with_txn<'a>(
 /// // names them (`"orders"` is `public.orders`):
 /// lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["orders"]);
 ///
-/// // With explicit run_in_transaction flag:
+/// // With a `run_in_transaction` boolean: `true` is
+/// // `TransactionMode::OneTransactionPerFile`, `false` is
+/// // `TransactionMode::OneStatementAtATime`.
 /// lint_ctx!(ctx, &before, &after, "migrations/001.sql", txn: false);
+///
+/// // With an explicit transaction mode:
+/// lint_ctx!(ctx, &before, &after, "migrations/001.sql", mode: TransactionMode::OneQueryPerFile);
 /// ```
 macro_rules! lint_ctx {
     ($ctx:ident, $before:expr, $after:expr, $file:expr) => {
@@ -78,10 +83,16 @@ macro_rules! lint_ctx {
         );
     };
     ($ctx:ident, $before:expr, $after:expr, $file:expr, txn: $txn:expr) => {
+        $crate::rules::test_helpers::lint_ctx!(
+            $ctx, $before, $after, $file,
+            mode: $crate::input::TransactionMode::from_run_in_transaction($txn)
+        );
+    };
+    ($ctx:ident, $before:expr, $after:expr, $file:expr, mode: $mode:expr) => {
         let __lint_file = ::std::path::PathBuf::from($file);
         let __lint_created = ::std::collections::HashSet::<$crate::names::RelationName>::new();
-        let $ctx = $crate::rules::test_helpers::make_ctx_with_txn(
-            $before, $after, &__lint_file, &__lint_created, $txn,
+        let $ctx = $crate::rules::test_helpers::make_ctx_with_mode(
+            $before, $after, &__lint_file, &__lint_created, $mode,
         );
     };
 }
@@ -153,7 +164,7 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
         statements: statements.to_vec(),
         source_file: PathBuf::new(),
         source_line_offset: 1,
-        run_in_transaction: true,
+        transaction_mode: TransactionMode::OneTransactionPerFile,
     };
     let mut replayed = catalog.clone();
     crate::catalog::replay::apply_statements(&mut replayed, &unit);
@@ -164,8 +175,8 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
 pub struct ChangedMigration<'a> {
     /// The migration's SQL.
     pub sql: &'a str,
-    /// Whether the migration tool runs it in a transaction.
-    pub run_in_transaction: bool,
+    /// How the migration tool sends it to PostgreSQL.
+    pub transaction_mode: TransactionMode,
 }
 
 /// The findings of `rules` for each of the changed migrations `changes`, in
@@ -177,23 +188,27 @@ pub fn findings_per_changed_migration(
     history: &[&str],
     changes: &[ChangedMigration<'_>],
 ) -> Vec<Vec<Finding>> {
-    let unit = |number: usize, sql: &str, run_in_transaction: bool| MigrationUnit {
+    let unit = |number: usize, sql: &str, transaction_mode: TransactionMode| MigrationUnit {
         id: format!("{number:03}"),
         statements: normalized(crate::parser::pg_query::parse_sql(sql)),
         source_file: PathBuf::from(format!("migrations/{number:03}.sql")),
         source_line_offset: 1,
-        run_in_transaction,
+        transaction_mode,
     };
     let mut pipeline = LintPipeline::new();
     for (index, sql) in history.iter().enumerate() {
-        pipeline.replay(&unit(index + 1, sql, true));
+        pipeline.replay(&unit(
+            index + 1,
+            sql,
+            TransactionMode::OneTransactionPerFile,
+        ));
     }
     changes
         .iter()
         .enumerate()
         .map(|(index, change)| {
             let number = history.len() + index + 1;
-            pipeline.lint(&unit(number, change.sql, change.run_in_transaction), rules)
+            pipeline.lint(&unit(number, change.sql, change.transaction_mode), rules)
         })
         .collect()
 }
@@ -203,7 +218,7 @@ pub fn findings_per_changed_migration(
 pub fn findings_for_change(rule: RuleId, history: &str, change: &str) -> Vec<Finding> {
     let change = ChangedMigration {
         sql: change,
-        run_in_transaction: true,
+        transaction_mode: TransactionMode::OneTransactionPerFile,
     };
     findings_per_changed_migration(&[rule], &[history], &[change])
         .into_iter()

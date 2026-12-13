@@ -108,7 +108,7 @@ fn test_violation_fires() {
 }
 ```
 
-`lint_ctx!` also takes `created: ["orders"]` for tables created in the same change, or `txn: false` for a unit that runs outside a transaction.
+`lint_ctx!` also takes `created: ["orders"]` for tables created in the same change, `txn: false` for a unit that runs outside a transaction, or `mode:` with a `TransactionMode`.
 
 ### 6. Add the rule's markdown file
 
@@ -161,7 +161,7 @@ Provided to every rule's `check()` function:
 | `catalog_before` | `&Catalog` | State before the current unit was applied |
 | `catalog_after` | `&Catalog` | State after the current unit was applied |
 | `tables_created_in_change` | `&HashSet<RelationName>` | Tables created by the changed units so far |
-| `run_in_transaction` | `bool` | Whether the migration unit runs in a transaction |
+| `transaction_mode` | `TransactionMode` | How the unit's statements reach PostgreSQL: `OneTransactionPerFile`, `OneStatementAtATime` or `OneQueryPerFile` |
 | `file` | `&Path` | The source file being linted |
 
 **Helper methods**:
@@ -170,7 +170,7 @@ Provided to every rule's `check()` function:
 - `ctx.table_matches_scope(key, scope)` — checks table existence against a `TableScope`:
   - `TableScope::ExcludeCreatedInChange` — same as `is_existing_table()`
   - `TableScope::AnyPreExisting` — table exists in `catalog_before` regardless of `tables_created_in_change`
-- `ctx.transaction_windows(statements)`: the unit's statements grouped by the transaction PostgreSQL runs them in, using `run_in_transaction`. See [`transaction_window`](#transaction_window) under Shared helpers.
+- `ctx.transaction_windows(statements)`: the unit's statements grouped by the transaction PostgreSQL runs them in, using `transaction_mode`. See [`transaction_window`](#transaction_window) under Shared helpers.
 
 ### Names
 
@@ -289,7 +289,8 @@ For rules about what one transaction does at once, such as the locks it holds un
 
 - `TransactionWindowKind::Autocommit`: one SQL statement outside a transaction block. The nodes a statement is split into (`DROP TABLE a, b`) share its span and its window.
 - `TransactionWindowKind::BeginBlock`: from a `BEGIN` or `START TRANSACTION` in the file through the `COMMIT` or `ROLLBACK` that ends it, or to the end of the unit when nothing does.
-- `TransactionWindowKind::ToolTransaction`: a transaction the migration tool runs the unit in when `run_in_transaction` is on, from the first statement, or from the statement after a `COMMIT` or `ROLLBACK` in the file, to the next `COMMIT` or `ROLLBACK` or the end of the unit. With `run_in_transaction` every window is one, as no statement runs outside a transaction: after the file's `COMMIT`, golang-migrate's default mode, which sends the file as one query, runs the rest as a new implicit transaction (`verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), and JDBC runners with autocommit off (Flyway, Liquibase) send a fresh `BEGIN` before the next statement (not measured). A `BEGIN` in the file does nothing there, and a `COMMIT` as the last statement opens no window. A runner like `psql --single-transaction` runs the statements after the file's `COMMIT` one transaction each instead; the windows still hold them in one.
+- `TransactionWindowKind::ToolTransaction`: a transaction the migration tool runs the unit in under `TransactionMode::OneTransactionPerFile` (`run_in_transaction = true`, the default), from the first statement, or from the statement after a `COMMIT` or `ROLLBACK` in the file, to the next `COMMIT` or `ROLLBACK` or the end of the unit. In that mode every window is one, as no statement runs outside a transaction: after the file's `COMMIT`, golang-migrate's default mode, which sends the file as one query, runs the rest as a new implicit transaction (`verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), and JDBC runners with autocommit off (Flyway, Liquibase) send a fresh `BEGIN` before the next statement (not measured). A `BEGIN` in the file does nothing there, and a `COMMIT` as the last statement opens no window. A runner like `psql --single-transaction` runs the statements after the file's `COMMIT` one transaction each instead; the windows still hold them in one.
+- `TransactionWindowKind::ImplicitTransaction`: the implicit transaction block PostgreSQL runs a query of two or more statements in, under `TransactionMode::OneQueryPerFile` (`verify/lock-tests/tests/migration_file_transaction_modes.rs`). It starts and ends where a tool transaction would. A unit of one SQL statement gets the windows of `OneStatementAtATime` instead. No loader produces this mode yet, so only tests see the kind.
 
 Every statement, `TransactionControl` nodes included, is in exactly one window. As in PostgreSQL, a `BEGIN` inside a transaction stays in the open window and does nothing, and a `COMMIT` or `ROLLBACK` outside one does nothing and is an autocommit window of its own. `COMMIT AND CHAIN` arrives as `Commit` then `Begin` with the same span, so it ends one window and opens the next. A known limitation: `PREPARE TRANSACTION` ends the transaction block in PostgreSQL, but the IR keeps it `Ignored`, so its window continues past it.
 
@@ -356,9 +357,9 @@ Table names, including `fk()`'s referenced table, are written `"orders"` (meanin
 
 ### test_helpers
 
-- `lint_ctx!(ctx, &before, &after, "migrations/002.sql")`: the form rules use. Binds `ctx` through `make_ctx` and owns the file path and `created` set for you; append `created: ["orders"]` to fill the `created` set, or `txn: false` to go through `make_ctx_with_txn` instead
-- `make_ctx(before, after, file, created)`: build a `LintContext` with default settings (in transaction)
-- `make_ctx_with_txn(before, after, file, created, run_in_transaction)` — same but with explicit transaction flag
+- `lint_ctx!(ctx, &before, &after, "migrations/002.sql")`: the form rules use. Binds `ctx` through `make_ctx` and owns the file path and `created` set for you; append `created: ["orders"]` to fill the `created` set, `txn: false` for a unit that runs outside a transaction (`TransactionMode::OneStatementAtATime`; `txn: true` is the default `OneTransactionPerFile`), or `mode: TransactionMode::OneQueryPerFile` to name the mode itself. Both go through `make_ctx_with_mode`
+- `make_ctx(before, after, file, created)`: build a `LintContext` with default settings (`TransactionMode::OneTransactionPerFile`)
+- `make_ctx_with_mode(before, after, file, created, transaction_mode)`: the same with an explicit `TransactionMode`
 - `located(node)` — take a parser-form `IrNode<QualifiedName>`, resolve its names against `public` as the pipeline would, and wrap it in a `Located` with a dummy span at line 1
 - `located_at(node, line)`: same as `located`, with the span at `line`, for tests whose findings depend on statement lines
 - `normalized(statements)`: resolve a `Vec` of statements against `public`, either parser output such as `parse_sql(sql)` or statements `located` already resolved

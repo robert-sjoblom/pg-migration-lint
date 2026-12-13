@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog::builder::{CatalogAssertions, CatalogBuilder, TEST_DEFAULT_SCHEMA, rel};
+use crate::input::TransactionMode;
 use crate::normalize::{resolve_node, resolve_units};
 use rstest::rstest;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ fn make_unit(nodes: Vec<IrNode<QualifiedName>>) -> MigrationUnit {
             .collect(),
         source_file: PathBuf::from("test.sql"),
         source_line_offset: 1,
-        run_in_transaction: true,
+        transaction_mode: TransactionMode::OneTransactionPerFile,
     }
 }
 
@@ -38,7 +39,7 @@ fn steps_from_sql(sql_steps: &[&str], default_schema: &str) -> Vec<MigrationUnit
             statements: crate::parser::pg_query::parse_sql(sql),
             source_file: PathBuf::from(format!("step_{i}.sql")),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         })
         .collect();
     resolve_units(units, default_schema)
