@@ -4,7 +4,7 @@
 echo "Picked up JAVA_TOOL_OPTIONS: -Xlog:gc" >&2
 echo "[0.002s][info][gc] Using G1"
 if [ "$3" = --bridge-protocol ]; then
-  echo "pg-migration-lint bridge protocol 2"
+  echo "pg-migration-lint bridge protocol 3"
   exit 0
 fi
 cat <<'JSON'
