@@ -2206,7 +2206,7 @@ fn test_partition_attach_detach(#[case] is_attach: bool, #[case] child_exists: b
     } else {
         AlterTableAction::DetachPartition {
             child: qname(child_name),
-            concurrent: false,
+            mode: DetachPartitionMode::Plain,
         }
     };
 
@@ -2239,6 +2239,33 @@ fn test_partition_attach_detach(#[case] is_attach: bool, #[case] child_exists: b
         catalog.assert_table("parent");
         catalog.assert_partition_children("parent", &[]);
     }
+}
+
+#[rstest]
+#[case::plain("")]
+#[case::concurrently(" CONCURRENTLY")]
+#[case::finalize(" FINALIZE")]
+fn every_form_of_detach_partition_clears_the_childs_parent_table(#[case] option: &str) {
+    let before = CatalogBuilder::new()
+        .table("parent", |t| {
+            t.column("id", "integer", false)
+                .partitioned_by(PartitionStrategy::Range, &["id"]);
+        })
+        .table("child", |t| {
+            t.column("id", "integer", false).partition_of("parent");
+        })
+        .table("sibling", |t| {
+            t.column("id", "integer", false).partition_of("parent");
+        })
+        .build();
+
+    let after = replayed_on(
+        &before,
+        &format!("ALTER TABLE parent DETACH PARTITION child{option};"),
+    );
+
+    assert_eq!(after.table("child").parent_table, None);
+    after.assert_partition_children("parent", &["sibling"]);
 }
 
 #[test]

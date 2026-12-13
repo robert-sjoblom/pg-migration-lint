@@ -7,10 +7,11 @@
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
-    DeleteFrom, DropIndex, DropSchema, DropTable, GeneratedColumn, IndexColumn, IndexKeyOptions,
-    InsertInto, IrNode, Located, ParseFailure, PartitionBy, PartitionStrategy, QualifiedName,
-    Reindex, ReindexObjectKind, ReindexTarget, SourceSpan, TableConstraint, TablePersistence,
-    TransactionControl, TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
+    DeleteFrom, DetachPartitionMode, DropIndex, DropSchema, DropTable, GeneratedColumn,
+    IndexColumn, IndexKeyOptions, InsertInto, IrNode, Located, ParseFailure, PartitionBy,
+    PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget, SourceSpan,
+    TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope, TruncateTable,
+    TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
 
@@ -1103,21 +1104,30 @@ fn convert_alter_table_cmd(
                 }],
             }
         }
-        pg_query::protobuf::AlterTableType::AtDetachPartition => {
+        subtype @ (pg_query::protobuf::AlterTableType::AtDetachPartition
+        | pg_query::protobuf::AlterTableType::AtDetachPartitionFinalize) => {
             let result = cmd
                 .def
                 .as_ref()
                 .and_then(|d| d.node.as_ref())
                 .and_then(|n| match n {
-                    NodeEnum::PartitionCmd(pc) => pc
-                        .name
-                        .as_ref()
-                        .map(|rv| (relation_to_qualified_name(Some(rv)), pc.concurrent)),
+                    NodeEnum::PartitionCmd(pc) => pc.name.as_ref().map(|rv| {
+                        let mode = if subtype
+                            == pg_query::protobuf::AlterTableType::AtDetachPartitionFinalize
+                        {
+                            DetachPartitionMode::Finalize
+                        } else if pc.concurrent {
+                            DetachPartitionMode::Concurrently
+                        } else {
+                            DetachPartitionMode::Plain
+                        };
+                        (relation_to_qualified_name(Some(rv)), mode)
+                    }),
                     _ => None,
                 });
             match result {
-                Some((child, concurrent)) => {
-                    vec![AlterTableAction::DetachPartition { child, concurrent }]
+                Some((child, mode)) => {
+                    vec![AlterTableAction::DetachPartition { child, mode }]
                 }
                 None => vec![AlterTableAction::Other {
                     description: "DETACH PARTITION (unparseable)".to_string(),

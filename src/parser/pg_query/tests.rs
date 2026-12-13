@@ -1,5 +1,5 @@
 use super::*;
-use crate::parser::ir::ConstraintOrigin;
+use crate::parser::ir::{ConstraintOrigin, DetachPartitionMode};
 use rstest::rstest;
 
 mod constraints;
@@ -2235,9 +2235,9 @@ fn test_detach_partition() {
         IrNode::AlterTable(at) => {
             assert_eq!(at.actions.len(), 1);
             match &at.actions[0] {
-                AlterTableAction::DetachPartition { child, concurrent } => {
+                AlterTableAction::DetachPartition { child, mode } => {
                     assert_eq!(child.name, "measurements_2024");
-                    assert!(!concurrent);
+                    assert_eq!(*mode, DetachPartitionMode::Plain);
                 }
                 other => panic!("Expected DetachPartition, got {:?}", other),
             }
@@ -2255,15 +2255,32 @@ fn test_detach_partition_concurrently() {
         IrNode::AlterTable(at) => {
             assert_eq!(at.actions.len(), 1);
             match &at.actions[0] {
-                AlterTableAction::DetachPartition { child, concurrent } => {
+                AlterTableAction::DetachPartition { child, mode } => {
                     assert_eq!(child.name, "measurements_2024");
-                    assert!(concurrent);
+                    assert_eq!(*mode, DetachPartitionMode::Concurrently);
                 }
                 other => panic!("Expected DetachPartition, got {:?}", other),
             }
         }
         other => panic!("Expected AlterTable, got {:?}", other),
     }
+}
+
+#[test]
+fn test_detach_partition_finalize() {
+    let nodes =
+        parse_sql("ALTER TABLE measurements DETACH PARTITION audit.measurements_2024 FINALIZE;");
+    assert_eq!(nodes.len(), 1);
+    let IrNode::AlterTable(at) = &nodes[0].node else {
+        panic!("Expected AlterTable, got {:?}", nodes[0].node);
+    };
+    assert_eq!(at.name.name, "measurements");
+    let [AlterTableAction::DetachPartition { child, mode }] = at.actions.as_slice() else {
+        panic!("Expected one DetachPartition, got {:?}", at.actions);
+    };
+    assert_eq!(*mode, DetachPartitionMode::Finalize);
+    assert_eq!(child.schema.as_deref(), Some("audit"));
+    assert_eq!(child.name, "measurements_2024");
 }
 
 #[test]

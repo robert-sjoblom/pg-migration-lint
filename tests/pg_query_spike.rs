@@ -1273,6 +1273,71 @@ fn spike_partition_cmd_is_not_combinable() {
     }
 }
 
+/// How do the three forms of `DETACH PARTITION` differ in the AST? The plain
+/// and `CONCURRENTLY` forms share `AT_DetachPartition` and differ in
+/// `PartitionCmd.concurrent`; `FINALIZE` has its own subtype,
+/// `AT_DetachPartitionFinalize`, with the child in the same `PartitionCmd.name`
+/// and `concurrent` false.
+#[test]
+fn spike_detach_partition_plain_concurrently_and_finalize() {
+    use pg_query::protobuf::AlterTableType;
+
+    let cases = [
+        (
+            "ALTER TABLE p DETACH PARTITION x;",
+            AlterTableType::AtDetachPartition,
+            false,
+        ),
+        (
+            "ALTER TABLE p DETACH PARTITION x CONCURRENTLY;",
+            AlterTableType::AtDetachPartition,
+            true,
+        ),
+        (
+            "ALTER TABLE p DETACH PARTITION x FINALIZE;",
+            AlterTableType::AtDetachPartitionFinalize,
+            false,
+        ),
+    ];
+
+    for (sql, expected_subtype, expected_concurrent) in cases {
+        let parsed = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
+        let stmt = parsed.protobuf.stmts[0]
+            .stmt
+            .as_ref()
+            .unwrap()
+            .node
+            .as_ref()
+            .unwrap();
+        let pg_query::NodeEnum::AlterTableStmt(alter) = stmt else {
+            panic!("expected AlterTableStmt for {sql}");
+        };
+        assert_eq!(alter.cmds.len(), 1, "{sql}");
+        let Some(pg_query::NodeEnum::AlterTableCmd(cmd)) = alter.cmds[0].node.as_ref() else {
+            panic!("expected AlterTableCmd for {sql}");
+        };
+        println!("\n=== {sql} ===\n{cmd:#?}");
+        assert_eq!(cmd.subtype(), expected_subtype, "{sql}");
+        let Some(pg_query::NodeEnum::PartitionCmd(partition_cmd)) =
+            cmd.def.as_ref().and_then(|def| def.node.as_ref())
+        else {
+            panic!("expected PartitionCmd for {sql}");
+        };
+        assert_eq!(partition_cmd.name.as_ref().unwrap().relname, "x", "{sql}");
+        assert_eq!(partition_cmd.concurrent, expected_concurrent, "{sql}");
+        assert!(partition_cmd.bound.is_none(), "{sql}");
+    }
+
+    assert!(
+        pg_query::parse(
+            "ALTER TABLE p DETACH PARTITION x CONCURRENTLY FINALIZE;",
+            pg_query::ParserOptions::DEFAULT
+        )
+        .is_err(),
+        "CONCURRENTLY and FINALIZE are alternatives in the grammar"
+    );
+}
+
 /// Inspect the `exclusions` field on an EXCLUDE `Constraint` node — does each
 /// element come through as a `List` pairing an `IndexElem` with an operator
 /// name list, and how do plain-column vs. expression elements differ?

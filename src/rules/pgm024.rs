@@ -116,7 +116,7 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized, replayed};
     use rstest::rstest;
 
     fn rule_id() -> RuleId {
@@ -129,13 +129,13 @@ mod tests {
         ))
     }
 
-    fn detach_stmt(parent: &str, child: &str, concurrent: bool) -> Located<IrNode> {
+    fn detach_stmt(parent: &str, child: &str, mode: DetachPartitionMode) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
             only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified(child),
-                concurrent,
+                mode,
             }],
         }))
     }
@@ -169,7 +169,14 @@ mod tests {
     }
 
     #[rstest]
-    fn test_no_finding_when_same_unit_detaches_first(#[values(true, false)] concurrent: bool) {
+    fn test_no_finding_when_same_unit_detaches_first(
+        #[values(
+            DetachPartitionMode::Plain,
+            DetachPartitionMode::Concurrently,
+            DetachPartitionMode::Finalize
+        )]
+        mode: DetachPartitionMode,
+    ) {
         let before = CatalogBuilder::new()
             .table("measurements", |t| {
                 t.column("id", "bigint", false)
@@ -183,7 +190,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![
-            detach_stmt("measurements", "measurements_2023", concurrent),
+            detach_stmt("measurements", "measurements_2023", mode),
             drop_stmt("measurements_2023"),
         ];
 
@@ -556,6 +563,37 @@ mod tests {
                 (Some(rel("readings")), Severity::Critical)
             ]
         );
+    }
+
+    #[rstest]
+    fn drop_of_a_partition_whose_detach_the_unit_finalizes_first_is_not_reported(
+        #[values(true, false)] in_tool_transaction: bool,
+    ) {
+        let findings = findings_for(
+            "ALTER TABLE measurements DETACH PARTITION measurements_2023 FINALIZE;\n\
+             DROP TABLE measurements_2023;",
+            in_tool_transaction,
+        );
+
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn drop_of_a_partition_whose_detach_an_earlier_migration_finalized_is_not_reported() {
+        let before = replayed(
+            &measurements_and_readings_partitioned(),
+            &normalized(parse_sql(
+                "ALTER TABLE measurements DETACH PARTITION measurements_2023 FINALIZE;",
+            )),
+        );
+        lint_ctx!(ctx, &before, &before, "migrations/011.sql");
+
+        let findings = rule_id().check(
+            &normalized(parse_sql("DROP TABLE measurements_2023;")),
+            &ctx,
+        );
+
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[test]
