@@ -71,9 +71,7 @@ services:
       retries: 10
 
   pg19:
-    # PostgreSQL 19 has no GA image yet (2026-09-17); move to 19.0-alpine when
-    # it lands. Dependabot may not offer that bump from a beta tag.
-    image: postgres:19beta3-alpine
+    image: postgres:19.0-alpine
     ports: ["54319:5432"]
     environment:
       POSTGRES_PASSWORD: test

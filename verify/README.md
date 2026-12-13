@@ -88,7 +88,7 @@ the label becomes the database name and **must be unique across the crate**. See
 ## CI
 
 `.github/workflows/verify-pg.yml` runs both suites weekly and on manual dispatch — not per
-PR, since it needs five database servers. `ci.yml` does lint `lock-tests` (fmt + clippy) on
+PR, since it needs six database servers. `ci.yml` does lint `lock-tests` (fmt + clippy) on
 every PR, because a test suite that no longer compiles is worse than no suite.
 
 ## Also here
