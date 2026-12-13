@@ -33,7 +33,7 @@ use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
-use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter};
+use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
 use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
@@ -251,8 +251,8 @@ fn run(args: Args) -> Result<bool> {
 
     // Selective mode: if the user passed --changed-files or --changed-files-from,
     // we only lint the files they named even if the resulting set is empty.
-    // An empty set in selective mode means "lint nothing, but still write reports"
-    // so that CI consumers always find the expected report file.
+    // An empty set in selective mode means "lint nothing, but still write the
+    // reports asked for" so that CI consumers always find the expected report file.
     let selective_mode = args.changed_files.is_some() || args.changed_files_from.is_some();
     let changed_files_arg: Option<&[PathBuf]> = if selective_mode {
         Some(&changed_files)
@@ -269,9 +269,12 @@ fn run(args: Args) -> Result<bool> {
             OutputFormat::Sarif => Box::new(SarifReporter::new()),
         };
 
-        reporter
+        let written = reporter
             .emit(&all_findings, &config.output.dir)
             .context(format!("Failed to write {} report", format.name()))?;
+        if let Some(path) = written {
+            eprintln!("{}", report_written_notice(&path));
+        }
     }
 
     eprintln!("pg-migration-lint: {} finding(s)", all_findings.len());

@@ -22,7 +22,8 @@ pub mod files;
 pub mod filter;
 
 use anyhow::Context;
-use pg_migration_lint::output::{Reporter, SarifReporter};
+use pg_migration_lint::output::{Reporter, SarifReporter, report_written_notice};
+use pg_migration_lint::{Config, Finding};
 
 use crate::GithubReviewArgs;
 
@@ -252,14 +253,10 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let severity_counts = filter::count_by_severity(&all_findings);
     let rule_ids = filter::unique_rule_ids(&all_findings);
 
-    // Also write the SARIF report (not required for the PR-comment
-    // feature, but lets consumers wire this into GitHub Code Scanning).
     // `strip_prefix` is applied now, for report display, since routing is
     // already decided.
     crate::normalize_report_paths(&mut all_findings, &config);
-    SarifReporter::new()
-        .emit(&all_findings, &config.output.dir)
-        .context("Failed to write SARIF report")?;
+    write_sarif_report(&all_findings, &config)?;
 
     eprintln!(
         "github-review: PR #{} ({owner}/{repo}) -- {} changed file(s), {} finding(s) \
@@ -491,6 +488,20 @@ fn escape_workflow_command(text: &str, part: WorkflowCommandPart) -> String {
         WorkflowCommandPart::Message => escaped,
         WorkflowCommandPart::Property => escaped.replace(':', "%3A").replace(',', "%2C"),
     }
+}
+
+/// Writes the SARIF report to `[output] dir`, for consumers that upload it
+/// to GitHub Code Scanning, and names the file on stderr. It is written on
+/// every run: `[output] formats` applies to the plain lint run only, and the
+/// findings of this one go to the pull request, not to stdout.
+fn write_sarif_report(findings: &[Finding], config: &Config) -> anyhow::Result<()> {
+    let written = SarifReporter::new()
+        .emit(findings, &config.output.dir)
+        .context("Failed to write SARIF report")?;
+    if let Some(path) = written {
+        eprintln!("{}", report_written_notice(&path));
+    }
+    Ok(())
 }
 
 /// Writes this action's public `exit-code` and `findings-count` outputs to
@@ -1470,6 +1481,24 @@ mod tests {
                     .ends_with("github-review: PR #1 comments posted\n")
             );
         }
+    }
+
+    #[rstest::rstest]
+    #[case::the_default(None)]
+    #[case::text_alone(Some(&["text"][..]))]
+    #[case::sarif_alone(Some(&["sarif"][..]))]
+    #[case::sarif_next_to_text(Some(&["text", "SARIF"][..]))]
+    fn the_sarif_report_is_written_whatever_the_output_formats(#[case] formats: Option<&[&str]>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = Config::default();
+        config.output.dir = dir.path().join("reports");
+        if let Some(formats) = formats {
+            config.output.formats = formats.iter().map(ToString::to_string).collect();
+        }
+
+        write_sarif_report(&[], &config).expect("write");
+
+        assert!(config.output.dir.join("findings.sarif").exists());
     }
 
     #[test]

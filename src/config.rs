@@ -207,11 +207,13 @@ impl Default for LiquibaseConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputConfig {
-    /// Output formats: "sarif", "text"
+    /// Output formats: "sarif", "text". Text goes to stdout; SARIF is the
+    /// only format that writes a file, so the default, text alone, writes
+    /// none.
     #[serde(default = "default_formats")]
     pub formats: Vec<String>,
 
-    /// Output directory for report files
+    /// Output directory for the report file of a format that writes one
     #[serde(default = "default_output_dir")]
     pub dir: PathBuf,
 
@@ -417,7 +419,7 @@ fn default_liquibase_strategy() -> String {
 }
 
 fn default_formats() -> Vec<String> {
-    vec!["sarif".to_string()]
+    vec![OutputFormat::Text.name().to_string()]
 }
 
 fn default_output_dir() -> PathBuf {
@@ -657,15 +659,19 @@ const SECTION_LIQUIBASE: &str = "\
 const SECTION_OUTPUT: &str = "\
 [output]
 
-  formats = [\"sarif\"]
-    Output report formats to generate. Names are read in any letter case.
-    An unknown name is a config error.
+  formats = [\"text\"]
+    Output formats to produce. \"text\" prints the findings on stdout.
+    \"sarif\" writes findings.sarif to dir. With the default no report
+    file is written. Names are read in any letter case. An unknown name
+    is a config error.
     Type: list of strings
     Values: \"sarif\", \"text\"
-    Default: [\"sarif\"]
+    Default: [\"text\"]
 
   dir = \"build/reports/migration-lint\"
-    Directory where report files are written.
+    Directory where the SARIF report is written. A plain lint run uses
+    it only when formats names \"sarif\"; github-review always writes
+    its report here.
     Type: path
     Default: \"build/reports/migration-lint\"
 
@@ -1793,7 +1799,7 @@ mod tests {
         // output
         assert_eq!(
             config.output.formats,
-            vec!["sarif".to_string()],
+            vec!["text".to_string()],
             "output.formats"
         );
         assert_eq!(

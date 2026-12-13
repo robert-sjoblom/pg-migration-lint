@@ -104,7 +104,7 @@ None of this has been tested against a real Enterprise Server installation.
 
 ## Uploading SARIF to Code Scanning
 
-This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. Upload it with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
+This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. It does so whatever `[output] formats` says: that setting applies to the plain `pg-migration-lint` run only, not to the action. Upload it with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
 
 ```yaml
 name: PostgreSQL Migration Lint
@@ -228,6 +228,8 @@ jobs:
 - **No workflow expressions inside `run:`** -- File names come from the pull request, and a `${{ }}` expression is pasted into the script before the shell runs it, so a file named with `$(...)` would run as a command. That is why the base branch reaches the script through `env:` and the file list through `--changed-files-from`.
 
 - **`curl -f`** -- Makes the download fail on an HTTP error instead of saving the error page. `sha256sum -c` then checks the archive against the checksum published with the release.
+
+- **`--format sarif`** -- Writes the report to `build/reports/migration-lint/findings.sarif`. A 2.x binary writes it without the flag as well. From 3.0 on a run without the flag prints the findings in the job log as text and writes no file, so the upload step would fail. To get both from 3.0 on, leave the flag out and set `formats = ["sarif", "text"]` under `[output]` in the config file.
 
 - **`--fail-on critical`** -- The linter exits with code 1 if any finding has Critical severity or higher. This blocks the PR (when branch protection requires the check to pass). Set to `major`, `minor`, or `info` to be stricter, or `none` to never fail.
 

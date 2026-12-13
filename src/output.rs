@@ -4,7 +4,7 @@
 
 use crate::rules::{Finding, FindingLocation};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Why a report could not be written.
@@ -36,27 +36,41 @@ pub trait Reporter {
     ///
     /// The default implementation calls [`render`](Reporter::render), creates
     /// `output_dir` if needed, and writes `<output_dir>/<filename>`.
-    fn emit(&self, findings: &[Finding], output_dir: &Path) -> Result<(), ReportError> {
-        let content = self.render(findings)?;
-        std::fs::create_dir_all(output_dir)?;
-        std::fs::write(output_dir.join(self.filename()), content)?;
-        Ok(())
+    ///
+    /// Returns the path of the file written, or `None` from a reporter that
+    /// wrote no file (text on stdout).
+    fn emit(
+        &self,
+        findings: &[Finding],
+        output_dir: &Path,
+    ) -> Result<Option<PathBuf>, ReportError> {
+        emit_to_file(self, findings, output_dir).map(Some)
     }
 }
 
-/// Render findings via `reporter` and write the result to `output_dir/<filename>`.
+/// Render findings via `reporter`, write the result to
+/// `output_dir/<filename>` and return that path.
 ///
-/// Shared helper so that [`TextReporter`]'s `emit()` override can delegate here
-/// for the file-writing path without duplicating the default trait body.
-pub(crate) fn emit_to_file(
-    reporter: &dyn Reporter,
+/// Shared by the default [`Reporter::emit`] and [`TextReporter`]'s override,
+/// which writes a file only when it is not printing on stdout.
+pub(crate) fn emit_to_file<R: Reporter + ?Sized>(
+    reporter: &R,
     findings: &[Finding],
     output_dir: &Path,
-) -> Result<(), ReportError> {
+) -> Result<PathBuf, ReportError> {
     let content = reporter.render(findings)?;
     std::fs::create_dir_all(output_dir)?;
-    std::fs::write(output_dir.join(reporter.filename()), content)?;
-    Ok(())
+    let path = output_dir.join(reporter.filename());
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+/// The stderr line that names a report file a run wrote. A leading `./`,
+/// which a relative `output.dir` gets from a config file in the working
+/// directory, is left out.
+pub fn report_written_notice(path: &Path) -> String {
+    let shown = path.strip_prefix(".").unwrap_or(path);
+    format!("pg-migration-lint: wrote {}", shown.display())
 }
 
 /// Text reporter also supports writing to stdout (for --format text).
@@ -155,8 +169,9 @@ mod tests {
     fn emit_creates_file_on_disk() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reporter = SarifReporter;
-        reporter.emit(&[test_finding()], dir.path()).expect("emit");
+        let written = reporter.emit(&[test_finding()], dir.path()).expect("emit");
         let path = dir.path().join("findings.sarif");
+        assert_eq!(written, Some(path.clone()));
         assert!(path.exists(), "findings.sarif should exist");
         let meta = std::fs::metadata(&path).expect("metadata");
         assert!(meta.len() > 0, "file should be non-empty");
@@ -210,11 +225,32 @@ mod tests {
     fn text_emit_stdout_does_not_create_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reporter = TextReporter { use_stdout: true };
-        reporter.emit(&[test_finding()], dir.path()).expect("emit");
+        let written = reporter.emit(&[test_finding()], dir.path()).expect("emit");
+        assert_eq!(written, None);
         let path = dir.path().join("findings.txt");
         assert!(
             !path.exists(),
             "findings.txt should not exist when use_stdout is true"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::config_file_in_the_working_directory("./build/reports/findings.sarif")]
+    #[case::no_config_file("build/reports/findings.sarif")]
+    fn report_written_notice_names_a_relative_path_without_a_leading_dot_slash(
+        #[case] written: &str,
+    ) {
+        assert_eq!(
+            report_written_notice(Path::new(written)),
+            "pg-migration-lint: wrote build/reports/findings.sarif"
+        );
+    }
+
+    #[test]
+    fn report_written_notice_names_an_absolute_path_as_it_is() {
+        assert_eq!(
+            report_written_notice(Path::new("/tmp/reports/findings.sarif")),
+            "pg-migration-lint: wrote /tmp/reports/findings.sarif"
         );
     }
 
