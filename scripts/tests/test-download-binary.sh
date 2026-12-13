@@ -10,10 +10,12 @@
 #      to that release or to a failure, never to another release; a
 #      major-version ref such as `v2` to the newest published v2.x.y release
 #      that ships both the binary and its .sha256; any other ref, such as a
-#      branch or a commit SHA, to the newest such release of the major that
-#      the Cargo.toml of the action's checkout names, with a notice, and
-#      never to a release of another major; failing clearly when there is
-#      none or a lookup fails;
+#      branch or a commit SHA, to exactly the release that the `[package]`
+#      version in the Cargo.toml of the action's checkout names, with a
+#      notice unless the ref is a full commit SHA, and never to a newer or
+#      another release, without listing the releases; failing clearly when
+#      that release is not there, has no assets yet or is older than
+#      v2.16.0, or a lookup fails;
 #   2. it invokes `gh` with the right --repo / --pattern;
 #   3. it extracts the binary, and no other member of the tarball, in place
 #      of any binary already in the install directory, and chmods it
@@ -35,11 +37,12 @@
 #      A value of any other shape, or a version older than v2.16.0, fails
 #      before any `gh` call and runs nothing.
 #
-#   8. the major version the script reads from this repository's Cargo.toml
-#      is the one `cargo metadata` reports, and a manifest with a multi-line
+#   8. the version the script reads from this repository's Cargo.toml is
+#      the one `cargo metadata` reports, and a manifest with a multi-line
 #      string, or a brace in its package table, where a multi-line inline
 #      table would start, which the script's line-based reader cannot
-#      follow, gives no major at all instead of a wrong one.
+#      follow, gives no version at all instead of a wrong one. A version
+#      with a pre-release or build suffix names no release and fails too.
 #
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 # Needs `cargo`, for `cargo metadata` only: nothing is built.
@@ -60,7 +63,7 @@ if ! command -v jq >/dev/null; then
 fi
 
 if ! command -v cargo >/dev/null; then
-  echo "test-download-binary.sh needs cargo: it compares the major version download-binary.sh reads from Cargo.toml with the one cargo metadata reports. Install cargo and run it again." >&2
+  echo "test-download-binary.sh needs cargo: it compares the version download-binary.sh reads from Cargo.toml with the one cargo metadata reports. Install cargo and run it again." >&2
   exit 1
 fi
 
@@ -120,7 +123,7 @@ releases_response() {
 }
 
 # Prints a Cargo.toml whose package has the given version. The other
-# `version` keys, of the workspace and of dependencies, name majors that no
+# `version` keys, of the workspace and of dependencies, name versions that no
 # scenario may install.
 manifest_with_package_version() {
   cat <<MANIFEST
@@ -154,7 +157,7 @@ MANIFEST
 # named `leftover`).
 #
 # The script runs from a copy in the sandbox that stands in for the action's
-# checkout, so the Cargo.toml it reads its own major version from is the
+# checkout, so the Cargo.toml it reads its own version from is the
 # scenario's: by default one whose package version is 2.17.0. Prefix the
 # call with SCENARIO_ACTION_VERSION for another package version, or with
 # SCENARIO_ACTION_MANIFEST for a manifest file to copy instead (`absent`:
@@ -207,7 +210,7 @@ run_scenario() {
   PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GITHUB_ACTION_PATH="$action_checkout" \
     GH_STUB_LOG="$GH_LOG" \
-    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v3.0.0 v3.0.2 v9.9.9" \
+    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v3.0.0 v3.0.2 v3.1.2 v3.2.0 v9.9.9" \
     GH_STUB_SHA256_MODE="$sha256_mode" \
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
@@ -304,6 +307,68 @@ assert_resolved_major_ref_to() {
     "does not announce a fallback to the newest release"
 }
 
+assert_installed_without_listing_releases() {
+  local expected_tag="$1"
+
+  if [[ "$RUN_EXIT" -eq 0 ]]; then
+    pass "script exits 0"
+  else
+    fail "script exits 0 (got $RUN_EXIT)"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  fi
+
+  assert_not_contains "$GH_LOG" "gh api" \
+    "does not list releases"
+  assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
+    "reads the asset list of $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+    "downloads $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+    "downloads the .sha256 of $expected_tag"
+
+  if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 2 ]]; then
+    pass "downloads from no other release"
+  else
+    fail "downloads from no other release"
+    sed 's/^/    gh log: /' "$GH_LOG"
+  fi
+
+  if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+    pass "extracted binary exists and is executable"
+  else
+    fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
+  fi
+
+  assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+    "adds the install directory to \$GITHUB_PATH"
+}
+
+assert_installed_exactly() {
+  assert_installed_without_listing_releases "$1"
+  assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+    "prints no notice"
+}
+
+assert_installed_release_named_by_manifest_of_commit() {
+  local commit_sha="$1" expected_tag="$2"
+
+  assert_installed_without_listing_releases "$expected_tag"
+  assert_contains "$SANDBOX/stderr.log" "pg-migration-lint: the Cargo.toml of the action at commit $commit_sha names release $expected_tag, which this run looks up." \
+    "says in the log which release the commit names"
+  assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+    "prints no notice for a full commit SHA"
+}
+
+assert_installed_release_named_by_manifest_with_notice() {
+  local ref="$1" expected_tag="$2"
+
+  assert_installed_without_listing_releases "$expected_tag"
+  assert_contains "$SANDBOX/stderr.log" "::notice::pg-migration-lint: the action ref '$ref' resolves to the release that the Cargo.toml at that ref names, $expected_tag, which this run looks up: not a build of the ref, and no newer release." \
+    "prints a notice naming the release and saying it is no build of the ref"
+  assert_contains "$SANDBOX/stderr.log" "or set the action's 'version' input" \
+    "the notice says the version input chooses another release"
+}
+
 # Prints a new directory holding links to the named tools and nothing else,
 # for use as a PATH that lacks some tool.
 directory_with_only() {
@@ -329,22 +394,20 @@ assert_not_contains "$GH_LOG" "gh release download" \
 assert_failed_without_installing
 
 echo
-echo "Scenario B: ACTION_REF is a branch (main) of the v2 action; installs the newest v2 release, with a notice, though a newer major exists"
-run_scenario "main" "match" "Linux" "X64" "$(releases_response \
+echo "Scenario B: ACTION_REF is a branch (main) whose Cargo.toml says 2.16.2; installs v2.16.2, with a notice, though newer releases exist"
+SCENARIO_ACTION_VERSION="2.16.2" run_scenario "main" "match" "Linux" "X64" "$(releases_response \
   "$(release_entry v2.16.2)" \
   "$(release_entry v9.9.9)" \
   "$(release_entry v2.17.0)" \
   "$(release_entry v2.15.0 no-checksum)")"
 
-assert_installed_from_release_list "v2.17.0"
+assert_installed_release_named_by_manifest_with_notice "main" "v2.16.2"
 assert_not_contains "$GH_LOG" "gh release view main" \
   "does not look the branch name up as a release"
+assert_not_contains "$GH_LOG" "v2.17.0" \
+  "does not touch the newer release of the same major"
 assert_not_contains "$GH_LOG" "v9.9.9" \
   "does not touch the release of a newer major"
-assert_contains "$SANDBOX/stderr.log" "::notice::pg-migration-lint: the action ref 'main' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the release follows the action's own major version, v2: the newest published v2.x.y release, v2.17.0, is installed." \
-  "prints a notice naming the release it picked and why"
-assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input (for example 'version: v2.17.0')" \
-  "the notice says the version input chooses the release"
 
 echo
 echo "Scenario C: Linux x86_64 runner (ubuntu-latest); .sha256 asset present and matches (normal case going forward)"
@@ -581,45 +644,49 @@ assert_not_contains "$GH_LOG" "gh release download" \
 assert_failed_without_installing
 
 echo
-echo "Scenario T: ACTION_REF is a commit SHA; the newest releases have no assets or no .sha256 yet, or are a draft or a prerelease"
-run_scenario "177bf30c259b67837a30ce9d0ac741df6f763d6b" "match" "Linux" "X64" "$(releases_response \
-  "$(release_entry v9.9.9 no-binary)" \
-  "$(release_entry v3.1.0 draft)" \
-  "$(release_entry v3.0.0 prerelease)" \
+echo "Scenario T: ACTION_REF is a commit SHA whose Cargo.toml says 2.17.0; v2.17.0 has no .sha256 yet and an older release has both assets"
+run_scenario "177bf30c259b67837a30ce9d0ac741df6f763d6b" "unlisted" "Linux" "X64" "$(releases_response \
   "$(release_entry v2.17.0 no-checksum)" \
-  "$(release_entry v2.16.2)" \
-  "$(release_entry v2.15.0 no-checksum)")"
+  "$(release_entry v2.16.2)")"
 
-assert_installed_from_release_list "v2.16.2"
-assert_not_contains "$GH_LOG" "gh release download v9.9.9" \
-  "does not download the newest release, whose assets are not uploaded yet"
-assert_not_contains "$GH_LOG" "gh release download v2.17.0" \
-  "does not download the release whose checksum is not uploaded yet"
-assert_contains "$SANDBOX/stderr.log" "the newest published v2.x.y release, v2.16.2, is installed" \
-  "prints a notice naming the release it picked"
-assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input (for example 'version: v2.16.2')" \
-  "the notice says the version input chooses the release"
-
-echo
-echo "Scenario U: ACTION_REF is a branch and listing the releases fails (API error)"
-run_scenario "main" "match" "Linux" "X64" "HTTP 502: Bad Gateway"
-
-assert_contains "$SANDBOX/stderr.log" "could not list the releases of test-owner/test-repo to find the newest v2.x.y one for the ref 'main'" \
-  "says the release listing failed"
-assert_contains "$SANDBOX/stderr.log" "HTTP 502: Bad Gateway" \
-  "shows gh's own error"
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz.sha256 asset, so pg-migration-lint-x86_64-linux.tar.gz cannot be verified. Refusing to install without verification." \
+  "says the release cannot be verified"
+assert_contains "$SANDBOX/stderr.log" "if v2.17.0 was just released, run the job again, otherwise set the action's 'version' input to a release that has the asset or pin the action to one" \
+  "says to run the job again"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "v2.16.2" \
+  "does not touch the older release"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 assert_failed_without_installing
 
 echo
-echo "Scenario V: ACTION_REF is a branch and no release has both assets"
-run_scenario "main" "match" "Linux" "X64" "$(releases_response \
-  "$(release_entry v2.17.0 no-binary)" \
-  "$(release_entry v2.15.0 no-checksum)")"
+echo "Scenario U: ACTION_REF is a branch and looking the release of its Cargo.toml up fails (API error)"
+SCENARIO_RELEASE_VIEW_ERROR="HTTP 502: Bad Gateway" run_scenario "main" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0)" \
+  "$(release_entry v2.16.2)")"
 
-assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v2.x.y release with both" \
-  "says no release can be installed"
+assert_contains "$SANDBOX/stderr.log" "could not look up release v2.17.0 (the version in the Cargo.toml of the action at the ref 'main') of test-owner/test-repo" \
+  "says which release could not be looked up and where its name comes from"
+assert_contains "$SANDBOX/stderr.log" "gh reported: HTTP 502: Bad Gateway" \
+  "shows gh's own error"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario V: ACTION_REF is a branch whose Cargo.toml says 2.17.0; v2.17.0 has no assets yet and an older release has both"
+SCENARIO_TARBALL_MODE="unlisted" run_scenario "main" "unlisted" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0 no-binary)" \
+  "$(release_entry v2.16.2)")"
+
+assert_contains "$SANDBOX/stderr.log" "release v2.17.0 of test-owner/test-repo has no pg-migration-lint-x86_64-linux.tar.gz asset. A release gets its assets a few minutes after it is published: if v2.17.0 was just released, run the job again" \
+  "says the release has no tarball yet and to run the job again"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 assert_failed_without_installing
@@ -669,44 +736,6 @@ readonly releases_with_a_newer_one="$(releases_response \
   "$(release_entry v9.9.9)" \
   "$(release_entry v2.17.0)" \
   "$(release_entry v2.16.2)")"
-
-assert_installed_exactly() {
-  local expected_tag="$1"
-
-  if [[ "$RUN_EXIT" -eq 0 ]]; then
-    pass "script exits 0"
-  else
-    fail "script exits 0 (got $RUN_EXIT)"
-    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
-  fi
-
-  assert_not_contains "$GH_LOG" "gh api" \
-    "does not list releases"
-  assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
-    "does not announce a fallback to the newest release"
-  assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
-    "reads the asset list of $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
-    "downloads $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
-    "downloads the .sha256 of $expected_tag"
-
-  if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 2 ]]; then
-    pass "downloads from no other release"
-  else
-    fail "downloads from no other release"
-    sed 's/^/    gh log: /' "$GH_LOG"
-  fi
-
-  if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
-    pass "extracted binary exists and is executable"
-  else
-    fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
-  fi
-
-  assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
-    "adds the install directory to \$GITHUB_PATH"
-}
 
 echo
 echo "Scenario AA: ACTION_REF is a commit SHA and version is v2.16.2; newer releases exist"
@@ -834,46 +863,120 @@ readonly releases_of_three_majors="$(releases_response \
   "$(release_entry v3.0.0)" \
   "$(release_entry v30.1.0)" \
   "$(release_entry v2.17.0)")"
+readonly releases_with_a_newer_v3_minor="$(releases_response \
+  "$(release_entry v4.0.0)" \
+  "$(release_entry v3.2.0)" \
+  "$(release_entry v3.1.2)" \
+  "$(release_entry v3.0.0)")"
 
 echo
-echo "Scenario AK: ACTION_REF is a commit SHA of the v3 action (Cargo.toml says 3.0.0); newer v3 and v4 releases exist"
+echo "Scenario AK: ACTION_REF is a commit SHA whose Cargo.toml says 3.0.0; newer v3 and v4 releases exist"
 SCENARIO_ACTION_VERSION="3.0.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-assert_installed_from_release_list "v3.0.2"
-assert_not_contains "$GH_LOG" "gh release download v4.0.0" \
-  "does not download the newer major (v4.0.0)"
-assert_not_contains "$GH_LOG" "gh release download v30.1.0" \
-  "does not download v30.1.0, whose tag merely starts with v3"
-assert_contains "$SANDBOX/stderr.log" "so the release follows the action's own major version, v3: the newest published v3.x.y release, v3.0.2, is installed" \
-  "the notice names the action's major and the release it picked"
+assert_installed_release_named_by_manifest_of_commit "$commit_sha_ref" "v3.0.0"
 
 echo
-echo "Scenario AL: ACTION_REF is a commit SHA of the v2 action; the same releases exist"
+echo "Scenario AL: ACTION_REF is a commit SHA whose Cargo.toml says 2.17.0; the same releases exist"
 SCENARIO_ACTION_VERSION="2.17.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-assert_installed_from_release_list "v2.17.0"
-assert_not_contains "$GH_LOG" "gh release download v3" \
-  "does not download a v3 release"
-assert_not_contains "$GH_LOG" "gh release download v4" \
-  "does not download a v4 release"
+assert_installed_release_named_by_manifest_of_commit "$commit_sha_ref" "v2.17.0"
 
 echo
-echo "Scenario AM: ACTION_REF is a commit SHA of the v5 action and no v5 release exists"
+echo "Scenario AM: ACTION_REF is a commit SHA whose Cargo.toml says 5.0.0 and v5.0.0 is not released (yet)"
 SCENARIO_ACTION_VERSION="5.0.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-assert_contains "$SANDBOX/stderr.log" "ERROR: the action at the ref '$commit_sha_ref' belongs to major version v5, and test-owner/test-repo has no published v5.x.y release with both" \
-  "says the action's own major has no release"
+assert_contains "$SANDBOX/stderr.log" "ERROR: could not look up release v5.0.0 (the version in the Cargo.toml of the action at the ref '$commit_sha_ref') of test-owner/test-repo, so nothing was installed." \
+  "says the release its Cargo.toml names could not be looked up"
+assert_contains "$SANDBOX/stderr.log" "gh reported: release not found" \
+  "includes gh's own error"
+assert_contains "$SANDBOX/stderr.log" "A release is published shortly after its release commit is merged, and gets its assets a few minutes later: if the ref is the release commit of v5.0.0, or a commit soon after it, run the job again." \
+  "says to run the job again when the release was just made"
 assert_contains "$SANDBOX/stderr.log" "set the action's 'version' input to the release to install" \
   "says to set the version input"
-assert_contains "$SANDBOX/stderr.log" "if the first v5.x.y release was just made, run the job again" \
-  "says to run the job again when the release was just made"
-assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+assert_not_contains "$SANDBOX/stderr.log" "is installed" \
   "announces no installed release"
-assert_not_contains "$GH_LOG" "gh release view" \
-  "looks no release of another major up"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases to find another one"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
 assert_failed_without_installing
+
+echo
+echo "Scenario BF: ACTION_REF is a commit SHA whose Cargo.toml says 3.1.2; v3.2.0 exists"
+SCENARIO_ACTION_VERSION="3.1.2" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+assert_installed_release_named_by_manifest_of_commit "$commit_sha_ref" "v3.1.2"
+assert_not_contains "$GH_LOG" "v3.2.0" \
+  "does not touch the newer release of the same major"
+
+echo
+echo "Scenario BG: ACTION_REF is a branch whose Cargo.toml says 3.1.2; v3.2.0 exists"
+SCENARIO_ACTION_VERSION="3.1.2" run_scenario "release-please--branches--main" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+assert_installed_release_named_by_manifest_with_notice "release-please--branches--main" "v3.1.2"
+assert_not_contains "$GH_LOG" "v3.2.0" \
+  "does not touch the newer release of the same major"
+
+for ref_that_is_no_full_sha in "177bf30" "177BF30C259B67837A30CE9D0AC741DF6F763D6B" "refs/heads/main" "v3-beta"; do
+  echo
+  echo "Scenario BM: ACTION_REF is $ref_that_is_no_full_sha, no full commit SHA, and its Cargo.toml says 3.1.2; v3.2.0 exists"
+  SCENARIO_ACTION_VERSION="3.1.2" run_scenario "$ref_that_is_no_full_sha" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+  assert_installed_release_named_by_manifest_with_notice "$ref_that_is_no_full_sha" "v3.1.2"
+done
+
+echo
+echo "Scenario BN: ACTION_REF is a SHA-256 commit SHA whose Cargo.toml says 3.1.2; v3.2.0 exists"
+readonly sha256_commit_ref="177bf30c259b67837a30ce9d0ac741df6f763d6b177bf30c259b67837a30ce9d"
+SCENARIO_ACTION_VERSION="3.1.2" run_scenario "$sha256_commit_ref" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+assert_installed_release_named_by_manifest_of_commit "$sha256_commit_ref" "v3.1.2"
+
+echo
+echo "Scenario BO: ACTION_REF is v3; v3 releases exist but none has both assets yet"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v4.0.0)" \
+  "$(release_entry v3.0.2 no-binary)" \
+  "$(release_entry v3.0.0 no-checksum)" \
+  "$(release_entry v2.17.0)")"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v3.x.y release with both pg-migration-lint-x86_64-linux.tar.gz and pg-migration-lint-x86_64-linux.tar.gz.sha256 assets" \
+  "says no v3 release has both assets"
+assert_not_contains "$GH_LOG" "gh release view" \
+  "looks no release up"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario BH: ACTION_REF is a major-version tag (v3) at a commit whose Cargo.toml says 3.1.2; v3.2.0 exists"
+SCENARIO_ACTION_VERSION="3.1.2" run_scenario "v3" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+assert_resolved_major_ref_to "v3.2.0"
+
+echo
+echo "Scenario BI: ACTION_REF is a commit SHA whose Cargo.toml says 3.1.2 and version is v3.0.0"
+SCENARIO_ACTION_VERSION="3.1.2" SCENARIO_VERSION="v3.0.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_v3_minor"
+
+assert_installed_exactly "v3.0.0"
+
+for version_below_minimum in "2.15.0" "2.15.9" "1.0.0" "0.0.1"; do
+  echo
+  echo "Scenario BJ: ACTION_REF is a commit SHA whose Cargo.toml says $version_below_minimum, older than the oldest release the action can run"
+  SCENARIO_ACTION_VERSION="$version_below_minimum" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the Cargo.toml of the action at the ref '$commit_sha_ref' names version $version_below_minimum, but the action cannot run a release older than v2.16.0" \
+    "says the version of the Cargo.toml is below the minimum"
+  assert_contains "$SANDBOX/stderr.log" "Set the action's 'version' input to v2.16.0 or newer" \
+    "says to set the version input"
+  assert_stopped_before_any_gh_call
+done
+
+echo
+echo "Scenario BK: ACTION_REF is a commit SHA whose Cargo.toml says 2.16.0, the oldest release the action can run"
+SCENARIO_ACTION_VERSION="2.16.0" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
+
+assert_installed_release_named_by_manifest_of_commit "$commit_sha_ref" "v2.16.0"
 
 echo
 echo "Scenario AN: ACTION_REF is a commit SHA of the v5 action, no v5 release exists, and version is v3.0.0"
@@ -885,8 +988,8 @@ echo
 echo "Scenario AO: ACTION_REF is a commit SHA and the checkout has no Cargo.toml"
 SCENARIO_ACTION_MANIFEST="absent" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-assert_contains "$SANDBOX/stderr.log" "the action's own major version could not be read from the Cargo.toml of its checkout" \
-  "says the action's major is unknown"
+assert_contains "$SANDBOX/stderr.log" "the action's own version could not be read from the Cargo.toml of its checkout" \
+  "says the action's version is unknown"
 assert_contains "$SANDBOX/stderr.log" "Set the action's 'version' input to the release to install" \
   "says to set the version input"
 assert_stopped_before_any_gh_call
@@ -899,15 +1002,15 @@ assert_resolved_major_ref_to "v3.0.2"
 
 echo
 echo "Scenario AQ: ACTION_REF is a branch and the checkout holds this repository's own Cargo.toml"
-SCENARIO_ACTION_MANIFEST="$repo_root/Cargo.toml" run_scenario "main" "match" "Linux" "X64" "[]"
+SCENARIO_ACTION_MANIFEST="$repo_root/Cargo.toml" SCENARIO_RELEASE_VIEW_ERROR="release lookup is not part of this scenario" run_scenario "main" "match" "Linux" "X64" "[]"
 
-major_read_by_script="$(sed -En 's/.*belongs to major version (v[0-9]+), and test-owner\/test-repo has no published v[0-9]+\.x\.y release.*/\1/p' "$SANDBOX/stderr.log")"
-major_reported_by_cargo="v$(cargo metadata --no-deps --format-version 1 --manifest-path "$repo_root/Cargo.toml" \
-  | jq -r '.packages[] | select(.name == "pg-migration-lint") | .version | split(".")[0]')"
-if [[ -n "$major_read_by_script" && "$major_read_by_script" == "$major_reported_by_cargo" ]]; then
-  pass "reads the major version that cargo metadata reports from the repository's Cargo.toml"
+release_read_by_script="$(sed -En 's/.*resolves to the release that the Cargo.toml at that ref names, (v[0-9.]+), which this run looks up.*/\1/p' "$SANDBOX/stderr.log")"
+release_reported_by_cargo="v$(cargo metadata --no-deps --format-version 1 --manifest-path "$repo_root/Cargo.toml" \
+  | jq -r '.packages[] | select(.name == "pg-migration-lint") | .version')"
+if [[ -n "$release_read_by_script" && "$release_read_by_script" == "$release_reported_by_cargo" ]]; then
+  pass "reads the version that cargo metadata reports from the repository's Cargo.toml"
 else
-  fail "reads the major version that cargo metadata reports from the repository's Cargo.toml (script: '$major_read_by_script', cargo metadata: '$major_reported_by_cargo')"
+  fail "reads the version that cargo metadata reports from the repository's Cargo.toml (script: '$release_read_by_script', cargo metadata: '$release_reported_by_cargo')"
   sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
 fi
 assert_failed_without_installing
@@ -966,18 +1069,28 @@ version = "9.0.0"
 MANIFEST
 
 for manifest_of_v3 in \
-  prerelease \
-  build-metadata \
   crlf \
   version-prefixed-key \
   multi-line-array \
   multi-line-inline-table-in-another-table \
   version-key-twice; do
   echo
-  echo "Scenario AR: ACTION_REF is a commit SHA and the checkout's Cargo.toml is the $manifest_of_v3 one of a v3 package"
+  echo "Scenario AR: ACTION_REF is a commit SHA and the checkout's Cargo.toml is the $manifest_of_v3 one of a 3.0.0 package"
   SCENARIO_ACTION_MANIFEST="$manifest_fixtures/$manifest_of_v3.toml" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-  assert_installed_from_release_list "v3.0.2"
+  assert_installed_release_named_by_manifest_of_commit "$commit_sha_ref" "v3.0.0"
+done
+
+for manifest_version_with_suffix in "prerelease:3.1.0-rc.1" "build-metadata:3.1.0+build.5"; do
+  echo
+  echo "Scenario BL: ACTION_REF is a commit SHA and the version in the checkout's Cargo.toml has a suffix (${manifest_version_with_suffix%%:*})"
+  SCENARIO_ACTION_MANIFEST="$manifest_fixtures/${manifest_version_with_suffix%%:*}.toml" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the Cargo.toml of the action at the ref '$commit_sha_ref' names version ${manifest_version_with_suffix#*:}, which is no release: a release is a plain X.Y.Z version, without a pre-release or build suffix." \
+    "says the version of the Cargo.toml names no release"
+  assert_contains "$SANDBOX/stderr.log" "Set the action's 'version' input to the release to install" \
+    "says to set the version input"
+  assert_stopped_before_any_gh_call
 done
 
 cat > "$manifest_fixtures/workspace-version-then-bin-table.toml" <<'MANIFEST'
@@ -1017,6 +1130,24 @@ version = "3.0.0"
 
 [package]
 name = "pg-migration-lint"
+MANIFEST
+
+cat > "$manifest_fixtures/major-with-leading-zero.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "03.0.0"
+MANIFEST
+
+cat > "$manifest_fixtures/minor-with-leading-zero.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "3.00.0"
+MANIFEST
+
+cat > "$manifest_fixtures/patch-with-leading-zero.toml" <<'MANIFEST'
+[package]
+name = "pg-migration-lint"
+version = "3.0.00"
 MANIFEST
 
 cat > "$manifest_fixtures/version-of-another-shape.toml" <<'MANIFEST'
@@ -1128,6 +1259,9 @@ for manifest_without_package_version in \
   workspace-version-then-indented-table \
   package-table-of-another-name \
   version-of-another-shape \
+  major-with-leading-zero \
+  minor-with-leading-zero \
+  patch-with-leading-zero \
   empty \
   dotted-version-key \
   version-inside-multi-line-basic-string \
@@ -1143,8 +1277,8 @@ for manifest_without_package_version in \
   echo "Scenario AS: ACTION_REF is a commit SHA and the checkout's Cargo.toml has no package version the script can read ($manifest_without_package_version)"
   SCENARIO_ACTION_MANIFEST="$manifest_fixtures/$manifest_without_package_version.toml" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_of_three_majors"
 
-  assert_contains "$SANDBOX/stderr.log" "the action's own major version could not be read from the Cargo.toml of its checkout" \
-    "says the action's major is unknown"
+  assert_contains "$SANDBOX/stderr.log" "the action's own version could not be read from the Cargo.toml of its checkout" \
+    "says the action's version is unknown"
   assert_contains "$SANDBOX/stderr.log" "Set the action's 'version' input to the release to install" \
     "says to set the version input"
   assert_stopped_before_any_gh_call

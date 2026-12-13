@@ -52,20 +52,31 @@ jobs:
 
 - **`fail-on: major`** -- The step fails when a finding has Major severity or higher, which blocks the pull request when branch protection requires the check. Without it the threshold is `critical`.
 
-The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) covers what the `@v2` tag follows and how to pin an exact release.
+The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) covers what the `@v2` tag follows and how to pin an exact release; the next section covers which release each kind of ref installs.
 
-### Pinning to a commit SHA
+### Which release each ref installs
 
-A commit SHA pins the action's code but names no release, so on its own it installs the binary of the newest release of the action's own major version on every run, and prints a notice saying so. The major version is the one in the `Cargo.toml` at that commit, which every release commit updates, so a commit on `main` belongs to the release line of the last release before it and a new major release is never picked up; when that major version has no release yet, the run fails and asks for the `version` input. That holds for action code from 3.0.0 on: the action code of v2.17.0 and older installs the newest release of any major version for such a ref. Set the `version` input to pin the binary as well:
+The ref after `@` chooses the release whose binary the action installs:
+
+| Ref | Release installed |
+|---|---|
+| `@v2` (a major version) | The newest published release of that major. The only ref that follows new releases. |
+| `@v2.17.0` (an exact tag) | Exactly that release. |
+| a commit SHA | Exactly the release that `[package]` `version` in the `Cargo.toml` at that commit names: for the commit of a release tag, the tag's own release. |
+| a branch, such as `@main` | The release its `Cargo.toml` names, which is the last release made from the branch, not a build of the branch. |
+
+So a commit SHA pins the action's code and the binary together, and nothing changes until the SHA does:
 
 ```yaml
       - name: Lint migrations
-        uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v2.17.0 tag>
-        with:
-          version: v2.17.0
+        uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v3.0.0 tag> # v3.0.0
 ```
 
-The action then installs exactly that release and fails when it does not exist. Keep `version` on the same major version as the action code, and bump the two together.
+Dependabot and Renovate, when enabled for GitHub Actions, move such a pin to each new release in a pull request and keep the `# vX.Y.Z` comment up to date. A pin-update pull request opened in the minutes after a release, before its assets are uploaded, fails once with the run-again message; Renovate's `minimumReleaseAge` avoids that.
+
+Every release commit updates the version in `Cargo.toml` and nothing else changes it, so a commit between two releases installs the earlier one. For a full commit SHA the run names the release in a line of the job log; for a branch or any other such ref it prints a notice naming the release and saying that it is not a build of the ref. In the minutes after a release commit is merged its release or its binary may not be published yet: the run then fails and says to run the job again. That holds for action code from 3.0.0 on: the action code of v2.17.0 and older installs the newest release of any major version for a commit SHA or a branch, so set the `version` input with it.
+
+The `version` input chooses the release whatever the ref is: the action installs exactly that release and fails when it does not exist. The action code and the binary then come from different releases, so keep `version` on the same major version as the action code.
 
 The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit does not know it: the run only warns about an unexpected input and installs the release its ref leads to, for a commit SHA the newest one of any major version. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
 
@@ -78,7 +89,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`; see [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
-| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
+| `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
 
