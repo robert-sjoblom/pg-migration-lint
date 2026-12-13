@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM006
   severity: Info
-  message: "Column 'computed' on 'orders' uses function 'my_custom_func()' as default. If this function is volatile (the default for user-defined functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead of a cheap catalog-only change. Verify the function's volatility classification."
+  message: "Column 'computed' on 'orders' uses function 'my_custom_func()' as default. If this function is volatile (the default for user-defined functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead of a cheap catalog-only change. Verify the function's volatility classification. The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

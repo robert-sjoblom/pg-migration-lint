@@ -63,7 +63,10 @@ pub(super) fn check(
                 )
             };
 
-            findings.push(rule.make_finding(message, ctx.file, &stmt.span));
+            findings.push(ctx.with_unseen_table_note(
+                &dt.name,
+                rule.make_finding(message, ctx.file, &stmt.span),
+            ));
         }
     }
 
@@ -175,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn test_drop_cascade_nonexistent_no_finding() {
+    fn test_drop_cascade_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/010.sql");
@@ -187,6 +190,6 @@ mod tests {
         ))];
 
         let findings = rule_id().check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 }

@@ -63,6 +63,8 @@ pub enum IrNode<N = ResolvedName> {
     RenameIndex { index, new_name },
     RenameConstraint { table, old_name, new_name },
     TransactionControl(TransactionControl),  // Begin | Commit | Rollback
+    CreateTableAs { name, if_not_exists },  // CREATE TABLE ... AS, SELECT ... INTO, CREATE MATERIALIZED VIEW
+    CreateOtherRelation { name },       // CREATE VIEW, CREATE SEQUENCE, CREATE FOREIGN TABLE, CREATE TYPE ... AS (...)
     Ignored { raw_sql: String },        // Parsed but not relevant (GRANT, COMMENT ON)
     Unparseable { raw_sql: String },
 }
@@ -99,6 +101,7 @@ Built by replaying migrations in order. Represents schema state at each migratio
 pub struct Catalog {
     tables: HashMap<RelationName, TableState>,
     index_to_table: HashMap<RelationName, RelationName>,  // index → owning table, both in the table's schema
+    seen_without_state: HashSet<RelationName>,  // names the history used that `tables` no longer or never holds
 }
 
 pub struct TableState {
@@ -129,6 +132,7 @@ The catalog tracks:
 - Partitions: `PARTITION BY` sets `is_partitioned` and `partition_by`. `PARTITION OF` (which copies the parent's columns) and `ATTACH PARTITION` set the child's `parent_table`, and `DETACH PARTITION` clears it. `ALTER INDEX ... ATTACH PARTITION` sets the parent index's `only` (ON ONLY) flag to false. Dropping a partitioned parent drops its partitions too
 - Table, column and index renames. A renamed table stays in its schema and its partitions' `parent_table` follows it. A renamed column is renamed in its table's indexes, constraints and partition key. A table or index rename PostgreSQL rejects because the new name is taken changes nothing
 - Temporary tables: a `CREATE TEMPORARY TABLE` and its indexes are keyed in the schema `pg_temp` (`RelationName::is_temporary`), so they share no names with permanent relations, and `replay::end_session` removes them when their unit ends. `catalog_after` of a linted unit still has them. `CREATE TEMPORARY TABLE ... AS` is not a `CreateTable` node and is not tracked
+- Seen relations: `has_seen_relation(name)` is true for a table or index the catalog holds, a permanent table it held and then dropped or renamed away, a relation made by `IrNode::CreateTableAs` or `IrNode::CreateOtherRelation`, which gets no `TableState` (#437), and the name `ALTER TABLE ... RENAME TO` gives such a relation. A name it is false for belongs to a table from before the history, an unseen table
 - `DROP SCHEMA ... CASCADE`, which drops every table in the schema. Without CASCADE it changes nothing
 
 **Single-pass replay strategy**: The pipeline iterates through migration history once. For each unit:
@@ -162,12 +166,15 @@ pub struct LintContext<'a> {
     pub catalog_before: &'a Catalog,  // State BEFORE applying current unit
     pub catalog_after: &'a Catalog,   // State AFTER applying current unit
     pub tables_created_in_change: &'a HashSet<RelationName>,  // For "new table" detection
+    pub named_like_temporary_tables_of_unit: HashSet<RelationName>,  // unqualified names the unit also creates a temporary table under: never unseen
     pub transaction_mode: TransactionMode,  // From MigrationUnit metadata
     pub file: &'a Path,
 }
 ```
 
 Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). The two-catalog approach enables single-pass replay without needing separate replay runs.
+
+"Existing table" is decided in one place, `LintContext::is_existing_table`: not created in the change (`is_created_in_change`), and either in `catalog_before` or unseen (`is_unseen_table`: not a `pg_temp` name, not an unqualified name the unit creates a temporary table under in another statement (`named_like_temporary_tables_of_unit`, which `pipeline::run_rules` fills from `IrNode::table_names`, so `DROP TABLE IF EXISTS tmp_ids; CREATE TEMPORARY TABLE tmp_ids (...)` is silent), and neither catalog has seen a relation of that name, so the table was there before the history starts). The catalogs hold nothing about an unseen table. A rule that reports a statement because its table is existing passes its finding through `ctx.with_unseen_table_note(..)`, which appends the one sentence saying the linter has not seen the table created and sets `Finding::has_unseen_table_note`; `alter_table_check` and `existing_table_check` do it for the rules built on them. `group_repeated_findings` never merges a finding that has the note with one that does not. A rule that reports what the catalog shows (constraints a `DROP COLUMN` removes, a redundant index, a `USING INDEX` target) stays silent on an unseen table. Both answers are per unit, not per statement. PGM504 alone judges an unseen table by the state just before its statement (`is_unseen_table_before` with `replay::map_with_state_before_if_needed`), so the rename-away in a table swap is reported; the pipeline adds a name a unit renames a created table to to `tables_created_in_change` after that unit's rules have run. The parser builds `AlterTable` and `RenameColumn` only for statements written for a table (`ALTER VIEW`, `ALTER FOREIGN TABLE`, `ALTER SEQUENCE`, `ALTER TYPE` and `ALTER MATERIALIZED VIEW` are `Ignored`). SPEC §4.2 "Existing, new and unseen tables" lists every rule and the known limitations. `src/rules/unseen_table_tests.rs` covers them together.
 
 A rule that needs the schema as it stands just before one statement, rather than before or after the whole unit, gets it from `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`. `src/rules/using_index.rs` uses it to resolve the index of `ADD PRIMARY KEY` / `ADD UNIQUE ... USING INDEX` (PGM016, PGM017, PGM107), `src/rules/drop_column_check.rs` to read the constraints a `DROP COLUMN` removes as the unit's earlier statements leave them (PGM010, PGM011; a constraint the statement itself drops by name is not reported), PGM501 to find the index a `DROP INDEX`, `DROP CONSTRAINT` or `DROP COLUMN` drops (renamed or created earlier in the unit) and the statement that ends a foreign key's coverage, and PGM505 to tell an `ADD COLUMN` that adds a column, whose later rename in the unit it does not report, from an `ADD COLUMN IF NOT EXISTS` of a column the table has. No rule skips a statement because PostgreSQL rejects it: replay leaves such a statement out where the catalog shows the rejection (a rename or `CREATE INDEX` onto a taken name, `DROP INDEX` of a constraint's index, `USING INDEX` of another table's index), and each rule reports it as it would a statement PostgreSQL accepts. `UsingIndex::in_catalog` takes an index of another table for the altered table's own.
 
@@ -269,7 +276,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 - `assert_table("orders")` / `assert_no_table("audit.orders")`
 - `assert_partition_children("parent", &["child"])` - compared as sets
 - `assert_index_owner("idx_status", "orders")` / `assert_index_unregistered("idx_status")` - index names are bare
-- `assert_same_state_as(&expected)` - same tables, in the same state, and the same index registrations
+- `assert_same_state_as(&expected)` - same tables, in the same state, the same index registrations and the same names seen without state
 
 ### Test Fixture Repos
 
@@ -294,6 +301,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `schema-qualified/` - Schema-qualified names and cross-schema references
 - `suppressed/` - All violations suppressed, expect 0 findings
 - `transaction-modes/` - `[migrations] transaction_mode`: a file that holds one `CREATE INDEX CONCURRENTLY` (PGM003 under `one_transaction_per_file` only) and a file that holds a `SET` before one (PGM003 under `one_transaction_per_file` and under `one_query_per_file`, which is also the run without the key, not under `one_statement_at_a_time`)
+- `unseen-tables/` - A history that starts after its first tables exist, run through the binary by `tests/unseen_tables.rs` as text and SARIF: a finding with the unseen-table note, a suppressed one, a file whose findings with and without the note group separately, two table swaps, `CREATE TABLE IF NOT EXISTS` of an unseen name, `ALTER TABLE` on a view and a sequence the history creates (no finding), and `DROP TABLE IF EXISTS` of a name before the `CREATE TEMP TABLE` of it (no finding)
 - `unpadded-versions/` - File order: `V10__index_orders.sql` indexes without CONCURRENTLY the table `V2__create_orders.sql` creates, and gets PGM001 because `V2` is replayed before `V10`
 
 ## Important Constraints

@@ -161,10 +161,13 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
     match node {
         NodeEnum::CreateStmt(create) => vec![convert_create_table(create, raw_sql)],
         NodeEnum::AlterTableStmt(alter) => {
-            if alter.objtype() == pg_query::protobuf::ObjectType::ObjectIndex {
-                convert_alter_index(alter, raw_sql)
-            } else {
-                vec![convert_alter_table(alter, raw_sql)]
+            use pg_query::protobuf::ObjectType;
+            match alter.objtype() {
+                ObjectType::ObjectTable => vec![convert_alter_table(alter, raw_sql)],
+                ObjectType::ObjectIndex => convert_alter_index(alter, raw_sql),
+                _ => vec![IrNode::Ignored {
+                    raw_sql: raw_sql.to_string(),
+                }],
             }
         }
         NodeEnum::IndexStmt(idx) => vec![convert_create_index(idx)],
@@ -178,12 +181,80 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
         NodeEnum::VacuumStmt(vacuum) => convert_vacuum_stmt(vacuum),
         NodeEnum::ReindexStmt(reindex) => vec![convert_reindex_stmt(reindex)],
         NodeEnum::TransactionStmt(transaction) => convert_transaction_stmt(transaction, raw_sql),
+        NodeEnum::CreateTableAsStmt(create_as) => {
+            vec![convert_into_clause(
+                create_as.into.as_deref(),
+                create_as.if_not_exists,
+                raw_sql,
+            )]
+        }
+        NodeEnum::SelectStmt(select) if select.into_clause.is_some() => {
+            vec![convert_into_clause(
+                select.into_clause.as_deref(),
+                false,
+                raw_sql,
+            )]
+        }
+        NodeEnum::ViewStmt(view) => {
+            vec![convert_create_other_relation(view.view.as_ref(), raw_sql)]
+        }
+        NodeEnum::CreateSeqStmt(sequence) => vec![convert_create_other_relation(
+            sequence.sequence.as_ref(),
+            raw_sql,
+        )],
+        NodeEnum::CreateForeignTableStmt(foreign) => vec![convert_create_other_relation(
+            foreign
+                .base_stmt
+                .as_ref()
+                .and_then(|base| base.relation.as_ref()),
+            raw_sql,
+        )],
+        NodeEnum::CompositeTypeStmt(composite) => vec![convert_create_other_relation(
+            composite.typevar.as_ref(),
+            raw_sql,
+        )],
         NodeEnum::DoStmt(_) => vec![IrNode::Unparseable {
             raw_sql: raw_sql.to_string(),
         }],
         _ => vec![IrNode::Ignored {
             raw_sql: raw_sql.to_string(),
         }],
+    }
+}
+
+/// The `IrNode::CreateTableAs` for the relation an `INTO` clause names: the
+/// target of `CREATE TABLE ... AS`, `CREATE MATERIALIZED VIEW` or
+/// `SELECT ... INTO`. `IrNode::Ignored` when the clause names no relation.
+fn convert_into_clause(
+    into: Option<&pg_query::protobuf::IntoClause>,
+    if_not_exists: bool,
+    raw_sql: &str,
+) -> IrNode<QualifiedName> {
+    match into.and_then(|into| into.rel.as_ref()) {
+        Some(relation) => IrNode::CreateTableAs {
+            name: relation_to_qualified_name(Some(relation)),
+            if_not_exists,
+        },
+        None => IrNode::Ignored {
+            raw_sql: raw_sql.to_string(),
+        },
+    }
+}
+
+/// The `IrNode::CreateOtherRelation` for the relation a `CREATE VIEW`,
+/// `CREATE SEQUENCE`, `CREATE FOREIGN TABLE` or `CREATE TYPE ... AS (...)`
+/// names. `IrNode::Ignored` when the statement names none.
+fn convert_create_other_relation(
+    relation: Option<&pg_query::protobuf::RangeVar>,
+    raw_sql: &str,
+) -> IrNode<QualifiedName> {
+    match relation {
+        Some(relation) => IrNode::CreateOtherRelation {
+            name: relation_to_qualified_name(Some(relation)),
+        },
+        None => IrNode::Ignored {
+            raw_sql: raw_sql.to_string(),
+        },
     }
 }
 
@@ -962,7 +1033,9 @@ fn convert_rename_stmt(
                 new_name: rename.newname.clone(),
             }
         }
-        pg_query::protobuf::ObjectType::ObjectColumn => {
+        pg_query::protobuf::ObjectType::ObjectColumn
+            if rename.relation_type() == pg_query::protobuf::ObjectType::ObjectTable =>
+        {
             let table = relation_to_qualified_name(rename.relation.as_ref());
             IrNode::RenameColumn {
                 table,

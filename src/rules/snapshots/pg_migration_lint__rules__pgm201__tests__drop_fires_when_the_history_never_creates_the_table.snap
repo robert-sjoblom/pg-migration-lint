@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm201.rs
+expression: findings
+---
+- rule_id: PGM201
+  severity: Minor
+  message: "DROP TABLE 'orders' removes an existing table. This is irreversible and all data will be lost. The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

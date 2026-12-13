@@ -1,0 +1,172 @@
+---
+source: src/rules/unseen_table_tests.rs
+expression: findings
+---
+- rule_id: PGM001
+  severity: Critical
+  message: "CREATE INDEX on existing table 'legacy' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 1
+  end_line: 1
+- rule_id: PGM004
+  severity: Critical
+  message: "DETACH PARTITION on existing partitioned table 'legacy_parent' without CONCURRENTLY acquires ACCESS EXCLUSIVE on the entire table, blocking all reads and writes. Use DETACH PARTITION ... CONCURRENTLY (PostgreSQL 14+). The linter has not seen 'legacy_parent' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 2
+  end_line: 2
+- rule_id: PGM005
+  severity: Major
+  message: "ATTACH PARTITION of existing table 'legacy_2021' to 'legacy_parent' will scan the entire child table under ACCESS EXCLUSIVE lock to verify the partition bound. Add a CHECK constraint mirroring the partition bound, validate it separately, then attach. The linter has not seen 'legacy_2021' created in the migration history: it assumes the table exists and knows nothing else about it. The linter has not seen 'legacy_parent' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 3
+  end_line: 3
+- rule_id: PGM006
+  severity: Critical
+  message: "Adding column 'token' to 'legacy' with the volatile default 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 4
+  end_line: 4
+- rule_id: PGM007
+  severity: Critical
+  message: "The linter cannot tell whether changing column type on existing table 'legacy' ('note': unknown → varchar(200)) rewrites the table, because it does not know the column's current type. The change rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one of the safe casts, such as widening a varchar. For large tables, a rewrite causes extended downtime. Consider creating a new column, backfilling, and swapping instead. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 5
+  end_line: 5
+- rule_id: PGM008
+  severity: Critical
+  message: "Adding NOT NULL column 'flag' to existing table 'legacy' without a DEFAULT will fail if the table has any rows. Add a DEFAULT value, or add the column as nullable and backfill. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 6
+  end_line: 6
+- rule_id: PGM009
+  severity: Info
+  message: "Dropping column 'obsolete' from existing table 'legacy'. The DDL is cheap but ensure no application code references this column. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 7
+  end_line: 7
+- rule_id: PGM013
+  severity: Critical
+  message: "SET NOT NULL on column 'note' of existing table 'legacy' requires an ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with NOT VALID, validate it, then set NOT NULL. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 8
+  end_line: 8
+- rule_id: PGM014
+  severity: Critical
+  message: "Adding FOREIGN KEY constraint on existing table 'legacy' without NOT VALID will scan the entire table while holding a SHARE ROW EXCLUSIVE lock on both the referencing and referenced tables. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a separate migration. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 9
+  end_line: 9
+- rule_id: PGM015
+  severity: Critical
+  message: "Adding CHECK constraint on existing table 'legacy' without NOT VALID will scan the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a separate migration. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 10
+  end_line: 10
+- rule_id: PGM016
+  severity: Critical
+  message: "ADD PRIMARY KEY on existing table 'legacy' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 11
+  end_line: 11
+- rule_id: PGM017
+  severity: Critical
+  message: "ADD UNIQUE on existing table 'legacy' without USING INDEX on column(s) [code]. Create a unique index CONCURRENTLY first, then use ADD CONSTRAINT ... UNIQUE USING INDEX. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 12
+  end_line: 12
+- rule_id: PGM018
+  severity: Critical
+  message: "CLUSTER on table 'legacy' USING 'legacy_pkey' rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 13
+  end_line: 13
+- rule_id: PGM019
+  severity: Critical
+  message: "Adding EXCLUDE constraint on existing table 'legacy' acquires ACCESS EXCLUSIVE lock and scans all rows. There is no online alternative — consider scheduling this during a maintenance window. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 14
+  end_line: 14
+- rule_id: PGM020
+  severity: Minor
+  message: "DISABLE TRIGGER ALL on table 'legacy' suppresses all triggers including foreign key enforcement. If this is not re-enabled in the same migration, referential integrity guarantees are lost. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 15
+  end_line: 15
+- rule_id: PGM021
+  severity: Critical
+  message: "VACUUM FULL on table 'legacy' rewrites the entire table under ACCESS EXCLUSIVE lock, blocking all reads and writes. Use pg_repack or pg_squeeze for online compaction. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 16
+  end_line: 16
+- rule_id: PGM024
+  severity: Major
+  message: "CREATE TABLE 'legacy_2022' PARTITION OF 'legacy_parent' acquires ACCESS EXCLUSIVE on 'legacy_parent' for the duration, blocking all reads and writes routed through it until commit. Create 'legacy_2022' as a standalone table and ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE EXCLUSIVE on the parent. The linter has not seen 'legacy_parent' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 17
+  end_line: 17
+- rule_id: PGM201
+  severity: Minor
+  message: "DROP TABLE 'legacy_old' removes an existing table. This is irreversible and all data will be lost. The linter has not seen 'legacy_old' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 18
+  end_line: 18
+- rule_id: PGM201
+  severity: Minor
+  message: "DROP TABLE 'legacy_older' removes an existing table. This is irreversible and all data will be lost. The linter has not seen 'legacy_older' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 19
+  end_line: 19
+- rule_id: PGM202
+  severity: Major
+  message: "DROP TABLE CASCADE on 'legacy_older' will silently drop dependent objects. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected. The linter has not seen 'legacy_older' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 19
+  end_line: 19
+- rule_id: PGM203
+  severity: Minor
+  message: "TRUNCATE TABLE 'legacy_log' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers. The linter has not seen 'legacy_log' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 20
+  end_line: 20
+- rule_id: PGM203
+  severity: Minor
+  message: "TRUNCATE TABLE 'legacy_audit' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers. The linter has not seen 'legacy_audit' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 21
+  end_line: 21
+- rule_id: PGM204
+  severity: Major
+  message: "TRUNCATE TABLE 'legacy_audit' CASCADE silently extends to all tables with foreign key references to 'legacy_audit', and recursively to their dependents. Verify the full cascade chain is intentionally truncated. The linter has not seen 'legacy_audit' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 21
+  end_line: 21
+- rule_id: PGM302
+  severity: Minor
+  message: "UPDATE on existing table 'legacy' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 22
+  end_line: 22
+- rule_id: PGM302
+  severity: Major
+  message: "DELETE FROM without a WHERE clause on existing table 'legacy' in a migration. It deletes every row of the table in one statement, holding the row locks until the transaction ends and generating WAL for every row. Add a WHERE clause, or delete in batches if every row must go. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 23
+  end_line: 23
+- rule_id: PGM501
+  severity: Major
+  message: "Foreign key on 'legacy(owner_id)' has no covering index that the linter knows of. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 9
+  end_line: 9
+- rule_id: PGM504
+  severity: Major
+  message: "Renaming existing table 'legacy_names' to 'legacy_labels' will break all queries, views, and functions referencing the old name. The linter has not seen 'legacy_names' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 24
+  end_line: 24
+- rule_id: PGM505
+  severity: Major
+  message: "Renaming column 'note' to 'remark' on existing table 'legacy' will break queries referencing the old column name. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 25
+  end_line: 25

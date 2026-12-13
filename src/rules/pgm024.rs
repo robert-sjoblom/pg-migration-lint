@@ -48,7 +48,8 @@ pub(super) fn check(
                         ),
                         None => rule.make_finding(message, ctx.file, &stmt.span),
                     };
-                    finding.with_dedup_key(parent.key)
+                    ctx.with_unseen_relation_note(&parent.key, &parent.display_name, finding)
+                        .with_dedup_key(parent.key)
                 })
                 .collect::<Vec<_>>()
         })
@@ -612,6 +613,45 @@ mod tests {
             [
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS),
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS)
+            ]
+        );
+    }
+
+    #[test]
+    fn two_unseen_parents_locked_in_one_transaction_are_critical_with_the_unseen_table_note_last() {
+        let no_history = Catalog::new();
+        lint_ctx!(ctx, &no_history, &no_history, "migrations/010.sql", txn: true);
+        let findings = rule_id().check(
+            &normalized(parse_sql(
+                "CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM (1) TO (2);\n\
+                 CREATE TABLE audits_2025 PARTITION OF audits FOR VALUES FROM (1) TO (2);",
+            )),
+            &ctx,
+        );
+
+        let several_parents = "The same transaction takes ACCESS EXCLUSIVE on 2 partitioned \
+             parents ('events', 'audits') and holds each lock until it ends: each parent stays \
+             locked while the transaction waits for the next, and if a lock times out, the work \
+             on every parent rolls back. If these locks are acceptable, change one parent per \
+             transaction, for example one migration per parent.";
+        let note_for = |parent: &str| {
+            format!(
+                "{several_parents} The linter has not seen '{parent}' created in the migration \
+                 history: it assumes the table exists and knows nothing else about it."
+            )
+        };
+        assert_eq!(
+            lines_and_severities(&findings),
+            [(1, Severity::Critical), (2, Severity::Critical)]
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .map(several_parents_sentences)
+                .collect::<Vec<_>>(),
+            [
+                Some(note_for("events").as_str()),
+                Some(note_for("audits").as_str())
             ]
         );
     }

@@ -2105,3 +2105,172 @@ fn spike_pg18_constraint_syntax_shapes() {
         assert_eq!(alter.alter_inheritability, inheritability, "{sql}");
     }
 }
+
+fn first_statement(sql: &str) -> pg_query::NodeEnum {
+    let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
+    result.protobuf.stmts[0]
+        .stmt
+        .as_ref()
+        .and_then(|stmt| stmt.node.clone())
+        .expect("a statement")
+}
+
+#[test]
+fn spike_alter_statements_carry_the_object_type_they_were_written_for() {
+    use pg_query::NodeEnum;
+    use pg_query::protobuf::ObjectType;
+
+    for (sql, objtype) in [
+        ("ALTER TABLE t ADD COLUMN n text;", ObjectType::ObjectTable),
+        (
+            "ALTER TABLE ONLY t ALTER COLUMN n TYPE bigint;",
+            ObjectType::ObjectTable,
+        ),
+        (
+            "ALTER TYPE address ALTER ATTRIBUTE zip TYPE varchar(10);",
+            ObjectType::ObjectType,
+        ),
+        (
+            "ALTER TYPE address DROP ATTRIBUTE street;",
+            ObjectType::ObjectType,
+        ),
+        (
+            "ALTER FOREIGN TABLE remote_orders ADD COLUMN n text NOT NULL;",
+            ObjectType::ObjectForeignTable,
+        ),
+        (
+            "ALTER VIEW order_names ALTER COLUMN name SET DEFAULT 'x';",
+            ObjectType::ObjectView,
+        ),
+        (
+            "ALTER MATERIALIZED VIEW totals SET (fillfactor = 70);",
+            ObjectType::ObjectMatview,
+        ),
+        (
+            "ALTER SEQUENCE order_no OWNER TO app;",
+            ObjectType::ObjectSequence,
+        ),
+        (
+            "ALTER INDEX idx SET (fillfactor = 70);",
+            ObjectType::ObjectIndex,
+        ),
+    ] {
+        let NodeEnum::AlterTableStmt(alter) = first_statement(sql) else {
+            panic!("{sql}: not an AlterTableStmt");
+        };
+        assert_eq!(alter.objtype(), objtype, "{sql}");
+    }
+
+    for (sql, rename_type, relation_type) in [
+        (
+            "ALTER TABLE t RENAME TO u;",
+            ObjectType::ObjectTable,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER TABLE t RENAME COLUMN a TO b;",
+            ObjectType::ObjectColumn,
+            ObjectType::ObjectTable,
+        ),
+        (
+            "ALTER TABLE t RENAME CONSTRAINT a TO b;",
+            ObjectType::ObjectTabconstraint,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER VIEW v RENAME TO w;",
+            ObjectType::ObjectView,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER VIEW v RENAME COLUMN a TO b;",
+            ObjectType::ObjectColumn,
+            ObjectType::ObjectView,
+        ),
+        (
+            "ALTER MATERIALIZED VIEW v RENAME TO w;",
+            ObjectType::ObjectMatview,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER MATERIALIZED VIEW v RENAME COLUMN a TO b;",
+            ObjectType::ObjectColumn,
+            ObjectType::ObjectMatview,
+        ),
+        (
+            "ALTER FOREIGN TABLE f RENAME TO g;",
+            ObjectType::ObjectForeignTable,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER FOREIGN TABLE f RENAME COLUMN a TO b;",
+            ObjectType::ObjectColumn,
+            ObjectType::ObjectForeignTable,
+        ),
+        (
+            "ALTER SEQUENCE s RENAME TO r;",
+            ObjectType::ObjectSequence,
+            ObjectType::ObjectAccessMethod,
+        ),
+        (
+            "ALTER TYPE address RENAME ATTRIBUTE zip TO postcode;",
+            ObjectType::ObjectAttribute,
+            ObjectType::ObjectType,
+        ),
+        (
+            "ALTER INDEX i RENAME TO j;",
+            ObjectType::ObjectIndex,
+            ObjectType::ObjectAccessMethod,
+        ),
+    ] {
+        let NodeEnum::RenameStmt(rename) = first_statement(sql) else {
+            panic!("{sql}: not a RenameStmt");
+        };
+        assert_eq!(
+            (rename.rename_type(), rename.relation_type()),
+            (rename_type, relation_type),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn spike_statements_that_create_a_relation_other_than_a_table_name_it_in_a_range_var() {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::ViewStmt(view) = first_statement("CREATE OR REPLACE VIEW audit.v AS SELECT 1;")
+    else {
+        panic!("not a ViewStmt");
+    };
+    let view = view.view.expect("view name");
+    assert_eq!(
+        (view.schemaname.as_str(), view.relname.as_str()),
+        ("audit", "v")
+    );
+
+    let NodeEnum::CreateSeqStmt(sequence) = first_statement("CREATE SEQUENCE IF NOT EXISTS s;")
+    else {
+        panic!("not a CreateSeqStmt");
+    };
+    assert_eq!(sequence.sequence.expect("sequence name").relname, "s");
+
+    let NodeEnum::CreateForeignTableStmt(foreign) =
+        first_statement("CREATE FOREIGN TABLE f (id bigint) SERVER remote;")
+    else {
+        panic!("not a CreateForeignTableStmt");
+    };
+    let base = foreign.base_stmt.expect("base statement");
+    assert_eq!(base.relation.expect("foreign table name").relname, "f");
+
+    let NodeEnum::CompositeTypeStmt(composite) =
+        first_statement("CREATE TYPE address AS (street text, zip text);")
+    else {
+        panic!("not a CompositeTypeStmt");
+    };
+    assert_eq!(composite.typevar.expect("type name").relname, "address");
+
+    assert!(matches!(
+        first_statement("CREATE TYPE mood AS ENUM ('sad', 'ok');"),
+        NodeEnum::CreateEnumStmt(_)
+    ));
+}

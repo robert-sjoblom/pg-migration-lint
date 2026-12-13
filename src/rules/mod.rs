@@ -44,6 +44,8 @@ mod severity;
 #[cfg(test)]
 mod test_helpers;
 mod transaction_window;
+#[cfg(test)]
+mod unseen_table_tests;
 mod using_index;
 
 // 0xx — Unsafe DDL
@@ -140,7 +142,8 @@ pub trait Rule: Send + Sync {
 /// Controls which tables a rule considers "existing".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableScope {
-    /// Table must exist in catalog_before AND not appear in tables_created_in_change.
+    /// Table must be an existing one (`LintContext::is_existing_table`): in
+    /// catalog_before or unseen, AND not in tables_created_in_change.
     /// For locking/performance rules where brand-new tables are exempt.
     ExcludeCreatedInChange,
     /// Table must exist in catalog_before only.

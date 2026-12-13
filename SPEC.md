@@ -137,14 +137,16 @@ IR node types (non-exhaustive):
 | IR Node | Source AST |
 |---|---|
 | `CreateTable { name, columns, constraints, persistence, partition_by, partition_of }` | `CreateStmt` |
-| `AlterTable { name, only, actions[] }` | `AlterTableStmt` (objtype = ObjectTable); `only` is `ALTER TABLE ONLY` |
+| `CreateTableAs { name, if_not_exists }` | `CreateTableAsStmt` (`CREATE TABLE ... AS`, `CREATE MATERIALIZED VIEW`) and `SelectStmt` with an `INTO` clause, which has no `IF NOT EXISTS`; the relation's columns are not modelled (#437) |
+| `CreateOtherRelation { name }` | `ViewStmt` (`CREATE [OR REPLACE] VIEW`), `CreateSeqStmt`, `CreateForeignTableStmt` and `CompositeTypeStmt` (`CREATE TYPE ... AS (...)`): a relation that is not a table |
+| `AlterTable { name, only, actions[] }` | `AlterTableStmt` (objtype = ObjectTable); `only` is `ALTER TABLE ONLY`. An `AlterTableStmt` written for another kind of relation (`ALTER VIEW`, `ALTER MATERIALIZED VIEW`, `ALTER FOREIGN TABLE`, `ALTER SEQUENCE`, `ALTER TYPE ... ADD/ALTER/DROP ATTRIBUTE`) is `Ignored` |
 | `CreateIndex { index_name, table_name, columns, key_options, include_columns, unique, concurrent, if_not_exists, where_clause, only, access_method }` | `IndexStmt` |
 | `DropIndex { index_name, concurrent, if_exists }` | `DropStmt(OBJECT_INDEX)` |
 | `DropTable { name, if_exists, cascade }` | `DropStmt(OBJECT_TABLE)` |
 | `DropSchema { schema_name, cascade, if_exists }` | `DropStmt(OBJECT_SCHEMA)` |
 | `AlterIndexAttachPartition { parent_index_name, child_index_name }` | `AlterTableStmt` (objtype = ObjectIndex, AT_AttachPartition) |
 | `RenameTable { name, new_name }` | `RenameStmt` (ObjectTable) |
-| `RenameColumn { table, old_name, new_name }` | `RenameStmt` (ObjectColumn) |
+| `RenameColumn { table, old_name, new_name }` | `RenameStmt` (ObjectColumn, relation_type = ObjectTable); `RENAME COLUMN` of a view, materialized view or foreign table and `ALTER TYPE ... RENAME ATTRIBUTE` are `Ignored` |
 | `RenameIndex { index, new_name }` | `RenameStmt` (ObjectIndex) |
 | `RenameConstraint { table, old_name, new_name }` | `RenameStmt` (ObjectTabconstraint) |
 | `Cluster { table, index }` | `ClusterStmt` |
@@ -222,7 +224,10 @@ IndexState {
 
 - `CREATE TABLE` → insert into catalog; if `PARTITION OF`, record parent relationship
 - `CREATE TEMPORARY TABLE` → insert under the schema `pg_temp` (§3.2), where its indexes are registered too, so a temporary relation and a permanent one of the same name are separate entries and neither takes the other's name. At the end of the unit every table in `pg_temp` is removed with its indexes: PostgreSQL drops a temporary table at the end of its session, or of its transaction with `ON COMMIT DROP` (PostgreSQL documentation, `CREATE TABLE`; not measured in `verify/`), and replay takes each unit to run in a session of its own. `catalog_after` of a linted unit still has the unit's temporary tables; `catalog_before` of the next unit does not. An unlogged table is a permanent relation and stays
-- `DROP TABLE` → remove from catalog entirely; dropping a partitioned parent recursively removes its partitions, with or without CASCADE, as PostgreSQL does
+- `CREATE TABLE ... AS`, `SELECT ... INTO`, `CREATE MATERIALIZED VIEW` (`IrNode::CreateTableAs`) → no table: the relation's columns are not modelled (#437). The catalog records only that the history has seen the name (`Catalog::has_seen_relation`), so the relation is not taken for an unseen table (§4.2)
+- `CREATE VIEW`, `CREATE SEQUENCE`, `CREATE FOREIGN TABLE`, `CREATE TYPE ... AS (...)` (`IrNode::CreateOtherRelation`) → no table: the name is recorded as seen in the same way, because PostgreSQL lets `ALTER TABLE` address a view, a sequence and a foreign table. Dropping one is not replayed, so its name stays seen. The sequence behind a `serial` or identity column is not recorded
+- `ALTER TABLE ... RENAME TO` of a name that is seen and has no table in the catalog → the new name is recorded as seen too
+- `DROP TABLE` → remove from catalog entirely; the name of a permanent table stays a seen one (`Catalog::has_seen_relation`, §4.2), also after `DROP SCHEMA ... CASCADE` or a rename away from it; dropping a partitioned parent recursively removes its partitions, with or without CASCADE, as PostgreSQL does
 - `DROP SCHEMA ... CASCADE` → remove every table in the schema; without CASCADE → no change, as PostgreSQL rejects dropping a non-empty schema
 - `ALTER TABLE` → mutate existing entry; `ATTACH PARTITION` / `DETACH PARTITION` update parent-child tracking
 - `ALTER TABLE ... DROP COLUMN` → remove the column, every index whose columns or expressions reference it, and every constraint that involves it. An index, EXCLUDE or partition key expression element records the distinct columns it references, in order of first appearance, wherever they appear in it (under COLLATE, in subscripts, `ARRAY[...]`, IN lists, BETWEEN bounds, IS TRUE, named arguments, ROW, IS JSON or field selections), and `RENAME COLUMN` renames them there. A partial index whose WHERE clause references the dropped column is kept, though PostgreSQL drops it (#319, measured in `verify/tests/other/drop_column_expression_index.sql`)
@@ -244,7 +249,7 @@ IndexState {
 - Temporary tables are modelled per unit, from the `CREATE TEMPORARY TABLE` statement alone (§3.2):
   - A temporary table without `ON COMMIT DROP` lives until its session ends. A tool that applies several migrations over one connection leaves it, and its indexes, in place for the next migration, where a second `CREATE TEMPORARY TABLE` or `CREATE INDEX` of the same name fails with 42P07. Which tools do that is not measured; replay removes every temporary table when its unit ends.
   - Within a unit a temporary table stays to the end of the unit: a `COMMIT` that drops an `ON COMMIT DROP` table and a `ROLLBACK` that undoes its creation are not modelled, so an unqualified name after either still resolves to the temporary table.
-  - `CREATE TEMPORARY TABLE ... AS` and `SELECT ... INTO TEMPORARY` are not `CreateTable` nodes, so the table they create is not known to be temporary: its names resolve into `default_schema`, and a `CREATE INDEX` on it whose name a permanent relation has gets the `skipped` warning though PostgreSQL accepts it.
+  - `CREATE TEMPORARY TABLE ... AS` and `SELECT ... INTO TEMPORARY` are `CreateTableAs` nodes, not `CreateTable` nodes, so the table they create is not known to be temporary: its names resolve into `default_schema`, and a `CREATE INDEX` on it whose name a permanent relation has gets the `skipped` warning though PostgreSQL accepts it.
   - An unqualified index name resolves into `pg_temp` only when a `CREATE INDEX` or `ALTER INDEX ... RENAME TO` of the unit wrote it. The generated name of an unnamed index and the name of a constraint's index need the catalog, which normalization does not have, so `DROP INDEX` or `ALTER INDEX` of such an index of a temporary table resolves into `default_schema` and is replayed as a statement about the permanent index of that name, if there is one.
 
 ### 3.4 Changed file detection
@@ -286,17 +291,83 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 
 Rule sections define behaviour: severity, what triggers the rule, what does not, and the finding message. The rationale, worked examples and recommended fix for each rule live in exactly one place, `src/rules/docs/pgmXXX.md`, which is the rule's module doc, the body that `--explain` prints, and the source of its section in `docs/rules.md`. Each heading title here must equal the rule's `DESCRIPTION` and each Severity bullet must start with its `DEFAULT_SEVERITY`; `cargo test --features docgen` checks both.
 
+#### Existing, new and unseen tables
+
+Many rules report a statement only when its table is an *existing table*: one with rows to lock, scan, rewrite or lose. Every rule asks that question in one place, `LintContext::is_existing_table`, which sorts a table name into one of four cases:
+
+- **New**: a table the same set of changed files creates, with `CREATE TABLE`, `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW`. A `CREATE TABLE IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS ... AS` or `CREATE MATERIALIZED VIEW IF NOT EXISTS` of a table already in `catalog_before` creates nothing and does not make it new; with a name the catalog holds no table for, an unseen one included, it makes a new table, as nothing says the table is there. A name a changed file renames a new table to is new in the changed files after it (see "A table swap" below). A new table is never an existing table.
+- **In the history**: a table in `catalog_before` that is not new. It is an existing table, and the catalog holds its columns, indexes, constraints and partitioning.
+- **Unseen**: a table the linter has not seen created. It is not new, its name is not a temporary one (schema `pg_temp`, §3.3) nor an unqualified name the unit creates a temporary table under (below), and the replayed history has never had a relation of its name: no migration creates one, and none drops or renames one away. Such a table was there before the migration history starts: the history begins from a baseline taken elsewhere, or the table was made by hand or by another tool. It is an existing table (3.0; until then most rules skipped it), and the catalog holds nothing about it.
+- **Seen, with no table in the catalog**: a name the history has used that `catalog_before` holds no table for. A table an earlier migration dropped, the old name of a renamed table, a relation an earlier migration made with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW`, whose columns the catalog does not model (#437), a view, sequence, foreign table or composite type an earlier migration created (§3.3), an index the catalog holds, and the name any of these was renamed to with `ALTER TABLE ... RENAME TO`. It is not an existing table, as before 3.0: PostgreSQL rejects a statement on a dropped or renamed-away table, nothing is known about a relation made from a query, and the others are not tables. The new name of a table the unit itself renames is the same case (it is in `catalog_after` only), unless the renamed table is unseen: replay does not follow the rename of a table it does not hold, so the new name is unseen too.
+
+A dropped temporary table (§3.3) leaves no trace: its name is free for an unseen table of a later unit. A name written with the schema `pg_temp` is never unseen and never existing unless the catalog holds the table: a temporary table lives in one session, so none was there before the history starts. That covers `pg_temp.staging` after a `CREATE TEMPORARY TABLE staging AS ...`, which is not known to be temporary (§3.3), and the temporary table of an earlier migration.
+
+An unqualified name resolves into `pg_temp` only from the `CREATE TEMPORARY TABLE` of that name until the table is dropped or renamed (§3.2). Before and after that it resolves into `default_schema`, where the history usually has no table of the name:
+
+```sql
+DROP TABLE IF EXISTS tmp_ids;            -- not reported: tmp_ids is not unseen
+CREATE TEMPORARY TABLE tmp_ids (id bigint);
+```
+
+Such a name is not unseen anywhere in a unit that creates a temporary table under it with an unqualified `CREATE TEMPORARY TABLE`, in an earlier or a later statement: the statement is written for the temporary table (`LintContext::named_like_temporary_tables_of_unit`, which the pipeline fills from the unit's statements). This holds for every statement that names the table and so for every rule, `DROP TABLE`, `TRUNCATE` and `DELETE FROM` among them. When `catalog_before` holds a table of that name in `default_schema`, the statement is on that table and is reported as before, without the note. The name written with its schema (`DROP TABLE public.tmp_ids`) is a permanent table's and is unseen as any other, unless the same unit also writes it unqualified outside the temporary table's lifetime: the answer is one per name and unit.
+
+**Statements for other kinds of relation.** Only a statement written for a table is read as one on a table. `ALTER VIEW`, `ALTER MATERIALIZED VIEW`, `ALTER FOREIGN TABLE`, `ALTER SEQUENCE` and `ALTER TYPE` are ignored in every form (§3.2), so no rule reports them, on an unseen name or any other. `ALTER TABLE` is reported on an unseen name whatever kind of relation it has in the database, as the statement does not say: the history has to create the view, sequence or foreign table for the linter to know that it is not a table.
+
+**A table swap.** A rule gives a table name one answer for the whole unit, with these two exceptions for the file that replaces a table by renaming:
+
+```sql
+CREATE TABLE orders_new (id bigint PRIMARY KEY);
+ALTER TABLE orders RENAME TO orders_old;   -- PGM504, with the note when orders is unseen
+ALTER TABLE orders_new RENAME TO orders;
+DROP TABLE orders_old;                     -- PGM201 with the note when orders is unseen
+```
+
+- PGM504 judges whether the renamed table is unseen by the catalog just before its statement, so the rename of the unseen `orders` is reported though a later statement gives its name to the new table.
+- A name the unit renames a table to is not unseen for the unit's other statements, so statements on the replacement after the swap are not reported as on an unseen table. The rename of a relation made from a query (`CREATE TABLE orders_new AS ...`) counts, as replay records the new name as seen. In the changed files after this one the name is a new table's.
+
+**The unseen-table note.** The message of a finding that a rule reports on an unseen table because the table is an existing one ends with one more sentence, after a space, the same for every rule (`LintContext::with_unseen_table_note`):
+
+`The linter has not seen '{table}' created in the migration history: it assumes the table exists and knows nothing else about it.`
+
+`{table}` is the name as the finding's message writes it. The note is part of each finding's message, not shown once per table or file: suppression, per-table dedup and grouping (§7.3) all run after the rules, a grouped finding keeps each member's own message, and a SARIF result or review comment is read on its own line. A finding also records that it has the note (`Finding::has_unseen_table_note`), and grouping never puts a finding that has it in a group with one that does not (§7.3). PGM005 adds it for the child and for the parent, so its message can end with two notes. Rules that report a statement whatever its table (below) add no note.
+
+**What each rule does on an unseen table.** The catalog has no column types, nullability, indexes, constraints or partitioning to read, and no rule makes any up:
+
+| On an unseen table | Rules |
+|---|---|
+| Reported from the statement alone, with the note | PGM001, PGM004, PGM006, PGM008, PGM009, PGM014, PGM015, PGM016 and PGM017 without `USING INDEX`, PGM018, PGM019, PGM020 (at MINOR), PGM021, PGM024 for `CREATE TABLE ... PARTITION OF` an unseen parent, PGM201, PGM202, PGM203, PGM204, PGM302, PGM504, PGM505 |
+| Reported with the note, because the rule reports a statement unless the catalog shows what makes it safe, and for an unseen table it shows nothing | PGM005 (no validated CHECK is known on an unseen child), PGM007 (the old type is `unknown`, so no cast counts as safe, and the message says the linter cannot tell whether the change rewrites the table), PGM013 (no CHECK is known that proves the column not null), PGM501 (no covering index is known; the message says so) |
+| Not reported: the rule reports what the catalog shows the statement breaks, duplicates or locks | PGM002 (which table an index belongs to), PGM010 and PGM011 (the constraints a dropped column is part of), PGM016 and PGM017 with `USING INDEX` (the index, and for PGM016 its columns), PGM024 for `DROP TABLE` (whether the table is a partition), PGM107 with `USING INDEX` (the key columns' types), PGM508 (the table's other indexes) |
+| Unaffected: reports a statement whatever its table, or only tables the statement itself creates. No note | PGM003, PGM022, PGM101 to PGM109, PGM205, PGM401, PGM402, PGM403, PGM502, PGM503, PGM506, PGM509 |
+
+The partitioned-table variants of PGM001, PGM016 and PGM017 need `is_partitioned`, so an unseen table gets the plain-table message.
+
+**Known limitations**:
+
+- A table made where the linter cannot see it, by a `DO` block or a function the migration calls, is unseen: a later statement on it is reported as on an existing table, also when the same changed file made it. The note says why, and a suppression comment (§5) acknowledges it. There is no guard for this: the text of a `DO` block or a function call does not say which tables it creates.
+- A `CREATE TABLE ... AS` or `SELECT ... INTO` with `TEMPORARY` is not known to be temporary (§3.3, #366), so its name stays seen in `default_schema` after its unit.
+- `DROP TABLE` of an unseen table leaves no trace in the catalog, so a later statement on that name is still reported as on an unseen table, though PostgreSQL rejects it.
+- Replay keeps no state for an unseen table. What earlier migrations or the same file add to it is not recorded: not an index, not a CHECK constraint, not a column or its type. So PGM013 reports `SET NOT NULL` on an unseen table even when an earlier migration added and validated the CHECK that makes it safe, PGM007 reports a type change of a column even when an earlier migration added the column with a type that makes the cast safe, PGM005 reports an unseen child whose CHECK an earlier migration validated, and PGM501 reports a foreign key on an unseen table even when an earlier migration created the index that covers it.
+- `DROP INDEX` of an index on an unseen table is not reported by PGM002, also when an earlier migration created the index: the catalog does not record an index of a table it holds no state for, so nothing says which table the index belongs to.
+- In the file that swaps a table (above), only PGM504 judges the old table by the state before its statement. Any other statement on an unseen table before a later statement gives its name to a new table is not reported, as before 3.0: in `DROP TABLE orders; ALTER TABLE orders_new RENAME TO orders;` the drop of the unseen `orders` gets no PGM201. When the swapped table is in the history, statements on the replacement later in the same file are still reported as on the old table, as before 3.0.
+- A view, sequence or foreign table from before the history is unseen like a table, so `ALTER TABLE` on one is reported with the note. The sequence a `serial` or identity column creates is not recorded as seen either.
+- An unqualified name that means a temporary table of an earlier migration resolves into `default_schema` (§3.3), where it is unseen: a statement on it is reported with the note unless it writes `pg_temp.`.
+- A unit that creates a temporary table under an unqualified name and, before the `CREATE TEMPORARY TABLE` or after the temporary table is gone, works on a permanent table of that name from before the history gets no finding for those statements when it writes the name unqualified. A temporary table made with `CREATE TEMPORARY TABLE ... AS` needs no such rule: its name is a new table's in `default_schema` (§3.3).
+- A group (§7.3) holds only findings with the note or only findings without it, and a reporter that shows one location per finding shows the message of the group's first line. For a group with the note, that message and its note name the table of the first line; the group's other lines are on other unseen tables, which only SARIF names, in each location's own message.
+- There is no configuration switch for this behaviour. A baseline schema file (#513) is the way to give the linter the tables it has not seen.
+
 #### PGM001 — Missing `CONCURRENTLY` on `CREATE INDEX`
 
 - **Severity**: CRITICAL
-- **Triggers**: `CREATE INDEX` on a table that exists in the catalog AND is not created in the same set of changed files.
-- **Logic**: If the target table appears in a `CREATE TABLE` within the changed files, the index is on a new table → no finding. Otherwise, `CONCURRENTLY` is required.
+- **Triggers**: `CREATE INDEX` on an existing table (§4.2).
+- **Logic**: If the target table appears in a `CREATE TABLE` within the changed files, the index is on a new table → no finding. On a table in the history or an unseen table (§4.2), `CONCURRENTLY` is required. An unseen table gets the non-partitioned message, with the unseen-table note.
 - **Message**: `CREATE INDEX on existing table '{table}' should use CONCURRENTLY to avoid holding an exclusive lock.`
 
 #### PGM002 — Missing `CONCURRENTLY` on `DROP INDEX`
 
 - **Severity**: MAJOR
-- **Triggers**: `DROP INDEX` without `CONCURRENTLY`, where the index belongs to an existing table (same logic as PGM001).
+- **Triggers**: `DROP INDEX` without `CONCURRENTLY`, where the catalog places the index on a table that is not created in the same set of changed files.
+- **Does not fire when**: the catalog does not have the index. That includes every index of an unseen table (§4.2): the statement names no table, so nothing says whether the index is on an existing table or on one the changed files create.
 - **Message (non-partitioned)**: `DROP INDEX '{index}' on existing table '{table}' should use CONCURRENTLY to avoid holding an exclusive lock.`
 - **Message (partitioned parent)**: `DROP INDEX '{index}' on partitioned table '{table}' will lock all partitions. CONCURRENTLY is not supported for partitioned parent indexes.`
 - **Partition behavior**:
@@ -323,18 +394,18 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM004 — `DETACH PARTITION` on existing table without `CONCURRENTLY`
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... DETACH PARTITION child` without `CONCURRENTLY`, where the parent table exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `ALTER TABLE ... DETACH PARTITION child` without `CONCURRENTLY`, where the parent is an existing table (§4.2).
 - **Safe alternative**: Use `DETACH PARTITION ... CONCURRENTLY` (PostgreSQL 14+), which uses SHARE UPDATE EXCLUSIVE instead, allowing concurrent reads and writes.
 - **Does not fire when**:
   - `CONCURRENTLY` is present
   - The parent table is created in the same set of changed files
-  - The parent table does not exist in `catalog_before`
+  - The history has seen the parent's name and holds no table for it (§4.2)
 - **Message**: `DETACH PARTITION on existing partitioned table '{table}' without CONCURRENTLY acquires ACCESS EXCLUSIVE on the entire table, blocking all reads and writes. Use DETACH PARTITION ... CONCURRENTLY (PostgreSQL 14+).`
 
 #### PGM005 — `ATTACH PARTITION` of existing table without pre-validated `CHECK`
 
 - **Severity**: MAJOR
-- **Triggers**: `ALTER TABLE parent ATTACH PARTITION child FOR VALUES ...` where the child table exists in `catalog_before`, is not created in the same set of changed files, and has no validated CHECK constraint in `catalog_before` that references every partition key column, or, when the parent is missing from `catalog_before` or has no partition key there, no validated CHECK constraint at all.
+- **Triggers**: `ALTER TABLE parent ATTACH PARTITION child FOR VALUES ...` where the parent and the child are both existing tables (§4.2), and the child has no validated CHECK constraint in `catalog_before` that references every partition key column, or, when the parent is unseen or has no partition key in `catalog_before`, no validated CHECK constraint at all. An unseen child has no known constraints, so it is always reported.
 - **Safe alternative** (three migrations):
   ```sql
   -- Migration 1: add CHECK mirroring partition bound (NOT VALID: no scan, ACCESS EXCLUSIVE on the child until commit)
@@ -348,8 +419,8 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   ```
   Migration 1 must commit before the validation runs. `ADD CONSTRAINT ... CHECK` takes ACCESS EXCLUSIVE with or without `NOT VALID`, as PostgreSQL's `ALTER TABLE` documentation states (measured without `NOT VALID` in `verify/lock-tests/tests/pgm015_add_check_lock.rs`; the `NOT VALID` form is not measured), and a transaction holds it until it ends, so in the same transaction as `VALIDATE CONSTRAINT` the validation scan runs with reads and writes on the child blocked. A runner that commits each statement on its own is not affected. PGM005 does not report the two statements in one transaction. The SHARE UPDATE EXCLUSIVE lock of `VALIDATE CONSTRAINT` is from the same documentation and is not measured for a CHECK; `verify/lock-tests/tests/pgm014_validate_constraint_lock.rs` measures only that validating a foreign key allows reads and writes. The attach needs a migration of its own because the rule reads the child's CHECK constraints in `catalog_before`, which lacks a CHECK added earlier in the same unit and still holds one validated there as `NOT VALID`.
 - **Does not fire when**:
-  - The child has a validated CHECK constraint in `catalog_before` whose expression references every partition key column, or any validated CHECK constraint when the parent is missing from `catalog_before` or has no partition key there. A `NOT VALID` CHECK does not count.
-  - The child is not in `catalog_before` (new table)
+  - The child has a validated CHECK constraint in `catalog_before` whose expression references every partition key column, or any validated CHECK constraint when the parent is unseen or has no partition key there. A `NOT VALID` CHECK does not count.
+  - The history has seen the child's or the parent's name and holds no table for it (§4.2)
   - The child is created in the same set of changed files
   - The parent is created in the same set of changed files
 - **Known limitation**: The rule checks that the CHECK references the partition key columns, used as a proxy for a partition-bound-matching CHECK. It does not verify expression semantics.
@@ -361,7 +432,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Triggers**: `ALTER TABLE ... ADD COLUMN ... DEFAULT fn()` or `ALTER TABLE ... ALTER COLUMN ... SET DEFAULT fn()`, where `fn` is a known volatile or an unknown function. Adding a `smallserial`, `serial` or `bigserial` column is an `ADD COLUMN` with a `nextval()` default, so it is CRITICAL.
 - **Does not fire when**:
   - The default is a literal, another expression that is not a function call, or a function known to be stable or immutable (`now()`, `current_timestamp`, `statement_timestamp()`, `txid_current()`)
-  - The table is created in the same set of changed files
+  - The table is created in the same set of changed files. Every other table is reported, as before 3.0: a table in the history, an unseen table (§4.2), whose findings get the unseen-table note, and a name the history has seen and holds no table for
   - The column is defined in `CREATE TABLE` (no existing rows to rewrite)
 - **Note**: On Postgres 11+, a non-volatile default on `ADD COLUMN` is stored in the catalog and rewrites nothing. A volatile default is computed for every existing row, which rewrites the table under an ACCESS EXCLUSIVE lock, the same damage PGM007 reports at CRITICAL. `SET DEFAULT` rewrites nothing and stays INFO.
 - **Message (known volatile)**: `Adding column '{col}' to '{table}' with the volatile default '{fn}()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs.`
@@ -374,7 +445,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM007 — `ALTER COLUMN TYPE` on existing table causes table rewrite
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ALTER COLUMN ... TYPE ...` where the table exists in the catalog (not created in the same set of changed files).
+- **Triggers**: `ALTER TABLE ... ALTER COLUMN ... TYPE ...` where the table is an existing table (§4.2).
 - **Note**: Most type changes require a full table rewrite and `ACCESS EXCLUSIVE` lock for the duration. Binary-coercible casts do NOT rewrite. The rule maintains a hardcoded allowlist of safe casts:
   - `varchar(n)` → `varchar(m)` where `m > n` (or unbounded `varchar`/`text`)
   - `varchar(n)` → `text`
@@ -382,14 +453,15 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - `bit(n)` → `bit(m)` where `m > n`
   - `varbit(n)` → `varbit(m)` where `m > n`
   - `timestamp` → `timestamptz` (safe in PG 15+ when session timezone is UTC; flagged as INFO instead of CRITICAL with a note to verify timezone config)
-- Safe casts produce no finding. All other type changes fire as CRITICAL.
+- Safe casts produce no finding. All other type changes fire as CRITICAL. When the old type is not known, the linter cannot tell whether the change is one of the safe casts. It is still reported as CRITICAL, with a message of its own (below) that says so instead of stating that the table is rewritten: a column the catalog does not have, and every column of an unseen table (§4.2). With a `USING` expression the rewrite is certain whatever the old type is, so the usual message is used, with `unknown` for `{old_type}`.
 - **`USING`**: a `USING` expression that computes a value rewrites the table whatever the two types are, so it fires as CRITICAL also for a pair on the allowlist, and its message says `... ('{col}': {old_type} → {new_type}) with a USING expression rewrites the entire table ...`. `USING` that is just the column, alone, in parentheses, qualified by the altered table's name (`USING orders.code`) or cast to the new type, is treated as no `USING` (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
 - **Message**: `Changing column type on existing table '{table}' ('{col}': {old_type} → {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
+- **Message (old type not known, no `USING` expression)**: `The linter cannot tell whether changing column type on existing table '{table}' ('{col}': unknown → {new_type}) rewrites the table, because it does not know the column's current type. The change rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one of the safe casts, such as widening a varchar. For large tables, a rewrite causes extended downtime. Consider creating a new column, backfilling, and swapping instead.`
 
 #### PGM008 — `ADD COLUMN NOT NULL` without `DEFAULT` on existing table
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a `DEFAULT` clause, where the table exists in the catalog. A column with an inline `PRIMARY KEY` counts as `NOT NULL`, and a `serial` column has a `DEFAULT`.
+- **Triggers**: `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a `DEFAULT` clause, where the table is an existing table (§4.2). A column with an inline `PRIMARY KEY` counts as `NOT NULL`, and a `serial` column has a `DEFAULT`.
 - **Does not fire when**:
   - The column is an identity column (`GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`): PostgreSQL gives every existing row a value, so on an ordinary table the statement does not fail because the table has rows
   - The column is a generated column (`GENERATED ALWAYS AS (expr)`, `STORED` or `VIRTUAL`): PostgreSQL computes the value for every existing row. The statement still fails when the expression is NULL for some row, which the rule cannot know and does not report
@@ -399,7 +471,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM009 — `DROP COLUMN` on existing table
 
 - **Severity**: INFO
-- **Triggers**: `ALTER TABLE ... DROP COLUMN` where the table exists in the catalog.
+- **Triggers**: `ALTER TABLE ... DROP COLUMN` where the table is an existing table (§4.2).
 - **Note**: Postgres marks the column as dropped without rewriting the table, so this is cheap at the database level. The risk is application-level: queries referencing the column will break. This is informational to increase visibility.
 - **Message**: `Dropping column '{col}' from existing table '{table}'. The DDL is cheap but ensure no application code references this column.`
 
@@ -410,7 +482,8 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 - **Partitioned tables**: PostgreSQL rejects `ADD CONSTRAINT ... USING INDEX` and `CREATE INDEX CONCURRENTLY` on a partitioned table, and `ADD PRIMARY KEY` there builds an index on every partition while it holds ACCESS EXCLUSIVE on the partitioned table and a lock on every partition that blocks writes: SHARE up to PostgreSQL 17, ACCESS EXCLUSIVE from PostgreSQL 18, and ACCESS EXCLUSIVE on every version for a partition where a key column is nullable (`verify/tests/partitions/pgm016_pgm017_partitioned_table.sql`). When the altered table is partitioned, the rule fires with a message that gives the per-partition path: `ALTER TABLE ONLY parent ADD PRIMARY KEY` (builds nothing, the parent index starts invalid), then per partition `CREATE UNIQUE INDEX CONCURRENTLY`, `ADD PRIMARY KEY USING INDEX` and `ALTER INDEX parent_index ATTACH PARTITION partition_index`. It fires on `USING INDEX` on a partitioned table too, with or without `ONLY`, since PostgreSQL rejects it, whichever table the index belongs to. It does not fire on `ALTER TABLE ONLY` without `USING INDEX` on a partitioned table. `ONLY` on a table that is not partitioned changes nothing. Known limit: the rule does not check that PostgreSQL accepts the `ONLY` statement, which it rejects when a key column is nullable on a partition.
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
+  - The table is unseen (§4.2) and the statement uses `USING INDEX`: the catalog holds no index of an unseen table, also not one the same unit creates, so nothing says whether the index exists, is UNIQUE, is btree or covers nullable columns. Without `USING INDEX` an unseen table is reported
   - The table is not partitioned and `USING INDEX` references a valid UNIQUE btree index and all PK columns are NOT NULL, also when the index was created, or the columns made NOT NULL, earlier in the same unit
   - The table is partitioned and the statement is `ALTER TABLE ONLY` without `USING INDEX`
 - **Message (no USING INDEX)**: `ADD PRIMARY KEY on existing table '{table}' without USING INDEX on column(s) [{columns}]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX.`
@@ -434,7 +507,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The migration dropped the constraint or index explicitly before the column: `DROP CONSTRAINT` or `DROP INDEX` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
   - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the constraint or index: one spanning three columns of which the statement drops two is reported once, with the first of them
   - The unit created the table, also when it dropped a table of that name first or renamed the new table since
-  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
+  - The table is not in the catalog just before the statement, which includes every unseen table (§4.2): the catalog holds none of its constraints. A table in `catalog_before` that the unit renamed earlier is, under its new name
   - The constraint is the primary key (PGM011)
 - **Known limitations**: three cases where other columns remain and nothing is reported.
   - The `INCLUDE` columns of the index behind a `UNIQUE` constraint are not recorded (#360), so dropping one is not seen to remove the constraint.
@@ -452,13 +525,13 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The migration dropped the primary key explicitly before the column: `DROP CONSTRAINT` in an earlier statement of the unit, or `DROP CONSTRAINT` in the same `ALTER TABLE` as the `DROP COLUMN`, written before or after it
   - An earlier `DROP COLUMN` of the same `ALTER TABLE` already removed the primary key: one spanning two columns the statement drops is reported once, with the first of them
   - The unit created the table, also when it dropped a table of that name first or renamed the new table since
-  - The table is not in the catalog just before the statement. A table in `catalog_before` that the unit renamed earlier is, under its new name
+  - The table is not in the catalog just before the statement, which includes every unseen table (§4.2): the catalog holds none of its constraints. A table in `catalog_before` that the unit renamed earlier is, under its new name
 - **Message**: `Dropping column '{col}' from table '{table}' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop.`
 
 #### PGM013 — `SET NOT NULL` on existing table requires `ACCESS EXCLUSIVE` lock
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ALTER COLUMN col SET NOT NULL`, or PostgreSQL 18's `ALTER TABLE ... ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID` (§3.2), on a table that exists in `catalog_before` (not created in the same set of changed files), unless, just before the statement, the table has a valid CHECK constraint that is exactly `col IS NOT NULL` and the statement does not drop it.
+- **Triggers**: `ALTER TABLE ... ALTER COLUMN col SET NOT NULL`, or PostgreSQL 18's `ALTER TABLE ... ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID` (§3.2), on an existing table (§4.2), unless, just before the statement, the table has a valid CHECK constraint that is exactly `col IS NOT NULL` and the statement does not drop it.
 - **Safe alternative**:
   ```sql
   -- Migration 1: add check constraint (no scan, ACCESS EXCLUSIVE until commit)
@@ -473,15 +546,16 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   Migration 1 must commit before the validation runs. A transaction holds the ACCESS EXCLUSIVE lock `ADD CONSTRAINT ... CHECK` takes until it ends, with or without `NOT VALID`, so in the same transaction as `VALIDATE CONSTRAINT` the validation scan runs with reads and writes blocked. PGM013 does not report that. The `DROP CONSTRAINT` stays a statement of its own: PostgreSQL runs every `DROP CONSTRAINT` of an `ALTER TABLE` before its `SET NOT NULL`, whatever the written order, so in the same statement it brings the scan back.
 - **Does not fire when**:
   - The table is created in the same set of changed files
-  - The table does not exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - The PostgreSQL 18 form adds the not-null constraint `NOT VALID`
   - The table has a valid CHECK constraint whose expression is exactly `col IS NOT NULL` in the catalog just before the statement: `catalog_before` with the unit's earlier statements replayed on top. The CHECK can come from an earlier migration, or be added and validated, or added without `NOT VALID`, earlier in the same unit. A `NOT VALID` CHECK, a CHECK on another column or table, and one dropped before the statement or by the statement itself do not count. Neither does a CHECK validated or added by the statement itself. The rule does not recognize a CHECK that combines the test with other conditions, even though PostgreSQL may use it to skip the scan.
+- **Unseen tables** (§4.2): always reported. The catalog holds no constraint of an unseen table, also not a CHECK the history or the same unit adds and validates, so the CHECK that lets PostgreSQL skip the scan cannot be recognized. The unseen-table note says so; a suppression comment acknowledges a statement that follows the recipe.
 - **Message**: `SET NOT NULL on column '{col}' of existing table '{table}' requires an ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with NOT VALID, validate it, then set NOT NULL.`
 
 #### PGM014 — `ADD FOREIGN KEY` on existing table without `NOT VALID`
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY ...` without `NOT VALID`, on a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY ...` without `NOT VALID`, on an existing table (§4.2).
 - **Safe alternative**:
   ```sql
   -- Migration 1: add constraint without validation (no scan, SHARE ROW EXCLUSIVE on both tables until commit)
@@ -493,7 +567,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   Migration 1 must commit before the validation runs. `ADD FOREIGN KEY` takes SHARE ROW EXCLUSIVE on both the referencing and the referenced table, with or without `NOT VALID`, as PostgreSQL's `ALTER TABLE` documentation states (only that it blocks writes but not reads on the referencing table is measured, without `NOT VALID`, in `verify/lock-tests/tests/pgm014_add_fk_lock.rs`), and a transaction holds both locks until it ends, so in the same transaction as `VALIDATE CONSTRAINT` the validation scan runs with writes to both tables blocked. A runner that commits each statement on its own is not affected. PGM014 does not report that. The SHARE UPDATE EXCLUSIVE lock of `VALIDATE CONSTRAINT` is from the same documentation; that it allows reads and writes on the referencing table is measured in `verify/lock-tests/tests/pgm014_validate_constraint_lock.rs`.
 - **Does not fire when**:
   - The table is created in the same set of changed files
-  - The table does not exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - The constraint includes `NOT VALID`
 - **Interaction with PGM501**: PGM501 (missing FK index) fires independently. The rules are complementary.
 - **Message**: `Adding FOREIGN KEY constraint on existing table '{table}' without NOT VALID will scan the entire table while holding a SHARE ROW EXCLUSIVE lock on both the referencing and referenced tables. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a separate migration.`
@@ -501,7 +575,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM015 — `ADD CHECK` on existing table without `NOT VALID`
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... CHECK (...)` without `NOT VALID`, on a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... CHECK (...)` without `NOT VALID`, on an existing table (§4.2).
 - **Safe alternative**:
   ```sql
   -- Migration 1: add constraint without validation (no scan, ACCESS EXCLUSIVE until commit)
@@ -513,7 +587,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   Migration 1 must commit before the validation runs. `ADD CONSTRAINT ... CHECK` takes ACCESS EXCLUSIVE with or without `NOT VALID`, as PostgreSQL's `ALTER TABLE` documentation states (measured without `NOT VALID` in `verify/lock-tests/tests/pgm015_add_check_lock.rs`; the `NOT VALID` form is not measured), and a transaction holds it until it ends, so in the same transaction as `VALIDATE CONSTRAINT` the validation scan runs with reads and writes blocked. A runner that commits each statement on its own is not affected. PGM015 does not report that. The SHARE UPDATE EXCLUSIVE lock of `VALIDATE CONSTRAINT` is from the same documentation and is not measured for a CHECK; `verify/lock-tests/tests/pgm014_validate_constraint_lock.rs` measures only that validating a foreign key allows reads and writes.
 - **Does not fire when**:
   - The table is created in the same set of changed files
-  - The table does not exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - The constraint includes `NOT VALID`
 - **Message**: `Adding CHECK constraint on existing table '{table}' without NOT VALID will scan the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a separate migration.`
 
@@ -534,7 +608,8 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001, `verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), so it is a unit of its own that does not run in a transaction; PGM003 reports it otherwise.
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
+  - The table is unseen (§4.2) and the statement uses `USING INDEX`: the catalog holds no index of an unseen table, also not one the same unit creates, so nothing says whether the index exists, is UNIQUE or is btree. Without `USING INDEX` an unseen table is reported
   - The table is not partitioned and `USING INDEX` references a UNIQUE btree index of the table, also when the index was created earlier in the same unit
   - The table is partitioned and the statement is `ALTER TABLE ONLY` without `USING INDEX`
 - **Message (no USING INDEX)**: `ADD UNIQUE on existing table '{table}' without USING INDEX on column(s) [{columns}]. Create a unique index CONCURRENTLY first, then use ADD CONSTRAINT ... UNIQUE USING INDEX.`
@@ -547,25 +622,25 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM018 — `CLUSTER` on existing table
 
 - **Severity**: CRITICAL
-- **Triggers**: `CLUSTER table_name [USING index_name]` where the table exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `CLUSTER table_name [USING index_name]` where the table is an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
 - **Message**: `CLUSTER on table '{table}' [USING '{index}'] rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration.`
 
 #### PGM019 — `ADD EXCLUDE` constraint on existing table
 
 - **Severity**: CRITICAL
-- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... EXCLUDE (...)` where the table exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `ALTER TABLE ... ADD CONSTRAINT ... EXCLUDE (...)` where the table is an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - The `EXCLUDE` constraint is part of a `CREATE TABLE` statement (only `ALTER TABLE` triggers)
 - **Message**: `Adding EXCLUDE constraint on existing table '{table}' acquires ACCESS EXCLUSIVE lock and scans all rows. There is no online alternative — consider scheduling this during a maintenance window.`
 
 #### PGM020 — `DISABLE TRIGGER` on table suppresses FK enforcement
 
-- **Severity**: MINOR on existing tables, INFO on all other tables (new or unknown).
+- **Severity**: MINOR on existing tables (§4.2), which includes unseen tables, with the unseen-table note. INFO on all other tables: new ones, and names the history has seen and holds no table for.
 - **Triggers**: `ALTER TABLE ... DISABLE TRIGGER` (named trigger, `ALL`, or `USER`) on any table.
 - **IR**: `AlterTableAction::DisableTrigger { scope: TriggerDisableScope }` where `TriggerDisableScope` is `Named(String)`, `All`, or `User`.
 - **pg_query**: `AT_DisableTrig`, `AT_DisableTrigAll`, `AT_DisableTrigUser`.
@@ -574,10 +649,10 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM021 — `VACUUM FULL` on existing table
 
 - **Severity**: CRITICAL
-- **Triggers**: `VACUUM FULL` targeting a table that exists in `catalog_before`.
+- **Triggers**: `VACUUM FULL` targeting an existing table (§4.2).
 - **Does not fire when**:
   - `VACUUM` without `FULL` (regular vacuum does not block reads)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - Table is new (in `tables_created_in_change`)
 - **IR**: `IrNode::VacuumFull(VacuumFull { table: Option<ResolvedName> })`.
 - **Message**: `VACUUM FULL on existing table '{table}' rewrites the entire table under an ACCESS EXCLUSIVE lock. Use pg_repack or pg_squeeze for online compaction.`
@@ -595,15 +670,15 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM024 — `DROP TABLE` or `CREATE TABLE PARTITION OF` locks the parent partitioned table
 
 - **Severity**: MAJOR when the statement's transaction locks one parent this rule reports. CRITICAL when it locks two or more (see "Several parents in one transaction" below): every finding of that transaction is CRITICAL, the first one included, and they are the findings whose message carries the several-parents sentences. For one parent the ACCESS EXCLUSIVE lock is brief, unless the transaction keeps it or the statement queues behind a long-running query; with several, each parent stays locked while the transaction waits for the next.
-- **Triggers**: Either of two shapes, where in both cases the parent exists in `catalog_before` and is not created in the same set of changed files:
-  1. `DROP TABLE child`, where `child` is a partition of the parent (per the catalog's `parent_table`).
+- **Triggers**: Either of two shapes, where in both cases the parent is an existing table (§4.2):
+  1. `DROP TABLE child`, where `child` is a partition of the parent (per the catalog's `parent_table`). An unseen child is not known to be a partition, so its drop is not reported; a child in the history whose parent is unseen is.
   2. `CREATE TABLE child PARTITION OF parent`.
 - **Safe alternative (`DROP TABLE`)**: `DETACH PARTITION child CONCURRENTLY` (PostgreSQL 14+) first, see PGM004, then drop the now-standalone table in a later unit. `DETACH ... CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001, `verify/lock-tests/tests/pgm004_detach_partition_lock.rs`), so it is a unit of its own that does not run in a transaction; PGM003 reports it otherwise.
 - **Safe alternative (`CREATE TABLE ... PARTITION OF`)**: There is no `CONCURRENTLY` form of this statement. Create the table standalone, then `ATTACH PARTITION` it — see PGM005 for the pre-validated `CHECK` constraint that avoids a full scan of the child during attach. `ATTACH PARTITION` takes only `SHARE UPDATE EXCLUSIVE` on the parent.
 - **Does not fire when**:
   - The dropped table has no `parent_table` recorded (not a partition child)
   - The parent is created in the same set of changed files
-  - The parent does not exist in `catalog_before`
+  - The history has seen the parent's name and holds no table for it (§4.2)
   - `CREATE TABLE` does not use `PARTITION OF` (a plain standalone table)
   - The same migration unit `DETACH`es the child before dropping it (the safe pattern PGM004 recommends — see "Known limitation" below)
   - The same migration unit drops the parent: a `DROP TABLE` names the parent or a partitioned table the parent is a partition of, at any level, or a `DROP SCHEMA ... CASCADE` names the parent's schema. The drop may come before or after the partition statement and in any of the unit's transactions, not only the one the partition statement runs in. Reads and writes routed through the parent fail once the unit has run, so there is no traffic for a `DETACH ... CONCURRENTLY` to protect. PGM201 and PGM202 still report each `DROP TABLE`, and PGM205 the `DROP SCHEMA ... CASCADE`
@@ -621,19 +696,19 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM201 — `DROP TABLE` on existing table
 
 - **Severity**: MINOR
-- **Triggers**: `DROP TABLE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `DROP TABLE` targeting an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
 - **Message**: `DROP TABLE '{table}' removes an existing table. This is irreversible and all data will be lost.`
 
 #### PGM202 — `DROP TABLE CASCADE` on existing table
 
 - **Severity**: MAJOR
-- **Triggers**: `DROP TABLE ... CASCADE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `DROP TABLE ... CASCADE` targeting an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - `DROP TABLE` without `CASCADE` (handled by PGM201)
 - **Message (no known FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop all dependent objects (views, foreign keys, triggers). Review dependencies before proceeding.`
 - **Message (with FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop dependent objects. Known FK dependencies from: {dep_tables}.`
@@ -641,19 +716,19 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM203 — `TRUNCATE TABLE` on existing table
 
 - **Severity**: MINOR
-- **Triggers**: `TRUNCATE TABLE` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `TRUNCATE TABLE` targeting an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
 - **Message**: `TRUNCATE TABLE '{table}' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers.`
 
 #### PGM204 — `TRUNCATE TABLE CASCADE` on existing table
 
 - **Severity**: MAJOR
-- **Triggers**: `TRUNCATE TABLE ... CASCADE` where the target table exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `TRUNCATE TABLE ... CASCADE` where the target is an existing table (§4.2).
 - **Does not fire when**:
   - Table is new (in `tables_created_in_change`)
-  - Table doesn't exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - `TRUNCATE` without `CASCADE` (handled by PGM203)
 - **Message (no known FK deps)**: `TRUNCATE TABLE '{table}' CASCADE silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. Verify the full cascade chain is intentionally truncated.`
 - **Message (with FK deps)**: `TRUNCATE TABLE '{table}' CASCADE silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. Known FK dependencies from: {dep_tables}.`
@@ -670,13 +745,13 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM302 — `UPDATE` or `DELETE` on existing table in migration
 
 - **Severity**: MINOR when the statement has a `WHERE` clause. MAJOR when it has none.
-- **Triggers**: `UPDATE` or `DELETE FROM` targeting a table that exists in `catalog_before` (not created in the same set of changed files).
+- **Triggers**: `UPDATE` or `DELETE FROM` targeting an existing table (§4.2).
 - **WHERE clause**: only its presence is read, never the condition, so `WHERE true` and `WHERE CURRENT OF` are MINOR. `UPDATE ... FROM` and `DELETE ... USING` without `WHERE` are MAJOR: the joined tables are not a filter.
 - **Findings per table**: the MINOR findings carry the table as dedup key, so a unit keeps one per table, its first `UPDATE` or `DELETE` with a `WHERE` clause. A MAJOR finding has no dedup key: every statement without a `WHERE` clause is reported, also on a table that has a MINOR finding.
 - **Grouped findings**: a grouped PGM302 finding (§7.3) can list both statement kinds, because grouping is by file, rule and severity: its message is that of its lowest-line statement, and each other location in `additional_locations` keeps its own `UPDATE` or `DELETE` message.
 - **Does not fire when**:
   - The target table is created in the same set of changed files, with or without a `WHERE` clause.
-  - The table does not exist in `catalog_before`.
+  - The history has seen the table's name and holds no table for it (§4.2).
   - The `UPDATE` or `DELETE` is in a `WITH` clause (`WITH d AS (DELETE FROM orders RETURNING id) INSERT INTO ...`). Only the statement itself is read, never a data-modifying CTE inside it. This is a known limit: such a statement changes rows of an existing table and is not reported.
 - **Replaces PGM303**: `DELETE FROM` was PGM303 until 3.0. PGM303 is a removed rule ID (§4.1) and is not mapped to PGM302: a suppression comment that names PGM303 is read silently and suppresses nothing, so a `DELETE` it used to suppress is reported under PGM302, and `rules.disabled = ["PGM303"]` warns and disables nothing.
 - **Message (`UPDATE` with `WHERE`)**: `UPDATE on existing table '{table}' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution.`
@@ -741,7 +816,9 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - The key had no usable covering index in `catalog_before`, such as a temporary index the unit creates and drops again. The unit loses no coverage.
   - The statement that ends the key's coverage drops no covering index. That is `ALTER TABLE ... DETACH PARTITION`, which this rule does not judge (see the DETACH PARTITION known limitation below), when it follows a drop that left the key covered through the parent.
   - The dropped constraint is an EXCLUDE constraint. The catalog records no index for it, so it never counts as coverage.
+- **Unseen tables** (§4.2): a foreign key added to an unseen table with `ALTER TABLE` is reported by trigger 1, as before 3.0. The catalog holds no index of an unseen table, also not one the same unit creates, so the finding says only that the linter knows of none, and ends with the unseen-table note. Trigger 2 needs the key and its indexes in the catalog and reports nothing on an unseen table.
 - **Message (trigger 1)**: `Foreign key on '{table}({cols})' has no covering index. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table.`
+- **Message (trigger 1, unseen table)**: `Foreign key on '{table}({cols})' has no covering index that the linter knows of. Queries joining ...` (same closing sentence, then the unseen-table note)
 - **Message (trigger 2, DROP INDEX)**: `Dropping index '{index}' leaves foreign key '{fk}' on '{table}({cols})' without a covering index. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table.`
 - **Message (trigger 2, DROP CONSTRAINT)**: `Dropping constraint '{constraint}' drops its index, which leaves foreign key '{fk}' on '{table}({cols})' without a covering index. Queries joining ...` (same closing sentence)
 - **Message (trigger 2, DROP COLUMN)**: `Dropping column '{column}' drops index '{index}', which leaves foreign key '{fk}' on '{table}({cols})' without a covering index. Queries joining ...` (same closing sentence; `drops indexes 'a', 'b'` when it drops more than one that covered the key)
@@ -763,26 +840,27 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
 #### PGM504 — `RENAME TABLE` on existing table
 
 - **Severity**: MAJOR
-- **Triggers**: `ALTER TABLE ... RENAME TO ...` on a table that exists in `catalog_before`.
+- **Triggers**: `ALTER TABLE ... RENAME TO ...` on an existing table (§4.2).
 - **Replacement detection**: Does **not** fire if, within the same migration unit, a `CREATE TABLE` with the old name appears after the rename. This is a common pattern (rename old table away, create replacement with the original name).
 - **Does not fire when**:
-  - The table does not exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - A replacement table with the old name is created in the same migration unit
+  - The change creates a relation with the old name from a query (`CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW`), in the same unit: the name is then a new table's (§4.2), not an existing table's. So `ALTER TABLE orders RENAME TO orders_old; CREATE TABLE orders AS SELECT ...` on an `orders` in the history is not reported, as with a plain `CREATE TABLE orders (...)`. With `IF NOT EXISTS` on a name `catalog_before` holds a table for, the statement creates nothing and the rename is reported
 - **Message**: `Renaming table '{old_name}' to '{new_name}'. Ensure all application queries, views, and functions referencing the old name are updated.`
 
 #### PGM505 — `RENAME COLUMN` on existing table
 
 - **Severity**: MAJOR
-- **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on a table that exists in `catalog_before`. Each rename gets its own finding, also several on one table in one file.
+- **Triggers**: `ALTER TABLE ... RENAME COLUMN ... TO ...` on an existing table (§4.2). Each rename gets its own finding, also several on one table in one file.
 - **Does not fire when**:
-  - The table does not exist in `catalog_before`
+  - The history has seen the table's name and holds no table for it (§4.2)
   - The column was added by an `ALTER TABLE ... ADD COLUMN` earlier in the same migration unit and not dropped since: no deployed code uses a column before the migration that adds it has run. The column is followed through the unit's renames, so a second rename of it is not reported either, and neither is the rename that gives a new column the name of a column the unit dropped (add, backfill, drop the old column, rename). A rename before the `ADD COLUMN`, of a column of the same name on another table, or of a pre-existing column after `ADD COLUMN IF NOT EXISTS` of its name (which adds nothing) is reported.
 - **Known limitations**:
   - A column added by another changed unit (an earlier file, or an earlier Liquibase changeset, of the same change) is reported when renamed, though no deployed code uses it.
   - A column added by something replay does not read as an `ADD COLUMN`, such as a `DO` block, is reported when renamed.
   - A column that one `ALTER TABLE` statement drops and adds again (`DROP COLUMN amount, ADD COLUMN amount bigint`) is reported when renamed. This holds for a pre-existing column and for a column the unit added in an earlier statement.
   - Dropping a pre-existing column, adding a column of the same name in a later statement and renaming that column is not reported: the renamed column is new, though deployed code may still use its name.
-  - `ADD COLUMN IF NOT EXISTS` counts as adding the column whenever replay does not know the table has it: the table was created with `LIKE` or `INHERITS`, or got the column from a `DO` block. A later rename of that column in the unit is then not reported, even though the column may be pre-existing.
+  - `ADD COLUMN IF NOT EXISTS` counts as adding the column whenever replay does not know the table has it: the table was created with `LIKE` or `INHERITS`, got the column from a `DO` block, or is an unseen table (§4.2), none of whose columns replay knows. A later rename of that column in the unit is then not reported, even though the column may be pre-existing.
   - A `ROLLBACK` in the file is not modelled, so a column added in a transaction the file rolls back counts as added, as it does in replay.
 - **Message**: `Renaming column '{old_name}' to '{new_name}' on existing table '{table}' will break queries referencing the old column name.`
 
@@ -814,6 +892,7 @@ Rule sections define behaviour: severity, what triggers the rule, what does not,
   - At that point in the migration history, a relation in the table's schema already has the new index's name: an index on any table, a table, or an index-backed constraint. PostgreSQL creates no index, rejecting the statement or, with `IF NOT EXISTS`, skipping it with a notice, and the catalog replay creates none either. A generated name is never taken: it gets a collision suffix instead (§3.3).
   - More than one index on the table has the new index's name after the unit, so which one the statement created is unknown. The name was free just before the statement, so this takes a later statement of the unit that adds a constraint of that name to the table, which PostgreSQL rejects and the catalog replay still applies.
   - An operator class or collation is written on one index and left out on the other, also when the written one is the default.
+  - The table is not in `catalog_after`, which includes every unseen table (§4.2): the catalog holds none of its indexes to compare with.
   - **Known limitation**: the INCLUDE columns of the index behind a PRIMARY KEY or UNIQUE constraint are not recorded (#360), so such an index is compared as one without them.
 - **Message (exact duplicate)**: `Index '{new_idx}' on '{table}' ({cols}) is an exact duplicate of index '{existing_idx}'.`
 - **Message (new is prefix)**: `Index '{shorter_idx}' on '{table}' ({shorter_cols}) is redundant — index '{longer_idx}' ({longer_cols}) covers the same prefix.`
@@ -899,7 +978,7 @@ PGM101–PGM104, PGM106, PGM108 and PGM109 share a common detection pattern: ins
 - **Does not fire when**:
   - The PK column type is `int8` / `bigint`
   - The column is not part of a primary key
-  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement
+  - `ALTER TABLE ... ADD PRIMARY KEY` on a table not in the catalog just before the statement, which includes every unseen table (§4.2)
   - `ALTER TABLE ... ADD PRIMARY KEY (cols)` after an earlier statement of the unit changed the columns to `bigint`
   - `ADD PRIMARY KEY USING INDEX` names an index that is missing just before the statement. The columns of another table's index of that name in the table's schema are read as the table's own, though PostgreSQL rejects the statement.
 - **Message**: `Primary key column '{col}' on '{table}' uses {type}. Consider using bigint to avoid exhausting the integer range on high-write tables.`
@@ -1118,7 +1197,7 @@ MINOR PGM401 db/migrations/V043__drop_reports.sql:1
 
 When one rule fires many times in one file (for example 192 `DROP TABLE` statements without `IF EXISTS`, each a PGM401 finding), the tool reports one finding for them that lists every location.
 
-- **When**: once a rule reports at least `output.group_threshold` findings at the same severity in one file (default 5). Findings at different severities group separately, so a group never changes a finding's severity: a rule that reports some statements at a lower severity (PGM006, PGM007, PGM020, PGM024) forms one group per severity. `group_threshold = 1` makes one finding per rule, severity and file; `group_threshold = 0` turns grouping off.
+- **When**: once a rule reports at least `output.group_threshold` findings at the same severity in one file (default 5). Findings at different severities group separately, so a group never changes a finding's severity: a rule that reports some statements at a lower severity (PGM006, PGM007, PGM020, PGM024) forms one group per severity. Findings with the unseen-table note (§4.2) and findings without it group separately too, and each kind is counted against the threshold on its own. A reporter that shows only the group's first message then never drops the note from findings that have it, and never shows it for a table in the history. Five PGM001 findings in a file, one on a table in the history and four on unseen tables, are therefore five findings at the default threshold. `group_threshold = 1` makes one finding per rule, severity and file, or two when the file has findings with and without the unseen-table note; `group_threshold = 0` turns grouping off.
 - **Order**: suppression comments (§5) and per-unit dedup apply first, so a suppressed statement is never a member and does not count toward the threshold. Grouping runs once over every changed unit's findings, so the findings of one file group together even when the file holds several units (Liquibase changesets).
 - **Shape**: the group's lowest-line finding is its primary location, with that finding's message. The other findings are its additional locations, ordered by line, each with the message the rule gave it. A rule that fires per column (PGM101, PGM105, PGM108) can put several findings on one statement, so several locations can share a line. The group takes the place of the first of its findings in the output order; other findings keep their order.
 - **Naming the other lines**: where a reporter shows one location per finding (text, the SARIF result message, `github-review`), it follows the message with the start lines of the group's other locations, each named once and leaving out the line the finding is shown at: `Also at lines 15, 22.` When the group has more findings than the lines named, the sentence counts them: `Also at lines 15, 22 (5 more findings).`, or `Also 2 more findings at this line.` when they all share the shown line.
@@ -1306,3 +1385,4 @@ pg-migration-lint/
 | 1.58    | 2026-12-13 | Raised PGM508 (duplicate or redundant index) from INFO to MINOR (3.0, breaking) (#561). On real migration histories one service later dropped 108 of the 115 indexes the rule named, so the finding is one to act on, and since 1.48 the rule no longer calls indexes duplicates that differ in sort order, operator class, collation or `INCLUDE` columns. A run with `--fail-on minor` now fails on a PGM508 finding in an up migration; `--fail-on major` and the default `--fail-on critical` are unaffected. In SARIF the rule's level stays `note`. The triggers and messages are unchanged. |
 | 1.59    | 2026-12-13 | `[migrations] transaction_mode` defaults to `"one_query_per_file"`, was `"one_transaction_per_file"` (3.0, breaking, #353). A configuration without the key is linted as golang-migrate sends files as it ships: PGM003 no longer reports a `CONCURRENTLY` statement alone in its file, reports one in a file of several statements with the implicit-transaction message, and PGM024 names the parents a file of several statements locks together as before. Where the default is wrong for the runner it shows as a PGM003 finding whose message names the line to add for a runner that sends one statement at a time (`transaction_mode = "one_statement_at_a_time"`) or runs each file in a transaction (`"one_transaction_per_file"`), where the old default reported every `CONCURRENTLY` statement of a golang-migrate repository. A runner that wraps each file in a transaction sets `transaction_mode = "one_transaction_per_file"` to keep the findings it had. Liquibase is unchanged: the bridge gives the setting per changeset and the `update-sql` loader treats every changeset as run in a transaction. PGM003's implicit-transaction message says that the file is linted as one query and that this is the default, its tool-transaction message addresses a configuration that sets `"one_transaction_per_file"`, and the `run_in_transaction` config errors say to delete the line for golang-migrate without `x-multi-statement`. |
 | 1.60    | 2026-12-13 | PGM505 does not report the rename of a column that an `ADD COLUMN` earlier in the same migration unit added (#574). No deployed code uses such a column, and the add, backfill and swap written as one migration ends in such a rename. The column is followed through the unit's renames and stops counting as added when the unit drops it. A column added by an earlier migration is still reported, also when that migration is part of the same change (known limitation). |
+| 1.61    | 2026-12-13 | A table the linter has not seen created counts as an existing table (3.0, breaking) (#572). A statement on a table that no replayed migration and no changed file creates got no existing-table finding, though such tables are a project's oldest: on one real history 104 of 171 changesets touched one. `LintContext::is_existing_table` now holds for such an unseen table, so PGM001, PGM004, PGM005, PGM007, PGM008, PGM009, PGM013 to PGM019, PGM021, PGM024 (`CREATE TABLE ... PARTITION OF`), PGM201 to PGM204, PGM302, PGM504 and PGM505 report it, and PGM020 reports it at MINOR, was INFO. Each such finding, and the PGM006 and PGM501 findings that were already reported, ends with the unseen-table note: `The linter has not seen '{table}' created in the migration history: it assumes the table exists and knows nothing else about it.` Rules that report what the catalog shows stay silent: PGM002, PGM010, PGM011, PGM016, PGM017 and PGM107 with `USING INDEX`, PGM024 for `DROP TABLE`, PGM508. PGM501 on an unseen table says `has no covering index that the linter knows of`. A name the history has seen and holds no table for is not unseen: the catalog remembers the names of dropped and renamed-away tables (`Catalog::has_seen_relation`), and the new IR node `CreateTableAs` (`CREATE TABLE ... AS`, `SELECT ... INTO`, `CREATE MATERIALIZED VIEW`, all `Ignored` before) records the relation's name without modelling it (#437 stays open) and makes it a new table in the changed files that create it. No configuration switch. New §4.2 section "Existing, new and unseen tables". Only statements written for a table are read as on one: `ALTER VIEW`, `ALTER MATERIALIZED VIEW`, `ALTER FOREIGN TABLE`, `ALTER SEQUENCE` and `ALTER TYPE`, which the parser used to turn into `AlterTable` or `RenameColumn` nodes, are `Ignored`, and the new IR node `CreateOtherRelation` records the name of a view, sequence, foreign table or composite type the history creates, so `ALTER TABLE` on one is not reported. A name in `pg_temp` is never unseen. Neither is an unqualified name under which the same unit creates a temporary table, so `DROP TABLE IF EXISTS tmp_ids; CREATE TEMPORARY TABLE tmp_ids (...)` is not reported. `CreateTableAs` carries `if_not_exists`, and such a statement on a table in the catalog does not make it new. Grouping (§7.3) keeps findings with the note apart from findings without it. PGM504 judges an unseen table by the catalog just before the rename, so the rename-away in a table swap is reported, and a name a changed file renames a new table to is a new table's in later changed files. When PGM007 does not know the old type and there is no `USING` expression, its message says the linter cannot tell whether the change rewrites the table. Known limitations, among them that replay keeps no indexes, CHECK constraints or column types for an unseen table, are listed in §4.2. |

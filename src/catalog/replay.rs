@@ -77,6 +77,9 @@ fn apply_node(catalog: &mut Catalog, node: &IrNode) -> Option<String> {
             parent_index_name, ..
         } => apply_alter_index_attach(catalog, parent_index_name.relation()),
         IrNode::DropSchema(ds) => apply_drop_schema(catalog, ds),
+        IrNode::CreateTableAs { name, .. } | IrNode::CreateOtherRelation { name } => {
+            catalog.record_relation_without_state(name.relation())
+        }
         IrNode::TruncateTable(_)
         | IrNode::Cluster(_)
         | IrNode::VacuumFull(_)
@@ -710,9 +713,19 @@ fn collect_partition_subtree(catalog: &Catalog, root_key: &RelationName) -> Vec<
 ///
 /// A rename Postgres rejects because the new name is taken
 /// ([`Catalog::table_rename_clash`]) is skipped.
+///
+/// A relation the catalog holds no table for and has seen created
+/// ([`Catalog::is_seen_without_state`]) has no state to move: its new name
+/// becomes one the history has seen too.
 fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str) {
     let old_key = name.relation();
     if catalog.table_rename_clash(old_key, new_name).is_some() {
+        return;
+    }
+
+    let new_key = old_key.in_same_schema(new_name);
+    if catalog.is_seen_without_state(old_key) {
+        catalog.record_relation_without_state(&new_key);
         return;
     }
 
@@ -720,8 +733,6 @@ fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str
     let children = catalog.get_partition_children(old_key);
 
     if let Some(mut table) = catalog.remove_table(old_key) {
-        let new_key = old_key.in_same_schema(new_name);
-
         // Update each child's parent_table to point to the new key.
         for child_key in &children {
             if let Some(child) = catalog.get_table_mut(child_key) {

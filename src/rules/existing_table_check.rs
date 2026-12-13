@@ -10,6 +10,8 @@ use crate::rules::{Finding, LintContext, Rule};
 
 /// Iterate statements, calling `extract` on each `IrNode`. When the closure returns
 /// `Some((table_name, message))` and the table is pre-existing, a finding is emitted.
+/// The message of a finding on an unseen table ends with the unseen-table note
+/// ([`LintContext::with_unseen_table_note`]).
 /// The findings carry the table as their dedup key, so a unit keeps one per table:
 /// for rules whose message is about the table, not about the statement.
 ///
@@ -26,7 +28,8 @@ pub fn check_existing_table(
         .filter_map(|stmt| {
             let (table_name, message) = extract(&stmt.node)?;
             ctx.is_existing_table(table_name.relation()).then(|| {
-                rule.make_finding(message, ctx.file, &stmt.span)
+                let finding = rule.make_finding(message, ctx.file, &stmt.span);
+                ctx.with_unseen_table_note(table_name, finding)
                     .with_dedup_key(table_name.relation().clone())
             })
         })

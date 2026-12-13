@@ -84,6 +84,12 @@ impl ResolvedName {
         &self.relation
     }
 
+    /// True when the SQL wrote the name without a schema, so PostgreSQL
+    /// looks it up on the search path, the temporary schema first.
+    pub fn is_unqualified(&self) -> bool {
+        self.schema_is_default
+    }
+
     /// The bare relation name, without schema.
     pub fn name(&self) -> &str {
         &self.relation.name

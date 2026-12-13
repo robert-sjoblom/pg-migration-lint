@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM006
   severity: Critical
-  message: "Adding column 'id' to 'orders' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
+  message: "Adding column 'id' to 'orders' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

@@ -21,8 +21,6 @@ pub(super) fn check(
         };
         let table_key = at.name.relation();
 
-        // Existing table → default severity (Minor).
-        // New table or unknown table → Info.
         let severity = if ctx.is_existing_table(table_key) {
             rule.default_severity()
         } else {
@@ -57,12 +55,9 @@ pub(super) fn check(
                 "DISABLE TRIGGER {label} on table '{table}' {detail}",
                 table = at.name.display_name(),
             );
-            findings.push(Finding::new(
-                rule.id(),
-                severity,
-                message,
-                ctx.file,
-                &stmt.span,
+            findings.push(ctx.with_unseen_table_note(
+                &at.name,
+                Finding::new(rule.id(), severity, message, ctx.file, &stmt.span),
             ));
         }
     }
@@ -76,7 +71,7 @@ mod tests {
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located};
     use rstest::rstest;
 
     /// Helper to build an ALTER TABLE ... DISABLE TRIGGER statement.
@@ -131,7 +126,19 @@ mod tests {
     }
 
     #[test]
-    fn test_fires_at_info_on_unknown_table() {
+    fn test_fires_at_info_on_a_table_an_earlier_migration_made_from_a_query() {
+        let before = catalog_from_sql("CREATE TABLE orders AS SELECT 1 AS id;");
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = vec![disable_trigger_stmt("orders", TriggerDisableScope::All)];
+
+        let findings = RuleId::Pgm020.check(&stmts, &ctx);
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn test_fires_at_minor_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");

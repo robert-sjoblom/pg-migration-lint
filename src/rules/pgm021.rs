@@ -21,15 +21,18 @@ pub(super) fn check(
             match &v.table {
                 Some(table) => {
                     if ctx.is_existing_table(table.relation()) {
-                        findings.push(rule.make_finding(
-                            format!(
-                                "VACUUM FULL on table '{}' rewrites the entire table under \
-                                 ACCESS EXCLUSIVE lock, blocking all reads and writes. \
-                                 Use pg_repack or pg_squeeze for online compaction.",
-                                table.display_name(),
+                        findings.push(ctx.with_unseen_table_note(
+                            table,
+                            rule.make_finding(
+                                format!(
+                                    "VACUUM FULL on table '{}' rewrites the entire table under \
+                                     ACCESS EXCLUSIVE lock, blocking all reads and writes. \
+                                     Use pg_repack or pg_squeeze for online compaction.",
+                                    table.display_name(),
+                                ),
+                                ctx.file,
+                                &stmt.span,
                             ),
-                            ctx.file,
-                            &stmt.span,
                         ));
                     }
                 }
@@ -123,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn vacuum_full_nonexistent_table_no_finding() {
+    fn vacuum_full_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/010.sql");
@@ -133,7 +136,7 @@ mod tests {
         )];
 
         let findings = RuleId::Pgm021.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]
