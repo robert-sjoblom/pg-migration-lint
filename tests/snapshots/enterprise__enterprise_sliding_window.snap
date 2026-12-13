@@ -814,67 +814,67 @@ expression: snapshot
     - line: 5
       message: "ADD PRIMARY KEY on existing table 'partner_reports' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 8
       message: "ADD PRIMARY KEY on existing table 'client_invitations' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 11
       message: "ADD PRIMARY KEY on existing table 'external_access_rights' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 14
       message: "ADD PRIMARY KEY on existing table 'product_groups' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 17
       message: "ADD PRIMARY KEY on existing table 'account_feature_flags' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 20
       message: "ADD PRIMARY KEY on existing table 'order_invoice_references' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 23
       message: "ADD PRIMARY KEY on existing table 'order_skip_actions' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 26
       message: "ADD PRIMARY KEY on existing table 'overdue_invoices' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 29
       message: "ADD PRIMARY KEY on existing table 'usage_event_balances' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 32
       message: "ADD PRIMARY KEY on existing table 'account_locks' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 35
       message: "ADD PRIMARY KEY on existing table 'subscription_locks' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 38
       message: "ADD PRIMARY KEY on existing table 'usage_event_metadata' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 41
       message: "ADD PRIMARY KEY on existing table 'subscription_scheduled_dates' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 44
       message: "ADD PRIMARY KEY on existing table 'subscription_invoices' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 47
       message: "ADD PRIMARY KEY on existing table 'reseller_orders' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 50
       message: "ADD PRIMARY KEY on existing table 'subscription_periods' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
-      severity: Major
+      severity: Critical
     - line: 4
       message: "Column 'id' on 'partner_reports' uses a sequence default (serial/bigserial). Prefer GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY for new tables (PostgreSQL 10+). Identity columns have better ownership semantics and are the SQL standard approach."
       rule: PGM105
