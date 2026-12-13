@@ -1446,13 +1446,19 @@ fn convert_insert_stmt(insert: &pg_query::protobuf::InsertStmt) -> IrNode<Qualif
 /// Convert an `UpdateStmt` to `IrNode::UpdateTable`.
 fn convert_update_stmt(update: &pg_query::protobuf::UpdateStmt) -> IrNode<QualifiedName> {
     let table_name = relation_to_qualified_name(update.relation.as_ref());
-    IrNode::UpdateTable(UpdateTable { table_name })
+    IrNode::UpdateTable(UpdateTable {
+        table_name,
+        has_where_clause: update.where_clause.is_some(),
+    })
 }
 
 /// Convert a `DeleteStmt` to `IrNode::DeleteFrom`.
 fn convert_delete_stmt(delete: &pg_query::protobuf::DeleteStmt) -> IrNode<QualifiedName> {
     let table_name = relation_to_qualified_name(delete.relation.as_ref());
-    IrNode::DeleteFrom(DeleteFrom { table_name })
+    IrNode::DeleteFrom(DeleteFrom {
+        table_name,
+        has_where_clause: delete.where_clause.is_some(),
+    })
 }
 
 fn convert_cluster_stmt(cluster: &pg_query::protobuf::ClusterStmt) -> IrNode<QualifiedName> {

@@ -26,7 +26,8 @@ pub struct Finding {
     /// Optional key for per-unit deduplication.
     ///
     /// When set, at most one finding per `(rule_id, dedup_key)` is kept
-    /// after suppression filtering. Used by `existing_table_check` to
+    /// after suppression filtering. Set by `existing_table_check` (PGM201,
+    /// PGM203) and by PGM302, for a statement with a `WHERE` clause, to
     /// collapse findings on the same table into one, and by PGM024 to
     /// collapse findings under the same partitioned parent.
     #[serde(skip)]
@@ -233,7 +234,7 @@ mod tests {
     #[test]
     fn dedup_different_rules_same_table_keeps_both() {
         let mut findings = vec![
-            make_finding(RuleId::Pgm303, Some("public.orders"), 2),
+            make_finding(RuleId::Pgm201, Some("public.orders"), 2),
             make_finding(RuleId::Pgm302, Some("public.orders"), 5),
         ];
         dedup_findings(&mut findings);

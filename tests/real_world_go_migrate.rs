@@ -397,7 +397,7 @@ fn an_up_migration_whose_description_ends_in_down_is_linted_at_full_severity() {
 }
 
 #[test]
-fn add_column_backfill_and_tighten_in_one_file_reports_the_scan_the_check_the_unique_index_and_the_first_of_two_updates()
+fn add_column_backfill_and_tighten_in_one_file_reports_the_scan_the_check_the_unique_index_and_both_updates()
  {
     assert_eq!(
         reported("000027_add_branch_desk_no.up.sql"),
@@ -406,8 +406,21 @@ fn add_column_backfill_and_tighten_in_one_file_reports_the_scan_the_check_the_un
             (RuleId::Pgm015, 22),
             (RuleId::Pgm017, 22),
             (RuleId::Pgm302, 13),
+            (RuleId::Pgm302, 14),
         ]
     );
+}
+
+#[test]
+fn a_backfill_without_where_is_major_and_the_filtered_update_after_it_minor() {
+    let severities: Vec<(usize, Severity)> =
+        lint_only("000027_add_branch_desk_no.up.sql", IN_A_TRANSACTION)
+            .into_iter()
+            .filter(|finding| finding.rule_id == RuleId::Pgm302)
+            .map(|finding| (finding.start_line, finding.severity))
+            .collect();
+
+    assert_eq!(severities, [(13, Severity::Major), (14, Severity::Minor)]);
 }
 
 #[test]

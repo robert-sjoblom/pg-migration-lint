@@ -14,6 +14,7 @@ const REMOVED_RULES: &[RemovedRule] = &[
     RemovedRule::new("PGM026", "3.0"),
     RemovedRule::new("PGM027", "3.0"),
     RemovedRule::new("PGM301", "3.0"),
+    RemovedRule::new("PGM303", "3.0"),
     RemovedRule::new("PGM507", "3.0"),
     RemovedRule::new("PGM901", "3.0"),
 ];
@@ -124,6 +125,17 @@ mod tests {
             "Warning: rule 'PGM301' in rules.disabled was removed in 3.0 and is ignored"
         );
         assert_eq!(removed.notice(), "rule PGM301 was removed in 3.0");
+    }
+
+    #[test]
+    fn pgm303_is_removed_in_3_0() {
+        let removed = RemovedRule::find("PGM303").expect("PGM303 is a removed rule");
+
+        assert_eq!(
+            removed.warning("rules.disabled"),
+            "Warning: rule 'PGM303' in rules.disabled was removed in 3.0 and is ignored"
+        );
+        assert_eq!(removed.notice(), "rule PGM303 was removed in 3.0");
     }
 
     #[test]

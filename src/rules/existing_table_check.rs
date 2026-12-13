@@ -1,6 +1,6 @@
 //! Shared helper for rules that flag statements targeting pre-existing tables.
 //!
-//! Used by PGM201, PGM203, PGM302, PGM303, and PGM505, which all follow the same
+//! Used by PGM201, PGM203 and PGM505, which all follow the same
 //! pattern: iterate statements, extract a table name from a specific IR variant, check
 //! `is_existing_table`, and emit a finding.
 

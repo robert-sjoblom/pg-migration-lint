@@ -1675,6 +1675,40 @@ fn a_removed_rule_in_a_next_statement_comment_leaves_the_other_rules_of_the_comm
 }
 
 #[test]
+fn a_suppression_of_the_removed_pgm303_leaves_the_delete_reported_as_pgm302() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations_dir).expect("create migrations dir");
+    std::fs::write(
+        migrations_dir.join("V001__create_orders.sql"),
+        ORDERS_WITH_A_PRIMARY_KEY,
+    )
+    .expect("write migration");
+    let delete_path = migrations_dir.join("V002__delete_old_orders.sql");
+    std::fs::write(
+        &delete_path,
+        "-- pgm-lint:suppress PGM303\nDELETE FROM orders WHERE id < 100;\n",
+    )
+    .expect("write migration");
+    let config_path = write_temp_config(tmp.path(), "migrations", "out", &["text"], "none");
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &delete_path.to_string_lossy(),
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM302"), "stdout: {stdout}");
+    assert!(!stdout.contains("PGM303"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("PGM303"), "stderr: {stderr}");
+    assert!(stderr.contains("1 finding(s)"), "stderr: {stderr}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn a_removed_rule_in_a_comment_does_not_change_the_exit_code_of_a_failing_run() {
     let without_the_comment = lint_orders_migrations(
         "",

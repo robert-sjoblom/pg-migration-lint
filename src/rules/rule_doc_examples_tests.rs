@@ -284,10 +284,6 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
         "CREATE TABLE myschema.events (id bigint PRIMARY KEY);",
     ),
     schema(RuleId::Pgm302, SHOP),
-    schema(
-        RuleId::Pgm303,
-        "CREATE TABLE audit_log (id bigint PRIMARY KEY, created_at timestamptz);",
-    ),
     schema(RuleId::Pgm401, SHOP_WITH_INDEXES),
     schema(RuleId::Pgm501, ORDER_ITEMS),
     schema_for_example(

@@ -353,11 +353,17 @@ pub struct InsertInto<N = ResolvedName> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateTable<N = ResolvedName> {
     pub table_name: N,
+    /// False for an `UPDATE` that changes every row of the table. The
+    /// condition itself is not read, so `WHERE true` counts as a clause.
+    pub has_where_clause: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteFrom<N = ResolvedName> {
     pub table_name: N,
+    /// False for a `DELETE` that removes every row of the table. The
+    /// condition itself is not read, so `WHERE true` counts as a clause.
+    pub has_where_clause: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -956,17 +962,35 @@ impl InsertInto<QualifiedName> {
 
 #[cfg(test)]
 impl UpdateTable<QualifiedName> {
-    /// Minimal UPDATE.
+    /// Minimal UPDATE, with a WHERE clause.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            has_where_clause: true,
+        }
+    }
+
+    /// Drop the WHERE clause.
+    pub fn without_where_clause(mut self) -> Self {
+        self.has_where_clause = false;
+        self
     }
 }
 
 #[cfg(test)]
 impl DeleteFrom<QualifiedName> {
-    /// Minimal DELETE FROM.
+    /// Minimal DELETE FROM, with a WHERE clause.
     pub fn test(table_name: QualifiedName) -> Self {
-        Self { table_name }
+        Self {
+            table_name,
+            has_where_clause: true,
+        }
+    }
+
+    /// Drop the WHERE clause.
+    pub fn without_where_clause(mut self) -> Self {
+        self.has_where_clause = false;
+        self
     }
 }
 

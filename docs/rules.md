@@ -6,12 +6,12 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 49 lint rules across six categories:
+`pg-migration-lint` ships with 48 lint rules across six categories:
 
 - **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations.
-- **DML in Migrations** (PGM302-PGM303) — flag `UPDATE` and `DELETE` on existing tables.
+- **DML in Migrations** (PGM302) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
 
@@ -21,7 +21,7 @@ Run `pg-migration-lint --explain PGM001` to see the full explanation for any rul
 
 ### Opt-in rules
 
-4 of the 49 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
+4 of the 48 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
 ```toml
 [rules]
@@ -319,15 +319,22 @@ A `USING` expression that computes a value (`USING upper(code)`) rewrites the ta
 ALTER TABLE orders ALTER COLUMN amount TYPE bigint;
 ```
 
-**Fix** (the swap ends in a column rename, which PGM505 reports. Nothing uses the name `amount_new` unless the application was pointed at it, so acknowledge the finding with a suppression comment):
+**Fix** (the swap ends in a column rename, which PGM505 reports. Nothing uses the name `amount_new` unless the application was pointed at it, so acknowledge the finding with a suppression comment. Three migrations: add a new column, backfill it in batches, swap):
 ```sql
--- Create a new column, backfill, and swap:
 ALTER TABLE orders ADD COLUMN amount_new bigint;
-UPDATE orders SET amount_new = amount;
+```
+
+```sql
+UPDATE orders SET amount_new = amount WHERE id BETWEEN 1 AND 10000;
+```
+
+```sql
 ALTER TABLE orders DROP COLUMN amount;
 -- pgm-lint:suppress PGM505
 ALTER TABLE orders RENAME COLUMN amount_new TO amount;
 ```
+
+The second migration is one batch. Repeat its `UPDATE` per id range, each in its own transaction, until every row is backfilled; a single `UPDATE` of every row would hold its row locks until the transaction ends.
 
 ---
 
@@ -1133,41 +1140,35 @@ DROP SCHEMA myschema CASCADE;
 
 ## 3xx — DML in Migration Rules
 
-### PGM302 — UPDATE on existing table in migration
+### PGM302 — UPDATE or DELETE on existing table in migration
 {: #pgm302}
 
 **Severity**: Minor
 
-Detects `UPDATE` targeting a table that already exists in the database. On large tables, updates hold row locks for the full statement duration, generate WAL (spiking replication lag), and may time out under migration tool limits.
+Detects `UPDATE` and `DELETE` targeting a table that already exists in the database. On large tables, such a statement holds row locks until its transaction ends, generates WAL (spiking replication lag), leaves dead tuples for autovacuum, and may time out under migration tool limits. A `DELETE` also fires `ON DELETE` triggers and cascades through foreign keys.
 
-**Example** (flagged):
+The finding is MINOR when the statement has a `WHERE` clause and MAJOR when it has none, because a statement without one changes or deletes every row of the table. The condition is not evaluated: `WHERE true` counts as a `WHERE` clause. `UPDATE ... FROM` and `DELETE ... USING` without `WHERE` are reported at MAJOR like any other statement without one.
+
+At MINOR a table is reported once per migration, at its first filtered `UPDATE` or `DELETE`. Every statement without a `WHERE` clause is reported.
+
+**Example** (flagged, MINOR):
 ```sql
 UPDATE orders SET status = 'pending' WHERE status IS NULL;
+DELETE FROM legacy_orders WHERE id < 1000;
+```
+
+**Example** (flagged, MAJOR):
+```sql
+UPDATE orders SET status = 'pending';
+DELETE FROM legacy_orders;
 ```
 
 **Recommended approach**:
 1. Verify the row count is bounded (small lookup table = fine).
-2. For large tables, batch the update in chunks.
-3. Consider running the update outside the migration transaction.
+2. For large tables, batch the statement in chunks.
+3. Consider running it outside the migration transaction.
 
----
-
-### PGM303 — DELETE FROM existing table in migration
-{: #pgm303}
-
-**Severity**: Minor
-
-Detects `DELETE FROM` targeting a table that already exists in the database. On large tables, deletes hold row locks, generate WAL, fire `ON DELETE` triggers, and produce dead tuples until autovacuum runs.
-
-**Example** (flagged):
-```sql
-DELETE FROM audit_log WHERE created_at < '2020-01-01';
-```
-
-**Recommended approach**:
-1. Verify the row count is bounded.
-2. For large deletes, batch in chunks.
-3. If no triggers need to fire, consider `TRUNCATE` instead.
+This rule replaces PGM303 (`DELETE FROM` existing table in migration), removed in 3.0. A suppression comment that names PGM303 suppresses nothing; name PGM302 to suppress a `DELETE` finding.
 
 ---
 
@@ -1559,8 +1560,7 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM203](#pgm203) | Minor | On | TRUNCATE TABLE on existing table |
 | [PGM204](#pgm204) | Major | On | TRUNCATE TABLE CASCADE on existing table |
 | [PGM205](#pgm205) | Critical | On | DROP SCHEMA CASCADE |
-| [PGM302](#pgm302) | Minor | On | UPDATE on existing table in migration |
-| [PGM303](#pgm303) | Minor | On | DELETE FROM existing table in migration |
+| [PGM302](#pgm302) | Minor | On | UPDATE or DELETE on existing table in migration |
 | [PGM401](#pgm401) | Minor | Off (opt-in) | Missing IF EXISTS on DROP TABLE / DROP INDEX |
 | [PGM402](#pgm402) | Minor | Off (opt-in) | Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX |
 | [PGM403](#pgm403) | Minor | Off (opt-in) | CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op |
