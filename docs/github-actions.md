@@ -56,7 +56,7 @@ The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) 
 
 ### Pinning to a commit SHA
 
-A commit SHA pins the action's code but names no release, so on its own it installs the binary of the newest release on every run, and prints a notice saying so. Set the `version` input to pin the binary as well:
+A commit SHA pins the action's code but names no release, so on its own it installs the binary of the newest release of the action's own major version on every run, and prints a notice saying so. The major version is the one in the `Cargo.toml` at that commit, which every release commit updates, so a commit on `main` belongs to the release line of the last release before it and a new major release is never picked up; when that major version has no release yet, the run fails and asks for the `version` input. That holds for action code from 3.0.0 on: the action code of v2.17.0 and older installs the newest release of any major version for such a ref. Set the `version` input to pin the binary as well:
 
 ```yaml
       - name: Lint migrations
@@ -67,7 +67,7 @@ A commit SHA pins the action's code but names no release, so on its own it insta
 
 The action then installs exactly that release and fails when it does not exist. Keep `version` on the same major version as the action code, and bump the two together.
 
-The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit does not know it: the run only warns about an unexpected input and installs the release its ref leads to, for a commit SHA the newest one. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
+The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit does not know it: the run only warns about an unexpected input and installs the release its ref leads to, for a commit SHA the newest one of any major version. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
 
 ### Inputs
 
@@ -77,7 +77,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `blocker`, `critical`, `major`, `minor`, `info`, `none`. |
-| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
+| `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
 

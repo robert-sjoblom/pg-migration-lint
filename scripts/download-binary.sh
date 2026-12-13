@@ -37,7 +37,7 @@
 #                      `${{ github.action_ref }}`. This is the ref the
 #                      consumer pinned the action to (the moving
 #                      major-version tag like `v2`, a released tag like
-#                      `v1.2.3`, or a branch like `main`).
+#                      `v1.2.3`, a branch like `main`, or a commit SHA).
 #   GH_TOKEN           Token for `gh` CLI API auth (forwarded from this
 #                      action's `github-token` input).
 #   GITHUB_PATH        Runner-provided file; appended to so the extracted
@@ -47,6 +47,17 @@
 #                      `ubuntu-latest`, so anything but `Linux` / `X64`
 #                      exits with an error before any `gh` call. Outside a
 #                      runner, set them by hand.
+#
+# Required file:
+#   ../Cargo.toml      The manifest in the action's own checkout, next to
+#                      this script's directory. The major of its `[package]`
+#                      `version` is the action's own major version, which a
+#                      branch or commit SHA ref follows. release-please
+#                      writes that version in every release commit, so the
+#                      checkout of any commit names the release line it
+#                      belongs to. Read only for a ref that is neither a
+#                      release tag nor a major-version tag, and only without
+#                      BINARY_VERSION.
 #
 # Optional environment:
 #   BINARY_VERSION            The action's `version` input: the release whose
@@ -115,7 +126,9 @@ done
 # release-please publishes a release before the release workflow uploads its
 # assets, so the newest release can lack the binary or its checksum for a few
 # minutes. Requiring both keeps a `vN` ref, or a ref that is no release tag,
-# on the previous release during that window instead of installing unverified.
+# on the previous release of its major during that window instead of
+# installing unverified. The first release of a major has no previous one:
+# until its assets are uploaded the run fails and says to run the job again.
 readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")) | .tag_name"
 
 newest_verifiable_release() {
@@ -148,6 +161,33 @@ release_tag_for_version() {
   printf '%s\n' "$tag"
 }
 
+ACTION_MANIFEST="$(dirname "${BASH_SOURCE[0]}")/../Cargo.toml"
+readonly ACTION_MANIFEST
+readonly MANIFEST_TABLE_HEADER_REGEX='^[[:space:]]*\['
+readonly MANIFEST_PACKAGE_HEADER_REGEX='^[[:space:]]*\[package\][[:space:]]*(#.*)?$'
+readonly MANIFEST_VERSION_REGEX='^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9]+)\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?"[[:space:]]*(#.*)?$'
+
+# Prints the major-version tag (`vN`) of the `[package]` version in the
+# given Cargo.toml, or fails when the file has none. Every line that starts
+# with `[` ends the package table, whatever its shape, so a version that
+# belongs to another table is never taken for the package's.
+major_of_manifest() {
+  local manifest="$1" line in_package_table=false
+
+  [[ -r "$manifest" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $MANIFEST_TABLE_HEADER_REGEX ]]; then
+      in_package_table=false
+      [[ "$line" =~ $MANIFEST_PACKAGE_HEADER_REGEX ]] && in_package_table=true
+    elif [[ "$in_package_table" == true && "$line" =~ $MANIFEST_VERSION_REGEX ]]; then
+      printf 'v%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done < "$manifest"
+  return 1
+}
+
 # Resolve the release tag to download from the ref the action was pinned to:
 #   - a major-version tag such as `v2` (moved to each v2.x.y release by
 #     .github/workflows/release-please.yml): the newest published v2.x.y
@@ -156,12 +196,14 @@ release_tag_for_version() {
 #   - an exact release tag such as `v1.2.3`: that release and no other. It is
 #     returned without a lookup; the asset lookup below fails if it does not
 #     exist or cannot be read;
-#   - anything else, such as `@main` or a commit SHA: the newest published
-#     release of any major that ships the binary and its .sha256, with a
-#     notice naming it and the `version` input. A commit SHA names no
-#     release, so only that input can choose one for it.
+#   - anything else, such as `@main` or a commit SHA: the newest such release
+#     of the action's own major version, which major_of_manifest reads from
+#     the checkout, with a notice naming it and the `version` input. A newer
+#     major is never picked up here either: when the action's own major has
+#     no release, or cannot be read, that is an error, and only the `version`
+#     input chooses another release.
 resolve_tag() {
-  local repo="$1" ref="$2" tag
+  local repo="$1" ref="$2" tag major
 
   if [[ "$ref" =~ $RELEASE_TAG_REGEX ]]; then
     printf '%s\n' "$ref"
@@ -181,15 +223,19 @@ resolve_tag() {
     return 0
   fi
 
-  if ! tag="$(newest_verifiable_release "$repo" "$RELEASE_TAG_REGEX")"; then
-    echo "ERROR: could not list the releases of ${repo} to find the newest one for the ref '${ref}'." >&2
+  if ! major="$(major_of_manifest "$ACTION_MANIFEST")"; then
+    echo "ERROR: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), and the action's own major version could not be read from the Cargo.toml of its checkout, so there is no release to follow. Set the action's 'version' input to the release to install." >&2
+    return 1
+  fi
+  if ! tag="$(newest_verifiable_release "$repo" "^${major}\.[0-9]+\.[0-9]+$")"; then
+    echo "ERROR: could not list the releases of ${repo} to find the newest ${major}.x.y one for the ref '${ref}'." >&2
     return 1
   fi
   if [[ -z "$tag" ]]; then
-    echo "ERROR: ${repo} has no published release with both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets (drafts and prereleases do not count), so there is nothing to install for the ref '${ref}'." >&2
+    echo "ERROR: the action at the ref '${ref}' belongs to major version ${major}, and ${repo} has no published ${major}.x.y release with both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets (drafts and prereleases do not count). A release gets its assets a few minutes after it is published: if the first ${major}.x.y release was just made, run the job again. A release of another major version is never installed in its place: otherwise set the action's 'version' input to the release to install." >&2
     return 1
   fi
-  echo "::notice::${BINARY_NAME}: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the newest published release, ${tag}, is installed. To choose the release, set the action's 'version' input (for example 'version: ${tag}') or pin the action to a release tag." >&2
+  echo "::notice::${BINARY_NAME}: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so the release follows the action's own major version, ${major}: the newest published ${major}.x.y release, ${tag}, is installed. To choose the release, set the action's 'version' input (for example 'version: ${tag}') or pin the action to a release tag." >&2
   printf '%s\n' "$tag"
 }
 
