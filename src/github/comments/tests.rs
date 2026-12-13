@@ -1,3 +1,6 @@
+use super::reconcile::{
+    RESOLVED_MARKER, UNKEYED_INLINE_MARKER, finding_key, inline_comment_body, plan_inline_comments,
+};
 use super::*;
 use pg_migration_lint::Severity;
 use pg_migration_lint::parser::SourceSpan;
@@ -86,13 +89,155 @@ fn finding_lines(body: &str) -> Vec<&str> {
         .collect()
 }
 
+fn create_index_entry(line: usize) -> InlineEntry {
+    inline_entry(
+        finding(RuleId::Pgm001, Severity::Critical, "a.sql", line, line),
+        "a.sql",
+        line,
+    )
+}
+
+fn missing_fk_index_entry(line: usize) -> InlineEntry {
+    inline_entry(
+        finding(RuleId::Pgm501, Severity::Major, "db/b.sql", line, line),
+        "db/b.sql",
+        line,
+    )
+}
+
+fn concurrently_in_block_entry(line: usize, block_opens_on: usize) -> InlineEntry {
+    let mut entry = inline_entry(
+        finding(RuleId::Pgm003, Severity::Critical, "a.sql", line, line),
+        "a.sql",
+        line,
+    );
+    entry.finding.message = format!(
+        "CONCURRENTLY cannot run inside a transaction block, and this statement runs in \
+         the one the file opens on line {block_opens_on}."
+    );
+    entry
+}
+
+/// A finding on the statement of lines `start..=end` whose message names
+/// the line the transaction block opens on, as PGM003's does. Findings
+/// that differ only in that line share a key and differ in their body.
+fn in_block_statement_entry(
+    start: usize,
+    end: usize,
+    anchor_line: usize,
+    block_opens_on: usize,
+) -> InlineEntry {
+    let mut entry = concurrently_in_block_entry(start, block_opens_on);
+    entry.finding.end_line = end;
+    entry.anchor_line = anchor_line;
+    entry
+}
+
+/// Every decision of an [`InlinePlan`](super::reconcile::InlinePlan), by
+/// comment id and, for new comments, by anchor line.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Planned {
+    kept: usize,
+    updated: Vec<u64>,
+    deleted: Vec<u64>,
+    marked_resolved: Vec<u64>,
+    posted_on: Vec<usize>,
+}
+
+fn planned(existing: &[ExistingComment], inline: &[InlineEntry]) -> Planned {
+    let plan = plan_inline_comments(existing, inline);
+    Planned {
+        kept: plan.kept,
+        updated: plan.update.iter().map(|update| *update.id).collect(),
+        deleted: plan.delete.iter().map(|id| **id).collect(),
+        marked_resolved: plan.mark_resolved.iter().map(|(id, _)| **id).collect(),
+        posted_on: plan.post.iter().map(|entry| entry.anchor_line).collect(),
+    }
+}
+
+fn partition_index_entry(partition: &str, line: usize) -> InlineEntry {
+    let mut entry = create_index_entry(line);
+    entry.finding.message = format!("CREATE INDEX on existing table '{partition}'");
+    entry
+}
+
+fn outdated(comment: ExistingComment) -> ExistingComment {
+    ExistingComment {
+        line: None,
+        ..comment
+    }
+}
+
+fn unkeyed_body_of(entry: &InlineEntry) -> String {
+    let body = inline_comment_body(entry);
+    let marker_start = body.rfind("<!--").expect("the body ends with its marker");
+    format!("{}{UNKEYED_INLINE_MARKER}", &body[..marker_start])
+}
+
+fn posted_lines(plan: &super::reconcile::InlinePlan<'_>) -> Vec<usize> {
+    plan.post.iter().map(|entry| entry.anchor_line).collect()
+}
+
+fn char_column_entry(column: &str) -> InlineEntry {
+    let mut entry = inline_entry(
+        finding(RuleId::Pgm103, Severity::Minor, "a.sql", 1, 1),
+        "a.sql",
+        1,
+    );
+    entry.finding.message = format!("Column '{column}' uses char(10)");
+    entry
+}
+
+fn statement_entry(start: usize, end: usize, anchor_line: usize) -> InlineEntry {
+    inline_entry(
+        finding(RuleId::Pgm001, Severity::Critical, "a.sql", start, end),
+        "a.sql",
+        anchor_line,
+    )
+}
+
+fn with_replies(comment: ExistingComment) -> ExistingComment {
+    ExistingComment {
+        has_replies: true,
+        ..comment
+    }
+}
+
+fn unkeyed(comment: ExistingComment, body: String) -> ExistingComment {
+    ExistingComment {
+        body,
+        marker: InlineMarker::Unkeyed,
+        ..comment
+    }
+}
+
+fn existing_comment(id: u64, entry: &InlineEntry, line: u64) -> ExistingComment {
+    let body = inline_comment_body(entry);
+    ExistingComment {
+        id: octocrab::models::CommentId(id),
+        path: entry.path.clone(),
+        line: Some(line),
+        marker: InlineMarker::parse(&body).expect("the tool's own body"),
+        body,
+        has_replies: false,
+    }
+}
+
+fn comment_ids(ids: &[u64]) -> Vec<octocrab::models::CommentId> {
+    ids.iter()
+        .copied()
+        .map(octocrab::models::CommentId)
+        .collect()
+}
+
 mod pure_body_tests {
     use super::*;
 
     #[test]
     fn inline_comment_body_is_terse_and_carries_the_marker() {
         let f = finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3);
-        let body = inline_comment_body(&f);
+        let entry = inline_entry(f, "a.sql", 3);
+        let body = inline_comment_body(&entry);
 
         assert!(
             body.contains("error"),
@@ -108,8 +253,11 @@ mod pure_body_tests {
         );
         assert!(body.contains("PGM001"), "must carry the rule id");
         assert!(
-            body.ends_with(INLINE_MARKER),
-            "must end with the inline marker so a later run can find it"
+            body.ends_with(&format!(
+                "<!-- pg-migration-lint:inline key={} -->",
+                finding_key(&entry)
+            )),
+            "must end with the keyed inline marker so a later run can find it"
         );
         assert!(
             !body.contains("<details>"),
@@ -119,11 +267,10 @@ mod pure_body_tests {
 
     #[test]
     fn inline_comment_body_of_a_group_lists_the_other_lines() {
-        let body = inline_comment_body(&grouped_finding(&[3, 8, 13]));
+        let body = inline_comment_body(&inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3));
 
         assert!(body.starts_with("**note** PGM401 test finding (PGM401)\n\n"));
-        assert!(body.contains("Also at lines 8, 13."));
-        assert!(body.ends_with(INLINE_MARKER));
+        assert!(body.contains("Also at lines 8, 13.\n\n<!-- pg-migration-lint:inline key="));
     }
 
     #[test]
@@ -138,7 +285,7 @@ mod pure_body_tests {
         let paths = PathNormalizer::new(Path::new("/repo"), Path::new("/repo"));
 
         let (inline, _) = split_findings(&[grouped_finding(&[2, 12, 14])], &hunks, &paths);
-        let body = inline_comment_body(&inline[0].finding);
+        let body = inline_comment_body(&inline[0]);
 
         assert!(body.contains("Also at lines 2, 14."), "body: {body}");
     }
@@ -147,7 +294,7 @@ mod pure_body_tests {
     fn inline_comment_body_of_an_ungrouped_finding_names_no_other_lines() {
         let f = finding(RuleId::Pgm401, Severity::Minor, "a.sql", 3, 3);
 
-        assert!(!inline_comment_body(&f).contains("Also at"));
+        assert!(!inline_comment_body(&inline_entry(f, "a.sql", 3)).contains("Also at"));
     }
 
     #[test]
@@ -486,7 +633,7 @@ mod pure_body_tests {
             &[],
             Some(InlineFailure {
                 error: "boom",
-                unposted: &unposted,
+                unposted: &unposted.iter().collect::<Vec<_>>(),
             }),
         );
 
@@ -519,7 +666,7 @@ mod pure_body_tests {
             &[],
             Some(InlineFailure {
                 error: "boom",
-                unposted: &unposted,
+                unposted: &unposted.iter().collect::<Vec<_>>(),
             }),
         );
 
@@ -546,7 +693,7 @@ mod pure_body_tests {
             &all_rule_ids(),
             Some(InlineFailure {
                 error: &error,
-                unposted: &unposted,
+                unposted: &unposted.iter().collect::<Vec<_>>(),
             }),
         );
 
@@ -592,6 +739,638 @@ mod pure_body_tests {
     }
 }
 
+mod reconcile_tests {
+    use super::*;
+
+    fn keyed(key: &str) -> Option<InlineMarker> {
+        Some(InlineMarker::Keyed(key.to_string()))
+    }
+
+    #[test]
+    fn two_findings_with_one_key_keep_the_comments_on_their_own_lines() {
+        let inline = [create_index_entry(3), create_index_entry(9)];
+        let existing = [
+            existing_comment(11, &inline[1], 9),
+            existing_comment(10, &inline[0], 3),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 2);
+        assert!(plan.post.is_empty() && plan.delete.is_empty() && plan.update.is_empty());
+    }
+
+    #[test]
+    fn of_two_comments_with_one_key_the_one_without_a_finding_is_deleted() {
+        let inline = [create_index_entry(9)];
+        let existing = [
+            existing_comment(10, &inline[0], 3),
+            existing_comment(11, &inline[0], 9),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+    }
+
+    #[test]
+    fn a_new_finding_above_one_with_the_same_key_does_not_take_its_comment() {
+        let inline = [create_index_entry(10), create_index_entry(21)];
+        let existing = [existing_comment(10, &inline[1], 21)];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert_eq!(
+            plan.post
+                .iter()
+                .map(|entry| entry.anchor_line)
+                .collect::<Vec<_>>(),
+            [10]
+        );
+        assert!(plan.delete.is_empty() && plan.update.is_empty());
+    }
+
+    #[test]
+    fn a_new_finding_above_two_with_the_same_key_does_not_take_their_comments() {
+        let inline = [
+            create_index_entry(10),
+            create_index_entry(21),
+            create_index_entry(30),
+        ];
+        let existing = [
+            existing_comment(10, &inline[1], 21),
+            existing_comment(11, &inline[2], 30),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 2);
+        assert_eq!(
+            plan.post
+                .iter()
+                .map(|entry| entry.anchor_line)
+                .collect::<Vec<_>>(),
+            [10]
+        );
+        assert!(plan.delete.is_empty() && plan.update.is_empty());
+    }
+
+    #[test]
+    fn a_finding_never_takes_a_comment_with_its_key_from_another_line() {
+        let inline = [create_index_entry(12), create_index_entry(25)];
+        let existing = [
+            existing_comment(11, &inline[1], 21),
+            existing_comment(10, &inline[0], 10),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 0);
+        assert!(plan.update.is_empty());
+        assert_eq!(posted_lines(&plan), [12, 25]);
+        assert_eq!(plan.delete, comment_ids(&[11, 10]));
+    }
+
+    #[test]
+    fn objects_whose_names_differ_only_in_digits_have_different_keys() {
+        assert_ne!(
+            finding_key(&partition_index_entry("orders_2026_01", 10)),
+            finding_key(&partition_index_entry("orders_2026_02", 10))
+        );
+        assert_ne!(
+            finding_key(&char_column_entry("addr1")),
+            finding_key(&char_column_entry("addr2"))
+        );
+    }
+
+    #[test]
+    fn a_fixed_finding_between_two_with_its_key_loses_its_comment_to_no_new_finding_above() {
+        let inline = [
+            partition_index_entry("orders_2026_00", 5),
+            partition_index_entry("orders_2026_01", 15),
+            partition_index_entry("orders_2026_03", 36),
+        ];
+        let existing = [
+            existing_comment(1, &inline[1], 15),
+            existing_comment(2, &partition_index_entry("orders_2026_02", 20), 26),
+            existing_comment(3, &inline[2], 36),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 2);
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert_eq!(plan.delete, comment_ids(&[2]));
+        assert_eq!(posted_lines(&plan), [5]);
+    }
+
+    #[test]
+    fn a_fixed_findings_comment_is_not_given_to_one_whose_own_comment_is_outdated() {
+        let inline = [
+            partition_index_entry("orders_2026_01", 10),
+            partition_index_entry("orders_2026_03", 31),
+        ];
+        let existing = [
+            existing_comment(1, &inline[0], 10),
+            existing_comment(2, &partition_index_entry("orders_2026_02", 20), 21),
+            outdated(existing_comment(3, &inline[1], 30)),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert_eq!(plan.delete, comment_ids(&[2, 3]));
+        assert_eq!(posted_lines(&plan), [31]);
+    }
+
+    #[test]
+    fn a_comment_of_an_earlier_release_is_taken_only_by_the_finding_on_its_line() {
+        let inline = [create_index_entry(20), create_index_entry(30)];
+        let unkeyed = |id: u64, line: u64| ExistingComment {
+            body: unkeyed_body_of(&inline[0]),
+            marker: InlineMarker::Unkeyed,
+            ..existing_comment(id, &inline[0], line)
+        };
+        let existing = [unkeyed(1, 10), unkeyed(2, 30)];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(
+            plan.update
+                .iter()
+                .map(|update| update.id)
+                .collect::<Vec<_>>(),
+            comment_ids(&[2])
+        );
+        assert_eq!(plan.delete, comment_ids(&[1]));
+        assert_eq!(posted_lines(&plan), [20]);
+    }
+
+    #[test]
+    fn of_two_comments_with_one_key_on_one_line_the_one_with_the_findings_text_is_kept() {
+        let inline = [char_column_entry("addr2")];
+        let existing = [
+            existing_comment(10, &char_column_entry("addr1"), 1),
+            with_replies(existing_comment(11, &inline[0], 1)),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert!(plan.mark_resolved.is_empty() && plan.post.is_empty());
+    }
+
+    #[test]
+    fn two_findings_with_one_key_on_one_line_keep_their_comments_whatever_the_listing_order() {
+        let inline = [char_column_entry("addr1"), char_column_entry("addr2")];
+        let existing = [
+            existing_comment(11, &inline[1], 1),
+            existing_comment(10, &inline[0], 1),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 2);
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert!(plan.delete.is_empty() && plan.post.is_empty());
+    }
+
+    #[test]
+    fn a_comment_of_an_earlier_release_with_other_text_on_the_findings_line_is_not_adopted() {
+        let inline = [create_index_entry(3)];
+        let existing = [unkeyed(
+            existing_comment(10, &inline[0], 3),
+            format!("**error** another finding (PGM001)\n\n{UNKEYED_INLINE_MARKER}"),
+        )];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+        assert_eq!(posted_lines(&plan), [3]);
+    }
+
+    #[test]
+    fn a_comment_of_an_earlier_release_on_another_path_at_the_same_line_is_not_adopted() {
+        let inline = [create_index_entry(3)];
+        let existing = [ExistingComment {
+            path: "other.sql".to_string(),
+            ..unkeyed(
+                existing_comment(10, &inline[0], 3),
+                unkeyed_body_of(&inline[0]),
+            )
+        }];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+        assert_eq!(posted_lines(&plan), [3]);
+    }
+
+    #[test]
+    fn a_comment_elsewhere_in_the_findings_statement_is_kept_when_the_anchor_moves() {
+        let inline = [statement_entry(30, 39, 33)];
+        let existing = [existing_comment(10, &inline[0], 38)];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert!(plan.post.is_empty() && plan.delete.is_empty() && plan.update.is_empty());
+    }
+
+    #[test]
+    fn a_comment_just_outside_the_findings_statement_is_not_taken() {
+        let inline = [statement_entry(30, 39, 33)];
+        let existing = [
+            existing_comment(10, &inline[0], 29),
+            existing_comment(11, &inline[0], 40),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 0);
+        assert_eq!(plan.delete, comment_ids(&[10, 11]));
+        assert_eq!(posted_lines(&plan), [33]);
+    }
+
+    #[test]
+    fn the_findings_text_elsewhere_in_its_statement_wins_over_its_key_on_the_anchor_line() {
+        let inline = [in_block_statement_entry(30, 39, 33, 12)];
+        let other_digits = in_block_statement_entry(30, 39, 33, 10);
+        let existing = [
+            existing_comment(10, &other_digits, 33),
+            existing_comment(11, &inline[0], 38),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert!(plan.update.is_empty(), "update: {:?}", plan.update);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+    }
+
+    #[test]
+    fn of_two_comments_with_the_findings_text_in_its_statement_the_one_on_the_anchor_is_kept() {
+        let inline = [statement_entry(30, 39, 33)];
+        let existing = [
+            existing_comment(10, &inline[0], 38),
+            existing_comment(11, &inline[0], 33),
+        ];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+    }
+
+    #[test]
+    fn a_comment_with_the_key_but_another_text_in_the_statement_is_edited_where_it_is() {
+        let inline = [in_block_statement_entry(30, 39, 33, 12)];
+        let other_digits = in_block_statement_entry(30, 39, 33, 10);
+        let existing = [existing_comment(10, &other_digits, 38)];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(
+            plan.update
+                .iter()
+                .map(|update| update.id)
+                .collect::<Vec<_>>(),
+            comment_ids(&[10])
+        );
+        assert!(plan.post.is_empty() && plan.delete.is_empty());
+    }
+
+    #[test]
+    fn a_comment_of_an_earlier_release_elsewhere_in_the_findings_statement_is_adopted() {
+        let inline = [statement_entry(30, 39, 33)];
+        let existing = [unkeyed(
+            existing_comment(10, &inline[0], 38),
+            unkeyed_body_of(&inline[0]),
+        )];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(
+            plan.update
+                .iter()
+                .map(|update| update.id)
+                .collect::<Vec<_>>(),
+            comment_ids(&[10])
+        );
+        assert!(plan.post.is_empty() && plan.delete.is_empty());
+    }
+
+    #[test]
+    fn a_new_finding_on_the_line_of_a_fixed_one_does_not_take_over_its_thread() {
+        let inline = [char_column_entry("addr2"), char_column_entry("addr3")];
+        let existing = [
+            with_replies(existing_comment(10, &char_column_entry("addr1"), 1)),
+            existing_comment(11, &inline[0], 1),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                kept: 1,
+                marked_resolved: vec![10],
+                posted_on: vec![1],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn of_two_comments_with_the_key_and_another_text_the_one_on_the_anchor_line_is_edited() {
+        let inline = [in_block_statement_entry(30, 39, 33, 12)];
+        let existing = [
+            existing_comment(10, &in_block_statement_entry(30, 39, 33, 10), 38),
+            existing_comment(11, &in_block_statement_entry(30, 39, 33, 11), 33),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                updated: vec![11],
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn of_two_comments_of_an_earlier_release_the_one_on_the_anchor_line_is_adopted() {
+        let inline = [statement_entry(30, 39, 33)];
+        let existing = [
+            unkeyed(
+                existing_comment(10, &inline[0], 38),
+                unkeyed_body_of(&inline[0]),
+            ),
+            unkeyed(
+                existing_comment(11, &inline[0], 33),
+                unkeyed_body_of(&inline[0]),
+            ),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                updated: vec![11],
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_comment_with_the_key_wins_over_one_of_an_earlier_release() {
+        let inline = [in_block_statement_entry(30, 39, 33, 12)];
+        let existing = [
+            unkeyed(
+                existing_comment(10, &inline[0], 33),
+                unkeyed_body_of(&inline[0]),
+            ),
+            existing_comment(11, &in_block_statement_entry(30, 39, 33, 10), 38),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                updated: vec![11],
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_comment_on_a_line_two_statements_share_goes_to_the_one_anchored_there() {
+        let inline = [
+            in_block_statement_entry(1, 5, 1, 20),
+            in_block_statement_entry(5, 9, 5, 21),
+        ];
+        let existing = [existing_comment(
+            10,
+            &in_block_statement_entry(5, 9, 5, 19),
+            5,
+        )];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                updated: vec![10],
+                posted_on: vec![1],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn of_two_comments_with_the_key_and_another_text_the_one_people_replied_to_is_edited() {
+        let inline = [in_block_statement_entry(30, 39, 33, 12)];
+        let existing = [
+            existing_comment(10, &in_block_statement_entry(30, 39, 33, 10), 33),
+            with_replies(existing_comment(
+                11,
+                &in_block_statement_entry(30, 39, 33, 11),
+                33,
+            )),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                updated: vec![11],
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn of_two_identical_comments_the_one_people_replied_to_is_kept() {
+        let inline = [create_index_entry(3)];
+        let existing = [
+            existing_comment(10, &inline[0], 3),
+            with_replies(existing_comment(11, &inline[0], 3)),
+        ];
+
+        assert_eq!(
+            planned(&existing, &inline),
+            Planned {
+                kept: 1,
+                deleted: vec![10],
+                ..Planned::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_finding_in_a_renamed_file_gets_a_new_comment_and_the_old_one_is_deleted() {
+        let mut renamed = create_index_entry(3);
+        renamed.path = "renamed.sql".to_string();
+        let existing = [existing_comment(10, &create_index_entry(3), 3)];
+        let inline = [renamed];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.kept, 0);
+        assert_eq!(plan.post.len(), 1);
+        assert_eq!(plan.delete, comment_ids(&[10]));
+    }
+
+    #[test]
+    fn the_finding_key_is_stable_and_depends_on_rule_path_and_message_but_not_on_line_or_severity()
+    {
+        let key = finding_key(&create_index_entry(3));
+        let mut other_severity = create_index_entry(40);
+        other_severity.finding.severity = Severity::Info;
+        let mut other_message = create_index_entry(3);
+        other_message.finding.message.push('!');
+        let mut other_path = create_index_entry(3);
+        other_path.path = "b.sql".to_string();
+        let mut other_rule = create_index_entry(3);
+        other_rule.finding.rule_id = RuleId::Pgm002;
+
+        assert_eq!(key, "PGM001-db80aa9cb39c4c45");
+        assert_eq!(finding_key(&other_severity), key);
+        assert_ne!(finding_key(&other_message), key);
+        assert_ne!(finding_key(&other_path), key);
+        assert_ne!(finding_key(&other_rule), key);
+    }
+
+    #[test]
+    fn the_finding_key_reads_every_line_number_in_the_message_as_the_same() {
+        let key = finding_key(&concurrently_in_block_entry(7, 3));
+
+        assert_eq!(finding_key(&concurrently_in_block_entry(19, 15)), key);
+        assert_eq!(finding_key(&concurrently_in_block_entry(7, 1234)), key);
+    }
+
+    #[test]
+    fn the_finding_key_reads_only_the_digits_after_the_word_line_as_a_line_number() {
+        let key_of = |message: &str| {
+            let mut entry = create_index_entry(3);
+            entry.finding.message = message.to_string();
+            finding_key(&entry)
+        };
+
+        assert_eq!(
+            key_of("the COMMIT on line 12 ends"),
+            key_of("the COMMIT on line 7 ends")
+        );
+        assert_ne!(
+            key_of("the COMMIT on line 12 ends"),
+            key_of("the COMMIT on line x ends")
+        );
+        assert_ne!(key_of("index 'outline 12'"), key_of("index 'outline 7'"));
+        assert_ne!(key_of("table 'line12'"), key_of("table 'line7'"));
+        assert_ne!(
+            key_of("column 'order_line 12'"),
+            key_of("column 'order_line 7'")
+        );
+        assert_ne!(key_of("takes 2 parents"), key_of("takes 3 parents"));
+    }
+
+    #[test]
+    fn a_message_that_differs_only_in_a_line_number_keeps_its_comment_which_is_edited() {
+        let before = concurrently_in_block_entry(7, 3);
+        let inline = [concurrently_in_block_entry(9, 5)];
+        let existing = [existing_comment(10, &before, 9)];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(plan.update.len(), 1);
+        assert_eq!(plan.update[0].id, octocrab::models::CommentId(10));
+        assert!(plan.update[0].body.contains("opens on line 5."));
+        assert!(plan.post.is_empty() && plan.delete.is_empty());
+    }
+
+    #[test]
+    fn the_markers_this_version_writes_or_an_earlier_one_wrote_are_the_tools_own() {
+        assert_eq!(
+            InlineMarker::parse(
+                "**error** m (PGM001)\n\n<!-- pg-migration-lint:inline key=PGM001-00ff -->"
+            ),
+            keyed("PGM001-00ff")
+        );
+        assert_eq!(
+            InlineMarker::parse(
+                "**note** m (PGM001)\r\n\r\n<!-- pg-migration-lint:inline key=PGM001-00ff -->\r\n"
+            ),
+            keyed("PGM001-00ff")
+        );
+        assert_eq!(
+            InlineMarker::parse("**warning** m (PGM501)\n\n<!-- pg-migration-lint:inline -->"),
+            Some(InlineMarker::Unkeyed)
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::attribute_after_the_key("<!-- pg-migration-lint:inline key=PGM001-00ff v=2 -->")]
+    #[case::attribute_before_the_key("<!-- pg-migration-lint:inline scope=a key=PGM001-00ff -->")]
+    #[case::unknown_attribute_alone("<!-- pg-migration-lint:inline scope=a -->")]
+    #[case::key_of_another_shape("<!-- pg-migration-lint:inline key=v2:PGM001/00ff -->")]
+    #[case::text_inside_after_the_key("<!-- pg-migration-lint:inline key=PGM001-00ff anything -->")]
+    #[case::empty_key("<!-- pg-migration-lint:inline key= -->")]
+    #[case::unterminated("<!-- pg-migration-lint:inline key=PGM001-00ff")]
+    #[case::no_space_before_the_end("<!-- pg-migration-lint:inline key=PGM001-00ff-->")]
+    #[case::resolved("<!-- pg-migration-lint:inline-resolved -->")]
+    #[case::another_kind("<!-- pg-migration-lint:inlinekey=PGM001-00ff -->")]
+    fn a_marker_of_an_unknown_form_is_not_the_tools_own(#[case] marker: &str) {
+        assert_eq!(
+            InlineMarker::parse(&format!("**error** m (PGM001)\n\n{marker}")),
+            None
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::quoted_copy(
+        "> **error** m (PGM001)\n>\n> <!-- pg-migration-lint:inline key=PGM001-00ff -->"
+    )]
+    #[case::text_after_the_marker(
+        "**error** m (PGM001)\n\n<!-- pg-migration-lint:inline key=PGM001-00ff -->\n\nI disagree"
+    )]
+    #[case::text_before_the_badge(
+        "See this:\n\n**error** m (PGM001)\n\n<!-- pg-migration-lint:inline key=PGM001-00ff -->"
+    )]
+    #[case::marker_alone("<!-- pg-migration-lint:inline key=PGM001-00ff -->")]
+    fn a_comment_without_the_shape_of_the_tools_body_is_not_its_own(#[case] body: &str) {
+        assert_eq!(InlineMarker::parse(body), None);
+    }
+
+    #[rstest::rstest]
+    #[case::quoted_copy(
+        "> ## pg-migration-lint\n>\n> | Severity | Count |\n>\n> <!-- pg-migration-lint:summary -->"
+    )]
+    #[case::text_after_the_marker(
+        "## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary -->\n\nwhy is this here?"
+    )]
+    #[case::text_before_the_title(
+        "FYI\n\n## pg-migration-lint\n\ntable\n\n<!-- pg-migration-lint:summary -->"
+    )]
+    #[case::marker_alone("<!-- pg-migration-lint:summary -->")]
+    fn an_issue_comment_without_the_shape_of_the_summary_is_not_the_tools_own(#[case] body: &str) {
+        assert!(!is_own_summary_comment(body));
+    }
+
+    #[test]
+    fn the_summary_body_the_tool_writes_is_its_own_however_github_stored_it() {
+        let body = summary_comment_body(&[], SeverityCounts::default(), &[], None);
+
+        assert!(is_own_summary_comment(&body));
+        assert!(is_own_summary_comment(
+            &body.trim_end().replace('\n', "\r\n")
+        ));
+    }
+}
+
 mod http_tests {
     use super::*;
     use wiremock::matchers::{method, path};
@@ -613,14 +1392,20 @@ mod http_tests {
         }
     }
 
-    fn review_comment_json(id: u64, body: &str) -> serde_json::Value {
-        serde_json::json!({
+    fn review_comment_json(
+        id: u64,
+        path: &str,
+        line: Option<u64>,
+        body: &str,
+        in_reply_to_id: Option<u64>,
+    ) -> serde_json::Value {
+        let mut comment = serde_json::json!({
             "url": "https://example.com/c",
             "pull_request_review_id": null,
             "id": id,
             "node_id": "n",
             "diff_hunk": "",
-            "path": "a.sql",
+            "path": path,
             "position": null,
             "original_position": null,
             "commit_id": "c",
@@ -632,7 +1417,13 @@ mod http_tests {
             "html_url": "https://example.com/c",
             "pull_request_url": "https://example.com/pr",
             "_links": {},
-        })
+            "line": line,
+            "original_line": 3,
+        });
+        if let Some(parent) = in_reply_to_id {
+            comment["in_reply_to_id"] = parent.into();
+        }
+        comment
     }
 
     fn issue_comment_json(id: u64, body: &str) -> serde_json::Value {
@@ -668,141 +1459,1380 @@ mod http_tests {
         })
     }
 
-    #[tokio::test]
-    async fn stale_marker_comments_are_deleted_before_the_new_review_is_posted() {
-        let mock_server = MockServer::start().await;
+    fn comment_of(id: u64, entry: &InlineEntry, line: Option<u64>) -> serde_json::Value {
+        review_comment_json(id, &entry.path, line, &inline_comment_body(entry), None)
+    }
 
-        Mock::given(method("GET"))
-            .and(path("/repos/o/r/pulls/1/comments"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                review_comment_json(10, &format!("old finding\n\n{INLINE_MARKER}")),
-                review_comment_json(11, "just a human comment"),
-            ])))
-            .mount(&mock_server)
-            .await;
+    fn reply_to(parent: u64, id: u64, body: &str) -> serde_json::Value {
+        review_comment_json(id, "a.sql", Some(3), body, Some(parent))
+    }
 
-        Mock::given(method("DELETE"))
-            .and(path("/repos/o/r/pulls/comments/10"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&mock_server)
-            .await;
-        // No mock for deleting comment 11 -- if the code tried, it would
-        // 404 and the test would fail below.
+    /// The summary comment a run with `inline` and no summary-routed
+    /// findings leaves behind.
+    fn summary_of(inline: &[InlineEntry]) -> serde_json::Value {
+        issue_comment_json(
+            42,
+            &summary_comment_body(&[], severity_counts_of(inline), &rule_ids_of(inline), None),
+        )
+    }
+
+    fn severity_counts_of(inline: &[InlineEntry]) -> SeverityCounts {
+        let findings: Vec<Finding> = inline.iter().map(|entry| entry.finding.clone()).collect();
+        crate::github::filter::count_by_severity(&findings)
+    }
+
+    fn rule_ids_of(inline: &[InlineEntry]) -> Vec<RuleId> {
+        let findings: Vec<Finding> = inline.iter().map(|entry| entry.finding.clone()).collect();
+        crate::github::filter::unique_rule_ids(&findings)
+    }
+
+    /// Answers every write a run can make with success.
+    async fn mount_writes(mock_server: &MockServer) {
+        use wiremock::matchers::path_regex;
 
         Mock::given(method("POST"))
             .and(path("/repos/o/r/pulls/1/reviews"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .expect(1)
-            .mount(&mock_server)
+            .mount(mock_server)
             .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/issues/1/comments"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(issue_comment_json(42, "summary")),
+            )
+            .mount(mock_server)
+            .await;
+        for comment_route in [
+            "^/repos/o/r/pulls/comments/[0-9]+$",
+            "^/repos/o/r/issues/comments/[0-9]+$",
+        ] {
+            Mock::given(method("PATCH"))
+                .and(path_regex(comment_route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .mount(mock_server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path_regex(comment_route))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(mock_server)
+                .await;
+        }
+    }
 
-        let client = test_client(&mock_server.uri());
-        let inline = vec![inline_entry(
-            finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
-            "a.sql",
-            3,
-        )];
-
-        delete_marker_review_comments(&client, pr_ref())
-            .await
-            .expect("delete should succeed");
-        post_inline_review(&client, pr_ref(), "deadbeef", &inline)
-            .await
-            .expect("post should succeed");
-
-        let requests = mock_server
+    /// Every request of the run that is not a `GET`.
+    async fn writes(mock_server: &MockServer) -> Vec<wiremock::Request> {
+        mock_server
             .received_requests()
             .await
-            .expect("request recording should be enabled");
-        let delete_index = requests
-            .iter()
-            .position(|r| r.method.as_str() == "DELETE")
-            .expect("a DELETE request must have been sent");
-        let post_review_index = requests
-            .iter()
-            .position(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/reviews"))
-            .expect("a POST .../reviews request must have been sent");
-
-        assert!(
-            delete_index < post_review_index,
-            "the stale comment must be deleted before the new review is posted"
-        );
+            .expect("request recording should be enabled")
+            .into_iter()
+            .filter(|request| request.method.as_str() != "GET")
+            .collect()
     }
 
-    #[tokio::test]
-    async fn empty_inline_never_calls_create_review() {
-        let mock_server = MockServer::start().await;
-        // Deliberately no mock mounted for POST .../reviews -- any
-        // request to it would get wiremock's default 404, surfacing as
-        // an `Err` below.
-
-        let client = test_client(&mock_server.uri());
-
-        post_inline_review(&client, pr_ref(), "deadbeef", &[])
+    async fn write_routes(mock_server: &MockServer) -> Vec<String> {
+        writes(mock_server)
             .await
-            .expect("posting zero inline comments must be a no-op, not an HTTP call");
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url.path()))
+            .collect()
+    }
 
-        let requests = mock_server.received_requests().await;
-        assert!(
-            requests.is_none_or(|r| r.is_empty()),
-            "no request should have been sent when inline is empty"
+    fn sent_body(request: &wiremock::Request) -> serde_json::Value {
+        request.body_json().expect("request body should be JSON")
+    }
+
+    /// Runs [`post_comments`] for `inline` against a pull request that
+    /// already has `review_comments` and `issue_comments`.
+    async fn reconcile_against(
+        review_comments: serde_json::Value,
+        issue_comments: serde_json::Value,
+        inline: &[InlineEntry],
+    ) -> (MockServer, PostedComments) {
+        let mock_server = MockServer::start().await;
+        let posted = reconcile_on(&mock_server, review_comments, issue_comments, inline)
+            .await
+            .expect("reconciling should succeed");
+        (mock_server, posted)
+    }
+
+    /// [`reconcile_against`] on a server whose answers to some requests the
+    /// test has already mounted; every other write succeeds.
+    async fn reconcile_on(
+        mock_server: &MockServer,
+        review_comments: serde_json::Value,
+        issue_comments: serde_json::Value,
+        inline: &[InlineEntry],
+    ) -> Result<PostedComments, PostingError> {
+        mount_comment_listings(mock_server, review_comments, issue_comments).await;
+        mount_writes(mock_server).await;
+
+        post_comments(
+            &test_client(&mock_server.uri()),
+            pr_ref(),
+            "deadbeef",
+            inline,
+            &[],
+            severity_counts_of(inline),
+            &rule_ids_of(inline),
+        )
+        .await
+    }
+
+    async fn mount_refusal(mock_server: &MockServer, http_method: &str, route: &str, status: u16) {
+        Mock::given(method(http_method))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                    "message": "refused",
+                    "documentation_url": "https://docs.github.com/rest",
+                })),
+            )
+            .mount(mock_server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_finding_makes_no_write_call() {
+        let inline = [create_index_entry(3)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(
+            posted,
+            PostedComments {
+                inline_kept: 1,
+                summary: SummaryChange::Unchanged,
+                ..PostedComments::default()
+            }
+        );
+        assert!(posted.is_unchanged());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_finding_whose_line_shifted_keeps_its_comment() {
+        let inline = [create_index_entry(12)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &create_index_entry(3), Some(12))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(posted.inline_kept, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_finding_with_a_reply_makes_no_write_call() {
+        let inline = [create_index_entry(3)];
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &inline[0], Some(3)),
+                reply_to(10, 11, "we accept this one"),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_new_finding_is_posted_as_one_review_with_one_comment() {
+        let inline = [create_index_entry(3), missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["POST /repos/o/r/pulls/1/reviews"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({
+                "commit_id": "deadbeef",
+                "event": "COMMENT",
+                "comments": [{
+                    "path": "db/b.sql",
+                    "line": 8,
+                    "side": "RIGHT",
+                    "body": inline_comment_body(&inline[1]),
+                }],
+            })
+        );
+        assert_eq!((posted.inline_kept, posted.inline_posted), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_fixed_finding_without_replies_is_deleted_and_no_review_is_submitted() {
+        let fixed = create_index_entry(3);
+        let inline = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &fixed, Some(3)),
+                comment_of(12, &inline[0], Some(8)),
+                review_comment_json(13, "a.sql", Some(3), "a comment of a human", None),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!((posted.inline_kept, posted.inline_removed), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_fixed_finding_with_a_reply_is_marked_resolved_and_not_deleted() {
+        let fixed = create_index_entry(3);
+        let inline = [missing_fk_index_entry(8)];
+        let quoting_reply = format!("> {}\n\nwill fix", inline_comment_body(&fixed));
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &fixed, Some(3)),
+                reply_to(10, 11, &quoting_reply),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({
+                "body": format!(
+                    "_pg-migration-lint no longer reports this finding here._\n\n\
+                     > **error** PGM001 test finding (PGM001)\n\n{RESOLVED_MARKER}"
+                ),
+            })
+        );
+        assert_eq!(posted.inline_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_comment_marked_resolved_is_left_alone_by_later_runs() {
+        let inline = [missing_fk_index_entry(8)];
+        let resolved = format!(
+            "_pg-migration-lint no longer reports this finding here._\n\n\
+             > **error** PGM001 test finding (PGM001)\n\n{RESOLVED_MARKER}"
+        );
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([
+                review_comment_json(10, "a.sql", Some(3), &resolved, None),
+                reply_to(10, 11, "will fix"),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_finding_whose_comment_is_outdated_gets_a_new_comment_and_the_old_one_is_deleted() {
+        let inline = [create_index_entry(3)];
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], None)]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "DELETE /repos/o/r/pulls/comments/10",
+                "POST /repos/o/r/pulls/1/reviews"
+            ]
         );
     }
 
     #[tokio::test]
-    async fn multiple_inline_comments_are_sent_in_a_single_batched_review_call() {
-        let mock_server = MockServer::start().await;
+    async fn a_grouped_finding_whose_other_lines_changed_has_its_comment_edited_in_place() {
+        let before = inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3);
+        let inline = [inline_entry(grouped_finding(&[3, 9, 14]), "a.sql", 3)];
 
-        Mock::given(method("POST"))
-            .and(path("/repos/o/r/pulls/1/reviews"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .expect(1) // exactly one call, however many comments it carries
-            .mount(&mock_server)
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &before, Some(3)), reply_to(10, 11, "on it"),]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({ "body": inline_comment_body(&inline[0]) })
+        );
+        assert!(inline_comment_body(&inline[0]).contains("Also at lines 9, 14."));
+        assert_eq!(posted.inline_updated, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_grouped_finding_makes_no_write_call() {
+        let inline = [inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3)];
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_comment_of_an_earlier_release_for_the_same_finding_is_given_its_key_in_place() {
+        let inline = [create_index_entry(3)];
+        let unkeyed = format!("**error** PGM001 test finding (PGM001)\n\n{UNKEYED_INLINE_MARKER}");
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([review_comment_json(10, "a.sql", Some(3), &unkeyed, None)]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({ "body": inline_comment_body(&inline[0]) })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_comment_of_an_earlier_release_for_a_fixed_finding_is_deleted() {
+        let inline = [missing_fk_index_entry(8)];
+        let unkeyed = format!("**error** PGM001 test finding (PGM001)\n\n{UNKEYED_INLINE_MARKER}");
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([
+                review_comment_json(10, "a.sql", Some(3), &unkeyed, None),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/pulls/comments/10"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_summary_comment_is_edited_in_place_when_the_findings_change() {
+        let before = [create_index_entry(3)];
+        let inline = [create_index_entry(3), missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &inline[0], Some(3)),
+                comment_of(12, &inline[1], Some(8)),
+            ]),
+            serde_json::json!([
+                issue_comment_json(7, "a comment of a human"),
+                summary_of(&before),
+            ]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/issues/comments/42"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({
+                "body": summary_comment_body(
+                    &[],
+                    severity_counts_of(&inline),
+                    &rule_ids_of(&inline),
+                    None
+                ),
+            })
+        );
+        assert_eq!(posted.summary, SummaryChange::Updated);
+    }
+
+    #[tokio::test]
+    async fn a_summary_comment_stored_without_its_trailing_newline_is_not_edited() {
+        let inline = [create_index_entry(3)];
+        let stored = summary_comment_body(
+            &[],
+            severity_counts_of(&inline),
+            &rule_ids_of(&inline),
+            None,
+        )
+        .trim_end()
+        .replace('\n', "\r\n");
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([issue_comment_json(42, &stored)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_summary_comment_is_deleted_and_the_first_one_kept() {
+        let inline = [create_index_entry(3)];
+        let mut duplicate = summary_of(&inline);
+        duplicate["id"] = 43.into();
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([summary_of(&inline), duplicate]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/issues/comments/43"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fixed_partition_finding_is_deleted_and_the_new_one_above_gets_its_own_comment() {
+        let inline = [
+            partition_index_entry("orders_2026_00", 5),
+            partition_index_entry("orders_2026_01", 15),
+            partition_index_entry("orders_2026_03", 36),
+        ];
+        let fixed = partition_index_entry("orders_2026_02", 20);
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(1, &inline[1], Some(15)),
+                comment_of(2, &fixed, Some(26)),
+                comment_of(3, &inline[2], Some(36)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "DELETE /repos/o/r/pulls/comments/2",
+                "POST /repos/o/r/pulls/1/reviews"
+            ]
+        );
+        assert_eq!(
+            sent_body(&writes[1])["comments"],
+            serde_json::json!([{
+                "path": "a.sql",
+                "line": 5,
+                "side": "RIGHT",
+                "body": inline_comment_body(&inline[0]),
+            }])
+        );
+        assert_eq!(
+            (
+                posted.inline_kept,
+                posted.inline_posted,
+                posted.inline_removed
+            ),
+            (2, 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_run_after_edits_adoptions_and_resolved_marks_makes_no_write_call() {
+        let grouped_before = inline_entry(grouped_finding(&[20, 22, 24]), "a.sql", 20);
+        let fixed = missing_fk_index_entry(8);
+        let inline = [
+            create_index_entry(3),
+            inline_entry(grouped_finding(&[20, 23, 25]), "a.sql", 20),
+            partition_index_entry("orders_2026_01", 40),
+        ];
+        let mut comments_by_id = std::collections::BTreeMap::from([
+            (
+                10,
+                review_comment_json(10, "a.sql", Some(3), &unkeyed_body_of(&inline[0]), None),
+            ),
+            (11, comment_of(11, &grouped_before, Some(20))),
+            (12, comment_of(12, &fixed, Some(8))),
+            (
+                13,
+                review_comment_json(13, "db/b.sql", Some(8), "will fix", Some(12)),
+            ),
+        ]);
+
+        let (first_run, first_posted) = reconcile_against(
+            serde_json::json!(comments_by_id.values().collect::<Vec<_>>()),
+            serde_json::json!([]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&first_run).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "PATCH /repos/o/r/pulls/comments/11",
+                "PATCH /repos/o/r/pulls/comments/12",
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        assert_eq!(
+            (
+                first_posted.inline_updated,
+                first_posted.inline_removed,
+                first_posted.inline_posted
+            ),
+            (2, 1, 1)
+        );
+        let first_writes = writes(&first_run).await;
+        for (id, edit) in [10, 11, 12].into_iter().zip(&first_writes) {
+            comments_by_id.get_mut(&id).expect("an existing comment")["body"] =
+                sent_body(edit)["body"].clone();
+        }
+        let new_comment = &sent_body(&first_writes[3])["comments"][0];
+        comments_by_id.insert(
+            100,
+            review_comment_json(
+                100,
+                new_comment["path"].as_str().expect("path"),
+                new_comment["line"].as_u64(),
+                new_comment["body"].as_str().expect("body"),
+                None,
+            ),
+        );
+        let summary = issue_comment_json(
+            42,
+            sent_body(&first_writes[4])["body"].as_str().expect("body"),
+        );
+
+        let (second_run, second_posted) = reconcile_against(
+            serde_json::json!(comments_by_id.values().collect::<Vec<_>>()),
+            serde_json::json!([summary]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&second_run).await, [] as [&str; 0]);
+        assert!(second_posted.is_unchanged());
+        assert_eq!(second_posted.inline_kept, 3);
+    }
+
+    #[tokio::test]
+    async fn of_two_comments_on_one_line_the_one_of_the_remaining_finding_keeps_its_thread() {
+        let inline = [char_column_entry("addr2")];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &char_column_entry("addr1"), Some(1)),
+                comment_of(11, &inline[0], Some(1)),
+                review_comment_json(12, "a.sql", Some(1), "addr2 stays as it is", Some(11)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!((posted.inline_kept, posted.inline_removed), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn two_findings_on_one_line_listed_in_the_other_order_make_no_write_call() {
+        let inline = [char_column_entry("addr1"), char_column_entry("addr2")];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(11, &inline[1], Some(1)),
+                comment_of(10, &inline[0], Some(1)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(posted.inline_kept, 2);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_the_text_of_one_of_the_tools_comments_is_left_untouched() {
+        let fixed = create_index_entry(3);
+        let inline = [missing_fk_index_entry(8)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                review_comment_json(50, "a.sql", Some(3), "what did the linter say?", None),
+                review_comment_json(51, "a.sql", Some(3), &inline_comment_body(&fixed), Some(50)),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!((posted.inline_kept, posted.inline_removed), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_inline_comment_stored_with_crlf_and_trailing_whitespace_is_not_edited() {
+        let inline = [inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3)];
+        let stored = format!("{}  \n", inline_comment_body(&inline[0])).replace('\n', "\r\n");
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([review_comment_json(10, "a.sql", Some(3), &stored, None)]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(posted.inline_kept, 1);
+    }
+
+    #[tokio::test]
+    async fn a_comment_inside_a_multi_line_statement_survives_a_moved_anchor_run_after_run() {
+        let inline = [statement_entry(30, 39, 33)];
+        let listing = serde_json::json!([comment_of(10, &inline[0], Some(38))]);
+
+        for _ in 0..2 {
+            let (mock_server, posted) = reconcile_against(
+                listing.clone(),
+                serde_json::json!([summary_of(&inline)]),
+                &inline,
+            )
             .await;
 
-        let client = test_client(&mock_server.uri());
-        let inline = vec![
-            inline_entry(
-                finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
-                "a.sql",
-                3,
+            assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+            assert_eq!(posted.inline_kept, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_column_finding_gets_its_own_comment_and_the_fixed_ones_thread_is_closed() {
+        let inline = [char_column_entry("addr2"), char_column_entry("addr3")];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &char_column_entry("addr1"), Some(1)),
+                review_comment_json(12, "a.sql", Some(1), "addr1 is legacy", Some(10)),
+                comment_of(11, &inline[0], Some(1)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "POST /repos/o/r/pulls/1/reviews"
+            ]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({
+                "body": format!(
+                    "_pg-migration-lint no longer reports this finding here._\n\n\
+                     > **note** Column 'addr1' uses char(10) (PGM103)\n\n{RESOLVED_MARKER}"
+                ),
+            })
+        );
+        assert_eq!(
+            sent_body(&writes[1])["comments"],
+            serde_json::json!([{
+                "path": "a.sql",
+                "line": 1,
+                "side": "RIGHT",
+                "body": inline_comment_body(&inline[1]),
+            }])
+        );
+        assert_eq!(
+            (
+                posted.inline_kept,
+                posted.inline_posted,
+                posted.inline_removed
             ),
-            inline_entry(
-                finding(RuleId::Pgm501, Severity::Major, "b.sql", 8, 8),
-                "b.sql",
-                8,
-            ),
-            inline_entry(
-                finding(RuleId::Pgm201, Severity::Critical, "c.sql", 1, 1),
-                "c.sql",
-                1,
-            ),
+            (1, 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_identical_run_makes_no_write_call() {
+        let inline = [
+            create_index_entry(3),
+            missing_fk_index_entry(8),
+            inline_entry(grouped_finding(&[20, 22, 24]), "a.sql", 20),
         ];
 
-        post_inline_review(&client, pr_ref(), "deadbeef", &inline)
-            .await
-            .expect("batched post should succeed");
+        let (first_run, first_posted) =
+            reconcile_against(serde_json::json!([]), serde_json::json!([]), &inline).await;
 
-        let requests = mock_server
-            .received_requests()
-            .await
-            .expect("request recording should be enabled");
-        let review_request = requests
-            .iter()
-            .find(|r| r.url.path().ends_with("/reviews"))
-            .expect("a request to .../reviews must have been sent");
-        let sent_body: serde_json::Value = review_request
-            .body_json()
-            .expect("request body should be JSON");
+        let first_writes = writes(&first_run).await;
         assert_eq!(
-            sent_body["comments"]
-                .as_array()
-                .expect("comments array")
-                .len(),
-            3,
-            "all three inline comments must ride in the one batched call"
+            write_routes(&first_run).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
         );
+        assert_eq!(first_posted.inline_posted, 3);
+        let review_comments: Vec<serde_json::Value> = sent_body(&first_writes[0])["comments"]
+            .as_array()
+            .expect("comments array")
+            .iter()
+            .zip(100..)
+            .map(|(comment, id)| {
+                review_comment_json(
+                    id,
+                    comment["path"].as_str().expect("path"),
+                    comment["line"].as_u64(),
+                    comment["body"].as_str().expect("body"),
+                    None,
+                )
+            })
+            .collect();
+        let summary = issue_comment_json(
+            42,
+            sent_body(&first_writes[1])["body"].as_str().expect("body"),
+        );
+
+        let (second_run, second_posted) = reconcile_against(
+            serde_json::json!(review_comments),
+            serde_json::json!([summary]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&second_run).await, [] as [&str; 0]);
+        assert!(second_posted.is_unchanged());
+        assert_eq!(second_posted.inline_kept, 3);
+    }
+
+    #[tokio::test]
+    async fn a_review_github_refuses_without_a_body_is_sent_again_with_one() {
+        let mock_server = MockServer::start().await;
+        mount_comment_listings(&mock_server, serde_json::json!([]), serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/pulls/1/reviews"))
+            .and(|request: &wiremock::Request| {
+                request
+                    .body_json::<serde_json::Value>()
+                    .is_ok_and(|body| body.get("body").is_some())
+            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/pulls/1/reviews"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                "message": "Unprocessable Entity",
+                "documentation_url": "https://docs.github.com/rest",
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        mount_writes(&mock_server).await;
+        let inline = [create_index_entry(3)];
+
+        let posted = post_comments(
+            &test_client(&mock_server.uri()),
+            pr_ref(),
+            "deadbeef",
+            &inline,
+            &[],
+            severity_counts_of(&inline),
+            &rule_ids_of(&inline),
+        )
+        .await
+        .expect("posting should succeed");
+
+        assert_eq!(posted.inline_posted, 1);
+        let summary_request = &writes(&mock_server).await[2];
+        assert!(
+            !sent_body(summary_request)["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("could not be posted")
+        );
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_review_lists_only_the_findings_without_a_comment_in_the_summary() {
+        let mock_server = MockServer::start().await;
+        let inline = [create_index_entry(3), missing_fk_index_entry(8)];
+        mount_comment_listings(
+            &mock_server,
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/pulls/1/reviews"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                "message": "Unprocessable Entity",
+                "documentation_url": "https://docs.github.com/rest",
+            })))
+            .mount(&mock_server)
+            .await;
+        mount_writes(&mock_server).await;
+
+        let posted = post_comments(
+            &test_client(&mock_server.uri()),
+            pr_ref(),
+            "deadbeef",
+            &inline,
+            &[],
+            severity_counts_of(&inline),
+            &rule_ids_of(&inline),
+        )
+        .await
+        .expect("a failed inline post must not fail the whole run");
+
+        let writes = writes(&mock_server).await;
+        let summary_request = writes
+            .iter()
+            .find(|request| request.url.path().ends_with("/issues/1/comments"))
+            .expect("the summary comment must have been posted");
+        let body = sent_body(summary_request)["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            finding_lines(&body),
+            [
+                "- **warning** `PGM501` db/b.sql:8-8 -- PGM501 test finding \
+              (inline comment could not be posted)"
+            ]
+        );
+        assert_eq!((posted.inline_kept, posted.inline_posted), (1, 0));
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_run_deletes_the_comments_without_replies_and_the_summary() {
+        let fixed = create_index_entry(3);
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &fixed, Some(3))]),
+            serde_json::json!([summary_of(std::slice::from_ref(&fixed))]),
+            &[],
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "DELETE /repos/o/r/pulls/comments/10",
+                "DELETE /repos/o/r/issues/comments/42"
+            ]
+        );
+        assert_eq!(posted.summary, SummaryChange::Deleted);
+        assert!(!posted.is_unchanged());
+    }
+
+    #[tokio::test]
+    async fn a_comment_to_edit_that_is_already_gone_is_replaced_by_a_new_one() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "PATCH", "/repos/o/r/pulls/comments/10", 404).await;
+        let before = inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3);
+        let inline = [inline_entry(grouped_finding(&[3, 9, 14]), "a.sql", 3)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([comment_of(10, &before, Some(3))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await
+        .expect("a comment that is gone is not an error");
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "POST /repos/o/r/pulls/1/reviews"
+            ]
+        );
+        assert_eq!((posted.inline_posted, posted.inline_updated), (1, 0));
+        assert!(posted.is_complete());
+    }
+
+    #[tokio::test]
+    async fn a_comment_to_delete_that_is_already_gone_counts_as_deleted() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "DELETE", "/repos/o/r/pulls/comments/10", 404).await;
+        let inline = [missing_fk_index_entry(8)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([
+                comment_of(10, &create_index_entry(3), Some(3)),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await
+        .expect("a comment that is gone is not an error");
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!(posted.inline_removed, 1);
+        assert!(posted.is_complete());
+    }
+
+    #[tokio::test]
+    async fn a_comment_to_mark_resolved_that_is_already_gone_counts_as_removed() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "PATCH", "/repos/o/r/pulls/comments/10", 404).await;
+        let inline = [missing_fk_index_entry(8)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([
+                comment_of(10, &create_index_entry(3), Some(3)),
+                reply_to(10, 11, "will fix"),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await
+        .expect("a comment that is gone is not an error");
+
+        assert_eq!(posted.inline_removed, 1);
+        assert!(posted.is_complete());
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/pulls/comments/10"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_summary_comment_to_edit_that_is_already_gone_is_created_again() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "PATCH", "/repos/o/r/issues/comments/42", 404).await;
+        let inline = [create_index_entry(3), missing_fk_index_entry(8)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([
+                comment_of(10, &inline[0], Some(3)),
+                comment_of(12, &inline[1], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline[..1])]),
+            &inline,
+        )
+        .await
+        .expect("a summary comment that is gone is not an error");
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "PATCH /repos/o/r/issues/comments/42",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        assert_eq!(posted.summary, SummaryChange::Created);
+    }
+
+    #[tokio::test]
+    async fn a_summary_comment_to_delete_that_is_already_gone_counts_as_deleted() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "DELETE", "/repos/o/r/issues/comments/42", 404).await;
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([]),
+            serde_json::json!([summary_of(&[create_index_entry(3)])]),
+            &[],
+        )
+        .await
+        .expect("a summary comment that is gone is not an error");
+
+        assert_eq!(posted.summary, SummaryChange::Deleted);
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/issues/comments/42"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_summary_comment_that_is_already_gone_counts_as_deleted() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "DELETE", "/repos/o/r/issues/comments/43", 404).await;
+        let inline = [create_index_entry(3)];
+        let mut duplicate = summary_of(&inline);
+        duplicate["id"] = 43.into();
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([comment_of(10, &inline[0], Some(3))]),
+            serde_json::json!([summary_of(&inline), duplicate]),
+            &inline,
+        )
+        .await
+        .expect("a comment that is gone is not an error");
+
+        assert!(posted.is_complete());
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["DELETE /repos/o/r/issues/comments/43"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_write_to_one_comment_does_not_stop_the_review_and_the_summary() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "DELETE", "/repos/o/r/pulls/comments/10", 403).await;
+        let inline = [missing_fk_index_entry(8)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([comment_of(10, &create_index_entry(3), Some(3))]),
+            serde_json::json!([]),
+            &inline,
+        )
+        .await
+        .expect("one refused deletion must not fail the run");
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "DELETE /repos/o/r/pulls/comments/10",
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+        assert_eq!(
+            posted,
+            PostedComments {
+                inline_posted: 1,
+                failed_writes: 1,
+                summary: SummaryChange::Created,
+                ..PostedComments::default()
+            }
+        );
+        assert!(!posted.is_complete());
+        assert_eq!(
+            posted.to_string(),
+            "inline comments: 0 unchanged, 1 new, 0 updated, 0 removed, \
+             1 edit(s) or deletion(s) refused; summary comment created"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_edit_and_a_refused_duplicate_deletion_are_counted_and_the_run_goes_on() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "PATCH", "/repos/o/r/pulls/comments/10", 422).await;
+        mount_refusal(&mock_server, "DELETE", "/repos/o/r/issues/comments/43", 403).await;
+        let before = inline_entry(grouped_finding(&[3, 8, 13]), "a.sql", 3);
+        let inline = [inline_entry(grouped_finding(&[3, 9, 14]), "a.sql", 3)];
+        let mut duplicate = summary_of(&inline);
+        duplicate["id"] = 43.into();
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([comment_of(10, &before, Some(3))]),
+            serde_json::json!([summary_of(&inline), duplicate]),
+            &inline,
+        )
+        .await
+        .expect("refused writes to existing comments must not fail the run");
+
+        assert_eq!(posted.failed_writes, 2);
+        assert_eq!(posted.summary, SummaryChange::Unchanged);
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "DELETE /repos/o/r/issues/comments/43"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_review_is_counted_as_findings_not_posted() {
+        let mock_server = MockServer::start().await;
+        mount_refusal(&mock_server, "POST", "/repos/o/r/pulls/1/reviews", 422).await;
+        let inline = [create_index_entry(3)];
+
+        let posted = reconcile_on(
+            &mock_server,
+            serde_json::json!([]),
+            serde_json::json!([]),
+            &inline,
+        )
+        .await
+        .expect("a failed review must not fail the run");
+
+        assert_eq!((posted.inline_posted, posted.inline_unposted), (0, 1));
+        assert!(!posted.is_complete());
+        assert_eq!(
+            posted.to_string(),
+            "inline comments: 0 unchanged, 0 new, 0 updated, 0 removed, \
+             1 not posted (listed in the summary comment); summary comment created"
+        );
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/pulls/1/reviews",
+                "POST /repos/o/r/issues/1/comments"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn review_comments_of_others_that_quote_or_copy_the_marker_are_left_untouched() {
+        let fixed = create_index_entry(3);
+        let inline = [missing_fk_index_entry(8)];
+        let quoted: String = inline_comment_body(&fixed)
+            .lines()
+            .map(|line| format!("> {line}\n"))
+            .collect();
+        let with_text_after = format!("{}\n\nI do not agree", inline_comment_body(&fixed));
+        let of_a_later_version = "**error** PGM001 test finding (PGM001)\n\n\
+             <!-- pg-migration-lint:inline scope=backend key=PGM001-00ff -->";
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([
+                review_comment_json(10, "a.sql", Some(3), &quoted, None),
+                review_comment_json(11, "a.sql", Some(3), &with_text_after, None),
+                review_comment_json(13, "a.sql", Some(3), of_a_later_version, None),
+                comment_of(12, &inline[0], Some(8)),
+            ]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+        assert_eq!(posted.inline_kept, 1);
+    }
+
+    #[tokio::test]
+    async fn issue_comments_of_others_that_quote_the_summary_marker_are_left_untouched() {
+        let before = [create_index_entry(3)];
+        let inline = [create_index_entry(3), missing_fk_index_entry(8)];
+        let own = summary_comment_body(
+            &[],
+            severity_counts_of(&before),
+            &rule_ids_of(&before),
+            None,
+        );
+        let quoted: String = own.lines().map(|line| format!("> {line}\n")).collect();
+        let with_text_after = format!("{own}\nwhat does this table mean?");
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([
+                comment_of(10, &inline[0], Some(3)),
+                comment_of(12, &inline[1], Some(8)),
+            ]),
+            serde_json::json!([
+                issue_comment_json(40, &quoted),
+                summary_of(&before),
+                issue_comment_json(43, &with_text_after),
+            ]),
+            &inline,
+        )
+        .await;
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/issues/comments/42"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_run_leaves_the_comments_of_others_that_quote_a_marker() {
+        let fixed = create_index_entry(3);
+        let own_summary = summary_comment_body(&[], SeverityCounts::default(), &[], None);
+        let quoted_summary: String = own_summary
+            .lines()
+            .map(|line| format!("> {line}\n"))
+            .collect();
+        let quoted_inline = format!("> {}", inline_comment_body(&fixed));
+
+        let (mock_server, _) = reconcile_against(
+            serde_json::json!([review_comment_json(
+                10,
+                "a.sql",
+                Some(3),
+                &quoted_inline,
+                None
+            )]),
+            serde_json::json!([issue_comment_json(40, &quoted_summary)]),
+            &[],
+        )
+        .await;
+
+        assert_eq!(write_routes(&mock_server).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_on_a_later_page_of_the_listing_keeps_a_fixed_findings_comment() {
+        let mock_server = MockServer::start().await;
+        let next_link = format!(
+            "<{}/repos/o/r/pulls/1/comments/page2>; rel=\"next\"",
+            mock_server.uri()
+        );
+        Mock::given(method("GET"))
+            .and(path("/repos/o/r/pulls/1/comments"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([comment_of(
+                        10,
+                        &create_index_entry(3),
+                        Some(3)
+                    )]))
+                    .append_header("Link", next_link.as_str()),
+            )
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/o/r/pulls/1/comments/page2"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([reply_to(10, 11, "will fix")])),
+            )
+            .mount(&mock_server)
+            .await;
+        let inline = [missing_fk_index_entry(8)];
+
+        reconcile_on(
+            &mock_server,
+            serde_json::json!([]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await
+        .expect("reconciling should succeed");
+
+        assert_eq!(
+            write_routes(&mock_server).await,
+            [
+                "PATCH /repos/o/r/pulls/comments/10",
+                "POST /repos/o/r/pulls/1/reviews"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finding_whose_message_changed_only_in_a_line_number_has_its_comment_edited() {
+        let before = concurrently_in_block_entry(7, 3);
+        let inline = [concurrently_in_block_entry(9, 5)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &before, Some(9)), reply_to(10, 11, "on it"),]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["PATCH /repos/o/r/pulls/comments/10"]
+        );
+        assert_eq!(
+            sent_body(&writes[0]),
+            serde_json::json!({ "body": inline_comment_body(&inline[0]) })
+        );
+        assert_eq!(posted.inline_updated, 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_finding_above_one_with_the_same_message_leaves_its_comment_alone() {
+        let inline = [create_index_entry(10), create_index_entry(21)];
+
+        let (mock_server, posted) = reconcile_against(
+            serde_json::json!([comment_of(10, &inline[1], Some(21))]),
+            serde_json::json!([summary_of(&inline)]),
+            &inline,
+        )
+        .await;
+
+        let writes = writes(&mock_server).await;
+        assert_eq!(
+            write_routes(&mock_server).await,
+            ["POST /repos/o/r/pulls/1/reviews"]
+        );
+        assert_eq!(sent_body(&writes[0])["comments"][0]["line"], 10);
+        assert_eq!((posted.inline_kept, posted.inline_posted), (1, 1));
     }
 
     /// Mounts the two `GET` list endpoints [`post_comments`] always
@@ -1016,7 +3046,7 @@ mod http_tests {
             serde_json::json!([]),
             serde_json::json!([issue_comment_json(
                 42,
-                &format!("old summary\n\n{SUMMARY_MARKER}")
+                &format!("## pg-migration-lint\n\nold summary\n\n{SUMMARY_MARKER}")
             )]),
         )
         .await;
@@ -1068,7 +3098,8 @@ mod http_tests {
             &[],
         )
         .await
-        .expect_err("a 403 must surface as an error");
+        .expect_err("a 403 must surface as an error")
+        .error;
 
         assert!(
             crate::github::is_permission_error(&error),
@@ -1101,7 +3132,8 @@ mod http_tests {
             &[],
         )
         .await
-        .expect_err("a 422 must surface as an error");
+        .expect_err("a 422 must surface as an error")
+        .error;
 
         assert!(!crate::github::is_permission_error(&error));
     }
@@ -1113,7 +3145,10 @@ mod http_tests {
         Mock::given(method("GET"))
             .and(path("/repos/o/r/issues/1/comments"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                issue_comment_json(42, &format!("old summary\n\n{SUMMARY_MARKER}")),
+                issue_comment_json(
+                    42,
+                    &format!("## pg-migration-lint\n\nold summary\n\n{SUMMARY_MARKER}")
+                ),
             ])))
             .mount(&mock_server)
             .await;
@@ -1165,7 +3200,7 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn find_summary_comment_id_walks_every_page() {
+    async fn find_summary_comments_walks_every_page() {
         let mock_server = MockServer::start().await;
 
         let next_link = format!(
@@ -1185,19 +3220,25 @@ mod http_tests {
         Mock::given(method("GET"))
             .and(path("/repos/o/r/issues/1/comments/page2"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                issue_comment_json(2, &format!("summary here\n\n{SUMMARY_MARKER}")),
+                issue_comment_json(
+                    2,
+                    &format!("## pg-migration-lint\n\nsummary here\n\n{SUMMARY_MARKER}")
+                ),
             ])))
             .mount(&mock_server)
             .await;
 
         let client = test_client(&mock_server.uri());
-        let found = find_summary_comment_id(&client, pr_ref())
+        let found = find_summary_comments(&client, pr_ref())
             .await
             .expect("lookup should succeed");
 
         assert_eq!(
             found,
-            Some(octocrab::models::CommentId(2)),
+            [SummaryComment {
+                id: octocrab::models::CommentId(2),
+                body: format!("## pg-migration-lint\n\nsummary here\n\n{SUMMARY_MARKER}"),
+            }],
             "the marker comment on page 2 must be found, proving pagination is walked"
         );
     }

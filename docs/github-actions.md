@@ -46,7 +46,7 @@ jobs:
 
 - **`permissions:`** -- `pull-requests: write` lets the action post review comments. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed too, or `actions/checkout` cannot read a private repository.
 
-- **`concurrency:`** -- Cancels a run that a newer push to the same pull request has superseded, so two quick pushes do not race each other and leave a duplicate summary comment.
+- **`concurrency:`** -- Cancels a run that a newer push to the same pull request has superseded, so two quick pushes do not race each other. A duplicate summary comment that such a race leaves is removed by the next run.
 
 - **`ref: ${{ github.event.pull_request.head.sha }}`** -- Checks out the pull request's head commit instead of the merge commit `actions/checkout` uses by default, so the line numbers of the comments match the files GitHub shows. The default shallow clone is enough: the action gets the list of changed files from the GitHub API, not from `git diff`.
 
@@ -85,6 +85,23 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 |---|---|
 | `exit-code` | Exit code of the linter: 0 = clean, 1 = findings at or above the threshold. When the tool itself fails (exit code 2, for example a configuration error) the step fails and this output is empty. |
 | `findings-count` | Total number of findings. Repeated findings grouped into one (see [Repeated findings](#repeated-findings)) count once. |
+
+### Comments across pushes
+
+The action runs on every push, and each run compares its findings with the comments it already left on the pull request:
+
+- A finding that is still reported keeps its inline comment untouched, with the thread's replies and its resolved state, also when its line shifted because lines above it were added or removed. A thread you resolved stays resolved. When only a line number in the finding's message changed, the comment's text is edited in place.
+- A new finding gets a new inline comment. All new comments of a run are submitted as one review. A run with nothing new submits no review, so nobody is notified.
+- The comment of a finding that is gone is deleted. When someone replied in its thread, it is instead edited to say that the finding is no longer reported, so the replies stay. The action never resolves a thread itself.
+- When you change the line a comment sits on and the finding is still there, GitHub marks the old comment as outdated. The action treats it like a finding that is gone and comments on the current line.
+- A group of [repeated findings](#repeated-findings) has one comment, identified by the group's first statement in the diff. When that statement goes away, or another one comes before it, the group gets a new comment.
+- The summary comment is a single comment that is edited in place, and deleted when the pull request has no findings left.
+
+The action recognises its own comments by their exact text: the way they start and the hidden HTML comment they end with. If you edit one of them, keep both, or the action no longer sees the comment as its own and posts a new one. Quoting a comment or replying to it is always safe: the action never changes a comment that only quotes one of its own.
+
+With Liquibase changelogs the line of a finding is not always the line of the changelog file, most of all with the `update-sql` strategy, so after a push that shifts a changelog file a comment can be posted again or end up on another changeset's finding.
+
+The comments belong to the pull request, not to a job. If two jobs run the action on the same pull request, for example with different `working-directory` or `config-path` inputs, each removes the other's inline comments and overwrites the other's summary. Run the action once per pull request.
 
 ### Down migrations
 
