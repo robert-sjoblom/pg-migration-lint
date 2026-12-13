@@ -62,6 +62,8 @@ jobs:
     name: Download script test
     # ubuntu-latest, unlike the other jobs: consumers run the action there,
     # and this job builds nothing, so it does not need the image's libclang.
+    # The tests call `cargo metadata`, with the cargo the runner image ships,
+    # to check the major version the script reads from Cargo.toml.
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     permissions:
