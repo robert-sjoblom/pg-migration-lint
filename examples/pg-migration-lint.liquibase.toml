@@ -32,8 +32,9 @@ binary_path = "liquibase"
 # properties_file = "liquibase.properties"
 
 [output]
-# Emit SARIF for GitHub Code Scanning by default.
-# Add "text" as needed.
+# Write a SARIF report for GitHub Code Scanning. Without this key the
+# findings are printed as text and no report file is written.
+# Add "text" to print them as well.
 formats = ["sarif"]
 dir = "build/reports/migration-lint"
 

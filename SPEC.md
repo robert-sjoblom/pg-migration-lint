@@ -1011,9 +1011,10 @@ enabled = []
 # Formats to produce: "sarif", "text", in any letter case.
 # Any other name is a config error (exit 2), as is any other --format value.
 # --format takes one format.
+# Default: ["text"], which prints the findings on stdout and writes no file.
 formats = ["sarif", "text"]
 
-# Output directory
+# Directory of the SARIF report. Default: "build/reports/migration-lint"
 dir = "build/reports/migration-lint"
 
 # Group repeated findings (§7.3): once one rule reports at least this many
@@ -1033,6 +1034,10 @@ fail_on = "critical"
 
 The formats are `sarif` and `text`, read in any letter case. Any other name in `output.formats` or as `--format` is an error (exit 2) before anything is linted, and its message names the valid formats. The name in `output.formats` is a config error, so every command that loads the config file rejects it; `--format` takes one format, so a comma-separated list is an unknown name too. The `sonarqube` format was removed in 3.0, and the message for that name says so and names the remaining formats. Both messages say where the name was written, `in output.formats` or `for --format`, and the one for a `--format` value with a comma in it adds that several formats go in the config file.
 
+The default is `formats = ["text"]`: a run with no `--format` and no `output.formats` prints the findings on stdout (§7.2) and writes no file (3.0; the default was `["sarif"]`). The formats of a run are the one `--format` names, or else `output.formats`. `text` always goes to stdout and never to a file. `sarif` writes `findings.sarif` in `output.dir`, creating the directory, and the run then prints `pg-migration-lint: wrote <path>` on stderr, one line per file written, before its count of findings. A relative `<path>` is printed without a leading `./`. `output.dir` is not created by a run that writes no report. A run in `--changed-files` mode that selects nothing still writes the SARIF report it was asked for, with no results.
+
+`output.formats` and `--format` apply to the plain lint run only. `github-review` has no `--format` and does not act on `output.formats`, though an unknown name in it is still a config error there: every run of it writes the SARIF report to `output.dir` and prints the same `wrote` line, and it prints no text report, as its findings go to the pull request.
+
 `--format` is checked by lint runs and by `--validate-config`. `--list-rules`, `--explain` and `--explain-config` ignore the flag, whatever its value. Names are matched in any letter case but are not trimmed, so `" sarif"` is an unknown name.
 
 ### 7.1 SARIF
@@ -1045,7 +1050,7 @@ A grouped finding (§7.3) is one result. Its `locations` hold one location per f
 
 ### 7.2 Text
 
-Human-readable for local development:
+Human-readable, printed on stdout. This is the default format of a plain lint run; `github-review` never prints it (§7). Findings are separated by a blank line, and a run with no findings prints nothing on stdout. The counts and every warning go to stderr.
 
 ```
 CRITICAL PGM001 db/migrations/V042__add_order_index.sql:3
@@ -1107,7 +1112,7 @@ EXIT CODES:
   2  Tool error (config error, missing files, I/O error)
 ```
 
-Every lint run, `github-review` included, prints `pg-migration-lint: linted N of M migration file(s)` on stderr before its count of findings. M counts the migration files that were loaded and N those selected for linting: all of them without `--changed-files`, otherwise the ones a changed file names. With Liquibase both count the changelog files that hold a changeset, so a changelog file with many changesets counts once. N counts files, not statements: a selected file with no statement in it counts, and so does one that is skipped for a statement that cannot be parsed (the known limitation below), though none of its statements are linted. A run that selected nothing, for example because no changed file named a migration, shows as `linted 0 of M`. Reports and the text output are not affected: they go to files and stdout.
+Every lint run, `github-review` included, prints `pg-migration-lint: linted N of M migration file(s)` on stderr before its count of findings. M counts the migration files that were loaded and N those selected for linting: all of them without `--changed-files`, otherwise the ones a changed file names. With Liquibase both count the changelog files that hold a changeset, so a changelog file with many changesets counts once. N counts files, not statements: a selected file with no statement in it counts, and so does one that is skipped for a statement that cannot be parsed (the known limitation below), though none of its statements are linted. A run that selected nothing, for example because no changed file named a migration, shows as `linted 0 of M`. Reports and the text output are not affected: they go to files and stdout. The last stderr line of a plain lint run is `pg-migration-lint: N finding(s)`, whatever the formats; a `pg-migration-lint: wrote <path>` line for each report file written (§7) comes directly before it. `github-review` prints its `wrote` line, for the SARIF report it always writes (§7), before its own `github-review:` summary line.
 
 **Known limitation**: a SQL statement that cannot be parsed is not a tool error. The whole file that contains it is skipped without a warning: none of its statements are linted or replayed into the catalog, and the exit code is the one the remaining findings give, 0 when there are none ([#352](https://github.com/robert-sjoblom/pg-migration-lint/issues/352)).
 
@@ -1246,3 +1251,4 @@ pg-migration-lint/
 | 1.49    | 2026-12-13 | Raised PGM504 (`RENAME TABLE` on existing table) and PGM505 (`RENAME COLUMN` on existing table) from INFO to MAJOR (3.0, breaking). A rename breaks the running application the moment it commits, and on real migration histories most sampled findings were ones a reviewer should act on. A run with `--fail-on major` now fails on a rename of an existing table or column; `--fail-on critical` (the default) is unaffected. In SARIF the two rules are reported as a warning instead of a note. The fix in the PGM007 doc ends in a column rename and now says that PGM505 reports it and carries the suppression comment that acknowledges the finding. |
 | 1.50    | 2026-12-13 | Lowered PGM002 (missing `CONCURRENTLY` on `DROP INDEX`) from CRITICAL to MAJOR (3.0, breaking). A plain `DROP INDEX` does little work, so its ACCESS EXCLUSIVE lock is short unless the transaction keeps it, and the risk is queueing behind a long-running query; PGM001, where the lock lasts for the whole index build, stays CRITICAL, as do the other rules for locks that last and for data loss. A run with the default `--fail-on critical` no longer fails on a PGM002 finding; `--fail-on major` still does. In SARIF the rule's level is `warning` instead of `error`. |
 | 1.51    | 2026-12-13 | Raised PGM016 (`ADD PRIMARY KEY` on existing table without `USING INDEX`) from MAJOR to CRITICAL (3.0, breaking). It reports the same hazard as PGM017 (`ADD UNIQUE` without `USING INDEX`), a unique index built under ACCESS EXCLUSIVE, with the same fix, and PGM017 was already CRITICAL; a primary key can also scan the table to set NOT NULL. Both rule IDs stay. A run with the default `--fail-on critical` now fails on a PGM016 finding. In SARIF the rule's level is `error` instead of `warning`. |
+| 1.52    | 2026-12-13 | Text on stdout is the default output (3.0, breaking). `output.formats` defaults to `["text"]`, was `["sarif"]`: a run with no `--format` and no `output.formats` prints its findings on stdout and writes no file. It used to write `build/reports/migration-lint/findings.sarif` and print only the count of findings. The SARIF report is written when `--format sarif` or `output.formats` asks for it, and a run that writes a report file prints `pg-migration-lint: wrote <path>` on stderr, a relative path without a leading `./`. `github-review` is unchanged but for that line: it writes the SARIF report on every run, whatever `output.formats` says, as `output.formats` applies to the plain lint run only. |

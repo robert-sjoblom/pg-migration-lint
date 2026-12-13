@@ -10,7 +10,7 @@ Static analyzer for PostgreSQL migration files.
 
 pg-migration-lint replays your full migration history to build an internal table catalog, then lints only new or changed migration files against 49 safety and correctness rules. It catches dangerous operations -- missing `CONCURRENTLY`, table rewrites, missing indexes on foreign keys, unsafe constraint additions, silent constraint removal, risky renames, type anti-patterns -- before they reach production. It is a static analyzer: it replays your migrations against its own catalog and never applies them to a database, so it can report problems that do not occur (false positives) and miss ones that do (false negatives).
 
-Output formats are SARIF (for GitHub Code Scanning inline PR annotations) and human-readable text.
+Findings are printed as human-readable text by default. A SARIF report (for GitHub Code Scanning inline PR annotations) is written when you ask for it; the GitHub Action writes one on every run.
 
 ## Comparison with Squawk and Eugene
 
@@ -55,11 +55,14 @@ chmod +x pg-migration-lint
 ### Run locally
 
 ```bash
-# Lint specific changed files (text output for local development)
-./pg-migration-lint --format text --changed-files db/migrations/V042__add_index.sql
+# Lint specific changed files and print the findings
+./pg-migration-lint --changed-files db/migrations/V042__add_index.sql
 
 # Lint all migrations (useful for first adoption or full-repo scans)
-./pg-migration-lint --format text
+./pg-migration-lint
+
+# Write a SARIF report to build/reports/migration-lint/findings.sarif instead
+./pg-migration-lint --format sarif
 
 # Explain what a specific rule checks for
 ./pg-migration-lint --explain PGM001
@@ -271,11 +274,13 @@ strategy = "auto"
 [output]
 # Output formats to produce. One or more of: "sarif", "text", in any letter case.
 # Any other name is a config error. ("sonarqube" was removed in 3.0.)
-# Default: ["sarif"]
-formats = ["sarif"]
+# "text" prints the findings on stdout. "sarif" writes <dir>/findings.sarif
+# and names the file on stderr. With the default no report file is written.
+# Default: ["text"] (it was ["sarif"] before 3.0)
+formats = ["text"]
 
-# Directory for output files.
-# SARIF is written to <dir>/findings.sarif; text goes to stdout
+# Directory for the SARIF report. A plain lint run uses it only when
+# formats names "sarif"; github-review always writes its report here.
 # Default: "build/reports/migration-lint"
 dir = "build/reports/migration-lint"
 
@@ -445,7 +450,11 @@ OPTIONS:
 
 When `--changed-files` is omitted, all migration files are linted.
 
+Without `--format` and without `[output] formats` in the config file, the findings are printed on stdout as text and no report file is written. `--format sarif`, or `"sarif"` in `[output] formats`, writes `findings.sarif` to `[output] dir` and prints `pg-migration-lint: wrote <path>` on stderr. The counts (`linted N of M migration file(s)`, `N finding(s)`) and all warnings go to stderr, so stdout holds nothing but the findings.
+
 When `--format` is provided, it overrides the `[output].formats` setting from the config file with a single format. To produce multiple formats in one run, use the config file.
+
+`[output] formats` and `--format` apply to the plain lint run only. `github-review` has no `--format` and does not act on `[output] formats`: it always writes the SARIF report to `[output] dir`, names it on stderr with the same `wrote` line, and prints no text report, as its findings go to the pull request.
 
 Format names are read in any letter case, on the command line and in the config file. A name that is not a format, which includes a comma-separated list passed to `--format`, is an error: the tool exits 2 before it lints anything.
 

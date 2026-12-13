@@ -11,7 +11,7 @@ use crate::output::{ReportError, Reporter, TextReporter};
 use crate::rules::Finding;
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Format a single finding as a text block.
 ///
@@ -64,19 +64,25 @@ impl Reporter for TextReporter {
 
     /// Emit findings as human-readable text.
     ///
-    /// If `use_stdout` is true, writes to stdout. Otherwise writes
-    /// `findings.txt` to the given `output_dir`. Creates the directory
-    /// if it does not exist.
-    fn emit(&self, findings: &[Finding], output_dir: &Path) -> Result<(), ReportError> {
+    /// If `use_stdout` is true, writes to stdout and returns `None`. The
+    /// binary always sets it. Otherwise writes `findings.txt` to the given
+    /// `output_dir`, creating the directory if it does not exist, and returns
+    /// the path of that file; only tests and library callers take that
+    /// branch.
+    fn emit(
+        &self,
+        findings: &[Finding],
+        output_dir: &Path,
+    ) -> Result<Option<PathBuf>, ReportError> {
         if self.use_stdout {
             let text = self.render(findings)?;
             let stdout = std::io::stdout();
             let mut handle = stdout.lock();
             handle.write_all(text.as_bytes())?;
             handle.flush()?;
-            Ok(())
+            Ok(None)
         } else {
-            super::emit_to_file(self, findings, output_dir)
+            super::emit_to_file(self, findings, output_dir).map(Some)
         }
     }
 }

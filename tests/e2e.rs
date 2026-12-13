@@ -761,6 +761,153 @@ fn test_text_output_to_stdout() {
     );
 }
 
+const TABLE_WITHOUT_PRIMARY_KEY: &str = "CREATE TABLE events (payload text);\n";
+
+fn project_with_one_migration_in_the_default_path() -> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__events.sql"),
+        TABLE_WITHOUT_PRIMARY_KEY,
+    )
+    .expect("write migration");
+    project
+}
+
+fn entries_of(dir: &Path) -> Vec<String> {
+    let mut entries: Vec<String> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn a_run_without_a_config_file_prints_the_findings_on_stdout_and_writes_no_file() {
+    let project = project_with_one_migration_in_the_default_path();
+
+    let output = run_lint_in(project.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "MAJOR PGM502 db/migrations/V001__events.sql:1\n  Table 'events' has no primary key.\n"
+    );
+    assert!(
+        stderr.ends_with("pg-migration-lint: 1 finding(s)\n"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("wrote"), "stderr: {stderr}");
+    assert_eq!(entries_of(project.path()), ["db"]);
+}
+
+#[test]
+fn a_config_file_without_output_formats_prints_text_and_writes_no_file() {
+    let project = project_with_one_migration_in_the_default_path();
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        "[output]\ndir = \"reports\"\n",
+    )
+    .expect("write config");
+
+    let output = run_lint_in(project.path(), &[]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("MAJOR PGM502 "), "stdout: {stdout}");
+    assert_eq!(entries_of(project.path()), ["db", "pg-migration-lint.toml"]);
+}
+
+#[rstest::rstest]
+#[case::asked_for_by_the_config(&["sarif"], &[])]
+#[case::asked_for_by_the_format_flag(&["text"], &["--format", "sarif"])]
+fn a_run_that_writes_the_sarif_report_names_the_file_on_stderr_and_prints_nothing_on_stdout(
+    #[case] config_formats: &[&str],
+    #[case] extra_args: &[&str],
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_fixture_with_formats(tmp.path(), "all-rules", config_formats, extra_args);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = tmp.path().join("output/findings.sarif");
+    assert!(report.exists(), "stderr: {stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == format!("pg-migration-lint: wrote {}", report.display())),
+        "stderr: {stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn text_and_sarif_in_the_config_give_the_text_on_stdout_the_report_file_and_the_wrote_line() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = lint_fixture_with_formats(tmp.path(), "all-rules", &["text", "sarif"], &[]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = tmp.path().join("output/findings.sarif");
+    assert!(stdout.contains(" PGM502 "), "stdout: {stdout}");
+    assert!(report.exists(), "stderr: {stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == format!("pg-migration-lint: wrote {}", report.display())),
+        "stderr: {stderr}"
+    );
+}
+
+#[rstest::rstest]
+#[case::asked_for_by_a_config_file_in_the_working_directory(
+    Some("[output]\nformats = [\"sarif\"]\n"),
+    &[]
+)]
+#[case::asked_for_by_the_format_flag_without_a_config_file(None, &["--format", "sarif"])]
+fn the_wrote_line_names_a_relative_path_without_dot_slash_directly_before_the_finding_count(
+    #[case] config: Option<&str>,
+    #[case] args: &[&str],
+) {
+    let project = project_with_one_migration_in_the_default_path();
+    if let Some(config) = config {
+        std::fs::write(project.path().join("pg-migration-lint.toml"), config)
+            .expect("write config");
+    }
+
+    let output = run_lint_in(project.path(), args);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.ends_with(
+            "pg-migration-lint: wrote build/reports/migration-lint/findings.sarif\n\
+             pg-migration-lint: 1 finding(s)\n"
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn the_format_flag_asking_for_text_writes_no_report_the_config_asks_for() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output =
+        lint_fixture_with_formats(tmp.path(), "all-rules", &["sarif"], &["--format", "text"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM502"), "stdout: {stdout}");
+    assert!(!tmp.path().join("output").exists());
+}
+
 #[test]
 fn test_idempotency_rules_disabled_by_default() {
     let tmp = tempfile::tempdir().expect("tempdir");
