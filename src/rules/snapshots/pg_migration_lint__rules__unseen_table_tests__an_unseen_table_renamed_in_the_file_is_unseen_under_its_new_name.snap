@@ -1,0 +1,16 @@
+---
+source: src/rules/unseen_table_tests.rs
+expression: findings
+---
+- rule_id: PGM001
+  severity: Critical
+  message: "CREATE INDEX on existing table 'legacy_v2' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes. The linter has not seen 'legacy_v2' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 2
+  end_line: 2
+- rule_id: PGM504
+  severity: Major
+  message: "Renaming existing table 'legacy' to 'legacy_v2' will break all queries, views, and functions referencing the old name. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/001.sql
+  start_line: 1
+  end_line: 1

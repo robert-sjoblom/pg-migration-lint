@@ -39,7 +39,7 @@ pub(super) fn check(
                 if renames_added_column || !ctx.is_existing_table(table.relation()) {
                     return None;
                 }
-                Some(rule.make_finding(
+                let finding = rule.make_finding(
                     format!(
                         "Renaming column '{old_name}' to '{new_name}' on existing table \
                          '{table}' will break queries referencing the old column name.",
@@ -47,7 +47,8 @@ pub(super) fn check(
                     ),
                     ctx.file,
                     &stmt.span,
-                ))
+                );
+                Some(ctx.with_unseen_table_note(table, finding))
             }
             _ => None,
         },
@@ -226,6 +227,31 @@ ALTER TABLE orders RENAME COLUMN total TO amount;";
              ALTER TABLE orders RENAME COLUMN note TO remark;",
         );
         assert_eq!(reported, [] as [String; 0]);
+    }
+
+    #[test]
+    fn test_rename_of_column_added_earlier_in_the_same_migration_to_an_unseen_table_no_finding() {
+        let reported = messages(
+            "ALTER TABLE legacy ADD COLUMN note text;
+             ALTER TABLE legacy RENAME COLUMN note TO remark;",
+        );
+        assert_eq!(reported, [] as [String; 0]);
+    }
+
+    #[test]
+    fn test_rename_of_a_column_of_an_unseen_table_fires_with_the_unseen_table_note() {
+        let reported = messages(
+            "ALTER TABLE legacy ADD COLUMN note text;
+             ALTER TABLE legacy RENAME COLUMN status TO state;",
+        );
+        assert_eq!(
+            reported,
+            [format!(
+                "{} The linter has not seen 'legacy' created in the migration history: \
+                 it assumes the table exists and knows nothing else about it.",
+                renaming("status", "state", "legacy")
+            )]
+        );
     }
 
     #[test]

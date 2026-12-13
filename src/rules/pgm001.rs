@@ -24,8 +24,6 @@ pub(super) fn check(
 
             let table_key = ci.table_name.relation();
 
-            // Only flag if table exists in catalog_before (pre-existing)
-            // AND was not created in the current set of changed files.
             if ctx.is_existing_table(table_key) {
                 // ON ONLY creates an invalid parent-only index without locking children.
                 // This is the safe first step of the partition index pattern.
@@ -51,14 +49,17 @@ pub(super) fn check(
                         &stmt.span,
                     ));
                 } else {
-                    findings.push(rule.make_finding(
-                        format!(
-                            "CREATE INDEX on existing table '{}' should use CONCURRENTLY \
+                    findings.push(ctx.with_unseen_table_note(
+                        &ci.table_name,
+                        rule.make_finding(
+                            format!(
+                                "CREATE INDEX on existing table '{}' should use CONCURRENTLY \
                                  to avoid holding a SHARE lock that blocks writes.",
-                            ci.table_name.display_name()
+                                ci.table_name.display_name()
+                            ),
+                            ctx.file,
+                            &stmt.span,
                         ),
-                        ctx.file,
-                        &stmt.span,
                     ));
                 }
             }

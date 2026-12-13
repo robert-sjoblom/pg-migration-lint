@@ -32,7 +32,9 @@ use std::collections::HashSet;
 ///
 /// A table is pre-existing when the unit did not create it: it is in `catalog_before`,
 /// under its own name or the one a `RENAME TO` of the unit took it from, and the unit has
-/// not dropped and recreated it.
+/// not dropped and recreated it. An unseen table
+/// ([`LintContext::is_unseen_table`]) is pre-existing too, but the catalog holds none of
+/// its constraints, so there is nothing to call `check` with.
 ///
 /// A unit without a `DROP COLUMN` is not replayed, nor is one whose only `DROP COLUMN`
 /// is in its first statement. Otherwise the replay stops at the last statement with one.

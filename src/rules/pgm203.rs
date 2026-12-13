@@ -100,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate_nonexistent_table_no_finding() {
+    fn test_truncate_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -110,6 +110,6 @@ mod tests {
         )];
 
         let findings = rule_id().check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 }

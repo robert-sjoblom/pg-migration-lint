@@ -260,6 +260,12 @@ expression: findings
   file: 013-if-not-exists.xml
   start_line: 22
   end_line: 22
+- rule_id: PGM201
+  severity: Minor
+  message: "DROP TABLE 'nonexistent_table' removes an existing table. This is irreversible and all data will be lost. The linter has not seen 'nonexistent_table' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: 010-cleanup.xml
+  start_line: 26
+  end_line: 26
 - rule_id: PGM401
   severity: Minor
   message: "DROP INDEX 'idx_products_name_article' without IF EXISTS will fail if the index does not exist."

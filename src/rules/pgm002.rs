@@ -29,7 +29,7 @@ pub(super) fn check(
             };
 
             // Skip tables created in the current change set.
-            if ctx.tables_created_in_change.contains(table_name) {
+            if ctx.is_created_in_change(table_name) {
                 continue;
             }
 

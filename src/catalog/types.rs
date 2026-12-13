@@ -6,7 +6,7 @@
 use crate::catalog::generated_names::TakenNames;
 use crate::names::RelationName;
 use crate::parser::ir::{DefaultExpr, IndexColumn, IndexKeyOptions, PartitionStrategy, TypeName};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
@@ -14,6 +14,12 @@ pub struct Catalog {
     /// Reverse lookup: index → owning table. An index lives in its table's
     /// schema, so every key has the same schema as the table it maps to.
     index_to_table: HashMap<RelationName, RelationName>,
+    /// Names the replayed history has used for a relation that `tables` does
+    /// not hold: a permanent table it dropped or renamed away, and a relation
+    /// made by a statement replay does not model
+    /// ([`record_relation_without_state`](Self::record_relation_without_state)).
+    /// A name leaves the set when a table of that name enters `tables`.
+    seen_without_state: HashSet<RelationName>,
 }
 
 impl Catalog {
@@ -35,21 +41,64 @@ impl Catalog {
         self.tables.contains_key(name)
     }
 
+    /// True if the replayed history has had a relation of this name: a
+    /// table or index the catalog holds
+    /// ([`has_relation_named`](Self::has_relation_named)), a permanent table
+    /// it held and then dropped or renamed away, or a relation made by a
+    /// statement replay does not model (`CREATE TABLE ... AS`,
+    /// `SELECT ... INTO`, `CREATE MATERIALIZED VIEW`, `CREATE VIEW`,
+    /// `CREATE SEQUENCE`, `CREATE FOREIGN TABLE`, `CREATE TYPE ... AS`).
+    /// False for a table that was there before the history starts, which no
+    /// replayed statement creates.
+    pub fn has_seen_relation(&self, name: &RelationName) -> bool {
+        self.seen_without_state.contains(name) || self.has_relation_named(name)
+    }
+
+    /// True if `name` is one the history has used for a relation the
+    /// catalog holds no table for (see `seen_without_state`).
+    pub(crate) fn is_seen_without_state(&self, name: &RelationName) -> bool {
+        self.seen_without_state.contains(name)
+    }
+
+    /// The names the history has used for a relation the catalog holds no
+    /// table for, in no order.
+    #[cfg(test)]
+    pub(crate) fn names_seen_without_state(&self) -> impl Iterator<Item = &RelationName> {
+        self.seen_without_state.iter()
+    }
+
+    /// Record that the history creates a relation called `name` whose
+    /// columns, indexes and constraints the catalog does not model. It gets
+    /// no [`TableState`]; [`has_seen_relation`](Self::has_seen_relation)
+    /// is true for it from here on.
+    pub(crate) fn record_relation_without_state(&mut self, name: &RelationName) {
+        if !self.tables.contains_key(name) {
+            self.seen_without_state.insert(name.clone());
+        }
+    }
+
     pub(crate) fn insert_table(&mut self, table: TableState) {
         for idx in &table.indexes {
             self.index_to_table
                 .insert(table.name.in_same_schema(&idx.name), table.name.clone());
         }
+        self.seen_without_state.remove(&table.name);
         self.tables.insert(table.name.clone(), table);
     }
 
     /// Remove a table, and the reverse-lookup entries of its indexes that
     /// still point at it. An entry another table re-registered under the
-    /// same key stays.
+    /// same key stays. The name of a permanent table stays one the history
+    /// has seen ([`has_seen_relation`](Self::has_seen_relation)); a
+    /// temporary table's does not, as its name means nothing once its
+    /// session has ended.
     pub(crate) fn remove_table(&mut self, name: &RelationName) -> Option<TableState> {
         let table = self.tables.remove(name)?;
         for idx in &table.indexes {
             self.unregister_index(&table.name.in_same_schema(&idx.name), &table.name);
+        }
+        if !table.name.is_temporary() {
+            self.seen_without_state.insert(table.name.clone());
         }
         Some(table)
     }
@@ -719,9 +768,88 @@ impl ConstraintState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::builder::{CatalogAssertions, CatalogBuilder, rel};
+    use crate::catalog::builder::{CatalogAssertions, CatalogBuilder, rel, rel_in};
     use crate::parser::ir::PartitionStrategy;
     use rstest::rstest;
+
+    #[test]
+    fn a_table_the_catalog_holds_is_a_seen_relation() {
+        let catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false);
+            })
+            .build();
+
+        assert!(catalog.has_seen_relation(&rel("orders")));
+        assert!(!catalog.has_seen_relation(&rel("customers")));
+    }
+
+    #[test]
+    fn a_removed_table_stays_a_seen_relation_until_a_table_of_its_name_returns() {
+        let mut catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false);
+            })
+            .build();
+
+        let removed = catalog.remove_table(&rel("orders"));
+        assert!(!catalog.has_table(&rel("orders")));
+        assert!(catalog.has_seen_relation(&rel("orders")));
+
+        if let Some(table) = removed {
+            catalog.insert_table(table);
+        }
+        assert!(catalog.has_table(&rel("orders")));
+        assert!(catalog.has_seen_relation(&rel("orders")));
+    }
+
+    #[test]
+    fn removing_a_table_the_catalog_never_held_leaves_its_name_unseen() {
+        let mut catalog = Catalog::new();
+
+        catalog.remove_table(&rel("orders"));
+
+        assert!(!catalog.has_seen_relation(&rel("orders")));
+    }
+
+    #[test]
+    fn a_removed_temporary_table_is_not_a_seen_relation() {
+        let mut catalog = CatalogBuilder::new()
+            .table("pg_temp.batch", |t| {
+                t.column("id", "bigint", false);
+            })
+            .build();
+
+        catalog.remove_temporary_tables();
+
+        assert!(!catalog.has_seen_relation(&rel_in("pg_temp", "batch")));
+    }
+
+    #[test]
+    fn a_relation_recorded_without_state_is_seen_and_gets_no_table() {
+        let mut catalog = Catalog::new();
+
+        catalog.record_relation_without_state(&rel("orders_archive"));
+
+        assert!(catalog.has_seen_relation(&rel("orders_archive")));
+        catalog.assert_no_table("orders_archive");
+    }
+
+    #[test]
+    fn an_index_or_the_index_of_a_constraint_is_a_seen_relation() {
+        let catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false)
+                    .column("note", "text", true)
+                    .index("orders_note_idx", &["note"], false)
+                    .pk(&["id"]);
+            })
+            .build();
+
+        assert!(catalog.has_seen_relation(&rel("orders_note_idx")));
+        assert!(catalog.has_seen_relation(&rel("orders_pkey")));
+        assert!(!catalog.has_seen_relation(&rel_in("audit", "orders_note_idx")));
+    }
 
     #[test]
     fn test_is_partition_child() {

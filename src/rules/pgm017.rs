@@ -45,6 +45,7 @@ fn statement_findings(
     let is_partitioned = state
         .get_table(at.name.relation())
         .is_some_and(|table| table.is_partitioned);
+    let is_unseen = ctx.is_unseen_table(at.name.relation());
     for action in &at.actions {
         let AlterTableAction::AddConstraint {
             constraint:
@@ -63,6 +64,9 @@ fn statement_findings(
             partitioned_table_message(at, columns, using_index.as_deref())
         } else {
             match using_index.as_deref() {
+                // The index of an unseen table is unseen too: nothing says
+                // whether it exists, is unique or is a btree.
+                Some(_) if is_unseen => None,
                 Some(idx_name) => using_index_message(
                     at,
                     idx_name,
@@ -78,7 +82,10 @@ fn statement_findings(
             }
         };
         if let Some(message) = message {
-            findings.push(rule.make_finding(message, ctx.file, &stmt.span));
+            findings.push(ctx.with_unseen_table_note(
+                &at.name,
+                rule.make_finding(message, ctx.file, &stmt.span),
+            ));
         }
     }
     findings
@@ -499,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn test_table_not_in_catalog_no_finding() {
+    fn test_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -507,7 +514,7 @@ mod tests {
         let stmts = vec![add_unique_stmt("nonexistent", &["email"])];
 
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]

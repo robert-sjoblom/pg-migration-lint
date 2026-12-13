@@ -72,6 +72,24 @@ pub enum IrNode<N = ResolvedName> {
     /// `Begin`, as they start the next transaction at once. Savepoints,
     /// `ROLLBACK TO` and the two-phase commit statements are `Ignored`.
     TransactionControl(TransactionControl),
+    /// `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW`:
+    /// a statement that creates the relation `name` from a query. The
+    /// relation's columns are not modelled, so it gets no table in the
+    /// catalog. Replay records only that the history creates the name.
+    /// `if_not_exists` is never set for `SELECT ... INTO`, which has no such
+    /// clause.
+    CreateTableAs {
+        name: N,
+        if_not_exists: bool,
+    },
+    /// `CREATE VIEW`, `CREATE SEQUENCE`, `CREATE FOREIGN TABLE` or
+    /// `CREATE TYPE ... AS (...)`: a statement that creates the relation
+    /// `name`, which is not a table. It gets no table in the catalog. Replay
+    /// records only that the history creates the name, so that an
+    /// `ALTER TABLE` naming it is not taken for one on an unseen table.
+    CreateOtherRelation {
+        name: N,
+    },
     /// SQL that parsed successfully but has no IR mapping (e.g., GRANT, COMMENT ON).
     /// Not an error — just not relevant to linting.
     Ignored {
@@ -82,6 +100,85 @@ pub enum IrNode<N = ResolvedName> {
     Unparseable {
         raw_sql: String,
     },
+}
+
+impl<N> IrNode<N> {
+    /// Every name in the statement that names a table or a relation made in
+    /// a table's place: the one the statement is on and the ones it
+    /// references (a partition's parent or child, a foreign key's target).
+    /// Index names are left out.
+    ///
+    /// Every variant is spelled out, without wildcards, so a new variant or
+    /// a new name-bearing one fails to compile until it is handled here.
+    pub fn table_names(&self) -> Vec<&N> {
+        match self {
+            IrNode::CreateTable(create_table) => std::iter::once(&create_table.name)
+                .chain(&create_table.partition_of)
+                .chain(
+                    create_table
+                        .constraints
+                        .iter()
+                        .filter_map(TableConstraint::referenced_table),
+                )
+                .collect(),
+            IrNode::AlterTable(alter_table) => std::iter::once(&alter_table.name)
+                .chain(
+                    alter_table
+                        .actions
+                        .iter()
+                        .filter_map(AlterTableAction::other_table),
+                )
+                .collect(),
+            IrNode::CreateIndex(create_index) => vec![&create_index.table_name],
+            IrNode::DropTable(drop_table) => vec![&drop_table.name],
+            IrNode::TruncateTable(truncate) => vec![&truncate.name],
+            IrNode::InsertInto(insert) => vec![&insert.table_name],
+            IrNode::UpdateTable(update) => vec![&update.table_name],
+            IrNode::DeleteFrom(delete) => vec![&delete.table_name],
+            IrNode::Cluster(cluster) => vec![&cluster.table],
+            IrNode::VacuumFull(vacuum) => vacuum.table.iter().collect(),
+            IrNode::Reindex(reindex) => match (&reindex.kind, &reindex.target) {
+                (ReindexObjectKind::Table, ReindexTarget::Relation(table)) => vec![table],
+                (
+                    ReindexObjectKind::Table
+                    | ReindexObjectKind::Index
+                    | ReindexObjectKind::Schema
+                    | ReindexObjectKind::Database
+                    | ReindexObjectKind::System,
+                    ReindexTarget::Relation(_) | ReindexTarget::Named(_),
+                ) => Vec::new(),
+            },
+            IrNode::RenameTable { name, new_name: _ } => vec![name],
+            IrNode::RenameColumn {
+                table,
+                old_name: _,
+                new_name: _,
+            }
+            | IrNode::RenameConstraint {
+                table,
+                old_name: _,
+                new_name: _,
+            } => vec![table],
+            IrNode::CreateTableAs {
+                name,
+                if_not_exists: _,
+            } => vec![name],
+            IrNode::CreateOtherRelation { name } => vec![name],
+            IrNode::DropIndex(_)
+            | IrNode::DropSchema(_)
+            | IrNode::AlterIndexAttachPartition {
+                parent_index_name: _,
+                child_index_name: _,
+            }
+            | IrNode::RenameIndex {
+                index: _,
+                new_name: _,
+            }
+            | IrNode::TransactionControl(_)
+            | IrNode::Ignored { raw_sql: _ }
+            | IrNode::Unparseable { raw_sql: _ } => Vec::new(),
+        }
+    }
 }
 
 /// How a [`IrNode::TransactionControl`] statement moves the transaction state.
@@ -259,6 +356,33 @@ pub enum AlterTableAction<N = ResolvedName> {
 }
 
 impl<N> AlterTableAction<N> {
+    /// The table the action names besides the altered one: the partition it
+    /// attaches or detaches, or the target of the foreign key it adds.
+    pub fn other_table(&self) -> Option<&N> {
+        match self {
+            AlterTableAction::AddConstraint {
+                constraint,
+                origin: _,
+            } => constraint.referenced_table(),
+            AlterTableAction::AttachPartition { child }
+            | AlterTableAction::DetachPartition {
+                child,
+                concurrent: _,
+            } => Some(child),
+            AlterTableAction::AddColumn(_)
+            | AlterTableAction::DropColumn { .. }
+            | AlterTableAction::AlterColumnType { .. }
+            | AlterTableAction::SetNotNull { .. }
+            | AlterTableAction::DropNotNull { .. }
+            | AlterTableAction::SetDefault { .. }
+            | AlterTableAction::DropDefault { .. }
+            | AlterTableAction::DropConstraint { .. }
+            | AlterTableAction::ValidateConstraint { .. }
+            | AlterTableAction::DisableTrigger { .. }
+            | AlterTableAction::Other { .. } => None,
+        }
+    }
+
     /// An `ADD CONSTRAINT` subcommand adding `constraint`.
     pub fn add_constraint(constraint: TableConstraint<N>) -> Self {
         Self::AddConstraint {
@@ -593,6 +717,19 @@ pub enum TableConstraint<N = ResolvedName> {
         /// Non-key columns from `INCLUDE (...)`, in written order.
         include_columns: Vec<String>,
     },
+}
+
+impl<N> TableConstraint<N> {
+    /// The table a foreign key references. No other constraint names one.
+    pub fn referenced_table(&self) -> Option<&N> {
+        match self {
+            TableConstraint::ForeignKey { ref_table, .. } => Some(ref_table),
+            TableConstraint::PrimaryKey { .. }
+            | TableConstraint::Unique { .. }
+            | TableConstraint::Check { .. }
+            | TableConstraint::Exclude { .. } => None,
+        }
+    }
 }
 
 /// What an index key is written with besides its column or expression. The

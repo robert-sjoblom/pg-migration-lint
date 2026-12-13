@@ -123,8 +123,12 @@ impl<'s> ParentLocks<'s> {
     }
 
     /// The pre-existing parent `node` takes ACCESS EXCLUSIVE on, if any. A
-    /// parent counts when it is in `catalog_before`, not created in the
-    /// change and not dropped by the unit.
+    /// parent counts when it is an existing table
+    /// ([`LintContext::is_existing_table`]) and not dropped by the unit. An
+    /// unseen parent is one, when `CREATE TABLE ... PARTITION OF` names it
+    /// or a partition in `catalog_before` records it. An unseen table is
+    /// not known to be a partition, so its `DROP TABLE` locks no parent the
+    /// catalog knows of.
     pub(super) fn taken_by(
         &self,
         node: &'s IrNode,

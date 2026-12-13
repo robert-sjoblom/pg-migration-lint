@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm005.rs
+expression: findings
+---
+- rule_id: PGM005
+  severity: Major
+  message: "ATTACH PARTITION of existing table 'measurements_2024' to 'measurements' will scan the entire child table under ACCESS EXCLUSIVE lock to verify the partition bound. Add a CHECK constraint mirroring the partition bound, validate it separately, then attach. The linter has not seen 'measurements_2024' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

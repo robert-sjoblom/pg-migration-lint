@@ -52,6 +52,12 @@ impl LintPipeline {
     /// and the tables it creates are added to `tables_created_in_change`, so
     /// later units see both. The rules see the unit's temporary tables in
     /// `catalog_after`; they leave the catalog once the rules have run.
+    ///
+    /// A name the unit renames a table created in the change to is added to
+    /// `tables_created_in_change` after the unit's rules have run. Later
+    /// units see the new table under it. The unit's own rules do not: its
+    /// statements before the rename mean the table that had the name until
+    /// then, and a rule has one answer per name for the whole unit.
     pub fn lint(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
         replay::apply_statements(&mut self.catalog, unit);
@@ -66,6 +72,8 @@ impl LintPipeline {
             &self.tables_created_in_change,
         );
 
+        let renamed = names_given_to_created_tables(unit, &self.tables_created_in_change);
+        self.tables_created_in_change.extend(renamed);
         replay::end_session(&mut self.catalog);
 
         findings
@@ -76,6 +84,9 @@ impl LintPipeline {
 /// `LintContext::is_existing_table` to treat as new. A `CREATE TABLE IF NOT
 /// EXISTS` of a table `catalog_before` already holds is a no-op, not a
 /// creation, and must not mask rules on later statements, so it is left out.
+/// A relation made from a query (`IrNode::CreateTableAs`) is created by the
+/// unit too, though it gets no table in the catalog, and is left out on the
+/// same condition.
 fn tables_created_by<'a>(
     unit: &'a MigrationUnit,
     catalog_before: &'a Catalog,
@@ -88,8 +99,65 @@ fn tables_created_by<'a>(
             {
                 Some(ct.name.relation())
             }
+            IrNode::CreateTableAs {
+                name,
+                if_not_exists,
+            } if !(*if_not_exists && catalog_before.has_table(name.relation())) => {
+                Some(name.relation())
+            }
             _ => None,
         })
+}
+
+/// The names `unit` renames a table in `created` to, each of which is that
+/// new table's name from then on. A rename of a rename target counts too.
+fn names_given_to_created_tables(
+    unit: &MigrationUnit,
+    created: &HashSet<RelationName>,
+) -> HashSet<RelationName> {
+    let mut given = HashSet::new();
+    for stmt in &unit.statements {
+        if let IrNode::RenameTable { name, new_name } = &stmt.node
+            && (created.contains(name.relation()) || given.contains(name.relation()))
+        {
+            given.insert(name.relation().in_same_schema(new_name));
+        }
+    }
+    given
+}
+
+/// The permanent relations that unqualified table names of `unit` resolve to
+/// although the unit creates a temporary table of that name: the name is
+/// written before the `CREATE TEMPORARY TABLE` or after the temporary table
+/// is dropped, where normalization resolves it into the default schema. For
+/// `LintContext::is_unseen_table`, which does not take such a name for a
+/// table from before the history.
+fn names_shared_with_temporary_tables_of(unit: &MigrationUnit) -> HashSet<RelationName> {
+    let temporary_tables: HashSet<&str> = unit
+        .statements
+        .iter()
+        .filter_map(|stmt| match &stmt.node {
+            IrNode::CreateTable(ct)
+                if ct.name.is_unqualified() && ct.name.relation().is_temporary() =>
+            {
+                Some(ct.name.name())
+            }
+            _ => None,
+        })
+        .collect();
+    if temporary_tables.is_empty() {
+        return HashSet::new();
+    }
+    unit.statements
+        .iter()
+        .flat_map(|stmt| stmt.node.table_names())
+        .filter(|name| {
+            name.is_unqualified()
+                && !name.relation().is_temporary()
+                && temporary_tables.contains(name.name())
+        })
+        .map(|name| name.relation().clone())
+        .collect()
 }
 
 /// Run `rules` on `unit` in a [`LintContext`] built from the given schema
@@ -105,6 +173,7 @@ fn run_rules(
         catalog_before,
         catalog_after,
         tables_created_in_change,
+        named_like_temporary_tables_of_unit: names_shared_with_temporary_tables_of(unit),
         transaction_mode: unit.transaction_mode,
         file: &unit.source_file,
     };
@@ -223,5 +292,64 @@ mod tests {
         );
 
         assert_eq!(pipeline.tables_created_in_change, HashSet::new());
+    }
+
+    #[test]
+    fn linting_a_unit_does_not_count_create_table_as_if_not_exists_of_an_existing_table_as_new() {
+        let mut pipeline = pipeline_with_users_replayed();
+
+        pipeline.lint(
+            &unit(
+                "V002__create_users_again.sql",
+                "CREATE TABLE IF NOT EXISTS users AS SELECT 1 AS id;
+                 CREATE MATERIALIZED VIEW IF NOT EXISTS users AS SELECT 1 AS id;",
+            ),
+            &[],
+        );
+
+        assert_eq!(pipeline.tables_created_in_change, HashSet::new());
+    }
+
+    #[test]
+    fn linting_a_unit_counts_create_table_as_if_not_exists_of_a_name_with_no_table_as_new() {
+        let mut pipeline = pipeline_with_users_replayed();
+
+        pipeline.lint(
+            &unit(
+                "V002__copy_users.sql",
+                "CREATE TABLE IF NOT EXISTS users_copy AS SELECT * FROM users;",
+            ),
+            &[],
+        );
+
+        assert_eq!(
+            pipeline.tables_created_in_change,
+            HashSet::from([test_relation("users_copy")])
+        );
+    }
+
+    #[test]
+    fn linting_a_unit_records_the_names_it_renames_tables_created_in_the_change_to() {
+        let mut pipeline = pipeline_with_users_replayed();
+
+        pipeline.lint(
+            &unit(
+                "V002__swap_users.sql",
+                "CREATE TABLE users_new (id bigint PRIMARY KEY);
+                 ALTER TABLE users RENAME TO users_old;
+                 ALTER TABLE users_new RENAME TO users_next;
+                 ALTER TABLE users_next RENAME TO users;",
+            ),
+            &[],
+        );
+
+        assert_eq!(
+            pipeline.tables_created_in_change,
+            HashSet::from([
+                test_relation("users_new"),
+                test_relation("users_next"),
+                test_relation("users"),
+            ])
+        );
     }
 }

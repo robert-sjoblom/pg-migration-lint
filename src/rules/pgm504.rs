@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::names::RelationName;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -27,42 +28,50 @@ pub(super) fn check(
         })
         .collect();
 
-    // Pass 2: find RenameTable on existing tables.
-    let mut findings = Vec::new();
-
-    for stmt in statements {
-        if let IrNode::RenameTable {
-            ref name,
-            ref new_name,
-        } = stmt.node
-        {
+    // Pass 2: find RenameTable on existing tables. Whether the table is an
+    // unseen one is judged just before the statement: in a swap, a later
+    // statement gives the old table's name to its replacement.
+    map_with_state_before_if_needed(
+        ctx.catalog_before,
+        statements,
+        |node| matches!(node, IrNode::RenameTable { .. }),
+        |state, stmt| {
+            let IrNode::RenameTable { name, new_name } = &stmt.node else {
+                return None;
+            };
             let table_key = name.relation();
+            let is_unseen = ctx.is_unseen_table_before(state, table_key);
 
-            // Only flag if the table pre-exists (not created in the current changeset).
-            if !ctx.is_existing_table(table_key) {
-                continue;
+            if !(is_unseen || ctx.is_existing_table(table_key)) {
+                return None;
             }
 
             // Replacement detection: if a CREATE TABLE in this unit re-creates
             // the old name, the rename is part of a safe swap pattern.
             if created_in_unit.contains(table_key) {
-                continue;
+                return None;
             }
 
-            findings.push(rule.make_finding(
+            let finding = rule.make_finding(
                 format!(
                     "Renaming existing table '{}' to '{}' will break all \
-                         queries, views, and functions referencing the old name.",
+                     queries, views, and functions referencing the old name.",
                     name.display_name(),
                     new_name,
                 ),
                 ctx.file,
                 &stmt.span,
-            ));
-        }
-    }
-
-    findings
+            );
+            Some(if is_unseen {
+                finding.with_unseen_table_note(&name.display_name())
+            } else {
+                finding
+            })
+        },
+    )
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[cfg(test)]
@@ -98,8 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rename_new_table_no_finding() {
-        // Table does not exist in catalog_before, so the rename is harmless.
+    fn test_rename_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/001.sql");
@@ -110,7 +118,7 @@ mod tests {
         })];
 
         let findings = RuleId::Pgm504.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]
@@ -145,6 +153,21 @@ mod tests {
             "Expected no findings for replacement pattern, got: {:?}",
             findings.iter().map(|f| &f.message).collect::<Vec<_>>(),
         );
+    }
+
+    #[rstest]
+    #[case::create_table("CREATE TABLE orders (id bigint PRIMARY KEY);")]
+    #[case::create_table_as("CREATE TABLE orders AS SELECT * FROM orders_old;")]
+    #[case::create_materialized_view(
+        "CREATE MATERIALIZED VIEW orders AS SELECT * FROM orders_old;"
+    )]
+    fn test_rename_with_a_replacement_the_change_creates_no_finding(#[case] replacement: &str) {
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm504,
+            "CREATE TABLE orders (id bigint PRIMARY KEY);",
+            &format!("ALTER TABLE orders RENAME TO orders_old;\n{replacement}"),
+        );
+        assert_eq!(messages, [] as [String; 0]);
     }
 
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {

@@ -121,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn test_no_finding_when_parent_not_in_catalog() {
+    fn test_fires_when_the_history_never_creates_the_parent() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -129,6 +129,6 @@ mod tests {
         let stmts = vec![detach_stmt("measurements", "measurements_2023", false)];
 
         let findings = rule_id().check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 }

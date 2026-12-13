@@ -169,6 +169,24 @@ Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why 
 
 See the [full rule reference](https://robert-sjoblom.github.io/pg-migration-lint/rules) for every rule with examples and fixes.
 
+### Tables the migration history never creates
+
+Many rules report a statement only on an existing table, one that has rows to lock, scan, rewrite or lose. A table that an earlier migration creates is existing. A table that the changed files create is new, and those rules leave it alone.
+
+A table that no migration creates is treated as existing too. Migration histories often start after the first tables exist: the history was begun from a baseline taken elsewhere, or the tables were made by hand or by another tool. Until 3.0 most rules skipped statements on such tables. Now they are reported, and each such finding ends with:
+
+```text
+The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it.
+```
+
+The linter knows nothing of such a table's columns, indexes or constraints, which shows in three ways:
+
+- Rules that report a statement unless the schema shows it is safe report it: PGM005 and PGM013 cannot see a validated `CHECK`, PGM007 cannot see the old column type, and PGM501 cannot see a covering index.
+- Rules that report what the schema shows a statement breaks have nothing to report: PGM002, PGM010, PGM011, PGM508, and `USING INDEX` in PGM016, PGM017 and PGM107.
+- A table created where the linter cannot see it, in a `DO` block or by a function the migration calls, looks the same as one created before the history starts.
+
+When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
+
 ### Down migrations are ignored
 
 A file whose name ends in `.down.sql` is a down migration, as in golang-migrate (`000001_create_users.down.sql`). The suffix matches in any letter case, so `X.DOWN.sql` is one too. Down migrations are ignored: they are not linted, they get no findings when they are among the changed files, and they change nothing in the schema later migrations are linted against. Until 3.0 they were linted with every finding capped to Info (PGM901).

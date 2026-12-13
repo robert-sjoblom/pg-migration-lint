@@ -34,6 +34,24 @@ enabled = ["PGM108", "PGM401", "PGM402", "PGM403"]
 
 `pg-migration-lint --list-rules disabled` lists them from the CLI.
 
+### Tables the migration history never creates
+
+Many rules report a statement only on an existing table, one that has rows to lock, scan, rewrite or lose. A table that an earlier migration creates is existing. A table that the changed files create is new, and those rules leave it alone.
+
+A table that no migration creates is treated as existing too. Migration histories often start after the first tables exist: the history was begun from a baseline taken elsewhere, or the tables were made by hand or by another tool. Until 3.0 most rules skipped statements on such tables. Now they are reported, and each such finding ends with:
+
+```text
+The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it.
+```
+
+The linter knows nothing of such a table's columns, indexes or constraints, which shows in three ways:
+
+- Rules that report a statement unless the schema shows it is safe report it: PGM005 and PGM013 cannot see a validated `CHECK`, PGM007 cannot see the old column type, and PGM501 cannot see a covering index.
+- Rules that report what the schema shows a statement breaks have nothing to report: PGM002, PGM010, PGM011, PGM508, and `USING INDEX` in PGM016, PGM017 and PGM107.
+- A table created where the linter cannot see it, in a `DO` block or by a function the migration calls, looks the same as one created before the history starts.
+
+When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
+
 ### Suppression
 
 Rules can be suppressed inline with SQL comments:
@@ -257,6 +275,8 @@ Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, as in [PGM013](ht
 
 The attach gets a migration of its own because this rule judges the child's CHECK constraints as they stand before the migration: it accepts a CHECK validated in an earlier migration, not one validated earlier in the same migration.
 
+On a child table the migration history never creates, the rule knows none of the child's constraints, so it reports every attach of it. The finding says that the linter has not seen the table created.
+
 ---
 
 ### PGM006 — Volatile default on column
@@ -334,6 +354,8 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, also for a safe cast and for a change to the same type, and is always reported. `USING` that is just the column, alone, qualified by its table or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`), converts as no `USING` does and is judged by the types.
 
 **Info cast**: `timestamp` → `timestamptz` (safe in PG 9.2+ when timezone=UTC; verify your timezone config)
+
+When the rule does not know the column's old type, it cannot tell whether the change is one of the safe casts. That is so for every column of a table the migration history never creates, and for a column the history never adds. The change is still reported, as it rewrites the table unless it is a safe cast, but the finding says that the linter cannot tell, gives the old type as `unknown`, and on such a table says that the linter has not seen the table created. If the change is one of the safe casts above, acknowledge the finding with a suppression comment.
 
 **Example** (bad):
 ```sql
@@ -484,6 +506,8 @@ The rule checks each `SET NOT NULL` against the schema as the migration's earlie
 The rule recognizes only a CHECK that is exactly `status IS NOT NULL`. It does not recognize a CHECK that combines the test with other conditions, even though PostgreSQL may use it to skip the scan, and still reports the `SET NOT NULL`.
 
 Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, which is why it has a migration of its own above. `ADD CONSTRAINT ... CHECK` takes an ACCESS EXCLUSIVE lock, with or without `NOT VALID`, and a transaction holds its locks until it ends. When the migration tool runs all three statements in one transaction, the validation scan therefore runs with reads and writes blocked. This rule looks at the `SET NOT NULL` only, so it does not report that.
+
+On a table the migration history never creates, the rule knows none of the table's constraints, so it cannot recognize the CHECK and reports every `SET NOT NULL` there. The finding says that the linter has not seen the table created. When the statement follows the steps above, acknowledge the finding with a suppression comment.
 
 See also [PGM015](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm015).
 
@@ -733,7 +757,7 @@ ALTER TABLE reservations
 
 **Severity**: Minor
 
-Detects `ALTER TABLE ... DISABLE TRIGGER` (specific name, ALL, or USER) on any table. Fires at MINOR on existing tables and at INFO on all other tables (new or unknown). Since re-enables are not tracked, all tables are flagged to catch cases where triggers may be left disabled.
+Detects `ALTER TABLE ... DISABLE TRIGGER` (specific name, ALL, or USER) on any table. Fires at MINOR on existing tables and at INFO on every other table: one created in the same change, and a name the migration history has used and holds no table for, such as a table an earlier migration dropped or renamed. A table the migration history never creates counts as existing, and the finding says that the linter has not seen it created. Since re-enables are not tracked, all tables are flagged to catch cases where triggers may be left disabled.
 
 **Example** (bad):
 ```sql
@@ -752,7 +776,7 @@ ALTER TABLE orders ENABLE TRIGGER ALL;
 **Recommended approach**:
 1. Avoid disabling triggers in migrations entirely.
 2. If you must disable triggers for bulk data loading, ensure the DISABLE and ENABLE are in the same migration and wrapped in a transaction.
-3. On tables that are not pre-existing (new or unknown), this rule fires at INFO severity.
+3. On tables created in the same change, and on a name the migration history has used and holds no table for, this rule fires at INFO severity.
 
 ---
 
@@ -1330,6 +1354,8 @@ DROP INDEX CONCURRENTLY idx_order_items_order_id;
 ```
 
 It does not fire when the same file drops the foreign key too, when another usable index still covers it once the file is done, one the file creates included, when the foreign key had no covering index before the file, as with a temporary index the file creates and drops again, or when the same file adds the foreign key, which the first check already reports once. When several statements in a file drop covering indexes of one foreign key, the finding goes to the statement that leaves the key without a covering index, or to the last such statement when the file covers the key again in between.
+
+On a table the migration history never creates, the rule knows none of the table's indexes, also not one the same migration creates. It still reports a foreign key added there, as a key with no covering index that the linter knows of, and the finding says that the linter has not seen the table created.
 
 **Known limitation**: the schema built from the migration history does not record the index PostgreSQL gives each partition for an index on its partitioned parent, so a partition's foreign key counts as covered through the parent's index instead. After `ALTER TABLE ... DETACH PARTITION`, the rule no longer counts the parent's index for the detached table, though PostgreSQL leaves the table its own copy of it. So the rule does not report the detach, nor a drop that leaves the foreign key covered through the parent until a later `DETACH PARTITION` in the same file. Once a partition is detached, dropping its own covering index is reported even when the copy of the parent's index still covers the foreign key.
 

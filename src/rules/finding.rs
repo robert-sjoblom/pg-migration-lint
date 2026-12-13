@@ -33,6 +33,13 @@ pub struct Finding {
     /// the same partitioned parent.
     #[serde(skip)]
     pub dedup_key: Option<RelationName>,
+    /// True when the finding is on an unseen table and its message ends
+    /// with the unseen-table note
+    /// ([`with_unseen_table_note`](Self::with_unseen_table_note)).
+    /// [`group_repeated_findings`] never merges a finding that has the note
+    /// with one that does not.
+    #[serde(skip)]
+    pub has_unseen_table_note: bool,
 }
 
 /// One statement a [`Finding`] reports, in the finding's own file: its line
@@ -70,7 +77,22 @@ impl Finding {
             end_line: span.end_line,
             additional_locations: Vec::new(),
             dedup_key: None,
+            has_unseen_table_note: false,
         }
+    }
+
+    /// End the message with the unseen-table note for the table the message
+    /// calls `display_name`, consuming and returning self. The note tells
+    /// the reader why the table counts as existing and why the finding has
+    /// no details of its columns, indexes or constraints.
+    pub fn with_unseen_table_note(mut self, display_name: &str) -> Self {
+        self.message = format!(
+            "{} The linter has not seen '{display_name}' created in the migration history: \
+             it assumes the table exists and knows nothing else about it.",
+            self.message
+        );
+        self.has_unseen_table_note = true;
+        self
     }
 
     /// Set the dedup key, consuming and returning self.
@@ -141,11 +163,16 @@ pub fn dedup_findings(findings: &mut Vec<Finding>) {
 }
 
 /// The findings [`group_repeated_findings`] may merge: one rule, at one
-/// severity, in one file.
-type GroupKey = (PathBuf, RuleId, Severity);
+/// severity, in one file, all with the unseen-table note or all without it.
+type GroupKey = (PathBuf, RuleId, Severity, bool);
 
 fn group_key(finding: &Finding) -> GroupKey {
-    (finding.file.clone(), finding.rule_id, finding.severity)
+    (
+        finding.file.clone(),
+        finding.rule_id,
+        finding.severity,
+        finding.has_unseen_table_note,
+    )
 }
 
 /// Merge the findings one rule reports at one severity in one file into a
@@ -156,8 +183,11 @@ fn group_key(finding: &Finding) -> GroupKey {
 /// members become its [`Finding::additional_locations`], ordered by line,
 /// each keeping its own message. Severity is never merged: findings at
 /// different severities (a rule that reports some statements as INFO)
-/// count and group separately. Findings whose group stays below
-/// `threshold` are returned unchanged and in order.
+/// count and group separately. So do findings with the unseen-table note
+/// ([`Finding::has_unseen_table_note`]) and findings without it: a reporter
+/// that shows only the primary location's message then neither drops the
+/// note nor shows it for a table in the history. Findings whose group stays
+/// below `threshold` are returned unchanged and in order.
 ///
 /// A `threshold` of 0 turns grouping off; 1 makes one finding per rule,
 /// severity and file.
@@ -439,6 +469,89 @@ mod tests {
                 (2..=20).collect()
             )]
         );
+    }
+
+    fn index_on_existing_table(line: usize) -> Finding {
+        finding_in("a.sql", RuleId::Pgm001, Severity::Critical, line)
+    }
+
+    fn index_on_unseen_table(line: usize) -> Finding {
+        index_on_existing_table(line).with_unseen_table_note("legacy")
+    }
+
+    #[test]
+    fn the_unseen_table_note_ends_the_message_and_marks_the_finding() {
+        let finding = index_on_unseen_table(3);
+
+        assert_eq!(
+            finding.message,
+            "PGM001 at line 3 The linter has not seen 'legacy' created in the migration \
+             history: it assumes the table exists and knows nothing else about it."
+        );
+        assert!(finding.has_unseen_table_note);
+        assert!(!index_on_existing_table(3).has_unseen_table_note);
+    }
+
+    #[test]
+    fn group_never_holds_findings_with_and_without_the_unseen_table_note() {
+        let findings = vec![
+            index_on_existing_table(1),
+            index_on_unseen_table(2),
+            index_on_existing_table(3),
+            index_on_unseen_table(4),
+            index_on_existing_table(5),
+            index_on_unseen_table(6),
+        ];
+
+        let grouped = group_repeated_findings(findings, 3);
+
+        let lines_and_notes: Vec<(usize, Vec<usize>, bool)> = grouped
+            .iter()
+            .map(|group| {
+                (
+                    group.start_line,
+                    group
+                        .additional_locations
+                        .iter()
+                        .map(|location| location.start_line)
+                        .collect(),
+                    group.has_unseen_table_note,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines_and_notes,
+            [(1, vec![3, 5], false), (2, vec![4, 6], true)]
+        );
+        assert!(
+            grouped[1]
+                .locations()
+                .all(|location| location.message.ends_with("knows nothing else about it."))
+        );
+        assert!(
+            grouped[0]
+                .locations()
+                .all(|location| !location.message.contains("has not seen"))
+        );
+    }
+
+    #[test]
+    fn group_counts_findings_with_and_without_the_unseen_table_note_separately() {
+        let findings = vec![
+            index_on_existing_table(1),
+            index_on_unseen_table(2),
+            index_on_existing_table(3),
+            index_on_unseen_table(4),
+            index_on_existing_table(5),
+        ];
+
+        let grouped = group_repeated_findings(findings, 3);
+
+        let lines: Vec<(usize, usize)> = grouped
+            .iter()
+            .map(|finding| (finding.start_line, finding.additional_locations.len()))
+            .collect();
+        assert_eq!(lines, [(1, 2), (2, 0), (4, 0)]);
     }
 
     #[test]

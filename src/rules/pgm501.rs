@@ -89,15 +89,26 @@ fn added_fks_without_coverage(
         };
 
         if !has_index {
-            findings.push(rule.make_finding(
-                format!(
-                    "Foreign key on '{table}({cols})' has no covering index. \
-                     {SEQUENTIAL_SCAN_COST}",
-                    table = fk.display_name,
-                    cols = fk.columns.join(", "),
+            // The indexes of an unseen table are unseen too, so the finding
+            // claims no more than that the linter knows of none.
+            let no_covering_index = if ctx.is_unseen_table(&fk.table_name) {
+                "has no covering index that the linter knows of"
+            } else {
+                "has no covering index"
+            };
+            findings.push(ctx.with_unseen_relation_note(
+                &fk.table_name,
+                &fk.display_name,
+                rule.make_finding(
+                    format!(
+                        "Foreign key on '{table}({cols})' {no_covering_index}. \
+                         {SEQUENTIAL_SCAN_COST}",
+                        table = fk.display_name,
+                        cols = fk.columns.join(", "),
+                    ),
+                    ctx.file,
+                    &fk.span,
                 ),
-                ctx.file,
-                &fk.span,
             ));
         }
     }

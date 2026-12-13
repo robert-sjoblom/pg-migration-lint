@@ -45,7 +45,8 @@ pub(super) fn check(
                 // (`verify/tests/rewrites/pgm007_using_expression_rewrite.sql`).
                 (Some(_), _) => CastSafety::Unsafe,
                 (None, Some(old)) => is_safe_cast(old, new_type),
-                // Cannot determine old type: assume unsafe.
+                // Old type unknown: no cast can be shown to be safe, and
+                // the message says the linter cannot tell.
                 (None, None) => CastSafety::Unsafe,
             };
 
@@ -55,29 +56,37 @@ pub(super) fn check(
                 CastSafety::Unsafe => rule.default_severity(),
             };
 
-            let old_display = resolved_old_type
-                .map(|t| t.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-
-            vec![Finding::new(
-                rule.id(),
-                severity,
-                format!(
+            let table = at.name.display_name();
+            let message = match (using, resolved_old_type) {
+                (None, None) => format!(
+                    "The linter cannot tell whether changing column type on existing table \
+                     '{table}' ('{column_name}': unknown \u{2192} {new_type}) rewrites the \
+                     table, because it does not know the column's current type. The change \
+                     rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is \
+                     one of the safe casts, such as widening a varchar. For large tables, \
+                     a rewrite causes extended downtime. Consider creating a new column, \
+                     backfilling, and swapping instead.",
+                ),
+                _ => format!(
                     "Changing column type on existing table '{table}' \
-                     ('{col}': {old} \u{2192} {new}){with_using} rewrites the entire table \
-                     under an ACCESS EXCLUSIVE lock. For large tables, this causes \
-                     extended downtime. Consider creating a new column, backfilling, \
+                     ('{column_name}': {old} \u{2192} {new_type}){with_using} rewrites the \
+                     entire table under an ACCESS EXCLUSIVE lock. For large tables, this \
+                     causes extended downtime. Consider creating a new column, backfilling, \
                      and swapping instead.",
-                    table = at.name.display_name(),
-                    col = column_name,
-                    old = old_display,
-                    new = new_type,
+                    old = resolved_old_type
+                        .map_or_else(|| "unknown".to_string(), |old| old.to_string()),
                     with_using = if using.is_some() {
                         " with a USING expression"
                     } else {
                         ""
                     },
                 ),
+            };
+
+            vec![Finding::new(
+                rule.id(),
+                severity,
+                message,
                 ctx.file,
                 &stmt.span,
             )]
@@ -227,7 +236,9 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
+    use crate::rules::test_helpers::{
+        catalog_from_sql, findings_for_change, lint_ctx, located, messages_for_change, normalized,
+    };
     use rstest::rstest;
 
     #[rstest]
@@ -488,6 +499,63 @@ mod tests {
         let findings = RuleId::Pgm007.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, Severity::Critical);
+    }
+
+    #[rstest]
+    #[case::a_table_the_history_never_creates(
+        "CREATE TABLE other (id bigint);",
+        " The linter has not seen 'orders' created in the migration history: \
+         it assumes the table exists and knows nothing else about it."
+    )]
+    #[case::a_column_the_catalog_does_not_have("CREATE TABLE orders (id bigint);", "")]
+    fn a_type_change_from_an_unknown_type_says_the_linter_cannot_tell_whether_it_rewrites(
+        #[case] history: &str,
+        #[case] unseen_note: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm007,
+            history,
+            "ALTER TABLE orders ALTER COLUMN note TYPE varchar(200);",
+        );
+
+        let reported: Vec<(Severity, String)> = findings
+            .into_iter()
+            .map(|finding| (finding.severity, finding.message))
+            .collect();
+        assert_eq!(
+            reported,
+            [(
+                Severity::Critical,
+                format!(
+                    "The linter cannot tell whether changing column type on existing table \
+                     'orders' ('note': unknown \u{2192} varchar(200)) rewrites the table, \
+                     because it does not know the column's current type. The change rewrites \
+                     the entire table under an ACCESS EXCLUSIVE lock unless it is one of the \
+                     safe casts, such as widening a varchar. For large tables, a rewrite \
+                     causes extended downtime. Consider creating a new column, backfilling, \
+                     and swapping instead.{unseen_note}"
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn a_using_expression_on_a_column_of_unknown_type_is_reported_as_a_rewrite() {
+        let messages = messages_for_change(
+            RuleId::Pgm007,
+            "CREATE TABLE orders (id bigint);",
+            "ALTER TABLE orders ALTER COLUMN note TYPE text USING upper(note);",
+        );
+
+        assert_eq!(
+            messages,
+            [
+                "Changing column type on existing table 'orders' ('note': unknown \u{2192} text) \
+              with a USING expression rewrites the entire table under an ACCESS EXCLUSIVE \
+              lock. For large tables, this causes extended downtime. Consider creating a \
+              new column, backfilling, and swapping instead."
+            ]
+        );
     }
 
     #[test]

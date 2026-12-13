@@ -24,11 +24,7 @@ pub(super) fn check(
             if let AlterTableAction::AttachPartition { child } = action {
                 let child_key = child.relation();
 
-                if !ctx.catalog_before.has_table(child_key) {
-                    return vec![];
-                }
-
-                if ctx.tables_created_in_change.contains(child_key) {
+                if !ctx.is_existing_table(child_key) {
                     return vec![];
                 }
 
@@ -65,18 +61,21 @@ pub(super) fn check(
                     }
                 }
 
-                vec![rule.make_finding(
-                    format!(
-                        "ATTACH PARTITION of existing table '{}' to '{}' will \
-                         scan the entire child table under ACCESS EXCLUSIVE lock \
-                         to verify the partition bound. Add a CHECK constraint \
-                         mirroring the partition bound, validate it separately, \
-                         then attach.",
-                        child.display_name(),
-                        at.name.display_name(),
+                vec![ctx.with_unseen_table_note(
+                    child,
+                    rule.make_finding(
+                        format!(
+                            "ATTACH PARTITION of existing table '{}' to '{}' will \
+                             scan the entire child table under ACCESS EXCLUSIVE lock \
+                             to verify the partition bound. Add a CHECK constraint \
+                             mirroring the partition bound, validate it separately, \
+                             then attach.",
+                            child.display_name(),
+                            at.name.display_name(),
+                        ),
+                        ctx.file,
+                        &stmt.span,
                     ),
-                    ctx.file,
-                    &stmt.span,
                 )]
             } else {
                 vec![]
@@ -318,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn test_no_finding_when_child_not_in_catalog() {
+    fn test_fires_when_the_history_never_creates_the_child() {
         let before = CatalogBuilder::new()
             .table("measurements", |t| {
                 t.column("id", "bigint", false)
@@ -332,7 +331,7 @@ mod tests {
         let stmts = vec![attach_stmt("measurements", "measurements_2024")];
 
         let findings = rule_id().check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]

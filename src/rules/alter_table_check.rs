@@ -15,7 +15,9 @@ use crate::rules::{Finding, LintContext, TableScope};
 /// - `stmt`: the Located wrapper (for source span)
 /// - `ctx`: the lint context
 ///
-/// Return a `Vec<Finding>` to emit findings, or an empty vec to skip.
+/// Return a `Vec<Finding>` to emit findings, or an empty vec to skip. When the
+/// altered table is an unseen one, each finding's message gets the
+/// unseen-table note ([`LintContext::with_unseen_table_note`]).
 pub fn check_alter_actions<F>(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
@@ -33,7 +35,11 @@ where
                 continue;
             }
             for action in &at.actions {
-                findings.extend(check_action(at, action, stmt, ctx));
+                findings.extend(
+                    check_action(at, action, stmt, ctx)
+                        .into_iter()
+                        .map(|finding| ctx.with_unseen_table_note(&at.name, finding)),
+                );
             }
         }
     }

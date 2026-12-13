@@ -24,7 +24,7 @@ pub(super) fn check(
             if !ctx.is_existing_table(change.table.relation()) {
                 return None;
             }
-            Some(if change.has_where_clause {
+            let finding = if change.has_where_clause {
                 rule.make_finding(change.filtered_message(), ctx.file, &stmt.span)
                     .with_dedup_key(change.table.relation().clone())
             } else {
@@ -35,7 +35,8 @@ pub(super) fn check(
                     ctx.file,
                     &stmt.span,
                 )
-            })
+            };
+            Some(ctx.with_unseen_table_note(change.table, finding))
         })
         .collect()
 }
@@ -255,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn statements_on_an_unknown_table_are_not_reported() {
+    fn statements_on_a_table_the_history_never_creates_are_reported() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -266,7 +267,7 @@ mod tests {
         ];
 
         let findings = rule_id().check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]

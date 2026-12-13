@@ -12,11 +12,9 @@ mod transactions;
 #[case::drop_view("DROP VIEW my_view;")]
 #[case::drop_sequence("DROP SEQUENCE my_seq;")]
 #[case::drop_type("DROP TYPE my_type;")]
-#[case::create_view("CREATE VIEW v AS SELECT 1;")]
 #[case::create_function(
     "CREATE FUNCTION add(a int, b int) RETURNS int AS 'SELECT a + b' LANGUAGE sql;"
 )]
-#[case::create_sequence("CREATE SEQUENCE order_seq START 1;")]
 #[case::create_extension("CREATE EXTENSION IF NOT EXISTS pgcrypto;")]
 #[case::create_type("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');")]
 #[case::select("SELECT * FROM foo;")]
@@ -1474,6 +1472,187 @@ fn delete_records_whether_it_has_a_where_clause() {
     assert!(!delete_has_where_clause(
         "DELETE FROM ONLY foo RETURNING id;"
     ));
+}
+
+#[rstest]
+#[case::create_table_as(
+    "CREATE TABLE orders_archive AS SELECT * FROM orders;",
+    None,
+    "orders_archive"
+)]
+#[case::create_table_as_in_a_schema(
+    "CREATE TABLE audit.orders_archive AS SELECT * FROM orders;",
+    Some("audit"),
+    "orders_archive"
+)]
+#[case::create_temporary_table_as(
+    "CREATE TEMP TABLE batch AS SELECT id FROM orders;",
+    None,
+    "batch"
+)]
+#[case::select_into("SELECT * INTO orders_copy FROM orders;", None, "orders_copy")]
+#[case::select_into_after_with(
+    "WITH recent AS (SELECT * FROM orders) SELECT * INTO orders_copy FROM recent;",
+    None,
+    "orders_copy"
+)]
+#[case::create_materialized_view(
+    "CREATE MATERIALIZED VIEW order_totals AS SELECT count(*) AS n FROM orders;",
+    None,
+    "order_totals"
+)]
+fn a_statement_that_creates_a_relation_from_a_query_names_the_relation(
+    #[case] sql: &str,
+    #[case] schema: Option<&str>,
+    #[case] name: &str,
+) {
+    let nodes = parse_sql(sql);
+
+    let created: Vec<&QualifiedName> = nodes
+        .iter()
+        .map(|located| match &located.node {
+            IrNode::CreateTableAs { name, .. } => name,
+            other => panic!("Expected CreateTableAs for: {sql}, got: {other:?}"),
+        })
+        .collect();
+    let expected = match schema {
+        Some(schema) => QualifiedName::qualified(schema, name),
+        None => QualifiedName::unqualified(name),
+    };
+    assert_eq!(created, [&expected]);
+}
+
+#[rstest]
+#[case::create_table_as("CREATE TABLE orders_archive AS SELECT 1 AS id;", false)]
+#[case::create_table_as_if_not_exists(
+    "CREATE TABLE IF NOT EXISTS orders_archive AS SELECT 1 AS id;",
+    true
+)]
+#[case::create_materialized_view_if_not_exists(
+    "CREATE MATERIALIZED VIEW IF NOT EXISTS orders_archive AS SELECT 1 AS id;",
+    true
+)]
+#[case::select_into("SELECT 1 AS id INTO orders_archive;", false)]
+fn a_statement_that_creates_a_relation_from_a_query_carries_if_not_exists(
+    #[case] sql: &str,
+    #[case] expected: bool,
+) {
+    let nodes = parse_sql(sql);
+
+    let flags: Vec<bool> = nodes
+        .iter()
+        .map(|located| match &located.node {
+            IrNode::CreateTableAs { if_not_exists, .. } => *if_not_exists,
+            other => panic!("Expected CreateTableAs for: {sql}, got: {other:?}"),
+        })
+        .collect();
+    assert_eq!(flags, [expected]);
+}
+
+#[rstest]
+#[case::view(
+    "CREATE VIEW order_names AS SELECT name FROM orders;",
+    None,
+    "order_names"
+)]
+#[case::replaced_view_in_a_schema(
+    "CREATE OR REPLACE VIEW audit.order_names AS SELECT name FROM orders;",
+    Some("audit"),
+    "order_names"
+)]
+#[case::sequence("CREATE SEQUENCE IF NOT EXISTS order_no;", None, "order_no")]
+#[case::foreign_table(
+    "CREATE FOREIGN TABLE remote_orders (id bigint) SERVER remote;",
+    None,
+    "remote_orders"
+)]
+#[case::composite_type("CREATE TYPE address AS (street text, zip text);", None, "address")]
+fn a_statement_that_creates_a_relation_other_than_a_table_names_the_relation(
+    #[case] sql: &str,
+    #[case] schema: Option<&str>,
+    #[case] name: &str,
+) {
+    let nodes = parse_sql(sql);
+
+    let created: Vec<&QualifiedName> = nodes
+        .iter()
+        .map(|located| match &located.node {
+            IrNode::CreateOtherRelation { name } => name,
+            other => panic!("Expected CreateOtherRelation for: {sql}, got: {other:?}"),
+        })
+        .collect();
+    let expected = match schema {
+        Some(schema) => QualifiedName::qualified(schema, name),
+        None => QualifiedName::unqualified(name),
+    };
+    assert_eq!(created, [&expected]);
+}
+
+#[rstest]
+#[case::enum_type("CREATE TYPE mood AS ENUM ('sad', 'ok');")]
+#[case::alter_type_alter_attribute("ALTER TYPE address ALTER ATTRIBUTE zip TYPE varchar(10);")]
+#[case::alter_type_drop_attribute("ALTER TYPE address DROP ATTRIBUTE street;")]
+#[case::alter_type_rename_attribute("ALTER TYPE address RENAME ATTRIBUTE zip TO postcode;")]
+#[case::alter_foreign_table_alter_column_type(
+    "ALTER FOREIGN TABLE remote_orders ALTER COLUMN id TYPE numeric;"
+)]
+#[case::alter_foreign_table_add_column(
+    "ALTER FOREIGN TABLE remote_orders ADD COLUMN n text NOT NULL;"
+)]
+#[case::alter_foreign_table_rename_column(
+    "ALTER FOREIGN TABLE remote_orders RENAME COLUMN n TO m;"
+)]
+#[case::alter_foreign_table_rename("ALTER FOREIGN TABLE remote_orders RENAME TO remote_purchases;")]
+#[case::alter_view_alter_column("ALTER VIEW order_names ALTER COLUMN name SET DEFAULT 'x';")]
+#[case::alter_view_rename_column("ALTER VIEW order_names RENAME COLUMN name TO order_name;")]
+#[case::alter_view_rename("ALTER VIEW order_names RENAME TO order_labels;")]
+#[case::alter_materialized_view_set("ALTER MATERIALIZED VIEW order_totals SET (fillfactor = 70);")]
+#[case::alter_materialized_view_rename_column(
+    "ALTER MATERIALIZED VIEW order_totals RENAME COLUMN n TO total;"
+)]
+#[case::alter_materialized_view_rename("ALTER MATERIALIZED VIEW order_totals RENAME TO totals;")]
+#[case::alter_sequence_owned_by("ALTER SEQUENCE order_no OWNED BY NONE;")]
+#[case::alter_sequence_rename("ALTER SEQUENCE order_no RENAME TO order_number;")]
+fn a_statement_written_for_a_relation_that_is_not_a_table_is_ignored(#[case] sql: &str) {
+    let nodes = parse_sql(sql);
+
+    assert!(
+        matches!(nodes.as_slice(), [located] if matches!(located.node, IrNode::Ignored { .. })),
+        "{nodes:?}"
+    );
+}
+
+#[rstest]
+#[case::alter_column_type("ALTER TABLE orders ALTER COLUMN id TYPE numeric;")]
+#[case::only("ALTER TABLE ONLY orders ADD COLUMN n text NOT NULL;")]
+#[case::if_exists("ALTER TABLE IF EXISTS orders DROP COLUMN n;")]
+fn alter_table_is_an_alter_table_node(#[case] sql: &str) {
+    let nodes = parse_sql(sql);
+
+    assert!(
+        matches!(nodes.as_slice(), [located] if matches!(located.node, IrNode::AlterTable(_))),
+        "{nodes:?}"
+    );
+}
+
+#[test]
+fn alter_table_rename_column_is_a_rename_column_node() {
+    let nodes = parse_sql("ALTER TABLE orders RENAME COLUMN n TO note;");
+
+    assert!(
+        matches!(nodes.as_slice(), [located] if matches!(located.node, IrNode::RenameColumn { .. })),
+        "{nodes:?}"
+    );
+}
+
+#[test]
+fn a_select_without_into_is_ignored() {
+    let nodes = parse_sql("SELECT * FROM orders;");
+
+    assert!(
+        matches!(nodes.as_slice(), [located] if matches!(located.node, IrNode::Ignored { .. })),
+        "{nodes:?}"
+    );
 }
 
 #[test]

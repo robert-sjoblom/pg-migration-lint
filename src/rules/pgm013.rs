@@ -77,17 +77,20 @@ fn statement_findings(
         .iter()
         .filter_map(|action| match action {
             AlterTableAction::SetNotNull { column_name } if !proven_not_null(column_name) => {
-                Some(rule.make_finding(
-                    format!(
-                        "SET NOT NULL on column '{col}' of existing table '{table}' \
-                         requires an ACCESS EXCLUSIVE lock and full table scan. \
-                         Use a CHECK constraint with NOT VALID, validate it, \
-                         then set NOT NULL.",
-                        col = column_name,
-                        table = at.name.display_name(),
+                Some(ctx.with_unseen_table_note(
+                    &at.name,
+                    rule.make_finding(
+                        format!(
+                            "SET NOT NULL on column '{col}' of existing table '{table}' \
+                             requires an ACCESS EXCLUSIVE lock and full table scan. \
+                             Use a CHECK constraint with NOT VALID, validate it, \
+                             then set NOT NULL.",
+                            col = column_name,
+                            table = at.name.display_name(),
+                        ),
+                        ctx.file,
+                        &stmt.span,
                     ),
-                    ctx.file,
-                    &stmt.span,
                 ))
             }
             _ => None,
@@ -192,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn test_set_not_null_table_not_in_catalog_no_finding() {
+    fn test_set_not_null_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -206,7 +209,7 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm013.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 
     const ORDERS: &str =

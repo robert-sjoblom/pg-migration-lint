@@ -342,6 +342,16 @@ impl<'a> SessionNames<'a> {
                 old_name,
                 new_name,
             },
+            IrNode::CreateTableAs {
+                name,
+                if_not_exists,
+            } => IrNode::CreateTableAs {
+                name: name.resolve(self.default_schema),
+                if_not_exists,
+            },
+            IrNode::CreateOtherRelation { name } => IrNode::CreateOtherRelation {
+                name: name.resolve(self.default_schema),
+            },
             IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
             IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
             IrNode::Unparseable { raw_sql } => IrNode::Unparseable { raw_sql },

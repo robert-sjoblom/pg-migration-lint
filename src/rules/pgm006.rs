@@ -31,35 +31,30 @@ pub(super) fn check(
         if let IrNode::AlterTable(at) = &stmt.node {
             // Skip tables created in this changeset — no existing rows to rewrite.
             let table_key = at.name.relation();
-            if ctx.tables_created_in_change.contains(table_key) {
+            if ctx.is_created_in_change(table_key) {
                 continue;
             }
 
             for action in &at.actions {
-                match action {
+                let finding = match action {
                     AlterTableAction::AddColumn(col) => {
-                        if let Some(finding) =
-                            check_column(col, &at.name, &rule, ctx.file, &stmt.span)
-                        {
-                            findings.push(finding);
-                        }
+                        check_column(col, &at.name, &rule, ctx.file, &stmt.span)
                     }
                     AlterTableAction::SetDefault {
                         column_name,
                         default_expr,
-                    } => {
-                        if let Some(finding) = check_set_default(
-                            column_name,
-                            default_expr,
-                            &at.name,
-                            &rule,
-                            ctx.file,
-                            &stmt.span,
-                        ) {
-                            findings.push(finding);
-                        }
-                    }
-                    _ => {}
+                    } => check_set_default(
+                        column_name,
+                        default_expr,
+                        &at.name,
+                        &rule,
+                        ctx.file,
+                        &stmt.span,
+                    ),
+                    _ => None,
+                };
+                if let Some(finding) = finding {
+                    findings.push(ctx.with_unseen_table_note(&at.name, finding));
                 }
             }
         }

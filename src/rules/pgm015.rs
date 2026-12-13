@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn test_check_table_not_in_catalog_no_finding() {
+    fn test_check_fires_when_the_history_never_creates_the_table() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -179,6 +179,6 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm015.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+        insta::assert_yaml_snapshot!(findings);
     }
 }
