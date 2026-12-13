@@ -1438,6 +1438,8 @@ Does not fire when a replacement table with the old name is created in the same 
 
 Detects `ALTER TABLE ... RENAME COLUMN` on a pre-existing table, once per `RENAME COLUMN` statement. A column rename silently invalidates all queries, views, and application code referencing the old name.
 
+A rename of a column that the same migration added earlier is not reported: no deployed code uses a column before the migration that adds it has run. The `ADD COLUMN` must be in the same file (the same changeset with Liquibase); a column that another migration added is reported, also when both migrations are part of the same change.
+
 **Example** (bad):
 ```sql
 ALTER TABLE orders RENAME COLUMN status TO order_status;
