@@ -4,8 +4,9 @@
 //! The docs carry everything but the schema an example runs against:
 //!
 //! - A `sql` block belongs to the label that opens the paragraph above it:
-//!   `**Example**` (the rule reports it), `**Fix**` (the rule does not, and
-//!   no rule reports it at MAJOR or above) or `**Still reported**` (the rule
+//!   `**Example**` (the rule reports it), `**Fix**` (the rule does not, or
+//!   only below MAJOR where [`FINDINGS_A_FIX_KEEPS`] lists it, and no rule
+//!   reports it at MAJOR or above) or `**Still reported**` (the rule
 //!   reports it all the same, and the block shows the suppression comment
 //!   that acknowledges the finding). A `sql` block with only blank lines
 //!   between it and the block above is the next migration of the same fix.
@@ -333,16 +334,26 @@ struct KeptFinding {
     because: &'static str,
 }
 
-/// The findings at MAJOR or above that a `**Fix**` is documented to keep.
-/// The doc has to say so next to the fix; `because` says why the fix is
-/// shown all the same.
-const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[KeptFinding {
-    doc: RuleId::Pgm007,
-    fix: "**Fix** (the swap ends in a column rename",
-    keeps: RuleId::Pgm505,
-    because: "the swap avoids the table rewrite PGM007 is about, and the new column can only \
-              take the old name through a rename; the doc says PGM505 reports it",
-}];
+/// The findings that a `**Fix**` is documented to keep: another rule's at
+/// MAJOR or above, or the doc's own rule's below MAJOR. The doc has to say
+/// so next to the fix; `because` says why the fix is shown all the same.
+const FINDINGS_A_FIX_KEEPS: &[KeptFinding] = &[
+    KeptFinding {
+        doc: RuleId::Pgm006,
+        fix: "**Fix**",
+        keeps: RuleId::Pgm006,
+        because: "the fix sets the volatile default with SET DEFAULT, which PGM006 reports at \
+                  INFO: it rewrites nothing, and the fix backfills the rows the finding says it \
+                  leaves",
+    },
+    KeptFinding {
+        doc: RuleId::Pgm007,
+        fix: "**Fix** (the swap ends in a column rename",
+        keeps: RuleId::Pgm505,
+        because: "the swap avoids the table rewrite PGM007 is about, and the new column can only \
+                  take the old name through a rename; the doc says PGM505 reports it",
+    },
+];
 
 struct BlockNotLinted {
     doc: RuleId,
@@ -544,6 +555,11 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
         let findings_per_migration = lint(true);
         let findings: Vec<Finding> = findings_per_migration.iter().flatten().cloned().collect();
         let own_fired = findings.iter().any(|finding| finding.rule_id == rule);
+        let kept: Vec<&KeptFinding> = tables
+            .kept_findings
+            .iter()
+            .filter(|kept| kept.doc == rule && example.label.starts_with(kept.fix))
+            .collect();
 
         match example.kind {
             ExampleKind::Flagged => {
@@ -556,7 +572,11 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
                 continue;
             }
             ExampleKind::Fix => {
-                if own_fired {
+                let own_kept = kept.iter().any(|kept| kept.keeps == rule)
+                    && !findings
+                        .iter()
+                        .any(|finding| finding.rule_id == rule && is_serious(finding));
+                if own_fired && !own_kept {
                     check.problems.push(format!(
                         "{title}: {rule} still reports the fix: [{}]",
                         describe(&findings)
@@ -588,16 +608,10 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             }
         }
 
-        let kept: Vec<&KeptFinding> = tables
-            .kept_findings
-            .iter()
-            .filter(|kept| kept.doc == rule && example.label.starts_with(kept.fix))
-            .collect();
         for kept in &kept {
-            if findings
-                .iter()
-                .any(|finding| finding.rule_id == kept.keeps && is_serious(finding))
-            {
+            if findings.iter().any(|finding| {
+                finding.rule_id == kept.keeps && (is_serious(finding) || kept.keeps == rule)
+            }) {
                 check.used_kept_findings.push(std::ptr::from_ref(*kept));
             }
         }
@@ -819,6 +833,48 @@ fn checker_lets_a_fix_keep_a_listed_finding_and_reports_the_entry_used() {
     assert_eq!(
         check.used_kept_findings,
         vec![std::ptr::from_ref(&tables.kept_findings[0])]
+    );
+}
+
+const FLAGGED_BY_PGM006: &str = "**Example** (flagged):\n```sql\nALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();\n```\n\n";
+
+static PGM006_KEEPS_ITS_OWN: Tables<'static> = Tables {
+    schemas: &[schema(RuleId::Pgm006, SHOP)],
+    kept_findings: &[KeptFinding {
+        doc: RuleId::Pgm006,
+        fix: "**Fix**",
+        keeps: RuleId::Pgm006,
+        because: "a test entry",
+    }],
+    blocks_not_linted: &[],
+};
+
+#[test]
+fn checker_lets_a_fix_keep_a_listed_finding_of_its_own_rule_below_major() {
+    let fix = "**Fix**:\n```sql\nALTER TABLE orders ALTER COLUMN status SET DEFAULT gen_random_uuid();\n```\n";
+    let rule_doc = format!("{FLAGGED_BY_PGM006}{fix}");
+
+    let check = check_doc(RuleId::Pgm006, &rule_doc, &PGM006_KEEPS_ITS_OWN);
+
+    assert_eq!(check.problems, Vec::<String>::new());
+    assert_eq!(
+        check.used_kept_findings,
+        vec![std::ptr::from_ref(&PGM006_KEEPS_ITS_OWN.kept_findings[0])]
+    );
+}
+
+#[test]
+fn checker_flags_a_fix_its_own_rule_reports_at_major_or_above_though_listed() {
+    let fix = "**Fix**:\n```sql\nALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();\n```\n";
+    let rule_doc = format!("{FLAGGED_BY_PGM006}{fix}");
+
+    let problems = check_doc(RuleId::Pgm006, &rule_doc, &PGM006_KEEPS_ITS_OWN).problems;
+
+    assert!(
+        problems
+            .iter()
+            .any(|found| found.contains("PGM006 still reports the fix")),
+        "got {problems:?}"
     );
 }
 

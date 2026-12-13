@@ -10,10 +10,10 @@ pub(super) const DESCRIPTION: &str = "Volatile default on column";
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm006.md");
 
-pub(super) const DEFAULT_SEVERITY: Severity = Severity::Minor;
+pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
 
 /// Returns true if the function name is `nextval` (case-insensitive).
-/// Used to emit a serial-specific message instead of the generic volatile warning.
+/// A sequence default gets a message that names the serial types.
 fn is_nextval(func_name: &str) -> bool {
     func_name.eq_ignore_ascii_case("nextval")
 }
@@ -83,29 +83,30 @@ fn check_column(
 
     match fn_volatility::lookup(func_name) {
         Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
-        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(Finding::new(
-            rule.id(),
-            Severity::Minor,
+        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(rule.make_finding(
             format!(
-                "Column '{col}' on '{table}' uses a sequence default (serial/bigserial). \
-                 This is standard usage — suppress if intentional. Note: on ADD COLUMN \
-                 to an existing table, this is volatile and forces a table rewrite.",
+                "Adding column '{col}' to '{table}' with a sequence default \
+                 (smallserial, serial or bigserial, or nextval()) rewrites the whole table \
+                 under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
+                 finishes: a sequence value is written to every existing row. Create the \
+                 sequence, add the column as a plain integer type without a default, set the \
+                 default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only \
+                 change that applies to new rows), then backfill the existing rows with \
+                 batched UPDATEs.",
                 col = col.name,
                 table = table_name.display_name(),
             ),
             file,
             span,
         )),
-        Some(FnVolatility::Volatile) => Some(Finding::new(
-            rule.id(),
-            Severity::Minor,
+        Some(FnVolatility::Volatile) => Some(rule.make_finding(
             format!(
-                "Column '{col}' on '{table}' uses '{fn_name}()' as default (known volatile). \
-                 Unlike non-volatile defaults, this forces a full table rewrite under an \
-                 ACCESS EXCLUSIVE lock \u{2014} every existing row must be physically updated \
-                 with a computed value. For large tables, this causes extended downtime. \
-                 Consider adding the column without a default, then backfilling with \
-                 batched UPDATEs.",
+                "Adding column '{col}' to '{table}' with the volatile default '{fn_name}()' \
+                 rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all \
+                 reads and writes until it finishes: the default is computed for every \
+                 existing row. Add the column without a default, set the default with \
+                 ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
+                 rows), then backfill the existing rows with batched UPDATEs.",
                 col = col.name,
                 table = table_name.display_name(),
                 fn_name = func_name,
@@ -156,9 +157,9 @@ fn check_set_default(
             rule.id(),
             Severity::Info,
             format!(
-                "SET DEFAULT 'nextval()' on column '{col}' of '{table}' (serial/bigserial). \
-                 This is standard usage — suppress if intentional. Note: SET DEFAULT only \
-                 affects future INSERTs — existing rows are NOT backfilled.",
+                "SET DEFAULT 'nextval()' on column '{col}' of '{table}' sets a sequence \
+                 default. It applies to new rows only and rewrites nothing: existing rows \
+                 are NOT backfilled. To populate them, use batched UPDATEs.",
                 col = column_name,
                 table = table_name.display_name(),
             ),
@@ -170,7 +171,7 @@ fn check_set_default(
             Severity::Info,
             format!(
                 "SET DEFAULT '{fn_name}()' on column '{col}' of '{table}' (known volatile). \
-                 Note: SET DEFAULT only affects future INSERTs — existing rows are NOT \
+                 Note: SET DEFAULT only affects future INSERTs; existing rows are NOT \
                  backfilled. If you need to populate existing rows, use a batched UPDATE.",
                 fn_name = func_name,
                 col = column_name,
@@ -185,7 +186,7 @@ fn check_set_default(
             format!(
                 "SET DEFAULT '{fn_name}()' on column '{col}' of '{table}' uses a function \
                  default. If this function is volatile, note that SET DEFAULT only affects \
-                 future INSERTs — existing rows are NOT backfilled.",
+                 future INSERTs; existing rows are NOT backfilled.",
                 fn_name = func_name,
                 col = column_name,
                 table = table_name.display_name(),
@@ -203,7 +204,8 @@ mod tests {
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{findings_for_change, lint_ctx, located};
+    use rstest::rstest;
 
     fn col_with_default(name: &str, default: DefaultExpr) -> ColumnDef {
         ColumnDef::test(name, "timestamptz").with_default(default)
@@ -241,8 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn test_clock_timestamp_fires_warning() {
-        // clock_timestamp() is truly volatile — changes between calls.
+    fn test_add_column_clock_timestamp_default_is_critical() {
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "int", false);
@@ -264,8 +265,7 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm006.check(&stmts, &ctx);
-        assert_eq!(findings.len(), 1, "clock_timestamp is volatile");
-        assert_eq!(findings[0].severity, Severity::Minor);
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]
@@ -293,8 +293,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_add_column_on_new_in_same_changeset_table_no_finding() {
+    #[rstest]
+    #[case::known_volatile("gen_random_uuid", &[])]
+    #[case::sequence("nextval", &["orders_position_seq"])]
+    fn test_add_column_on_new_in_same_changeset_table_no_finding(
+        #[case] function: &str,
+        #[case] args: &[&str],
+    ) {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql", created: ["orders"]);
@@ -303,18 +308,37 @@ mod tests {
             only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::AddColumn(col_with_default(
-                "created_at",
+                "added",
                 DefaultExpr::FunctionCall {
-                    name: "now".to_string(),
-                    args: vec![],
+                    name: function.to_string(),
+                    args: args.iter().map(|arg| arg.to_string()).collect(),
                 },
             ))],
         }))];
 
         let findings = RuleId::Pgm006.check(&stmts, &ctx);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::smallserial("smallserial")]
+    #[case::serial("serial")]
+    #[case::bigserial("bigserial")]
+    fn test_add_serial_column_gets_the_sequence_message_at_critical(#[case] serial_type: &str) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            "CREATE TABLE orders (id bigint PRIMARY KEY);",
+            &format!("ALTER TABLE orders ADD COLUMN position {serial_type};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings.is_empty(),
-            "ADD COLUMN on table created in same changeset should not trigger PGM006"
+            findings[0].message.contains(
+                "with a sequence default (smallserial, serial or bigserial, or nextval())"
+            ),
+            "got {}",
+            findings[0].message
         );
     }
 
@@ -338,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_function_fires_info() {
+    fn test_add_column_unknown_function_default_stays_info() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -360,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn test_nextval_fires_warning() {
+    fn test_add_column_nextval_default_is_critical() {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
@@ -428,8 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mixed_case_volatile_fires_warning() {
-        // Verify case-insensitive matching: "Gen_Random_Uuid" should be KnownVolatile.
+    fn test_add_column_mixed_case_volatile_default_is_critical() {
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "int", false);
@@ -456,7 +479,7 @@ mod tests {
             1,
             "Gen_Random_Uuid (mixed case) is volatile"
         );
-        assert_eq!(findings[0].severity, Severity::Minor);
+        assert_eq!(findings[0].severity, Severity::Critical);
     }
 
     #[test]
@@ -571,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn test_set_default_nextval_fires_info() {
+    fn test_set_default_nextval_is_info() {
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "int", false).column("seq_col", "int", true);
@@ -593,10 +616,7 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm006.check(&stmts, &ctx);
-        assert_eq!(findings.len(), 1, "nextval SET DEFAULT should fire");
-        assert_eq!(findings[0].severity, Severity::Info);
-        assert!(findings[0].message.contains("serial/bigserial"));
-        assert!(findings[0].message.contains("NOT backfilled"));
+        insta::assert_yaml_snapshot!(findings);
     }
 
     #[test]

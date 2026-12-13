@@ -722,9 +722,9 @@ expression: snapshot
   step: step_21_V021__subscription_periods
 - findings:
     - line: 4
-      message: "Column 'tracking_id' on 'orders' uses 'gen_random_uuid()' as default (known volatile). Unlike non-volatile defaults, this forces a full table rewrite under an ACCESS EXCLUSIVE lock — every existing row must be physically updated with a computed value. For large tables, this causes extended downtime. Consider adding the column without a default, then backfilling with batched UPDATEs."
+      message: "Adding column 'tracking_id' to 'orders' with the volatile default 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
   step: step_22_V022__add_volatile_defaults
 - findings:
     - line: 4
@@ -748,69 +748,69 @@ expression: snapshot
   step: step_25_V025__add_more_columns
 - findings:
     - line: 4
-      message: "Column 'id' on 'partner_reports' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'partner_reports' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 7
-      message: "Column 'id' on 'client_invitations' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'client_invitations' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 10
-      message: "Column 'id' on 'external_access_rights' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'external_access_rights' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 13
-      message: "Column 'id' on 'product_groups' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'product_groups' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 16
-      message: "Column 'id' on 'account_feature_flags' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'account_feature_flags' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 19
-      message: "Column 'id' on 'order_invoice_references' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'order_invoice_references' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 22
-      message: "Column 'id' on 'order_skip_actions' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'order_skip_actions' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 25
-      message: "Column 'id' on 'overdue_invoices' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'overdue_invoices' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 28
-      message: "Column 'id' on 'usage_event_balances' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'usage_event_balances' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 31
-      message: "Column 'id' on 'account_locks' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'account_locks' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 34
-      message: "Column 'id' on 'subscription_locks' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'subscription_locks' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 37
-      message: "Column 'id' on 'usage_event_metadata' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'usage_event_metadata' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 40
-      message: "Column 'id' on 'subscription_scheduled_dates' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'subscription_scheduled_dates' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 43
-      message: "Column 'id' on 'subscription_invoices' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'subscription_invoices' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 46
-      message: "Column 'id' on 'reseller_orders' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'reseller_orders' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 49
-      message: "Column 'id' on 'subscription_periods' uses a sequence default (serial/bigserial). This is standard usage — suppress if intentional. Note: on ADD COLUMN to an existing table, this is volatile and forces a table rewrite."
+      message: "Adding column 'id' to 'subscription_periods' with a sequence default (smallserial, serial or bigserial, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
-      severity: Minor
+      severity: Critical
     - line: 5
       message: "ADD PRIMARY KEY on existing table 'partner_reports' without USING INDEX on column(s) [id]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
       rule: PGM016
