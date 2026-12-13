@@ -30,6 +30,7 @@ pub fn make_ctx<'a>(
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
+        rest_of_file: None,
     }
 }
 
@@ -48,6 +49,7 @@ pub fn make_ctx_with_mode<'a>(
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode,
         file,
+        rest_of_file: None,
     }
 }
 
@@ -216,7 +218,11 @@ pub fn findings_per_changed_migration(
         .enumerate()
         .map(|(index, change)| {
             let number = history.len() + index + 1;
-            pipeline.lint(&unit(number, change.sql, change.transaction_mode), rules)
+            pipeline.lint(
+                &unit(number, change.sql, change.transaction_mode),
+                &[],
+                rules,
+            )
         })
         .collect()
 }

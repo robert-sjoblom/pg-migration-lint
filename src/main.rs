@@ -382,7 +382,7 @@ fn lint_history_counting_files(
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
     let migration_files: HashSet<&PathBuf> = units.iter().map(|unit| &unit.source_file).collect();
 
-    for unit in &units {
+    for (index, unit) in units.iter().enumerate() {
         // Determine if this unit is in the changed set.
         // Try canonicalized comparison first, then fall back to direct and ends_with matching.
         let is_changed = if lint_all {
@@ -413,7 +413,7 @@ fn lint_history_counting_files(
                 .entry(unit.source_file.clone())
                 .or_insert(0) += 1;
 
-            let mut unit_findings = pipeline.lint(unit, &active_rules);
+            let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &active_rules);
 
             // Parse suppressions from source file and filter findings.
             // Read the raw SQL source for suppression comments.
@@ -1108,7 +1108,7 @@ COMMIT;
 }
 
 #[cfg(test)]
-mod liquibase_suppression_tests {
+mod liquibase_changelog_tests {
     use super::*;
     use pg_migration_lint::input::liquibase_bridge::{parse_bridge_json, resolve_source_paths};
 
@@ -1174,6 +1174,75 @@ mod liquibase_suppression_tests {
             lines_reported(&findings, RuleId::Pgm101),
             vec![4, 5, 6],
             "PGM101 is suppressed for changeset 2 only: {findings:?}"
+        );
+    }
+
+    const CHANGELOG_INDEXING_A_FOREIGN_KEY_IN_A_LATER_CHANGESET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <changeSet id="tables" author="dev">
+        <sqlFile path="tables.sql"/>
+    </changeSet>
+    <changeSet id="foreign-keys" author="dev">
+        <sqlFile path="foreign_keys.sql"/>
+    </changeSet>
+    <changeSet id="index" author="dev">
+        <sqlFile path="index.sql"/>
+    </changeSet>
+</databaseChangeLog>
+"#;
+
+    fn bridge_output_adding_a_foreign_key_on_customer_id_then_indexing(
+        indexed_column: &str,
+    ) -> String {
+        format!(
+            r#"[
+        {{
+            "changeset_id": "tables",
+            "sql": "CREATE TABLE customers (id bigint PRIMARY KEY);\nCREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint, billed_to bigint);",
+            "xml_file": "changelog.xml",
+            "xml_line": 3
+        }},
+        {{
+            "changeset_id": "foreign-keys",
+            "sql": "ALTER TABLE orders ADD CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id);",
+            "xml_file": "changelog.xml",
+            "xml_line": 6
+        }},
+        {{
+            "changeset_id": "index",
+            "sql": "CREATE INDEX idx_orders_{indexed_column} ON orders ({indexed_column});",
+            "xml_file": "changelog.xml",
+            "xml_line": 9
+        }}
+    ]"#
+        )
+    }
+
+    #[test]
+    fn a_foreign_key_indexed_by_a_later_changeset_of_its_changelog_is_not_reported() {
+        let findings = lint_changelog(
+            CHANGELOG_INDEXING_A_FOREIGN_KEY_IN_A_LATER_CHANGESET,
+            &bridge_output_adding_a_foreign_key_on_customer_id_then_indexing("customer_id"),
+        );
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm501),
+            Vec::<usize>::new(),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_foreign_key_no_later_changeset_of_its_changelog_indexes_is_reported() {
+        let findings = lint_changelog(
+            CHANGELOG_INDEXING_A_FOREIGN_KEY_IN_A_LATER_CHANGESET,
+            &bridge_output_adding_a_foreign_key_on_customer_id_then_indexing("billed_to"),
+        );
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm501),
+            vec![6],
+            "{findings:?}"
         );
     }
 

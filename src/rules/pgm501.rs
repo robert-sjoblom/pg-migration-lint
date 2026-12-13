@@ -2,6 +2,7 @@
 
 use crate::catalog::replay::map_with_state_before;
 use crate::catalog::{Catalog, IndexState, TableState};
+use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan, TableConstraint};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -38,10 +39,11 @@ fn fks_added_in(statements: &[Located<IrNode>]) -> Vec<FkInfo> {
         match &stmt.node {
             IrNode::CreateTable(ct) => {
                 for constraint in &ct.constraints {
-                    if let TableConstraint::ForeignKey { columns, .. } = constraint {
+                    if let TableConstraint::ForeignKey { name, columns, .. } = constraint {
                         fks.push(FkInfo {
                             table_name: ct.name.relation().clone(),
                             display_name: ct.name.display_name(),
+                            constraint_name: name.clone(),
                             columns: columns.clone(),
                             span: stmt.span.clone(),
                         });
@@ -51,13 +53,14 @@ fn fks_added_in(statements: &[Located<IrNode>]) -> Vec<FkInfo> {
             IrNode::AlterTable(at) => {
                 for action in &at.actions {
                     if let AlterTableAction::AddConstraint {
-                        constraint: TableConstraint::ForeignKey { columns, .. },
+                        constraint: TableConstraint::ForeignKey { name, columns, .. },
                         ..
                     } = action
                     {
                         fks.push(FkInfo {
                             table_name: at.name.relation().clone(),
                             display_name: at.name.display_name(),
+                            constraint_name: name.clone(),
                             columns: columns.clone(),
                             span: stmt.span.clone(),
                         });
@@ -71,8 +74,11 @@ fn fks_added_in(statements: &[Located<IrNode>]) -> Vec<FkInfo> {
 }
 
 /// A finding for each foreign key in `added_fks` that has no covering index
-/// once the whole unit is applied, so an index created later in the same
-/// file still counts.
+/// once the whole unit is applied, and still needs one once the rest of its
+/// source file is ([`needs_no_index_at_end_of_file`]), so an index created
+/// later in the same file still counts, in this unit or in a later changeset.
+/// The rest of the file is looked at only for a key the unit leaves
+/// uncovered.
 fn added_fks_without_coverage(
     rule: &impl Rule,
     added_fks: &[FkInfo],
@@ -88,7 +94,7 @@ fn added_fks_without_coverage(
             None => false,
         };
 
-        if !has_index {
+        if !has_index && !needs_no_index_at_end_of_file(fk, ctx) {
             // The indexes of an unseen table are unseen too, so the finding
             // claims no more than that the linter knows of none.
             let no_covering_index = if ctx.is_unseen_table(&fk.table_name) {
@@ -113,6 +119,124 @@ fn added_fks_without_coverage(
         }
     }
     findings
+}
+
+/// Whether `fk`, which its unit leaves uncovered, needs no index once the
+/// unit's source file is done ([`LintContext::catalog_at_end_of_file`]):
+/// a usable index covers it there, or the key or its table is gone. False
+/// for the last unit of a file, which has no later state to judge.
+///
+/// The key itself is judged: it is found in `catalog_after`, followed through
+/// the renames of its table and of its constraint in the rest of the file
+/// ([`FkAfterUnit`]), and tested on the columns it has at the end, which
+/// replay renames with the table's. A table or column that only shares the
+/// name the key was added under does not stand in for a key that is
+/// followed. A key a later unit drops by name is gone, also when the same
+/// name is given to a new key afterwards. A key whose
+/// coverage the end-of-file catalog cannot tell ([`fk_coverage`]) is left
+/// alone, as it is in `catalog_after`.
+///
+/// A key that is not in `catalog_after` on the table it was added to cannot
+/// be followed, and is judged by the table and columns it was added with: one
+/// the unit itself renames away after adding it, and one on an unseen table,
+/// which no catalog holds, so that key stays reported. For such a key a
+/// usable index on columns of those names, on the table of that name at the
+/// end of the file, does stand in, whichever table and columns they are by
+/// then.
+///
+/// A key on a temporary table is judged by its own unit alone. The table is
+/// gone when the unit ends, in the last unit of a file like in any other.
+fn needs_no_index_at_end_of_file(fk: &FkInfo, ctx: &LintContext<'_>) -> bool {
+    if fk.table_name.is_temporary() {
+        return false;
+    }
+    let Some(end_of_file) = ctx.catalog_at_end_of_file() else {
+        return false;
+    };
+    let not_known_uncovered = |table: &TableState, columns: &[String]| {
+        fk_coverage(end_of_file, table, columns) != Some(false)
+    };
+    let Some(key) = FkAfterUnit::of(fk, ctx.catalog_after) else {
+        return end_of_file
+            .get_table(&fk.table_name)
+            .is_some_and(|table| not_known_uncovered(table, &fk.columns));
+    };
+    let Some(key) = key.followed_through(ctx.units_in_rest_of_file()) else {
+        return true;
+    };
+    let Some(table) = end_of_file.get_table(&key.table) else {
+        return true;
+    };
+    table
+        .foreign_keys()
+        .find_map(|(name, columns)| (name == key.constraint).then_some(columns))
+        .is_none_or(|columns| not_known_uncovered(table, columns))
+}
+
+/// A foreign key a unit added, by the table and constraint name the catalog
+/// holds it under: first after the unit, then after each later statement it
+/// is followed through.
+struct FkAfterUnit {
+    table: RelationName,
+    constraint: String,
+}
+
+impl FkAfterUnit {
+    /// `fk` as `catalog_after` holds it on the table it was added to: the
+    /// key of the name it was written with, or, written without one, a key
+    /// over its columns, under the name replay generated. Two keys over the
+    /// same columns are covered alike. `None` when `catalog_after` has no
+    /// such table or key, as when the unit renames or drops either.
+    fn of(fk: &FkInfo, catalog_after: &Catalog) -> Option<Self> {
+        let table = catalog_after.get_table(&fk.table_name)?;
+        let constraint = table.foreign_keys().find_map(|(name, columns)| {
+            let is_the_key = match &fk.constraint_name {
+                Some(written) => name == written,
+                None => columns == fk.columns,
+            };
+            is_the_key.then(|| name.to_string())
+        })?;
+        Some(Self {
+            table: fk.table_name.clone(),
+            constraint,
+        })
+    }
+
+    /// The key after `units`: under the names their `ALTER TABLE ... RENAME
+    /// TO` and `RENAME CONSTRAINT` statements give its table and constraint.
+    /// A rename PostgreSQL would reject is followed like any other. `None`
+    /// when one of them drops the key with `DROP CONSTRAINT`: a constraint
+    /// of that name on the table afterwards is another key.
+    fn followed_through(mut self, units: &[MigrationUnit]) -> Option<Self> {
+        for stmt in units.iter().flat_map(|unit| &unit.statements) {
+            match &stmt.node {
+                IrNode::RenameTable { name, new_name } if *name.relation() == self.table => {
+                    self.table = self.table.in_same_schema(new_name.as_str());
+                }
+                IrNode::RenameConstraint {
+                    table,
+                    old_name,
+                    new_name,
+                } if *table.relation() == self.table && *old_name == self.constraint => {
+                    self.constraint = new_name.clone();
+                }
+                IrNode::AlterTable(at)
+                    if *at.name.relation() == self.table
+                        && at.actions.iter().any(|action| {
+                            matches!(
+                                action,
+                                AlterTableAction::DropConstraint { constraint_name }
+                                    if *constraint_name == self.constraint
+                            )
+                        }) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        Some(self)
+    }
 }
 
 /// A finding for each foreign key the unit leaves without a covering index by
@@ -494,6 +618,8 @@ struct CoveringDrop<'s> {
 struct FkInfo {
     table_name: RelationName,
     display_name: String,
+    /// The name the constraint was written with, if any.
+    constraint_name: Option<String>,
     columns: Vec<String>,
     span: SourceSpan,
 }
@@ -502,11 +628,14 @@ struct FkInfo {
 mod tests {
     use super::*;
     use crate::catalog::builder::CatalogBuilder;
+    use crate::input::TransactionMode;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
+    use crate::pipeline::LintPipeline;
     use crate::rules::RuleId;
     use crate::rules::test_helpers::*;
     use rstest::rstest;
+    use std::path::PathBuf;
 
     /// The findings for linting `change` on top of `history`, each replayed
     /// as the pipeline replays one file, with `public` as the default schema.
@@ -1990,5 +2119,529 @@ mod tests {
             &format!("{earlier_drop}\nDROP INDEX idx_orders_customer_id_id;"),
         );
         assert_eq!(alone, lost_coverage_on_line_2);
+    }
+
+    const CUSTOMERS_ORDERS_AND_INVOICES: &str = "
+        CREATE TABLE customers (id int PRIMARY KEY);
+        CREATE TABLE orders (id int PRIMARY KEY, customer_id int);
+        CREATE TABLE invoices (id int PRIMARY KEY, customer_id int);";
+
+    const ADD_ORDERS_CUSTOMER_FK: &str = "ALTER TABLE orders ADD CONSTRAINT fk_orders_customer
+        FOREIGN KEY (customer_id) REFERENCES customers (id);";
+
+    const INDEX_ORDERS_CUSTOMER_ID: &str =
+        "CREATE INDEX idx_orders_customer_id ON orders (customer_id);";
+
+    fn orders_customer_fk_has_no_covering_index() -> String {
+        format!("Foreign key on 'orders(customer_id)' has no covering index. {SCAN_COST}")
+    }
+
+    /// PGM501's messages for each of `changed_units`, given as `(source
+    /// file, SQL)` in history order and linted by one pipeline on top of
+    /// `history`, each with the units after it as its later units.
+    fn messages_per_changed_unit(
+        history: &str,
+        changed_units: &[(&str, &str)],
+    ) -> Vec<Vec<String>> {
+        let unit = |source_file: &str, sql: &str| MigrationUnit {
+            id: source_file.to_string(),
+            statements: normalized(parse_sql(sql)),
+            source_file: PathBuf::from(source_file),
+            source_line_offset: 1,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
+        };
+        let mut pipeline = LintPipeline::new();
+        pipeline.replay(&unit("history.sql", history));
+        let units: Vec<MigrationUnit> = changed_units
+            .iter()
+            .map(|(source_file, sql)| unit(source_file, sql))
+            .collect();
+        units
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| {
+                pipeline
+                    .lint(unit, &units[index + 1..], &[RuleId::Pgm501])
+                    .into_iter()
+                    .map(|finding| finding.message)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// [`messages_per_changed_unit`] for the changesets of one changelog file.
+    fn messages_per_changeset(history: &str, changesets: &[&str]) -> Vec<Vec<String>> {
+        let changed_units: Vec<(&str, &str)> = changesets
+            .iter()
+            .map(|sql| ("changelog.xml", *sql))
+            .collect();
+        messages_per_changed_unit(history, &changed_units)
+    }
+
+    const NO_MESSAGES: Vec<String> = Vec::new();
+
+    #[rstest]
+    #[case::create_index(INDEX_ORDERS_CUSTOMER_ID)]
+    #[case::unique_constraint(
+        "ALTER TABLE orders ADD CONSTRAINT uq_orders_customer UNIQUE (customer_id);"
+    )]
+    #[case::index_that_leads_with_another_column(
+        "CREATE INDEX idx_orders_id_customer_id ON orders (id, customer_id);"
+    )]
+    fn foreign_key_is_not_reported_when_a_later_changeset_of_the_same_file_covers_it(
+        #[case] covering_changeset: &str,
+    ) {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[ADD_ORDERS_CUSTOMER_FK, covering_changeset],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_of_a_new_table_is_not_reported_when_a_later_changeset_of_the_same_file_covers_it()
+     {
+        let messages = messages_per_changeset(
+            "CREATE TABLE customers (id int PRIMARY KEY);",
+            &[
+                "CREATE TABLE orders (
+                     id int PRIMARY KEY,
+                     customer_id int REFERENCES customers (id),
+                     billed_to int,
+                     CONSTRAINT fk_orders_billed_to FOREIGN KEY (billed_to) REFERENCES customers (id)
+                 );",
+                "CREATE INDEX idx_orders_customer_id ON orders (customer_id);",
+                "CREATE INDEX idx_orders_billed_to ON orders (billed_to);",
+            ],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_is_not_reported_when_an_earlier_changeset_of_the_same_file_covers_it() {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[INDEX_ORDERS_CUSTOMER_ID, ADD_ORDERS_CUSTOMER_FK],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[rstest]
+    #[case::index_on_another_table(
+        "CREATE INDEX idx_invoices_customer_id ON invoices (customer_id);"
+    )]
+    #[case::index_on_another_column("CREATE INDEX idx_orders_id ON orders (id);")]
+    #[case::partial_index(
+        "CREATE INDEX idx_orders_customer_id ON orders (customer_id) WHERE customer_id > 0;"
+    )]
+    #[case::gin_index("CREATE INDEX idx_orders_customer_id ON orders USING gin (customer_id);")]
+    fn foreign_key_is_reported_when_no_later_changeset_of_the_same_file_covers_it(
+        #[case] later_changeset: &str,
+    ) {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[ADD_ORDERS_CUSTOMER_FK, later_changeset],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_is_reported_when_only_a_later_file_covers_it() {
+        let messages = messages_per_changed_unit(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                ("002_add_fk.sql", ADD_ORDERS_CUSTOMER_FK),
+                ("003_index.sql", INDEX_ORDERS_CUSTOMER_ID),
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_is_not_reported_when_its_file_covers_it_after_a_unit_of_another_file() {
+        let messages = messages_per_changed_unit(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                ("orders.xml", ADD_ORDERS_CUSTOMER_FK),
+                ("invoices.xml", "ALTER TABLE invoices ADD COLUMN note text;"),
+                ("orders.xml", INDEX_ORDERS_CUSTOMER_ID),
+            ],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_and_the_drop_are_both_reported_when_the_same_file_covers_the_key_and_drops_the_index_again()
+     {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                INDEX_ORDERS_CUSTOMER_ID,
+                "DROP INDEX idx_orders_customer_id;",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES,
+                vec![format!(
+                    "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                     'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                     {SCAN_COST}"
+                )],
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::table_renamed(
+        "ALTER TABLE orders RENAME TO purchases;
+         CREATE INDEX idx_purchases_customer_id ON purchases (customer_id);"
+    )]
+    #[case::column_renamed(
+        "ALTER TABLE orders RENAME COLUMN customer_id TO buyer_id;
+         CREATE INDEX idx_orders_buyer_id ON orders (buyer_id);"
+    )]
+    #[case::table_and_constraint_renamed(
+        "ALTER TABLE orders RENAME TO purchases;
+         ALTER TABLE purchases RENAME CONSTRAINT fk_orders_customer TO fk_purchases_customer;
+         ALTER TABLE purchases RENAME TO sales;
+         CREATE INDEX idx_sales_customer_id ON sales (customer_id);"
+    )]
+    fn foreign_key_is_not_reported_when_a_later_changeset_renames_and_then_covers_it(
+        #[case] renaming_and_covering_changeset: &str,
+    ) {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[ADD_ORDERS_CUSTOMER_FK, renaming_and_covering_changeset],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn unnamed_foreign_key_is_not_reported_when_a_later_changeset_renames_its_column_and_then_covers_it()
+     {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                "ALTER TABLE orders ADD FOREIGN KEY (customer_id) REFERENCES customers (id);",
+                "ALTER TABLE orders RENAME COLUMN customer_id TO buyer_id;",
+                "CREATE INDEX idx_orders_buyer_id ON orders (buyer_id);",
+            ],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_is_reported_when_its_table_is_renamed_away_and_a_new_table_of_that_name_is_indexed()
+     {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                "ALTER TABLE orders RENAME TO orders_old;
+                 CREATE TABLE orders (id int PRIMARY KEY, customer_id int);
+                 CREATE INDEX idx_orders_customer_id ON orders (customer_id);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_is_reported_when_its_column_is_renamed_and_a_new_column_of_that_name_is_indexed()
+    {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                "ALTER TABLE orders RENAME COLUMN customer_id TO buyer_id;",
+                "ALTER TABLE orders ADD COLUMN customer_id text;
+                 CREATE INDEX idx_orders_customer_id ON orders (customer_id);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES,
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::after_an_index(&[INDEX_ORDERS_CUSTOMER_ID, "DROP TABLE orders;"])]
+    #[case::without_an_index(&["DROP TABLE orders;"])]
+    #[case::after_a_rename(&["ALTER TABLE orders RENAME TO purchases;", "DROP TABLE purchases;"])]
+    fn foreign_key_is_not_reported_when_a_later_changeset_of_the_same_file_drops_its_table(
+        #[case] later_changesets: &[&str],
+    ) {
+        let changesets = [&[ADD_ORDERS_CUSTOMER_FK], later_changesets].concat();
+
+        let messages = messages_per_changeset(CUSTOMERS_ORDERS_AND_INVOICES, &changesets);
+
+        assert_eq!(messages, vec![NO_MESSAGES; changesets.len()]);
+    }
+
+    #[rstest]
+    #[case::drop_constraint("ALTER TABLE orders DROP CONSTRAINT fk_orders_customer;")]
+    #[case::drop_column("ALTER TABLE orders DROP COLUMN customer_id;")]
+    fn foreign_key_is_not_reported_when_a_later_changeset_of_the_same_file_drops_it(
+        #[case] dropping_changeset: &str,
+    ) {
+        let messages = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[ADD_ORDERS_CUSTOMER_FK, dropping_changeset],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_dropped_and_added_again_under_its_name_on_another_column_is_reported_once_by_the_later_changeset()
+     {
+        let messages = messages_per_changeset(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (id int PRIMARY KEY, customer_id int, billed_to int);",
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                "ALTER TABLE orders
+                     DROP CONSTRAINT fk_orders_customer,
+                     ADD CONSTRAINT fk_orders_customer
+                         FOREIGN KEY (billed_to) REFERENCES customers (id);",
+                "CREATE TABLE notes (id int PRIMARY KEY);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                NO_MESSAGES,
+                vec![format!(
+                    "Foreign key on 'orders(billed_to)' has no covering index. {SCAN_COST}"
+                )],
+                NO_MESSAGES,
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_its_changeset_renames_away_is_judged_by_the_names_it_was_added_with() {
+        let adding_then_renaming = format!(
+            "{ADD_ORDERS_CUSTOMER_FK}
+             ALTER TABLE orders RENAME CONSTRAINT fk_orders_customer TO fk_orders_buyer;"
+        );
+
+        let left_uncovered = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[
+                &adding_then_renaming,
+                "ALTER TABLE orders DROP CONSTRAINT fk_orders_buyer;",
+            ],
+        );
+        let columns_indexed = messages_per_changeset(
+            CUSTOMERS_ORDERS_AND_INVOICES,
+            &[&adding_then_renaming, INDEX_ORDERS_CUSTOMER_ID],
+        );
+
+        assert_eq!(
+            left_uncovered,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES
+            ]
+        );
+        assert_eq!(columns_indexed, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[rstest]
+    #[case::not_the_last_changeset_of_its_file(&["CREATE TABLE notes (id int PRIMARY KEY);"])]
+    #[case::the_last_changeset_of_its_file(&[])]
+    fn foreign_key_on_a_temporary_table_is_reported_wherever_its_changeset_is_in_the_file(
+        #[case] later_changesets: &[&str],
+    ) {
+        let changesets = [
+            &["CREATE TEMPORARY TABLE scratch (customer_id int REFERENCES customers (id));"],
+            later_changesets,
+        ]
+        .concat();
+
+        let messages = messages_per_changeset(CUSTOMERS_ORDERS_AND_INVOICES, &changesets);
+
+        assert_eq!(
+            messages.first(),
+            Some(&vec![format!(
+                "Foreign key on 'scratch(customer_id)' has no covering index. {SCAN_COST}"
+            )])
+        );
+    }
+
+    #[test]
+    fn foreign_key_is_not_reported_when_its_table_ends_the_file_as_a_partition_of_a_parent_the_catalog_lacks()
+     {
+        let messages = messages_per_changeset(
+            &format!(
+                "{CUSTOMERS_ORDERS_AND_INVOICES}
+                 CREATE SCHEMA archive;
+                 CREATE TABLE archive.all_orders (id int, customer_id int) PARTITION BY RANGE (id);"
+            ),
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                "ALTER TABLE archive.all_orders ATTACH PARTITION orders
+                     FOR VALUES FROM (1) TO (100);",
+                "DROP SCHEMA archive CASCADE;",
+            ],
+        );
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    #[test]
+    fn foreign_key_on_an_unseen_table_is_reported_though_a_later_changeset_of_the_same_file_indexes_it()
+     {
+        let messages = messages_per_changeset(
+            "CREATE TABLE customers (id int PRIMARY KEY);",
+            &[
+                "ALTER TABLE legacy_orders ADD CONSTRAINT fk_legacy_orders_customer
+                     FOREIGN KEY (customer_id) REFERENCES customers (id);",
+                "CREATE INDEX idx_legacy_orders_customer_id ON legacy_orders (customer_id);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![format!(
+                    "Foreign key on 'legacy_orders(customer_id)' has no covering index that the \
+                     linter knows of. {SCAN_COST} The linter has not seen 'legacy_orders' \
+                     created in the migration history: it assumes the table exists and knows \
+                     nothing else about it."
+                )],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn two_foreign_keys_added_by_one_changeset_report_only_the_one_no_later_changeset_covers() {
+        let messages = messages_per_changeset(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (id int PRIMARY KEY, customer_id int, billed_to int);",
+            &[
+                "ALTER TABLE orders
+                     ADD CONSTRAINT fk_orders_customer
+                         FOREIGN KEY (customer_id) REFERENCES customers (id),
+                     ADD CONSTRAINT fk_orders_billed_to
+                         FOREIGN KEY (billed_to) REFERENCES customers (id);",
+                INDEX_ORDERS_CUSTOMER_ID,
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![format!(
+                    "Foreign key on 'orders(billed_to)' has no covering index. {SCAN_COST}"
+                )],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_on_a_partitioned_table_is_reported_when_a_later_changeset_indexes_it_on_only() {
+        let messages = messages_per_changeset(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (id int, customer_id int) PARTITION BY RANGE (id);",
+            &[
+                ADD_ORDERS_CUSTOMER_FK,
+                "CREATE INDEX idx_orders_customer_id ON ONLY orders (customer_id);",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_customer_fk_has_no_covering_index()],
+                NO_MESSAGES
+            ]
+        );
+    }
+
+    #[test]
+    fn two_changesets_of_one_file_each_leaving_a_key_uncovered_are_judged_at_the_same_end_of_file()
+    {
+        let messages = messages_per_changed_unit(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (id int PRIMARY KEY, customer_id int, billed_to int);
+             CREATE TABLE invoices (id int PRIMARY KEY, customer_id int);",
+            &[
+                ("orders.xml", ADD_ORDERS_CUSTOMER_FK),
+                (
+                    "invoices.xml",
+                    "ALTER TABLE invoices ADD CONSTRAINT fk_invoices_customer
+                         FOREIGN KEY (customer_id) REFERENCES customers (id);",
+                ),
+                (
+                    "orders.xml",
+                    "ALTER TABLE orders ADD CONSTRAINT fk_orders_billed_to
+                         FOREIGN KEY (billed_to) REFERENCES customers (id);",
+                ),
+                (
+                    "invoices.xml",
+                    "CREATE INDEX idx_invoices_customer_id ON invoices (customer_id);",
+                ),
+                ("orders.xml", INDEX_ORDERS_CUSTOMER_ID),
+                (
+                    "later.xml",
+                    "CREATE INDEX idx_orders_billed_to ON orders (billed_to);",
+                ),
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                NO_MESSAGES,
+                NO_MESSAGES,
+                vec![format!(
+                    "Foreign key on 'orders(billed_to)' has no covering index. {SCAN_COST}"
+                )],
+                NO_MESSAGES,
+                NO_MESSAGES,
+                NO_MESSAGES,
+            ]
+        );
     }
 }

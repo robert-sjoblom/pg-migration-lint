@@ -3672,3 +3672,57 @@ fn migration_starting_with_a_byte_order_mark_is_replayed_for_later_migrations() 
         ["PGM001 V002__index_accounts_email.sql:1"]
     );
 }
+
+/// Lint a changelog through the `update-sql` strategy, with a script in
+/// place of the `liquibase` binary that prints `update_sql_output`.
+#[cfg(unix)]
+fn lint_update_sql_output(update_sql_output: &str) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    std::fs::write(tmp.path().join("update.sql"), update_sql_output).expect("write output");
+    let liquibase = tmp.path().join("liquibase");
+    std::fs::write(
+        &liquibase,
+        "#!/bin/sh\ncat \"$(dirname \"$0\")/update.sql\"\n",
+    )
+    .expect("write liquibase script");
+    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
+        .expect("make liquibase script executable");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+         [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"./liquibase\"\n",
+    )
+    .expect("write config");
+
+    run_lint(&["--config", &config_path.to_string_lossy()])
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_warning_of_a_later_changeset_is_printed_once_when_an_earlier_one_is_judged_at_end_of_file()
+ {
+    let output = lint_update_sql_output(
+        "-- Changeset changelog.xml::tables::dev\n\
+         CREATE TABLE customers (id bigint PRIMARY KEY);\n\
+         CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint);\n\
+         -- Changeset changelog.xml::foreign-key::dev\n\
+         ALTER TABLE orders ADD CONSTRAINT fk_orders_customer \
+         FOREIGN KEY (customer_id) REFERENCES customers (id);\n\
+         -- Changeset changelog.xml::index::dev\n\
+         CREATE INDEX IF NOT EXISTS customers ON orders (customer_id);\n",
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM501"), "stdout: {stdout}");
+    assert_eq!(
+        stderr.matches("`customers` skipped").count(),
+        1,
+        "stderr: {stderr}"
+    );
+}

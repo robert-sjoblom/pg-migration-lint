@@ -51,9 +51,9 @@ mod bridge {
 
         let mut pipeline = LintPipeline::new();
         let mut findings = Vec::new();
-        for unit in &units {
+        for (index, unit) in units.iter().enumerate() {
             if unit.source_file.ends_with(file_name) {
-                let mut unit_findings = pipeline.lint(unit, &every_rule);
+                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &every_rule);
                 dedup_findings(&mut unit_findings);
                 findings.extend(unit_findings);
             } else {
@@ -101,15 +101,10 @@ mod bridge {
     }
 
     #[test]
-    fn a_foreign_key_whose_index_is_in_the_next_changeset_of_the_same_file_is_reported_as_not_indexed()
-     {
+    fn a_foreign_key_whose_index_is_in_the_next_changeset_of_the_same_file_is_not_reported() {
         assert_eq!(
             reported("005-create-waitlist.xml"),
-            [
-                (RuleId::Pgm402, 6),
-                (RuleId::Pgm402, 22),
-                (RuleId::Pgm501, 7),
-            ]
+            [(RuleId::Pgm402, 6), (RuleId::Pgm402, 22)]
         );
     }
 

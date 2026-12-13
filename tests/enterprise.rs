@@ -172,7 +172,7 @@ fn test_enterprise_sliding_window() {
         for prior in &units[..i] {
             pipeline.replay(prior);
         }
-        let mut unit_findings = pipeline.lint(unit, &all_rules);
+        let mut unit_findings = pipeline.lint(unit, &units[i + 1..], &all_rules);
 
         let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
         let suppressions = parse_suppressions(&source);
