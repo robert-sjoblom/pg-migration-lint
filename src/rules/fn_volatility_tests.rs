@@ -134,3 +134,38 @@ fn case_insensitive() {
     // Extension functions are not in pg_catalog, so they return None
     assert_eq!(fn_volatility::lookup("UUID_GENERATE_V4"), None);
 }
+
+#[test]
+fn functions_new_in_postgresql_19_are_known() {
+    assert_eq!(
+        fn_volatility::lookup("error_on_null"),
+        Some(FnVolatility::Immutable)
+    );
+    assert_eq!(
+        fn_volatility::lookup("to_regdatabase"),
+        Some(FnVolatility::Stable)
+    );
+    assert_eq!(
+        fn_volatility::lookup("pg_restore_extended_stats"),
+        Some(FnVolatility::Volatile)
+    );
+}
+
+#[test]
+fn functions_postgresql_19_removed_are_unknown() {
+    for name in [
+        "latin1_to_mic",
+        "mic_to_sjis",
+        "binary_upgrade_logical_slot_has_caught_up",
+    ] {
+        assert_eq!(fn_volatility::lookup(name), None, "{name}");
+    }
+}
+
+#[test]
+fn timezone_is_stable_as_on_postgresql_15_and_later() {
+    assert_eq!(
+        fn_volatility::lookup("timezone"),
+        Some(FnVolatility::Stable)
+    );
+}

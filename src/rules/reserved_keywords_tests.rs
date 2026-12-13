@@ -69,3 +69,18 @@ fn non_reserved_words() {
         );
     }
 }
+
+#[test]
+fn word_reserved_only_from_postgresql_16_is_reserved() {
+    assert!(reserved_keywords::is_reserved("system_user"));
+}
+
+#[test]
+fn keywords_new_in_postgresql_19_are_not_reserved() {
+    for word in ["ignore", "lsn", "repack", "respect", "wait"] {
+        assert!(
+            !reserved_keywords::is_reserved(word),
+            "{word} should not be reserved"
+        );
+    }
+}

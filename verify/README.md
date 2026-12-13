@@ -93,11 +93,18 @@ every PR, because a test suite that no longer compiles is worse than no suite.
 
 ## Also here
 
-Two generators build Rust source from a live server's catalogs, both against the `pg18`
+Two generators build Rust source from a live server's catalogs, both against the `pg19`
 service in `docker-compose.yml`:
 
 - `gen-reserved-keywords.sh` → `src/rules/reserved_keywords.rs`, from `pg_get_keywords()`
 - `gen-fn-volatility.sh` → `src/rules/fn_volatility.rs`, from `pg_proc.provolatile`
+
+Both take the newest supported version alone, not a merge of 14 to 19. For reserved words
+that is also the union: 16 to 19 reserve the same words and 14 and 15 only lack
+`system_user` (`tests/other/pgm509_reserved_words.sql` fails on the version that breaks
+this). For volatility a merge would be wrong: `timezone(text, time with time zone)` is
+volatile on 14 alone (`tests/volatility/pgm006_timezone_time_with_time_zone.sql`), and
+"most volatile wins" across versions would make every `timezone()` default volatile.
 
 Each file records the server version it came from in its header. `--check` regenerates
 and diffs against the committed file, header included, so a bumped image tag with stale
@@ -106,7 +113,7 @@ touches the compose file, the generator scripts, or the generated files, and wee
 backstop.
 
 Every service in `docker-compose.yml` is pinned to a PostgreSQL minor. Dependabot bumps
-the tags on each point release; a PR that bumps `pg18` must also regenerate both files:
+the tags on each point release; a PR that bumps `pg19` must also regenerate both files:
 
 ```bash
 ./verify/gen-fn-volatility.sh

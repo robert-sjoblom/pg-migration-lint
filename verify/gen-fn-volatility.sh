@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # gen-fn-volatility.sh: Generate src/rules/fn_volatility.rs from pg_proc.
 #
-# Queries a real PostgreSQL instance (PG 18 via docker compose) for all
+# Queries a real PostgreSQL instance (PG 19 via docker compose) for all
 # pg_catalog regular functions, deduplicates overloaded names by taking
 # MAX(provolatile) (most volatile wins: 'i' < 's' < 'v'), and generates
 # a Rust module with three sorted const arrays and a binary-search lookup.
+#
+# Only the newest supported version is queried. Merging PG 14 to 19 with "most
+# volatile wins" would make timezone() volatile, for one overload that is
+# volatile on PG 14 alone (tests/volatility/pgm006_timezone_time_with_time_zone.sql),
+# and report every DEFAULT timezone('UTC', now()).
 #
 # Usage:
 #   ./verify/gen-fn-volatility.sh           # Generate src/rules/fn_volatility.rs
@@ -34,25 +39,25 @@ done
 
 cd "$SCRIPT_DIR"
 
-# Start PG 18 container
-echo "Starting PG 18 container..." >&2
-docker compose up -d pg18 2>/dev/null
+# Start PG 19 container
+echo "Starting PG 19 container..." >&2
+docker compose up -d pg19 2>/dev/null
 
 # Wait for container to be ready
-CONTAINER=$(docker compose ps -q pg18 2>/dev/null)
+CONTAINER=$(docker compose ps -q pg19 2>/dev/null)
 if [ -z "$CONTAINER" ]; then
-    echo "Error: pg18 container not found" >&2
+    echo "Error: pg19 container not found" >&2
     exit 1
 fi
 
-echo -n "Waiting for PG 18..." >&2
+echo -n "Waiting for PG 19..." >&2
 for i in $(seq 1 30); do
     if docker exec "$CONTAINER" pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; then
         break
     fi
     if [ "$i" -eq 30 ]; then
         echo "" >&2
-        echo "Error: PG 18 not ready after 30 seconds" >&2
+        echo "Error: PG 19 not ready after 30 seconds" >&2
         exit 1
     fi
     echo -n "." >&2
@@ -100,7 +105,7 @@ echo "Volatile: ${#VOLATILE_LIST[@]}, Stable: ${#STABLE_LIST[@]}, Immutable: ${#
 # Get the PG version for the header comment. Version number only: the full
 # version() string embeds the compiler and platform, which change when the image
 # is rebuilt on a new Alpine base even though pg_proc does not. --check compares
-# this line too, so bumping the pg18 image tag without regenerating fails.
+# this line too, so bumping the pg19 image tag without regenerating fails.
 PG_VERSION=$(docker exec "$CONTAINER" psql -U postgres -t -A -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | head -1)
 
 # Generate Rust file
@@ -114,6 +119,13 @@ generate() {
 HEADER
     echo "//! Source: PostgreSQL $PG_VERSION"
     cat <<'BODY'
+//!
+//! The newest supported version alone is the source, with one volatility per
+//! name: the most volatile overload. A function that an older version has and
+//! this one does not is unknown, and a volatility that differs on an older
+//! version is not recorded: `timezone(text, time with time zone)` is volatile on
+//! PostgreSQL 14 and stable from 15
+//! (`verify/tests/volatility/pgm006_timezone_time_with_time_zone.sql`).
 
 /// PostgreSQL function volatility classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

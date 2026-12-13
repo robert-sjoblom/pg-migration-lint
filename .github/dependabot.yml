@@ -27,7 +27,7 @@ updates:
   # service is pinned to a minor so a point release is a reviewable PR. Only
   # point releases: the matrix tracks supported PostgreSQL majors and is
   # changed by hand (add a service for a new major, drop one at EOL).
-  # pg-generators.yml fails a pg18 bump until src/rules/fn_volatility.rs and
+  # pg-generators.yml fails a pg19 bump until src/rules/fn_volatility.rs and
   # reserved_keywords.rs are regenerated against the new tag.
   - package-ecosystem: docker-compose
     directory: /verify
