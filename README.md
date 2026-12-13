@@ -315,6 +315,16 @@ binary_path = "/usr/local/bin/liquibase"
 # Default: [] (the directory of each master changelog)
 # search_paths = ["src/main/resources"]
 
+# Environment variables a changelog may read as ${NAME}. java and the
+# liquibase binary are started with the variables a JVM needs (PATH,
+# JAVA_HOME, ...) and the ones listed here, and with no other variable of
+# the linter's environment. The bridge fills only the listed ones into
+# ${...}, and no Java system property; the liquibase binary fills in every
+# variable it is started with. Exact names only; a pattern is a config
+# error. See docs/liquibase.md, "Environment variables in changelogs".
+# Default: [] (no environment variable is filled into ${NAME})
+# pass_env = ["DEPLOY_REGION"]
+
 # Liquibase processing strategy.
 #   "auto" - tries bridge -> update-sql in order
 #   "bridge" - bridge JAR only
@@ -487,7 +497,7 @@ databaseChangeLog:
 
 A directive reaches over blank lines and comment lines (`--` lines and, in YAML, `#` lines; not a line that holds a `/* ... */` comment, which is itself the line covered) to the next line, so one left at the end of a changeset (above its `--rollback` lines, or a dangling `#` comment before the next `- changeSet:`) covers the next changeset. To cover one statement of a YAML `sql` block that holds several, write a `-- pgm-lint:suppress` comment above the statement, inside the block. A JSON changelog has no comments and cannot hold a directive.
 
-`pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. With an older JAR, and with the `update-sql` strategy, the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing: use `pgm-lint:suppress-file`. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
+`pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. An older JAR is refused before it reads a changelog. With the `update-sql` strategy the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing: use `pgm-lint:suppress-file`. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
 
 ## CLI Reference
 

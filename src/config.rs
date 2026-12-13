@@ -324,6 +324,12 @@ pub struct LiquibaseConfig {
     #[serde(default)]
     pub search_paths: Vec<PathBuf>,
 
+    /// Exact names of the environment variables that the Liquibase child
+    /// processes get beside those a JVM needs, and that a changelog may
+    /// read as `${NAME}`. Empty: a changelog reads none.
+    #[serde(default)]
+    pub pass_env: Vec<String>,
+
     /// Strategy: "auto", "bridge", "update-sql"
     #[serde(default = "default_liquibase_strategy")]
     pub strategy: String,
@@ -337,6 +343,7 @@ impl Default for LiquibaseConfig {
             binary_path: default_liquibase_binary_path(),
             properties_file: None,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
             strategy: default_liquibase_strategy(),
         }
     }
@@ -624,6 +631,7 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
             "binary_path",
             "properties_file",
             "search_paths",
+            "pass_env",
             "strategy",
         ],
         reference: SECTION_LIQUIBASE,
@@ -934,6 +942,22 @@ const SECTION_LIQUIBASE: &str = "\
     Type: array of paths (directories)
     Default: [] (the directory of each master changelog)
 
+  pass_env = [\"DEPLOY_REGION\"]
+    Environment variables a changelog may read as ${NAME}. The programs
+    the linter starts for Liquibase (java for the bridge JAR, the
+    liquibase binary) get only the variables a JVM needs to run (PATH,
+    JAVA_HOME, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS, LANG,
+    LANGUAGE, LC_*, TZ, TMPDIR, TEMP, TMP, HOME) and the ones listed
+    here. No LIQUIBASE_* variable is passed unless it is listed. The
+    bridge fills into ${...} only the listed variables, after the
+    changelog's own properties, and no Java system property. The
+    liquibase binary fills in every variable it gets and every Java
+    system property. An entry is the exact name of one variable
+    (letters, digits and '_'); a pattern is a config error, and so
+    are two entries that differ only in letter case.
+    Type: array of strings
+    Default: [] (no environment variable is filled into ${NAME})
+
   strategy = \"auto\"
     Liquibase sub-strategy: which method to use for SQL extraction.
     Any other value is a config error, whatever [migrations] strategy is.
@@ -1198,6 +1222,11 @@ impl Config {
                  for the directory of the config file"
                     .to_string(),
             ));
+        }
+        if let Some(message) =
+            crate::input::child_environment::invalid_pass_env(&self.liquibase.pass_env)
+        {
+            return Err(ConfigError::Validation(message));
         }
 
         let enabled: std::collections::HashSet<_> = self.rules.enabled.iter().collect();
@@ -1651,6 +1680,7 @@ mod tests {
                 binary_path: default_liquibase_binary_path(),
                 properties_file: Some(PathBuf::from("liquibase.properties")),
                 search_paths: vec![PathBuf::from("src/main/resources")],
+                pass_env: vec!["DEPLOY_REGION".to_string()],
                 strategy: default_liquibase_strategy(),
             },
             output: OutputConfig {
@@ -1700,6 +1730,7 @@ mod tests {
             binary_path = \"liquibase\"\n\
             properties_file = \"liquibase.properties\"\n\
             search_paths = [\"src/main/resources\"]\n\
+            pass_env = [\"DEPLOY_REGION\"]\n\
             strategy = \"bridge\"\n\
             [output]\n\
             formats = [\"text\"]\n\
@@ -1794,6 +1825,47 @@ mod tests {
             error.to_string(),
             "Invalid configuration: unknown output format 'junit' in output.formats. \
              Valid values: sarif, text"
+        );
+    }
+
+    #[test]
+    fn pass_env_lists_the_variables_a_changelog_may_read() {
+        let config =
+            parse_and_validate("[liquibase]\npass_env = [\"DEPLOY_REGION\", \"TENANT\"]").unwrap();
+
+        assert_eq!(config.liquibase.pass_env, ["DEPLOY_REGION", "TENANT"]);
+    }
+
+    #[rstest::rstest]
+    #[case::pattern("LIQUIBASE_*")]
+    #[case::empty("")]
+    #[case::assignment("DEPLOY_REGION=north")]
+    fn pass_env_entry_that_is_not_an_exact_variable_name_is_rejected(#[case] entry: &str) {
+        let toml = format!("[liquibase]\npass_env = [\"DEPLOY_REGION\", \"{entry}\"]");
+
+        let error = parse_and_validate(&toml).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: liquibase.pass_env entry '{entry}' is not the name of an \
+                 environment variable. An entry is the exact name of one variable: letters, \
+                 digits and '_', not starting with a digit. Patterns such as 'LIQUIBASE_*' are \
+                 not read"
+            )
+        );
+    }
+
+    #[test]
+    fn pass_env_entries_that_differ_only_in_letter_case_are_rejected() {
+        let error =
+            parse_and_validate("[liquibase]\npass_env = [\"region\", \"REGION\"]").unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: liquibase.pass_env lists 'region' and 'REGION', which \
+             differ only in letter case. A changelog reads a variable by its name in any letter \
+             case, so the two would be one name to it. List one of them"
         );
     }
 
@@ -2559,6 +2631,11 @@ mod tests {
             config.liquibase.search_paths,
             Vec::<PathBuf>::new(),
             "liquibase.search_paths"
+        );
+        assert_eq!(
+            config.liquibase.pass_env,
+            Vec::<String>::new(),
+            "liquibase.pass_env"
         );
         assert_eq!(config.liquibase.strategy, "auto", "liquibase.strategy");
 

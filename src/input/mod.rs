@@ -9,6 +9,7 @@ use strum::VariantArray;
 use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
+pub mod child_environment;
 pub mod liquibase_bridge;
 pub mod liquibase_search_paths;
 pub mod liquibase_updatesql;
@@ -519,6 +520,13 @@ pub enum LoadError {
     /// ignored the configured search paths. `message` is the whole error.
     #[error("{message}")]
     OlderBridgeJar { message: String },
+
+    /// The bridge JAR is from before the bridge kept the environment out of
+    /// changelogs: it fills every environment variable and Java system
+    /// property it has into `${...}`, so it is given no changelog to read.
+    /// `message` is the whole error.
+    #[error("{message}")]
+    BridgeJarReadsEnvironment { message: String },
 
     /// The bridge refused the changelog: it holds something the bridge will
     /// not do, such as a value Liquibase would construct a class from. No

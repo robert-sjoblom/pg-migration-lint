@@ -52,6 +52,15 @@ import java.util.stream.Collectors;
  * to their SQL statements with line numbers.
  *
  * Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...
+ *        [--pass-env <NAME>]...
+ *
+ * A `${name}` in a changelog is filled in from the properties of the
+ * changelogs and from the environment variables named with --pass-env,
+ * and from nothing else: no other environment variable and no Java system
+ * property (see RefusingChangeLogParameters).
+ *
+ * Run with --bridge-protocol as its only argument, the bridge reads no
+ * changelog and prints the protocol it speaks (see PROTOCOL_LINE).
  *
  * Without --search-path the directory of the changelog is the only resource
  * root, so includes resolve relative to it. With one or more --search-path
@@ -111,10 +120,39 @@ public class LiquibaseBridge {
      */
     static final int REFUSED_EXIT_STATUS = 3;
 
+    /** Liquibase's defaults for the names of its own tables and their schema in PostgreSQL. */
+    static final String CHANGELOG_TABLE = "DATABASECHANGELOG";
+    static final String CHANGELOG_LOCK_TABLE = "DATABASECHANGELOGLOCK";
+    static final String LIQUIBASE_SCHEMA = "public";
+
     static final String USAGE =
-        "Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...";
+        "Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]..."
+        + " [--pass-env <NAME>]... | --bridge-protocol";
+
+    static final String PROTOCOL_ARGUMENT = "--bridge-protocol";
+
+    /**
+     * The answer to --bridge-protocol, alone on a line of stdout, with exit
+     * status 0. Protocol 2 is: a `${name}` is filled in only from the
+     * changelogs and from the variables --pass-env names.
+     *
+     * The caller asks before it lets the bridge read a changelog. A bridge
+     * from before the protocol does not know the argument and exits with its
+     * usage, so the caller never runs it on a changelog, and nothing such a
+     * bridge prints while it reads one has to be told from this answer.
+     */
+    static final String PROTOCOL_LINE = "pg-migration-lint bridge protocol 2";
+
+    static boolean asksForTheProtocol(String[] args) {
+        return args.length == 1 && PROTOCOL_ARGUMENT.equals(args[0]);
+    }
 
     public static void main(String[] args) {
+        if (asksForTheProtocol(args)) {
+            System.out.println(PROTOCOL_LINE);
+            return;
+        }
+
         // Only the JSON may reach stdout. Liquibase writes messages of its own
         // to System.out (in duplicateFileMode WARN, for one), so everything
         // else that prints there goes to stderr from here on.
@@ -132,9 +170,7 @@ public class LiquibaseBridge {
         }
 
         try {
-            List<ChangesetEntry> entries =
-                processChangelog(arguments.changelogPath, arguments.searchPaths);
-            jsonOutput.println(toJson(entries, !arguments.searchPaths.isEmpty()));
+            jsonOutput.println(outputFor(arguments));
         } catch (Throwable e) {
             // An Error (no memory, a missing class) is reported like an
             // exception, so that every failure of a run with search paths
@@ -185,19 +221,23 @@ public class LiquibaseBridge {
     static class Arguments {
         final String changelogPath;
         final List<String> searchPaths;
+        final List<String> passedVariables;
 
-        private Arguments(String changelogPath, List<String> searchPaths) {
+        private Arguments(
+                String changelogPath, List<String> searchPaths, List<String> passedVariables) {
             this.changelogPath = changelogPath;
             this.searchPaths = searchPaths;
+            this.passedVariables = passedVariables;
         }
 
         static Arguments parse(String[] args) {
             String changelogPath = null;
             List<String> searchPaths = new ArrayList<>();
+            List<String> passedVariables = new ArrayList<>();
 
             for (int i = 0; i < args.length; i += 2) {
                 String option = args[i];
-                if (!"--changelog".equals(option) && !"--search-path".equals(option)) {
+                if (!List.of("--changelog", "--search-path", "--pass-env").contains(option)) {
                     throw new IllegalArgumentException("unknown argument '" + option + "'");
                 }
                 if (i + 1 >= args.length) {
@@ -205,16 +245,26 @@ public class LiquibaseBridge {
                 }
                 if ("--changelog".equals(option)) {
                     changelogPath = args[i + 1];
-                } else {
+                } else if ("--search-path".equals(option)) {
                     searchPaths.add(args[i + 1]);
+                } else {
+                    passedVariables.add(args[i + 1]);
                 }
             }
 
             if (changelogPath == null) {
                 throw new IllegalArgumentException("--changelog is required");
             }
-            return new Arguments(changelogPath, searchPaths);
+            return new Arguments(changelogPath, searchPaths, passedVariables);
         }
+    }
+
+    /** The JSON of a run with the given arguments: what main prints on stdout. */
+    static String outputFor(Arguments arguments) throws Exception {
+        List<ChangesetEntry> entries = processChangelog(
+            arguments.changelogPath, arguments.searchPaths,
+            RefusingChangeLogParameters.setVariablesOf(arguments.passedVariables));
+        return toJson(entries, !arguments.searchPaths.isEmpty());
     }
 
     /**
@@ -223,11 +273,15 @@ public class LiquibaseBridge {
      * that does not know search paths and writes no such key.
      */
     static String toJson(List<ChangesetEntry> entries, boolean withSearchPaths) {
+        return gson(withSearchPaths).toJson(entries);
+    }
+
+    private static Gson gson(boolean withSearchPaths) {
         GsonBuilder builder = new GsonBuilder().setPrettyPrinting();
         if (withSearchPaths) {
             builder.serializeNulls();
         }
-        return builder.create().toJson(entries);
+        return builder.create();
     }
 
     static List<ChangesetEntry> processChangelog(String changelogPath) throws Exception {
@@ -236,7 +290,17 @@ public class LiquibaseBridge {
 
     static List<ChangesetEntry> processChangelog(String changelogPath, List<String> searchPaths)
             throws Exception {
-        return withNothingRun(() -> entriesOf(changelogPath, searchPaths));
+        return processChangelog(changelogPath, searchPaths, Map.of());
+    }
+
+    /**
+     * @param passedVariables the environment variables the changelog may
+     *     read, with their values
+     */
+    static List<ChangesetEntry> processChangelog(
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables)
+            throws Exception {
+        return withNothingRun(() -> entriesOf(changelogPath, searchPaths, passedVariables));
     }
 
     /**
@@ -336,6 +400,12 @@ public class LiquibaseBridge {
     /**
      * An offline PostgreSQL database, so that Liquibase generates SQL without
      * a database to connect to, with a logging executor registered for it.
+     *
+     * The names of Liquibase's own tables and schema are fixed here. Left
+     * unset, the database answers them from Liquibase's configuration,
+     * which reads system properties (-Dliquibase.databaseChangeLogTableName)
+     * and LIQUIBASE_* variables, and a changelog reads them back as
+     * `${database.databaseChangeLogTableName}` and its like.
      */
     static Database offlineDatabase(ResourceAccessor resourceAccessor) throws Exception {
         OfflineConnection connection = new OfflineConnection(
@@ -343,6 +413,9 @@ public class LiquibaseBridge {
                 resourceAccessor
         );
         Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(connection);
+        database.setDatabaseChangeLogTableName(CHANGELOG_TABLE);
+        database.setDatabaseChangeLogLockTableName(CHANGELOG_LOCK_TABLE);
+        database.setLiquibaseSchemaName(LIQUIBASE_SCHEMA);
         generateSqlAsUpdateSqlDoes(database);
         return database;
     }
@@ -368,7 +441,8 @@ public class LiquibaseBridge {
         }
     }
 
-    private static List<ChangesetEntry> entriesOf(String changelogPath, List<String> searchPaths)
+    private static List<ChangesetEntry> entriesOf(
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables)
             throws Exception {
         File changelogFile = new File(changelogPath).getAbsoluteFile();
         if (!changelogFile.exists()) {
@@ -395,7 +469,7 @@ public class LiquibaseBridge {
 
         ChangeLogParser parser = ChangeLogParserFactory.getInstance()
                 .getParser(relativeChangelog, resourceAccessor);
-        RefusingChangeLogParameters parameters = new RefusingChangeLogParameters(database);
+        RefusingChangeLogParameters parameters = new RefusingChangeLogParameters(database, passedVariables);
         DatabaseChangeLog changeLog = parser.parse(relativeChangelog, parameters, resourceAccessor);
 
         List<ChangesetEntry> entries = new ArrayList<>();
@@ -511,6 +585,12 @@ public class LiquibaseBridge {
             System.err.println("Warning: " + notFoundCount
                 + " changeset(s) of formatted SQL, YAML or JSON changelogs were not found in"
                 + " their files; their findings are reported on line 1 of the file");
+        }
+
+        for (String property : parameters.systemPropertiesNotFilledIn()) {
+            System.err.println("Warning: the changelog reads ${" + property + "}, which was not"
+                + " filled in: the bridge fills in no Java system property. Define '" + property
+                + "' as a property of the changelog");
         }
 
         resolveXmlLineNumbers(entries);

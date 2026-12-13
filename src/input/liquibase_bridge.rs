@@ -1,8 +1,16 @@
 //! Liquibase Bridge Jar loader
 //!
 //! Strategy 1: Shell out to `java -jar <bridge_jar_path> --changelog <path>`,
-//! with one `--search-path <dir>` per configured resource root, and parse the
-//! JSON output to produce `RawMigrationUnit`s.
+//! with one `--search-path <dir>` per configured resource root and one
+//! `--pass-env <NAME>` per `pass_env` entry, and parse the JSON output to
+//! produce `RawMigrationUnit`s.
+//!
+//! `java` is started with the cut-down environment of
+//! [`child_environment::command`], and the bridge fills into `${...}` only
+//! the variables `--pass-env` names. A JAR from before that fills in all of
+//! its environment, so no JAR is given a changelog before it has answered
+//! `--bridge-protocol` ([`BridgeLoader::require_the_protocol`]): nothing a
+//! JAR prints once it reads a changelog can prove which JAR it is.
 //!
 //! The bridge jar is a small Java program that embeds Liquibase and produces
 //! JSON with exact changeset-to-SQL-to-line mapping.
@@ -13,14 +21,15 @@ use crate::config::{
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::TransactionMode;
+use crate::input::child_environment;
 use crate::input::liquibase_search_paths::{
     locate_changelog, resolve_source_paths_in_search_paths,
 };
 use crate::input::liquibase_updatesql::LIQUIBASE_NOT_STARTED;
 use serde::Deserialize;
+use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Start of the error for a bridge JAR that is not at the configured path.
 const JAR_NOT_FOUND: &str = "Bridge JAR not found";
@@ -50,10 +59,15 @@ fn java_not_started_message(error: &std::io::Error) -> String {
 /// mapping changesets to their SQL statements with line numbers.
 pub struct BridgeLoader {
     /// Path to the bridge JAR file.
-    pub jar_path: PathBuf,
+    jar_path: PathBuf,
     /// Resource roots the bridge resolves the changelog and its includes
     /// against. Empty: the directory of the changelog is the only root.
     pub search_paths: Vec<PathBuf>,
+    /// The environment variables the bridge gets beside those every child
+    /// gets, and the only ones it fills into `${...}` in a changelog.
+    pub pass_env: Vec<String>,
+    /// What the JAR answered to `--bridge-protocol`, once it has been asked.
+    answer_to_the_probe: OnceCell<ProbeAnswer>,
 }
 
 /// A single changeset entry from the bridge JAR JSON output.
@@ -94,6 +108,8 @@ impl BridgeLoader {
         Self {
             jar_path,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
+            answer_to_the_probe: OnceCell::new(),
         }
     }
 
@@ -102,7 +118,16 @@ impl BridgeLoader {
         Self {
             jar_path,
             search_paths,
+            pass_env: Vec::new(),
+            answer_to_the_probe: OnceCell::new(),
         }
+    }
+
+    /// The same loader, whose bridge fills the variables `pass_env` names
+    /// into `${...}` in a changelog.
+    pub fn passing(mut self, pass_env: Vec<String>) -> Self {
+        self.pass_env = pass_env;
+        self
     }
 
     /// Load migration units from a single changelog file using the bridge JAR.
@@ -124,7 +149,9 @@ impl BridgeLoader {
     /// output does not name search paths, or when it fails as a bridge that
     /// does not know them: the JAR is older than this release and ignored
     /// them. [`LoadError::ChangelogRefused`] when the bridge refused the
-    /// changelog ([`refusal_of_bridge`]).
+    /// changelog ([`refusal_of_bridge`]). [`LoadError::BridgeJarReadsEnvironment`]
+    /// when the JAR does not answer `--bridge-protocol` and exits with its
+    /// usage: it is older than this release, and is not given the changelog.
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
         self.load_with_java(JAVA_PROGRAM, changelog_path)
     }
@@ -145,7 +172,9 @@ impl BridgeLoader {
             Some(locate_changelog(changelog_path, &self.search_paths)?.root)
         };
 
-        let output = Command::new(java_program)
+        self.require_the_protocol(java_program)?;
+
+        let output = child_environment::command(java_program, &self.pass_env)
             .arg("-jar")
             .arg(&self.jar_path)
             .arg("--changelog")
@@ -155,24 +184,33 @@ impl BridgeLoader {
                     .iter()
                     .flat_map(|root| [OsStr::new("--search-path"), root.as_os_str()]),
             )
+            .args(
+                self.pass_env
+                    .iter()
+                    .flat_map(|name| [OsStr::new("--pass-env"), OsStr::new(name)]),
+            )
             .output()
             .map_err(|error| LoadError::BridgeError {
                 message: java_not_started_message(&error),
             })?;
 
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(failure_of_exited_bridge(
+            let failure = failure_of_exited_bridge(
                 output.status.code(),
                 &output.status.to_string(),
                 &stderr,
                 changelog_path,
                 !self.search_paths.is_empty(),
+            );
+            return Err(with_hints_about_unfilled_variables(
+                failure,
+                &child_environment::unfilled_variable_hints(&stderr, &self.pass_env),
             ));
         }
 
         // Forward any bridge warnings (e.g., skipped changesets) to stderr
-        let stderr = String::from_utf8_lossy(&output.stderr);
         if !stderr.is_empty() {
             eprint!("{}", stderr);
         }
@@ -185,6 +223,154 @@ impl BridgeLoader {
                 units_on_disk_under_search_paths(changesets, &changelog_root, &self.jar_path)
             }
         }
+    }
+}
+
+impl BridgeLoader {
+    /// Asks the JAR for its protocol, the first time, and fails unless it
+    /// answered as the bridge of this release does.
+    ///
+    /// A JAR is given a changelog only after this. A bridge from before
+    /// `--pass-env` fills all of its environment into the changelog, and
+    /// what it prints while it reads one, on stdout or stderr, is partly the
+    /// changelog's to choose: that can neither prove which JAR ran nor be
+    /// shown. The probe reads no changelog, so its answer is the JAR's own.
+    /// The JAR file itself is trusted: it is the one the configuration
+    /// names, for the probe and for every run after it.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::BridgeJarReadsEnvironment`] for a JAR that exits with
+    /// its usage, and [`LoadError::BridgeError`] for a `java` that did not
+    /// start or a JAR that did not answer in another way.
+    fn require_the_protocol(&self, java_program: &str) -> Result<(), LoadError> {
+        match self
+            .answer_to_the_probe
+            .get_or_init(|| self.probe(java_program))
+        {
+            ProbeAnswer::ThisRelease => Ok(()),
+            ProbeAnswer::OlderJar => Err(jar_reads_the_environment(&self.jar_path)),
+            ProbeAnswer::NotAnswered(message) => Err(LoadError::BridgeError {
+                message: message.clone(),
+            }),
+        }
+    }
+
+    fn probe(&self, java_program: &str) -> ProbeAnswer {
+        let output = match child_environment::command(java_program, &self.pass_env)
+            .arg("-jar")
+            .arg(&self.jar_path)
+            .arg(PROTOCOL_ARGUMENT)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) => return ProbeAnswer::NotAnswered(java_not_started_message(&error)),
+        };
+        match answer_to_the_probe(
+            output.status.success(),
+            output.status.code(),
+            &output.status.to_string(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ) {
+            ProbeAnswer::NotAnswered(message) if output.status.success() => {
+                ProbeAnswer::NotAnswered(format!(
+                    "The bridge JAR at {} {message}",
+                    self.jar_path.display()
+                ))
+            }
+            answer => answer,
+        }
+    }
+}
+
+/// The argument a bridge answers with [`PROTOCOL_LINE`], reading no
+/// changelog (`PROTOCOL_ARGUMENT` in the bridge).
+const PROTOCOL_ARGUMENT: &str = "--bridge-protocol";
+
+/// The line on stdout a bridge of this release answers [`PROTOCOL_ARGUMENT`]
+/// with, exiting 0 (`PROTOCOL_LINE` in the bridge). Protocol 2 is: a
+/// `${name}` in a changelog is filled in only from the changelogs and from
+/// the variables `--pass-env` names.
+const PROTOCOL_LINE: &str = "pg-migration-lint bridge protocol 2";
+
+/// Start of the stderr line a bridge prints with its exit status 2 when its
+/// arguments are not ones it can run with.
+const BRIDGE_PRINTS_ITS_USAGE: &str = "Usage: java -jar liquibase-bridge.jar";
+
+const USAGE_EXIT_STATUS: i32 = 2;
+
+/// What a JAR made of [`PROTOCOL_ARGUMENT`].
+enum ProbeAnswer {
+    /// It printed [`PROTOCOL_LINE`] and exited 0.
+    ThisRelease,
+    /// It exited with its usage, as every bridge from before the protocol
+    /// does: the released ones ignore the argument and miss `--changelog`,
+    /// later ones reject the argument.
+    OlderJar,
+    /// Anything else, with the message for it: a JVM that did not run the
+    /// bridge, or a JAR that is no bridge of this release.
+    NotAnswered(String),
+}
+
+/// The answer in what a probe exited with and printed.
+///
+/// [`PROTOCOL_LINE`] may stand among other lines of stdout: a JVM started
+/// with a logging option (`-Xlog` in `JAVA_TOOL_OPTIONS`) prints there too.
+/// No changelog was read, so no line of it is a changelog's.
+fn answer_to_the_probe(
+    success: bool,
+    exit_code: Option<i32>,
+    status: &str,
+    stdout: &str,
+    stderr: &str,
+) -> ProbeAnswer {
+    if success && stdout.lines().any(|line| line == PROTOCOL_LINE) {
+        ProbeAnswer::ThisRelease
+    } else if exit_code == Some(USAGE_EXIT_STATUS)
+        && stderr
+            .lines()
+            .any(|line| line.starts_with(BRIDGE_PRINTS_ITS_USAGE))
+    {
+        ProbeAnswer::OlderJar
+    } else if success {
+        ProbeAnswer::NotAnswered(format!(
+            "did not answer {PROTOCOL_ARGUMENT} with `{PROTOCOL_LINE}`, as the \
+             liquibase-bridge.jar of this release does, so it was not given a changelog to \
+             read. It exited with {status} and printed: {stdout}{stderr}"
+        ))
+    } else {
+        ProbeAnswer::NotAnswered(format!("Bridge JAR exited with status {status}: {stderr}"))
+    }
+}
+
+/// What is wrong with a JAR that is older than this release, after the
+/// words that name the JAR.
+const JAR_READS_THE_ENVIRONMENT: &str = "is older than this release of pg-migration-lint: it \
+     fills every environment variable and Java system property it is started with into ${...} \
+     in a changelog, where this release fills in only what liquibase.pass_env lists. It was \
+     not given a changelog to read. Replace it with the liquibase-bridge.jar of this release: \
+     download it from the assets of the release on GitHub, or set `bridge: true` on the GitHub \
+     Action, which installs it.";
+
+/// The error for a bridge JAR that is older than this release
+/// ([`ProbeAnswer::OlderJar`]).
+fn jar_reads_the_environment(jar_path: &Path) -> LoadError {
+    LoadError::BridgeJarReadsEnvironment {
+        message: format!(
+            "The bridge JAR at {} {JAR_READS_THE_ENVIRONMENT}",
+            jar_path.display()
+        ),
+    }
+}
+
+/// A bridge failure with `hints` after it, one to a line.
+fn with_hints_about_unfilled_variables(failure: LoadError, hints: &[String]) -> LoadError {
+    match failure {
+        LoadError::BridgeError { message } if !hints.is_empty() => LoadError::BridgeError {
+            message: format!("{}\n{}", message.trim_end(), hints.join("\n")),
+        },
+        other => other,
     }
 }
 
@@ -305,7 +491,11 @@ fn fell_back_from_an_older_jar_warning(
 
 fn parse_bridge_changesets(json_str: &str) -> Result<Vec<BridgeChangeset>, LoadError> {
     serde_json::from_str(json_str).map_err(|e| LoadError::BridgeError {
-        message: format!("Failed to parse bridge JSON: {}", e),
+        message: format!(
+            "Failed to parse bridge JSON: {e}. The bridge prints only JSON on stdout. A JVM \
+             that logs there breaks it: check JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and \
+             _JAVA_OPTIONS for an option such as -Xlog."
+        ),
     })
 }
 
@@ -402,14 +592,16 @@ pub fn load_liquibase(
 
     let strategy = config.strategy.as_str();
 
-    match strategy {
+    let units = match strategy {
         "bridge" => load_with_bridge(config, paths),
         "update-sql" => load_with_updatesql(config, paths),
         "auto" => load_auto(config, paths),
         other => Err(LoadError::Config {
             message: unknown_value_message("liquibase.strategy", other, &LIQUIBASE_STRATEGIES),
         }),
-    }
+    }?;
+    child_environment::warn_of_unfilled_variables(&units, &config.pass_env);
+    Ok(units)
 }
 
 /// Try bridge -> update-sql in order. When neither succeeds, the error
@@ -456,14 +648,34 @@ fn load_auto_with(
 
 /// The one stderr warning for an `auto` run that `update-sql` completed
 /// after the bridge failed, or none when the failure needs no word. A JAR
-/// from before search paths existed gets the warning that says so, also when
+/// older than this release gets the warning that says so, also when
 /// [`BRIDGE_JAR_ENV`] names it: that names the cause and its fix.
 fn fell_back_to_update_sql_warning(
     bridge_failure: &LoaderFailure,
     config: &LiquibaseConfig,
 ) -> Option<String> {
-    fell_back_from_an_older_jar_warning(bridge_failure, config)
+    fell_back_from_a_jar_that_reads_the_environment_warning(bridge_failure, config)
+        .or_else(|| fell_back_from_an_older_jar_warning(bridge_failure, config))
         .or_else(|| installed_jar_not_used_warning(bridge_failure, config))
+}
+
+/// The stderr warning for an `auto` run that `update-sql` completed after
+/// the bridge JAR turned out to be one that reads the environment
+/// ([`LoadError::BridgeJarReadsEnvironment`]), so the fallback and its cause
+/// do not pass unseen.
+fn fell_back_from_a_jar_that_reads_the_environment_warning(
+    bridge_failure: &LoaderFailure,
+    config: &LiquibaseConfig,
+) -> Option<String> {
+    let LoaderFailure::Failed(LoadError::BridgeJarReadsEnvironment { .. }) = bridge_failure else {
+        return None;
+    };
+    let jar = config.bridge_jar_path.as_ref()?;
+    Some(format!(
+        "Warning: the bridge JAR at {} {JAR_READS_THE_ENVIRONMENT}\n\
+         The changelogs were loaded with liquibase update-sql instead.",
+        jar.display()
+    ))
 }
 
 /// The stderr warning for an `auto` run that `update-sql` completed after
@@ -615,7 +827,8 @@ fn load_with_bridge(
             message: "bridge_jar_path is required for 'bridge' strategy".to_string(),
         })?;
 
-    let loader = BridgeLoader::with_search_paths(jar_path.clone(), config.search_paths.clone());
+    let loader = BridgeLoader::with_search_paths(jar_path.clone(), config.search_paths.clone())
+        .passing(config.pass_env.clone());
     load_each_changelog(paths, |path| {
         let mut units = loader.load(path).map_err(|error| {
             naming_the_variable_behind_a_missing_jar(error, config.bridge_jar_source)
@@ -658,6 +871,7 @@ fn load_with_updatesql(
         binary_path: binary_path.clone(),
         properties_file: config.properties_file.clone(),
         search_paths: config.search_paths.clone(),
+        pass_env: config.pass_env.clone(),
     };
     load_each_changelog(paths, |path| {
         let mut units = loader.load(path)?;
@@ -922,6 +1136,7 @@ mod tests {
             binary_path: None,
             properties_file: None,
             search_paths: vec![PathBuf::from("src/main/resources")],
+            pass_env: Vec::new(),
             strategy: "auto".to_string(),
         }
     }
@@ -1006,6 +1221,7 @@ mod tests {
                 binary_path: Some(dir.path().join("no-such-liquibase")),
                 properties_file: None,
                 search_paths: vec![root.clone()],
+                pass_env: Vec::new(),
                 strategy: strategy.to_string(),
             };
 
@@ -1032,6 +1248,7 @@ mod tests {
             binary_path: None,
             properties_file: None,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
             strategy: "invalid-strategy".to_string(),
         };
 
@@ -1053,6 +1270,7 @@ mod tests {
                 binary_path: None,
                 properties_file: None,
                 search_paths: Vec::new(),
+                pass_env: Vec::new(),
                 strategy: strategy.to_string(),
             };
 
@@ -1201,6 +1419,7 @@ mod tests {
             binary_path: binary.map(PathBuf::from),
             properties_file: None,
             search_paths: Vec::new(),
+            pass_env: Vec::new(),
             strategy: "auto".to_string(),
         }
     }
@@ -1577,13 +1796,386 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn stand_in_for_java(script: &str) -> String {
+        format!(
+            "{}/tests/fixtures/liquibase-bin/{script}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    #[cfg(unix)]
+    struct StandInRun {
+        directory_of_the_jar: tempfile::TempDir,
+        loaded: Result<Vec<RawMigrationUnit>, LoadError>,
+    }
+
+    #[cfg(unix)]
+    impl StandInRun {
+        fn file_beside_the_jar(&self, suffix: &str) -> PathBuf {
+            self.directory_of_the_jar
+                .path()
+                .join(format!("liquibase-bridge.jar{suffix}"))
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_each_with_stand_in_for_java(
+        script: &str,
+        pass_env: &[&str],
+        changelogs: &[&str],
+    ) -> StandInRun {
+        let directory_of_the_jar = tempfile::tempdir().expect("temp dir");
+        let jar_path = directory_of_the_jar.path().join("liquibase-bridge.jar");
+        std::fs::write(&jar_path, "").expect("file standing in for the JAR");
+        let mut loader = BridgeLoader::new(jar_path);
+        loader.pass_env = pass_env.iter().map(|name| name.to_string()).collect();
+        let program = stand_in_for_java(script);
+        let loaded = changelogs
+            .iter()
+            .map(|changelog| loader.load_with_java(&program, Path::new(changelog)))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|units| units.into_iter().flatten().collect());
+        StandInRun {
+            directory_of_the_jar,
+            loaded,
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_with_stand_in_for_java(script: &str, pass_env: &[&str]) -> StandInRun {
+        load_each_with_stand_in_for_java(script, pass_env, &["changelog/master.xml"])
+    }
+
+    const OLDER_JAR_AT_TOOLS: &str = "The bridge JAR at tools/liquibase-bridge.jar is older \
+        than this release of pg-migration-lint: it fills every environment variable and Java \
+        system property it is started with into ${...} in a changelog, where this release fills \
+        in only what liquibase.pass_env lists. It was not given a changelog to read. Replace it \
+        with the liquibase-bridge.jar of this release: download it from the assets of the \
+        release on GitHub, or set `bridge: true` on the GitHub Action, which installs it.";
+
+    #[test]
+    fn error_for_an_older_jar_names_the_jar_and_where_the_matching_one_comes_from() {
+        assert_eq!(
+            jar_reads_the_environment(Path::new("tools/liquibase-bridge.jar")).to_string(),
+            OLDER_JAR_AT_TOOLS
+        );
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    #[case::that_reads_its_changelog_without_a_failure("older-bridge-prints-changesets.sh")]
+    #[case::whose_changelog_makes_it_print_the_protocol_line(
+        "older-bridge-prints-a-forged-say-so.sh"
+    )]
+    #[case::that_exits_on_an_argument_it_does_not_know("older-bridge-rejects-unknown-arguments.sh")]
+    #[case::that_fails_on_its_changelog("older-bridge-fails-on-the-changelog.sh")]
+    #[case::that_ends_with_a_stack_overflow_after_logging_what_it_filled_in(
+        "older-bridge-overflows-its-stack.sh"
+    )]
+    #[case::that_its_changelog_kills_after_printing_what_it_filled_in("older-bridge-is-killed.sh")]
+    #[case::whose_changelog_prints_a_json_object_before_it_fails(
+        "older-bridge-prints-a-forged-object-and-fails.sh"
+    )]
+    fn older_jar_is_given_no_changelog_to_read(#[case] stand_in: &str) {
+        let run = load_with_stand_in_for_java(stand_in, &["DEPLOY_REGION"]);
+
+        let error = run
+            .loaded
+            .as_ref()
+            .expect_err("an older JAR should load nothing");
+        assert!(
+            matches!(error, LoadError::BridgeJarReadsEnvironment { .. }),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.starts_with("The bridge JAR at "), "{message}");
+        assert!(
+            message.ends_with(
+                OLDER_JAR_AT_TOOLS
+                    .split_once(" is older ")
+                    .expect("split")
+                    .1
+            ),
+            "{message}"
+        );
+        assert!(
+            !message.contains("value-an-older-bridge-filled-in"),
+            "{message}"
+        );
+        assert!(
+            !run.file_beside_the_jar(".read-a-changelog").exists(),
+            "the older JAR was run on the changelog"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_that_answers_with_its_protocol_is_read() {
+        let run = load_with_stand_in_for_java("bridge-prints-one-changeset.sh", &[]);
+
+        let units = run.loaded.expect("a bridge of this release should load");
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, "create-orders");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_is_asked_for_its_protocol_once_for_all_changelogs() {
+        let run = load_each_with_stand_in_for_java(
+            "bridge-prints-one-changeset.sh",
+            &[],
+            &["first/master.xml", "second/master.xml", "third/master.xml"],
+        );
+
+        assert_eq!(run.loaded.as_ref().map(Vec::len).ok(), Some(3));
+        let asked = std::fs::read_to_string(run.file_beside_the_jar(".asked-for-its-protocol"))
+            .expect("the stand-in notes each time it is asked");
+        assert_eq!(asked, "asked\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_is_given_one_pass_env_argument_for_each_listed_variable() {
+        let run = load_with_stand_in_for_java(
+            "bridge-prints-its-arguments-as-a-changeset.sh",
+            &["DEPLOY_REGION", "TENANT"],
+        );
+
+        let units = run.loaded.expect("the stand-in prints one changeset");
+        assert!(
+            units[0]
+                .sql
+                .ends_with("--pass-env DEPLOY_REGION --pass-env TENANT"),
+            "{}",
+            units[0].sql
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_that_answers_with_another_protocol_is_given_no_changelog_and_is_not_called_older() {
+        let run = load_with_stand_in_for_java("bridge-answers-with-another-protocol.sh", &[]);
+
+        let error = run
+            .loaded
+            .expect_err("the protocol is not the one asked for");
+        assert!(matches!(error, LoadError::BridgeError { .. }), "{error:?}");
+        let message = error.to_string();
+        assert!(
+            message.ends_with(
+                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 2`, \
+                 as the liquibase-bridge.jar of this release does, so it was not given a \
+                 changelog to read. It exited with exit status: 0 and printed: \
+                 pg-migration-lint bridge protocol 20\n"
+            ),
+            "{message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn jvm_that_logs_on_stdout_is_named_as_the_likely_cause_and_the_jar_is_not_called_older() {
+        let run = load_with_stand_in_for_java("bridge-of-a-jvm-that-logs-on-stdout.sh", &[]);
+
+        let error = run.loaded.expect_err("stdout is not JSON");
+        assert!(matches!(error, LoadError::BridgeError { .. }), "{error:?}");
+        let message = error.to_string();
+        assert!(
+            message.starts_with("Liquibase bridge failed: Failed to parse bridge JSON: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(
+                "The bridge prints only JSON on stdout. A JVM that logs there breaks it: \
+                 check JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option \
+                 such as -Xlog."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("older"), "{message}");
+    }
+
+    #[rstest::rstest]
+    #[case::alone("pg-migration-lint bridge protocol 2\n")]
+    #[case::after_a_line_the_jvm_logged(
+        "[0.002s][info][gc] Using G1\npg-migration-lint bridge protocol 2\n"
+    )]
+    #[case::with_a_carriage_return("pg-migration-lint bridge protocol 2\r\n")]
+    fn protocol_line_on_stdout_of_a_run_that_succeeded_is_the_answer(#[case] stdout: &str) {
+        assert!(matches!(
+            answer_to_the_probe(true, Some(0), "exit status: 0", stdout, ""),
+            ProbeAnswer::ThisRelease
+        ));
+    }
+
+    #[rstest::rstest]
+    #[case::failed_run(false, Some(1), "pg-migration-lint bridge protocol 2\n")]
+    #[case::another_protocol(true, Some(0), "pg-migration-lint bridge protocol 20\n")]
+    #[case::line_inside_a_longer_one(true, Some(0), "x pg-migration-lint bridge protocol 2\n")]
+    #[case::nothing(true, Some(0), "")]
+    fn anything_else_is_not_the_answer(
+        #[case] success: bool,
+        #[case] exit_code: Option<i32>,
+        #[case] stdout: &str,
+    ) {
+        assert!(matches!(
+            answer_to_the_probe(success, exit_code, "status", stdout, ""),
+            ProbeAnswer::NotAnswered(_)
+        ));
+    }
+
+    #[rstest::rstest]
+    #[case::jar_of_v2_17_0("Usage: java -jar liquibase-bridge.jar --changelog <path>\n")]
+    #[case::jar_that_rejects_unknown_arguments(
+        "Error: unknown argument '--bridge-protocol'\nUsage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...\n"
+    )]
+    #[case::after_a_line_the_jvm_printed(
+        "Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8\nUsage: java -jar liquibase-bridge.jar --changelog <path>\n"
+    )]
+    fn bridge_that_exits_with_its_usage_is_an_older_jar(#[case] stderr: &str) {
+        assert!(matches!(
+            answer_to_the_probe(false, Some(2), "exit status: 2", "", stderr),
+            ProbeAnswer::OlderJar
+        ));
+    }
+
+    const USAGE_OF_AN_OLDER_BRIDGE: &str =
+        "Usage: java -jar liquibase-bridge.jar --changelog <path>\n";
+
+    #[rstest::rstest]
+    #[case::usage_with_exit_1(Some(1), USAGE_OF_AN_OLDER_BRIDGE)]
+    #[case::usage_with_exit_3(Some(3), USAGE_OF_AN_OLDER_BRIDGE)]
+    #[case::exit_2_without_a_usage_line(Some(2), "Error: Unable to access jarfile x.jar\n")]
+    #[case::exit_2_with_the_usage_inside_a_line(
+        Some(2),
+        "Error: Usage: java -jar liquibase-bridge.jar --changelog <path>\n"
+    )]
+    fn failed_exit_that_is_not_the_usage_exit_of_a_bridge_is_a_failure_and_not_an_older_jar(
+        #[case] exit_code: Option<i32>,
+        #[case] stderr: &str,
+    ) {
+        match answer_to_the_probe(false, exit_code, "the status", "", stderr) {
+            ProbeAnswer::NotAnswered(message) => assert_eq!(
+                message,
+                format!("Bridge JAR exited with status the status: {stderr}")
+            ),
+            _ => panic!("expected no answer"),
+        }
+    }
+
+    #[test]
+    fn usage_with_exit_0_is_no_answer_and_not_an_older_jar() {
+        match answer_to_the_probe(
+            true,
+            Some(0),
+            "exit status: 0",
+            "",
+            USAGE_OF_AN_OLDER_BRIDGE,
+        ) {
+            ProbeAnswer::NotAnswered(message) => assert_eq!(
+                message,
+                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 2`, \
+                 as the liquibase-bridge.jar of this release does, so it was not given a \
+                 changelog to read. It exited with exit status: 0 and printed: \
+                 Usage: java -jar liquibase-bridge.jar --changelog <path>\n"
+            ),
+            _ => panic!("expected no answer"),
+        }
+    }
+
+    #[test]
+    fn protocol_line_on_stderr_only_is_not_the_answer() {
+        assert!(matches!(
+            answer_to_the_probe(
+                true,
+                Some(0),
+                "exit status: 0",
+                "",
+                "pg-migration-lint bridge protocol 2\n"
+            ),
+            ProbeAnswer::NotAnswered(_)
+        ));
+    }
+
+    #[rstest::rstest]
+    #[case::corrupt_jar(Some(1), STDERR_OF_A_CORRUPT_JAR)]
+    #[case::unrecognised_vm_option(Some(1), STDERR_OF_AN_UNRECOGNISED_VM_OPTION)]
+    #[case::jvm_out_of_memory(Some(1), STDERR_OF_A_JVM_OUT_OF_MEMORY)]
+    #[case::killed(None, "")]
+    fn jvm_that_never_ran_the_bridge_is_not_taken_for_an_older_jar(
+        #[case] exit_code: Option<i32>,
+        #[case] stderr: &str,
+    ) {
+        match answer_to_the_probe(false, exit_code, "the status", "", stderr) {
+            ProbeAnswer::NotAnswered(message) => assert_eq!(
+                message,
+                format!("Bridge JAR exited with status the status: {stderr}")
+            ),
+            _ => panic!("expected no answer"),
+        }
+    }
+
+    #[test]
+    fn hints_about_unfilled_variables_follow_the_failure_of_the_bridge_one_to_a_line() {
+        let failure = with_hints_about_unfilled_variables(
+            bridge_failure(
+                "exit status: 1",
+                "Error processing changelog: why\n\n",
+                false,
+            ),
+            &["Hint: first".to_string(), "Hint: second".to_string()],
+        );
+
+        assert_eq!(
+            failure.to_string(),
+            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1: \
+             Error processing changelog: why\nHint: first\nHint: second"
+        );
+    }
+
+    #[test]
+    fn failure_of_the_bridge_without_hints_is_reported_as_it_is() {
+        let failure = with_hints_about_unfilled_variables(
+            bridge_failure("exit status: 1", "Error processing changelog: why\n", false),
+            &[],
+        );
+
+        assert_eq!(
+            failure.to_string(),
+            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1: \
+             Error processing changelog: why\n"
+        );
+    }
+
+    #[test]
+    fn auto_falling_back_from_a_jar_that_reads_the_environment_warns_and_names_the_jar() {
+        let failure = LoaderFailure::Failed(jar_reads_the_environment(Path::new(
+            "tools/liquibase-bridge.jar",
+        )));
+
+        let warning = fell_back_to_update_sql_warning(
+            &failure,
+            &auto_config(Some("tools/liquibase-bridge.jar"), Some("liquibase")),
+        )
+        .expect("a fallback from an older JAR should warn");
+
+        assert_eq!(
+            warning,
+            format!(
+                "Warning: t{}\nThe changelogs were loaded with liquibase update-sql instead.",
+                &OLDER_JAR_AT_TOOLS[1..]
+            )
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn bridge_that_exits_with_another_failure_status_is_not_a_refused_changelog() {
         let jar = tempfile::NamedTempFile::new().expect("temp file standing in for the JAR");
         let loader = BridgeLoader::new(jar.path().to_path_buf());
         let program_that_fails = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/liquibase-bin/rejects-changelog.sh"
+            "/tests/fixtures/liquibase-bin/bridge-fails-on-the-changelog.sh"
         );
 
         let error = loader

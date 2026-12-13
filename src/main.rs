@@ -878,8 +878,6 @@ fn check_liquibase_tools(
     lb: &pg_migration_lint::config::LiquibaseConfig,
     errors: &mut Vec<String>,
 ) {
-    use std::process::Command;
-
     let jar_source = lb.bridge_jar_source;
 
     println!("  liquibase sub-strategy: {}", lb.strategy);
@@ -910,7 +908,7 @@ fn check_liquibase_tools(
     match lb.binary_path {
         Some(ref path) => {
             let reachable = if path.components().count() == 1 {
-                Command::new(path)
+                pg_migration_lint::input::child_environment::command(path, &lb.pass_env)
                     .arg("--version")
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
