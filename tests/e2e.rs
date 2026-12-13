@@ -899,6 +899,168 @@ fn github_review_rejects_a_bad_fail_on_flag_before_it_needs_a_pull_request() {
     }
 }
 
+/// Runs `github-review` in a repository with two migrations, the second of
+/// which has a PGM001 finding, against an API that lists `changed_files`
+/// (`(filename, status)`) for pull request 1, has no comments on it and
+/// refuses every comment with HTTP 403, as it does for a fork's token.
+#[cfg(feature = "github-review")]
+async fn github_review_of_a_pull_request_that_changes(changed_files: &[(&str, &str)]) -> Output {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    let seeds_dir = repo.path().join("db/migrations/seeds");
+    std::fs::create_dir_all(&seeds_dir).expect("mkdir");
+    std::fs::write(
+        repo.path().join("db/migrations/V001__orders.sql"),
+        "CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        repo.path().join("db/migrations/V002__index_orders.sql"),
+        "CREATE INDEX idx_orders_id ON orders (id);\n",
+    )
+    .expect("write migration");
+    std::fs::write(seeds_dir.join("countries.sql"), "SELECT 1;\n").expect("write seed");
+    std::fs::write(repo.path().join("README.md"), "").expect("write readme");
+    write_temp_config(repo.path(), "db/migrations", "build", &["text"], "info");
+    let github_output = repo.path().join("github-output");
+    std::fs::write(&github_output, "").expect("write GITHUB_OUTPUT file");
+
+    let api = MockServer::start().await;
+    let files: Vec<serde_json::Value> = changed_files
+        .iter()
+        .map(|(filename, status)| {
+            serde_json::json!({
+                "filename": filename,
+                "status": status,
+                "additions": 1,
+                "deletions": 1,
+                "changes": 2,
+                "contents_url": format!("https://api.github.com/repos/o/r/contents/{filename}"),
+            })
+        })
+        .collect();
+    let pull_request = serde_json::json!({
+        "id": 1,
+        "number": 1,
+        "url": "https://api.github.com/repos/o/r/pulls/1",
+        "locked": false,
+        "head": { "ref": "change", "sha": "deadbeef" },
+        "base": { "ref": "main", "sha": "cafef00d" },
+    });
+    for (listing, body) in [
+        ("/repos/o/r/pulls/1/files", serde_json::json!(files)),
+        ("/repos/o/r/pulls/1", pull_request),
+        ("/repos/o/r/pulls/1/comments", serde_json::json!([])),
+        ("/repos/o/r/issues/1/comments", serde_json::json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(listing))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&api)
+            .await;
+    }
+
+    for posting in ["/repos/o/r/pulls/1/reviews", "/repos/o/r/issues/1/comments"] {
+        Mock::given(method("POST"))
+            .and(path(posting))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "message": "Resource not accessible by integration",
+                "documentation_url": "https://docs.github.com/rest",
+            })))
+            .mount(&api)
+            .await;
+    }
+
+    let mut command = Command::new(binary_path());
+    command
+        .args(["github-review", "--pr", "1", "--repo", "o/r"])
+        .args(["--github-token", "unused"])
+        .current_dir(repo.path())
+        .env("GITHUB_API_URL", api.uri())
+        .env("GITHUB_WORKSPACE", repo.path())
+        .env("GITHUB_OUTPUT", &github_output);
+    tokio::task::spawn_blocking(move || command.output())
+        .await
+        .expect("the binary's thread")
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_annotates_an_unlinted_file_that_looks_like_a_migration_and_no_removed_one() {
+    let output = github_review_of_a_pull_request_that_changes(&[
+        ("README.md", "modified"),
+        ("db/migrations/V000__dropped.sql", "removed"),
+        ("db/migrations/seeds/countries.sql", "modified"),
+    ])
+    .await;
+
+    let message = "changed file 'db/migrations/seeds/countries.sql' is under migrations.paths \
+                   but is not a loaded migration, so it was not linted. Check the spelling and \
+                   letter case of its path; only .sql files directly in a migrations.paths \
+                   directory are loaded. A deleted file needs no linting.";
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "::warning file=db/migrations/seeds/countries.sql,\
+             title=pg-migration-lint%3A file not linted::{message}\n"
+        )
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!("Warning: {message}")]
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_that_cannot_post_annotates_the_unlinted_file_before_the_findings() {
+    let output = github_review_of_a_pull_request_that_changes(&[
+        ("db/migrations/V002__index_orders.sql", "added"),
+        ("db/migrations/seeds/countries.sql", "modified"),
+    ])
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "::warning file=db/migrations/seeds/countries.sql,title=pg-migration-lint%3A file not \
+         linted::changed file 'db/migrations/seeds/countries.sql' is under migrations.paths but \
+         is not a loaded migration, so it was not linted. Check the spelling and letter case of \
+         its path; only .sql files directly in a migrations.paths directory are loaded. A \
+         deleted file needs no linting.\n\
+         ::error file=db/migrations/V002__index_orders.sql,line=1,endLine=1,\
+         title=pg-migration-lint PGM001::CREATE INDEX on existing table 'orders' should use \
+         CONCURRENTLY to avoid holding a SHARE lock that blocks writes.\n\
+         ::notice file=db/migrations/V002__index_orders.sql,line=1,endLine=1,\
+         title=pg-migration-lint PGM508::Index 'idx_orders_id' on 'orders' (id) is an exact \
+         duplicate of index 'orders_pkey'.\n"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_of_a_pull_request_that_only_removes_a_migration_prints_no_warning() {
+    let output = github_review_of_a_pull_request_that_changes(&[(
+        "db/migrations/V000__dropped.sql",
+        "removed",
+    )])
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        Vec::<String>::new()
+    );
+}
+
 #[cfg(feature = "github-review")]
 #[test]
 fn github_review_rejects_a_comment_scope_over_the_limit_with_exit_2_before_any_request() {
@@ -4656,12 +4818,42 @@ fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_mast
         [format!(
             "Warning: changed file '{}' is under the changelog directory but no changeset was \
              loaded from it, so it was not linted. Either no changelog includes it, or its \
-             changesets are recorded under another path (logicalFilePath). \
-             A deleted file needs no linting.",
+             changesets are recorded under another path (logicalFilePath).",
             not_included.display()
         )]
     );
     assert_eq!(output.status.code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_file_beside_a_liquibase_master_changelog_at_the_repository_root_does_not_warn() {
+    let tmp = update_sql_project(
+        "-- Changeset changelog.xml::tables::dev\n\
+         CREATE TABLE customers (id bigint PRIMARY KEY);\n",
+    );
+    let changed_files = comma_join(&[
+        tmp.path().join("package.json"),
+        tmp.path().join(".github/workflows/ci.yml"),
+        tmp.path().join("changes/009.xml"),
+    ]);
+
+    let output = run_lint(&[
+        "--config",
+        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
+        "--changed-files",
+        &changed_files,
+    ]);
+
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        Vec::<String>::new()
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        linted_files_summaries(&String::from_utf8_lossy(&output.stderr)),
+        ["pg-migration-lint: linted 0 of 1 migration file(s)"]
+    );
 }
 
 #[cfg(unix)]
