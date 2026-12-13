@@ -123,7 +123,8 @@ impl BridgeLoader {
     /// none of them, and [`LoadError::OlderBridgeJar`] when the bridge's
     /// output does not name search paths, or when it fails as a bridge that
     /// does not know them: the JAR is older than this release and ignored
-    /// them.
+    /// them. [`LoadError::ChangelogRefused`] when the bridge refused the
+    /// changelog ([`refusal_of_bridge`]).
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
         self.load_with_java(JAVA_PROGRAM, changelog_path)
     }
@@ -161,9 +162,11 @@ impl BridgeLoader {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(bridge_failure(
+            return Err(failure_of_exited_bridge(
+                output.status.code(),
                 &output.status.to_string(),
                 &stderr,
+                changelog_path,
                 !self.search_paths.is_empty(),
             ));
         }
@@ -182,6 +185,61 @@ impl BridgeLoader {
                 units_on_disk_under_search_paths(changesets, &changelog_root, &self.jar_path)
             }
         }
+    }
+}
+
+/// The exit status of a bridge that refused its changelog
+/// (`REFUSED_EXIT_STATUS` in the bridge). The bridge's own code exits with
+/// it for nothing else, and a bridge from before the refusals existed never
+/// does. A JVM or a `java` wrapper can exit with it for reasons of its own
+/// (`-XX:+ExitOnOutOfMemoryError`), so the status alone is not a refusal:
+/// see [`refusal_of_bridge`].
+const BRIDGE_REFUSED_EXIT_STATUS: i32 = 3;
+
+/// What a bridge that refused its changelog printed about it: `stderr` from
+/// the first line that reports the failure as a bridge does, without what
+/// the JVM printed before it. `None` unless the bridge both exited with
+/// [`BRIDGE_REFUSED_EXIT_STATUS`] and printed such a line.
+fn refusal_of_bridge(exit_code: Option<i32>, stderr: &str) -> Option<&str> {
+    if exit_code != Some(BRIDGE_REFUSED_EXIT_STATUS) {
+        return None;
+    }
+    let mut line_start = 0;
+    for line in stderr.split_inclusive('\n') {
+        if line.starts_with(BRIDGE_REPORTS_ITS_FAILURE) {
+            return Some(&stderr[line_start..]);
+        }
+        line_start += line.len();
+    }
+    None
+}
+
+/// The error for a bridge that exited with a failure:
+/// [`LoadError::ChangelogRefused`] when it refused `changelog`, and what
+/// [`bridge_failure`] makes of it otherwise.
+fn failure_of_exited_bridge(
+    exit_code: Option<i32>,
+    status: &str,
+    stderr: &str,
+    changelog: &Path,
+    search_paths_configured: bool,
+) -> LoadError {
+    match refusal_of_bridge(exit_code, stderr) {
+        Some(refusal) => changelog_refused(changelog, refusal),
+        None => bridge_failure(status, stderr, search_paths_configured),
+    }
+}
+
+/// The error for a bridge that refused `changelog`, with what it printed
+/// about the refusal.
+fn changelog_refused(changelog: &Path, refusal: &str) -> LoadError {
+    LoadError::ChangelogRefused {
+        message: format!(
+            "The Liquibase bridge refused the changelog {}: {}\n\
+             A changelog the bridge refuses is not handed to liquibase update-sql.",
+            changelog.display(),
+            refusal.trim_end()
+        ),
     }
 }
 
@@ -360,21 +418,38 @@ fn load_auto(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
-    let bridge_failure =
-        match attempt_if_configured(&config.bridge_jar_path, || load_with_bridge(config, paths)) {
-            Ok(units) => return Ok(units),
-            Err(failure) => failure,
-        };
-    let updatesql_failure =
-        match attempt_if_configured(&config.binary_path, || load_with_updatesql(config, paths)) {
-            Ok(units) => {
-                if let Some(warning) = fell_back_to_update_sql_warning(&bridge_failure, config) {
-                    eprintln!("{warning}");
-                }
-                return Ok(units);
+    load_auto_with(
+        config,
+        || load_with_bridge(config, paths),
+        || load_with_updatesql(config, paths),
+    )
+}
+
+/// [`load_auto`] over the two loaders. `update-sql` stands in for a bridge
+/// that could not run or could not read the changelogs. It is not tried
+/// after a bridge that refused one ([`LoadError::ChangelogRefused`]): the
+/// Liquibase CLI would do what the bridge refused to.
+fn load_auto_with(
+    config: &LiquibaseConfig,
+    bridge: impl FnOnce() -> Result<Vec<RawMigrationUnit>, LoadError>,
+    updatesql: impl FnOnce() -> Result<Vec<RawMigrationUnit>, LoadError>,
+) -> Result<Vec<RawMigrationUnit>, LoadError> {
+    let bridge_failure = match attempt_if_configured(&config.bridge_jar_path, bridge) {
+        Ok(units) => return Ok(units),
+        Err(LoaderFailure::Failed(refusal @ LoadError::ChangelogRefused { .. })) => {
+            return Err(refusal);
+        }
+        Err(failure) => failure,
+    };
+    let updatesql_failure = match attempt_if_configured(&config.binary_path, updatesql) {
+        Ok(units) => {
+            if let Some(warning) = fell_back_to_update_sql_warning(&bridge_failure, config) {
+                eprintln!("{warning}");
             }
-            Err(failure) => failure,
-        };
+            return Ok(units);
+        }
+        Err(failure) => failure,
+    };
 
     Err(auto_strategy_error(&bridge_failure, &updatesql_failure))
 }
@@ -1331,6 +1406,191 @@ mod tests {
              \n    \
              For more information, please use the --log-level flag"
         );
+    }
+
+    fn units_of_update_sql() -> Vec<RawMigrationUnit> {
+        vec![RawMigrationUnit {
+            id: "from-update-sql".to_string(),
+            sql: "SELECT 1;".to_string(),
+            source_file: PathBuf::from("master.xml"),
+            source_line_offset: 1,
+            transaction_mode: TransactionMode::from_run_in_transaction(true),
+        }]
+    }
+
+    #[test]
+    fn auto_does_not_try_update_sql_on_a_changelog_the_bridge_refused() {
+        let config = auto_config(Some("liquibase-bridge.jar"), Some("liquibase"));
+        let update_sql_was_tried = std::cell::Cell::new(false);
+
+        let error = load_auto_with(
+            &config,
+            || {
+                Err(changelog_refused(
+                    Path::new("master.xml"),
+                    "Error processing changelog: why\n",
+                ))
+            },
+            || {
+                update_sql_was_tried.set(true);
+                Ok(units_of_update_sql())
+            },
+        )
+        .expect_err("a refused changelog should end the run");
+
+        assert!(!update_sql_was_tried.get());
+        assert!(matches!(error, LoadError::ChangelogRefused { .. }));
+        assert_eq!(
+            error.to_string(),
+            "The Liquibase bridge refused the changelog master.xml: \
+             Error processing changelog: why\n\
+             A changelog the bridge refuses is not handed to liquibase update-sql."
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::bridge_that_failed_on_the_changelog(bridge_failure(
+        "exit status: 1",
+        STDERR_OF_A_BRIDGE_WITH_SEARCH_PATHS,
+        true
+    ))]
+    #[case::older_jar(bridge_failure(
+        "exit status: 1",
+        STDERR_OF_A_BRIDGE_WITHOUT_SEARCH_PATHS,
+        true
+    ))]
+    #[case::corrupt_jar(bridge_failure("exit status: 1", STDERR_OF_A_CORRUPT_JAR, false))]
+    #[case::no_java(LoadError::BridgeError { message: format!("{JAVA_NOT_STARTED}: not found") })]
+    #[case::no_jar(LoadError::BridgeError { message: format!("{JAR_NOT_FOUND} at: x.jar") })]
+    fn auto_falls_back_to_update_sql_from_every_bridge_failure_that_is_no_refusal(
+        #[case] failure: LoadError,
+    ) {
+        let config = auto_config(Some("liquibase-bridge.jar"), Some("liquibase"));
+
+        let units = load_auto_with(&config, || Err(failure), || Ok(units_of_update_sql()))
+            .expect("update-sql should stand in for the bridge");
+
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, "from-update-sql");
+    }
+
+    const JVM_NOTE_ABOUT_ITS_OPTIONS: &str =
+        "Picked up JAVA_TOOL_OPTIONS: -XX:+ExitOnOutOfMemoryError -Xmx6m\n";
+
+    #[rstest::rstest]
+    #[case::jvm_out_of_memory("Terminating due to java.lang.OutOfMemoryError: Java heap space\n")]
+    #[case::failure_line_start_in_the_middle_of_a_line(STDERR_REPORTING_A_BRIDGE_FAILURE_MID_LINE)]
+    #[case::nothing_printed("")]
+    fn refused_status_without_the_failure_line_of_a_bridge_is_an_ordinary_failure_and_falls_back(
+        #[case] rest_of_stderr: &str,
+    ) {
+        let stderr = format!("{JVM_NOTE_ABOUT_ITS_OPTIONS}{rest_of_stderr}");
+
+        let failure = failure_of_exited_bridge(
+            Some(BRIDGE_REFUSED_EXIT_STATUS),
+            "exit status: 3",
+            &stderr,
+            Path::new("master.xml"),
+            false,
+        );
+
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "Liquibase bridge failed: Bridge JAR exited with status exit status: 3: {stderr}"
+            )
+        );
+        assert!(matches!(failure, LoadError::BridgeError { .. }));
+        let config = auto_config(Some("liquibase-bridge.jar"), Some("liquibase"));
+        let units = load_auto_with(&config, || Err(failure), || Ok(units_of_update_sql()))
+            .expect("update-sql should stand in for the bridge");
+        assert_eq!(units[0].id, "from-update-sql");
+    }
+
+    #[test]
+    fn refusal_after_what_the_jvm_printed_is_reported_without_it() {
+        let stderr = format!(
+            "{JVM_NOTE_ABOUT_ITS_OPTIONS}Search paths: src/main/resources\n\
+             Error processing changelog: master.xml: why\n"
+        );
+
+        let failure = failure_of_exited_bridge(
+            Some(BRIDGE_REFUSED_EXIT_STATUS),
+            "exit status: 3",
+            &stderr,
+            Path::new("master.xml"),
+            true,
+        );
+
+        assert!(
+            matches!(failure, LoadError::ChangelogRefused { .. }),
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.to_string(),
+            "The Liquibase bridge refused the changelog master.xml: \
+             Error processing changelog: master.xml: why\n\
+             A changelog the bridge refuses is not handed to liquibase update-sql."
+        );
+    }
+
+    #[test]
+    fn failure_line_of_a_bridge_under_another_exit_status_is_not_a_refusal() {
+        let failure = failure_of_exited_bridge(
+            Some(1),
+            "exit status: 1",
+            "Error processing changelog: master.xml: why\n",
+            Path::new("master.xml"),
+            false,
+        );
+
+        assert!(
+            matches!(failure, LoadError::BridgeError { .. }),
+            "{failure:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_that_exits_with_the_refused_status_is_a_refused_changelog() {
+        let jar = tempfile::NamedTempFile::new().expect("temp file standing in for the JAR");
+        let loader = BridgeLoader::new(jar.path().to_path_buf());
+        let bridge_that_refuses = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/liquibase-bin/bridge-refuses-changelog.sh"
+        );
+
+        let error = loader
+            .load_with_java(bridge_that_refuses, Path::new("changelog/master.xml"))
+            .expect_err("a bridge that refuses the changelog should load nothing");
+
+        assert!(
+            matches!(error, LoadError::ChangelogRefused { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "The Liquibase bridge refused the changelog changelog/master.xml: \
+             Error processing changelog: master.xml: the bridge does not read this changelog\n\
+             A changelog the bridge refuses is not handed to liquibase update-sql."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_that_exits_with_another_failure_status_is_not_a_refused_changelog() {
+        let jar = tempfile::NamedTempFile::new().expect("temp file standing in for the JAR");
+        let loader = BridgeLoader::new(jar.path().to_path_buf());
+        let program_that_fails = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/liquibase-bin/rejects-changelog.sh"
+        );
+
+        let error = loader
+            .load_with_java(program_that_fails, Path::new("changelog/master.xml"))
+            .expect_err("a bridge that fails should load nothing");
+
+        assert!(matches!(error, LoadError::BridgeError { .. }), "{error:?}");
     }
 
     #[test]

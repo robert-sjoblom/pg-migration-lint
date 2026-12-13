@@ -519,4 +519,10 @@ pub enum LoadError {
     /// ignored the configured search paths. `message` is the whole error.
     #[error("{message}")]
     OlderBridgeJar { message: String },
+
+    /// The bridge refused the changelog: it holds something the bridge will
+    /// not do, such as a value Liquibase would construct a class from. No
+    /// other loader is tried on it. `message` is the whole error.
+    #[error("{message}")]
+    ChangelogRefused { message: String },
 }

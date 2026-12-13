@@ -1260,6 +1260,249 @@ databaseChangeLog:
     }
 
     #[test]
+    fn test_bridge_does_not_run_the_command_of_an_execute_command_change() {
+        let repo = repo_with_bridge_config(&[("master.yaml", "databaseChangeLog: []\n")]);
+        let marker = repo.path().join("command-ran");
+        std::fs::write(
+            repo.path().join("changelog/master.yaml"),
+            format!(
+                "databaseChangeLog:
+  - changeSet:
+      id: create-orders-and-run-a-command
+      author: dev
+      changes:
+        - createTable:
+            tableName: orders
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+        - executeCommand:
+            executable: touch
+            args:
+              - arg:
+                  value: {marker:?}
+"
+            ),
+        )
+        .expect("write changelog");
+
+        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(!marker.exists(), "the command ran: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.lines().any(|line| line
+                == "Warning: Skipped change 'executeCommand' of changeset \
+                    'create-orders-and-run-a-command' (master.yaml): the bridge does not run \
+                    commands or custom code of a changelog; the change has no SQL"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_refuses_a_changelog_value_liquibase_would_construct_a_class_from() {
+        let repo = repo_with_bridge_config(&[(
+            "master.yaml",
+            "databaseChangeLog:
+  - changeSet:
+      id: create-orders
+      author: dev
+      preConditions:
+        - tableExists:
+            tableName: 'orders!{java.lang.StringBuilder}'
+      changes:
+        - createTable:
+            tableName: orders
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+",
+        )]);
+
+        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "Error processing changelog: master.yaml: the value \
+                 'orders!{java.lang.StringBuilder}' has the form 'text!{class}', from which \
+                 Liquibase constructs an object of that class; the bridge does not read a \
+                 changelog that holds one. If the value is data, write its change as a sql \
+                 change of two or more lines, or in a formatted SQL changelog"
+            ),
+            "{stderr}"
+        );
+    }
+
+    /// A repository whose `auto` strategy has the bridge JAR and, as its
+    /// `liquibase` binary, a program that records that it was started and
+    /// reports no SQL.
+    #[cfg(unix)]
+    fn repo_with_auto_config_and_a_liquibase_that_records_its_start(
+        changelog_files: &[(&str, &str)],
+    ) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = repo_with_bridge_config(changelog_files);
+        let liquibase = repo.path().join("liquibase-that-records-its-start.sh");
+        std::fs::write(
+            &liquibase,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/liquibase-was-started\"\n",
+        )
+        .expect("write liquibase stand-in");
+        std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
+            .expect("make liquibase stand-in executable");
+        std::fs::write(
+            repo.path().join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+                 [liquibase]\nstrategy = \"auto\"\nbridge_jar_path = {:?}\nbinary_path = {:?}\n",
+                bridge_jar_path(),
+                liquibase
+            ),
+        )
+        .expect("write config");
+        repo
+    }
+
+    #[cfg(unix)]
+    fn assert_refused_without_starting_liquibase(repo: &tempfile::TempDir, refusal: &str) {
+        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            !repo.path().join("liquibase-was-started").exists(),
+            "update-sql was tried: {output:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("Error processing changelog: {refusal}")),
+            "{stderr}"
+        );
+        assert!(
+            stderr
+                .contains("A changelog the bridge refuses is not handed to liquibase update-sql."),
+            "{stderr}"
+        );
+    }
+
+    const XML_CHANGELOG_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"
+    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"
+    xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog
+    http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">
+";
+
+    #[cfg(unix)]
+    #[test]
+    fn test_auto_does_not_hand_a_changelog_with_a_class_constructing_value_to_update_sql() {
+        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
+            "master.xml",
+            &format!(
+                "{XML_CHANGELOG_HEADER}    <changeSet id=\"create-orders\" author=\"dev\">
+        <preConditions onFail=\"MARK_RAN\">
+            <tableExists tableName=\"orders!{{java.lang.StringBuilder}}\"/>
+        </preConditions>
+        <createTable tableName=\"orders\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
+"
+            ),
+        )]);
+
+        assert_refused_without_starting_liquibase(
+            &repo,
+            "master.xml: the value 'orders!{java.lang.StringBuilder}' has the form 'text!{class}'",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_auto_does_not_hand_a_changelog_with_an_include_all_filter_to_update_sql() {
+        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
+            "master.xml",
+            &format!(
+                "{XML_CHANGELOG_HEADER}    <includeAll path=\"included\" \
+                 filter=\"java.lang.StringBuilder\"/>
+</databaseChangeLog>
+"
+            ),
+        )]);
+        let included = repo.path().join("changelog/included");
+        std::fs::create_dir(&included).expect("create included dir");
+        std::fs::write(
+            included.join("001-orders.xml"),
+            format!(
+                "{XML_CHANGELOG_HEADER}    <changeSet id=\"create-orders\" author=\"dev\">
+        <createTable tableName=\"orders\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
+"
+            ),
+        )
+        .expect("write included changelog");
+
+        assert_refused_without_starting_liquibase(
+            &repo,
+            "the bridge does not load the class 'java.lang.StringBuilder' that an includeAll \
+             names as its filter; the bridge does not read a changelog that names one",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_auto_hands_a_changelog_the_bridge_fails_on_without_refusing_it_to_update_sql() {
+        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
+            "master.xml",
+            &format!(
+                "{XML_CHANGELOG_HEADER}    <include file=\"missing.xml\"/>
+</databaseChangeLog>
+"
+            ),
+        )]);
+
+        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
+
+        assert!(
+            repo.path().join("liquibase-was-started").exists(),
+            "update-sql was not tried: {output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_jar_exits_with_its_own_status_when_it_refuses_a_changelog() {
+        let repo = repo_with_bridge_config(&[(
+            "master.yaml",
+            "databaseChangeLog:
+  - changeSet:
+      id: create-orders
+      author: dev
+      preConditions:
+        - tableExists:
+            tableName: 'orders!{java.lang.StringBuilder}'
+",
+        )]);
+
+        let output = std::process::Command::new("java")
+            .arg("-jar")
+            .arg(bridge_jar_path())
+            .arg("--changelog")
+            .arg(repo.path().join("changelog/master.yaml"))
+            .output()
+            .expect("failed to execute java");
+
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+    }
+
+    #[test]
     fn test_bridge_jar_rejects_an_argument_it_does_not_know() {
         let output = std::process::Command::new("java")
             .arg("-jar")

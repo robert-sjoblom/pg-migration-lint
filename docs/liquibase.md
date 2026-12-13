@@ -106,6 +106,40 @@ When the JAR is not at a path that the variable set, the error names the variabl
 
 The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. With `strategy = "bridge"` it is the error of the run. With `strategy = "auto"` the linter then tries `liquibase update-sql`, and the message is part of the error only when that fails too. When `update-sql` succeeds and the JAR's path came from `PG_MIGRATION_LINT_BRIDGE_JAR`, the run goes on and prints one warning on stderr, `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` followed by the bridge's error, whatever made the bridge fail (`..., <path>, is not there` when the JAR is missing). The one exception is a JAR older than this release that ignored `search_paths`: it gets the warning that says so, and no second one. Set `strategy = "bridge"` when you install the JAR with the GitHub Action, so that a bridge that cannot run fails the run instead.
 
+## What the bridge runs
+
+The bridge reads changelogs and generates SQL. It is built to run no command and no code that a changelog names, so that linting a changelog executes nothing from it. This is what it refuses:
+
+- **`executeCommand`** is never run. The change has no SQL, so it is left out, and the other changes of its changeset are read as usual.
+- **`customChange`** is left out the same way. The class it names is not loaded, so the changelog also loads when that class is not available to the bridge.
+- For each such change the bridge prints one line on stderr:
+
+  ```text
+  Warning: Skipped change 'executeCommand' of changeset 'refresh-cache' (db/changelog/004-cache.xml): the bridge does not run commands or custom code of a changelog; the change has no SQL
+  ```
+
+- **`output`** prints nothing.
+- **Preconditions** (`sqlCheck`, `customPrecondition` and the others) are read and never evaluated. Every changeset is linted, whatever its preconditions say.
+- **`includeAll`** with a `resourceComparator` reads the files in Liquibase's standard order: the class is not loaded, and the bridge prints `Warning: the bridge does not load the class '<class>' that an includeAll names as its resourceComparator; the files are read in Liquibase's standard order`. With a `filter` the run fails, as the bridge cannot apply the filter: `Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
+- **A value of the form `text!{some.Class}`** anywhere in an XML, YAML or JSON changelog fails the run. Liquibase would construct an object of that class from such a value; the form belongs to its snapshot files, and a changelog has no use for it. The error names the file and the value:
+
+  ```text
+  Error processing changelog: db/changelog/004-cache.xml: the value 'orders!{some.Class}' has the form 'text!{class}', from which Liquibase constructs an object of that class; the bridge does not read a changelog that holds one. If the value is data, write its change as a sql change of two or more lines, or in a formatted SQL changelog
+  ```
+
+  The value is judged as Liquibase would read it, with its `${...}` properties filled in. The test is on the form alone, so data of that form is refused too, though Liquibase would not convert it: any single-line value that holds `!{` and ends in `}`, such as a column `defaultValue` or an `insert` column `value` of `{"greeting":"Hi !{name}"}`, or the single-line text of a `sql` change that ends in `}`. Write such a change as a raw `sql` change whose text spans two or more lines, or in a formatted SQL changelog: a value of several lines is never refused, and formatted SQL changelogs are not affected.
+- **A changelog the bridge refuses ends the run** (exit 2), with `strategy = "bridge"` and with `"auto"` alike. The two refusals are the `text!{some.Class}` value and the `includeAll` `filter`. Under `"auto"` the changelog is not handed to `liquibase update-sql`, which would do what the bridge refused to; the error ends with `A changelog the bridge refuses is not handed to liquibase update-sql.` `"auto"` falls back to `update-sql` only when the bridge cannot run or cannot read the changelog: no Java, no JAR, an older JAR, or any other failure of the bridge.
+- XML is parsed with Liquibase's `secureParsing` on. `LIQUIBASE_SECURE_PARSING`, or the system property, does not turn it off for the bridge.
+
+What a skipped change does to the database is unknown to the linter: a table that a `customChange` creates is one the linter has not seen created.
+
+What the bridge does not control:
+
+- **An older JAR.** Before v3.0.0 the bridge ran the command of an `executeCommand` change, and Liquibase constructed the classes named by a `customChange`, an `includeAll` and a `text!{class}` value while the bridge read the changelog. The linter does not check which JAR it is given: use the `liquibase-bridge.jar` of v3.0.0 or later.
+- **`strategy = "update-sql"`, and `"auto"` when it falls back.** `update-sql` hands the changelog to the Liquibase CLI, and so does `"auto"` when the bridge cannot run or fails without refusing the changelog. The CLI applies Liquibase's own rules, not the bridge's: it prints the command of an `executeCommand` as a comment without running it, and it loads and constructs the classes a changelog names. A project that lints changelogs it does not trust should set `strategy = "bridge"`, so that only the bridge ever reads them.
+- **Files outside the changelog's directory.** An `include`, `includeAll` or `<property file="...">` path may hold `..`, and Liquibase follows it: `<include file="../outside/other.xml"/>` and `<property file="../outside/secret.properties"/>` are read, with or without `relativeToChangelogFile` or `search_paths`. A file read that way is parsed as a changelog or a properties file, and what it holds can appear in the SQL of findings.
+- **Environment variables and Java system properties.** Liquibase fills them into `${...}` in a changelog as it fills in the changelog's own properties, with the bridge and with `update-sql` alike: `tableName="t_${HOME}"` becomes a table name that holds the value. Such a value can appear in generated SQL and so in the messages of findings.
+
 ## Line numbers
 
 With the bridge JAR a finding is on a line of the changelog file. How exact that line is depends on the format of the file:

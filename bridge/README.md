@@ -87,6 +87,21 @@ java -jar tools/liquibase-bridge.jar \
   --search-path src/main/resources
 ```
 
+## What it does not do
+
+The bridge reads changelogs and generates SQL. It is built to run no command and no code that a changelog names:
+
+- `executeCommand`: the command is never started. The bridge generates SQL as `liquibase update-sql` does, with a logging executor registered for its offline database, tells changes not to execute (`Change.SHOULD_EXECUTE`), and never asks the change for its statements. Each of the three is enough alone.
+- `customChange`: `CustomChangeNotLoaded` replaces Liquibase's change, which constructs the named class while the changelog is parsed. Only that replacement prevents the construction. The change is never asked for its statements.
+- Both are left out with one line on stderr, `Warning: Skipped change 'executeCommand' of changeset '<id>' (<file>): the bridge does not run commands or custom code of a changelog; the change has no SQL`, and the other changes of the changeset are emitted.
+- `includeAll` with `filter` or `resourceComparator`: the context class loader loads no class while the bridge works. A comparator falls back to Liquibase's standard order, with a `Warning:` line that names the class; a filter is refused (below).
+- A value of the form `text!{some.Class}`, from which Liquibase would construct an object of that class: `RefusingChangeLogParameters` refuses it with `Error processing changelog: <file>: the value '<value>' has the form 'text!{class}', ...` before Liquibase reads the value. Data of that form on one line (a column `value` or `defaultValue`, a single-line `sql` text) is refused too; the line says the remedy, a `sql` change of two or more lines or a formatted SQL changelog, which is exempt.
+- A refused changelog (such a value, or an `includeAll` filter) ends the run with exit status 3, wherever the value sits. Every other failure exits 1, an argument error 2. pg-migration-lint reads status 3 together with the `Error processing changelog: ` line as "do not hand this changelog to another loader" (a JVM can exit 3 for reasons of its own): with `strategy = "auto"` it then does not fall back to `liquibase update-sql`, and exits 2.
+- Preconditions are parsed and never checked. An `output` change prints nothing.
+- `liquibase.secureParsing` is on, whatever the environment says.
+
+Not controlled: `strategy = "update-sql"`, and `"auto"` when the bridge cannot run or fails without refusing, hand the changelog to the Liquibase CLI, which applies Liquibase's own rules and constructs the classes a changelog names; set `strategy = "bridge"` for changelogs that are not trusted. An `include`, `includeAll` or `<property file="...">` path with `..` is followed out of the changelog's directory, with or without `--search-path` (`<include file="../outside/other.xml"/>`), and Liquibase fills environment variables and Java system properties into `${...}` in a changelog, so their values can appear in the generated SQL.
+
 ## How it works
 
 1. Initializes Liquibase with an **offline PostgreSQL connection** (no actual database required).
