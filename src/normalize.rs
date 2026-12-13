@@ -36,7 +36,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         statements,
         source_file,
         source_line_offset,
-        run_in_transaction,
+        transaction_mode,
     } = unit;
     let mut session = SessionNames::new(default_schema);
     MigrationUnit {
@@ -50,7 +50,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
             .collect(),
         source_file,
         source_line_offset,
-        run_in_transaction,
+        transaction_mode,
     }
 }
 
@@ -465,6 +465,7 @@ fn resolve_constraint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::TransactionMode;
     use crate::names::RelationName;
     use rstest::rstest;
     use std::path::PathBuf;
@@ -502,7 +503,7 @@ mod tests {
                 .collect(),
             source_file: PathBuf::from(format!("{id}.sql")),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
 
@@ -619,7 +620,7 @@ mod tests {
                 statements: crate::parser::pg_query::parse_sql(sql),
                 source_file: PathBuf::from(format!("{i:03}.sql")),
                 source_line_offset: 1,
-                run_in_transaction: true,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
             })
             .collect();
         resolve_units(parsed, DEFAULT_SCHEMA)
@@ -889,7 +890,7 @@ mod tests {
             }],
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 12,
-            run_in_transaction: false,
+            transaction_mode: TransactionMode::OneStatementAtATime,
         };
 
         let [resolved_unit]: [MigrationUnit; 1] = resolve_units(vec![parsed], DEFAULT_SCHEMA)
@@ -899,7 +900,10 @@ mod tests {
         assert_eq!(resolved_unit.id, "changeset-7");
         assert_eq!(resolved_unit.source_file, PathBuf::from("db/changelog.xml"));
         assert_eq!(resolved_unit.source_line_offset, 12);
-        assert!(!resolved_unit.run_in_transaction);
+        assert_eq!(
+            resolved_unit.transaction_mode,
+            TransactionMode::OneStatementAtATime
+        );
         assert_eq!(resolved_unit.statements.len(), 1);
         assert_eq!(resolved_unit.statements[0].span, span);
     }

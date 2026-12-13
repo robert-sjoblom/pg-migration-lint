@@ -6,6 +6,7 @@
 
 use pg_migration_lint::catalog::Catalog;
 use pg_migration_lint::catalog::builder::{CatalogBuilder, rel};
+use pg_migration_lint::input::TransactionMode;
 use pg_migration_lint::parser::ir::*;
 use pg_migration_lint::{RelationName, rules::*};
 use std::collections::HashSet;
@@ -21,7 +22,7 @@ fn make_ctx<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
-        run_in_transaction: true,
+        transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
     }
 }
@@ -128,7 +129,6 @@ fn test_matrix_create_index_concurrent_in_transaction() {
     let after = before.clone();
     let file = PathBuf::from("migrations/002.sql");
     let created = HashSet::new();
-    // run_in_transaction = true (default from make_ctx)
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::CreateIndex(CreateIndex {

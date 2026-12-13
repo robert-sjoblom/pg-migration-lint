@@ -9,6 +9,7 @@
 use crate::config::{LIQUIBASE_STRATEGIES, LiquibaseConfig, unknown_value_message};
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
+use crate::input::TransactionMode;
 use crate::input::liquibase_updatesql::LIQUIBASE_NOT_STARTED;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -114,7 +115,7 @@ pub fn parse_bridge_json(json_str: &str) -> Result<Vec<RawMigrationUnit>, LoadEr
             sql: cs.sql,
             source_file: PathBuf::from(cs.xml_file),
             source_line_offset: cs.xml_line,
-            run_in_transaction: cs.run_in_transaction,
+            transaction_mode: TransactionMode::from_run_in_transaction(cs.run_in_transaction),
         })
         .collect();
 
@@ -351,10 +352,16 @@ mod tests {
             PathBuf::from("db/changelog/20240315-create-orders.xml")
         );
         assert_eq!(units[0].source_line_offset, 5);
-        assert!(units[0].run_in_transaction);
+        assert_eq!(
+            units[0].transaction_mode,
+            TransactionMode::OneTransactionPerFile
+        );
 
         assert_eq!(units[1].id, "20240316-1");
-        assert!(!units[1].run_in_transaction);
+        assert_eq!(
+            units[1].transaction_mode,
+            TransactionMode::OneStatementAtATime
+        );
     }
 
     #[test]
@@ -395,7 +402,10 @@ mod tests {
         let units = parse_bridge_json(json).expect("Should parse with defaults");
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].source_line_offset, 1); // default xml_line
-        assert!(units[0].run_in_transaction); // default true
+        assert_eq!(
+            units[0].transaction_mode,
+            TransactionMode::OneTransactionPerFile
+        );
     }
 
     #[test]
@@ -462,14 +472,14 @@ mod tests {
                 sql: "SELECT 1;".into(),
                 source_file: PathBuf::from("migrations/foo.xml"),
                 source_line_offset: 1,
-                run_in_transaction: true,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
             },
             RawMigrationUnit {
                 id: "2".into(),
                 sql: "SELECT 2;".into(),
                 source_file: PathBuf::from("/absolute/bar.xml"),
                 source_line_offset: 1,
-                run_in_transaction: true,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
             },
         ];
         resolve_source_paths(&mut units, Path::new("db/changelog"));
@@ -488,7 +498,7 @@ mod tests {
             sql: "SELECT 1;".into(),
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }];
         // Empty base dir (changelog at repo root) should leave path unchanged
         resolve_source_paths(&mut units, Path::new(""));
@@ -502,7 +512,7 @@ mod tests {
             sql: "SELECT 1;".into(),
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }];
         resolve_source_paths(&mut units, Path::new("."));
         assert_eq!(units[0].source_file, PathBuf::from("./foo.xml"));

@@ -7,6 +7,7 @@
 
 use std::ops::Range;
 
+use crate::input::TransactionMode;
 use crate::parser::ir::{IrNode, Located, TransactionControl};
 
 /// The transaction windows of one migration unit, in statement order.
@@ -21,11 +22,16 @@ use crate::parser::ir::{IrNode, Located, TransactionControl};
 ///   the file opens, from its `BEGIN` through the `COMMIT` or `ROLLBACK`
 ///   that ends it.
 /// - [`ToolTransaction`](TransactionWindowKind::ToolTransaction): a
-///   transaction the migration tool runs the unit's statements in when
-///   `run_in_transaction` is on. The first starts at the unit's first
-///   statement, and each `COMMIT` or `ROLLBACK` in the file ends one, after
-///   which the next statement starts another. With no `COMMIT` or `ROLLBACK`
-///   in the file it is the whole unit.
+///   transaction the migration tool runs the unit's statements in under
+///   [`TransactionMode::OneTransactionPerFile`]. The first starts at the
+///   unit's first statement, and each `COMMIT` or `ROLLBACK` in the file ends
+///   one, after which the next statement starts another. With no `COMMIT` or
+///   `ROLLBACK` in the file it is the whole unit.
+/// - [`ImplicitTransaction`](TransactionWindowKind::ImplicitTransaction): an
+///   implicit transaction block PostgreSQL runs the statements of one query
+///   in, under [`TransactionMode::OneQueryPerFile`] when the unit holds two
+///   or more SQL statements. Its windows start and end where tool
+///   transactions would.
 ///
 /// Every IR node, `TransactionControl` nodes included, is in exactly one
 /// window, and the windows cover the unit in statement order. An empty unit
@@ -44,10 +50,11 @@ use crate::parser::ir::{IrNode, Located, TransactionControl};
 /// - A block still open at the end of the unit, after a `BEGIN` with no
 ///   `COMMIT` or `ROLLBACK`, is one window to the end of the unit, as its
 ///   statements run in one transaction until the unit ends.
-/// - With `run_in_transaction`, no statement runs outside a transaction, and
-///   every window is a tool transaction. A `COMMIT` or `ROLLBACK` in the
-///   file ends the tool's transaction, and the statements after it run in a
-///   new one, to the next `COMMIT` or `ROLLBACK` or to the end of the unit.
+/// - Under [`TransactionMode::OneTransactionPerFile`], no statement runs
+///   outside a transaction, and every window is a tool transaction. A
+///   `COMMIT` or `ROLLBACK` in the file ends the tool's transaction, and the
+///   statements after it run in a new one, to the next `COMMIT` or
+///   `ROLLBACK` or to the end of the unit.
 ///   A `COMMIT` as the unit's last statement leaves no statement for a new
 ///   one, so it opens no window. A `BEGIN` in the file, wherever it is, is a
 ///   `BEGIN` inside a transaction and does nothing.
@@ -59,20 +66,33 @@ use crate::parser::ir::{IrNode, Located, TransactionControl};
 ///   (`verify/lock-tests/tests/pgm003_concurrently_after_commit.rs`), and a
 ///   JDBC runner with autocommit off (Flyway, Liquibase with
 ///   `runInTransaction`) sends a fresh `BEGIN` before the next statement,
-///   which is not measured. A
-///   runner that sends each statement on its own and starts no transaction
-///   after the file's `COMMIT`, as `psql --single-transaction` does, runs
-///   each of those statements in a transaction of its own instead, while
-///   the windows still hold them in one.
+///   which is not measured. A runner that sends each statement on its own
+///   and starts no transaction after the file's `COMMIT`, as
+///   `psql --single-transaction` does, runs each of those statements in a
+///   transaction of its own instead, while the windows still hold them in
+///   one.
+/// - Under [`TransactionMode::OneQueryPerFile`], the number of SQL
+///   statements in the unit decides. A unit of one SQL statement runs
+///   outside a transaction block, and its windows are those of
+///   [`TransactionMode::OneStatementAtATime`]. In a unit of two or more,
+///   every statement runs in an implicit transaction block, and the windows
+///   are those of [`TransactionMode::OneTransactionPerFile`] with the kind
+///   `ImplicitTransaction`: a `BEGIN` in the file opens no window, and a
+///   `COMMIT` or `ROLLBACK` ends one, after which the next statement starts
+///   another, also when it is the only statement left
+///   (`verify/lock-tests/tests/migration_file_transaction_modes.rs`). The
+///   count is of the whole unit, by span: the nodes of `DROP TABLE a, b` are
+///   one statement, and so are the two of `COMMIT AND CHAIN`. A file the
+///   parser rejects is one `Unparseable` node, so one statement.
 /// - `COMMIT AND CHAIN` and `ROLLBACK AND CHAIN` arrive as the end followed
 ///   by a `Begin` with the same span, so the end closes its window and the
 ///   `Begin` opens the next. PostgreSQL rejects `AND CHAIN` outside a
 ///   transaction block (25P01) and starts no transaction. In a script it
 ///   rejects that way, the windows show an end that does nothing, an
 ///   autocommit window of its own, followed by a `Begin` that opens a block.
-///   With `run_in_transaction`, the `Begin` is the first statement of the
-///   next tool transaction and does nothing there: the statements after the
-///   end run in a transaction either way.
+///   When the unit runs in tool or implicit transactions, the `Begin` is the
+///   first statement of the next one and does nothing there: the statements
+///   after the end run in a transaction either way.
 ///
 /// Look a statement's window up by its index in the unit
 /// ([`window_of`](Self::window_of)), not by its span: the two nodes of an
@@ -104,13 +124,21 @@ pub enum TransactionWindowKind {
     /// in a transaction of its own. A `COMMIT` or `ROLLBACK` outside a
     /// transaction block is one too.
     Autocommit,
-    /// A transaction the migration tool runs the unit's statements in when
-    /// `run_in_transaction` is on, to the `COMMIT` or `ROLLBACK` in the file
-    /// that ends it, or to the end of the unit. The first starts at the
-    /// unit's first statement, and each later one at the statement after
-    /// such a `COMMIT` or `ROLLBACK`, as JDBC runners with autocommit off and
-    /// golang-migrate's default mode start a new transaction there.
+    /// A transaction the migration tool runs the unit's statements in under
+    /// [`TransactionMode::OneTransactionPerFile`], to the `COMMIT` or
+    /// `ROLLBACK` in the file that ends it, or to the end of the unit. The
+    /// first starts at the unit's first statement, and each later one at the
+    /// statement after such a `COMMIT` or `ROLLBACK`, as JDBC runners with
+    /// autocommit off and golang-migrate's default mode start a new
+    /// transaction there.
     ToolTransaction,
+    /// An implicit transaction block PostgreSQL runs the statements of one
+    /// query in, under [`TransactionMode::OneQueryPerFile`] when the unit
+    /// holds two or more SQL statements. It starts and ends where a
+    /// [`ToolTransaction`](Self::ToolTransaction) would: at the unit's first
+    /// statement or the statement after a `COMMIT` or `ROLLBACK` in the
+    /// file, to the next `COMMIT` or `ROLLBACK` or the end of the unit.
+    ImplicitTransaction,
     /// A transaction block a `BEGIN` or `START TRANSACTION` in the file
     /// opens, to the `COMMIT` or `ROLLBACK` that ends it, or to the end of the
     /// unit.
@@ -135,20 +163,23 @@ impl OpenBlock {
 
 impl TransactionWindows {
     /// Split `statements`, the statements of one unit, into transaction
-    /// windows. `run_in_transaction` says whether the migration tool runs
-    /// the unit in a transaction, and so starts one before any statement
-    /// that runs outside one.
-    pub(super) fn new(statements: &[Located<IrNode>], run_in_transaction: bool) -> Self {
+    /// windows. `mode` says how the unit reaches PostgreSQL, and so whether
+    /// a transaction is open before any statement that the file puts
+    /// outside one.
+    pub(super) fn new(statements: &[Located<IrNode>], mode: TransactionMode) -> Self {
+        let surrounding_transaction = match mode {
+            TransactionMode::OneStatementAtATime => None,
+            TransactionMode::OneTransactionPerFile => Some(TransactionWindowKind::ToolTransaction),
+            TransactionMode::OneQueryPerFile => holds_several_sql_statements(statements)
+                .then_some(TransactionWindowKind::ImplicitTransaction),
+        };
         let mut windows: Vec<TransactionWindow> = Vec::new();
         let mut open_block: Option<OpenBlock> = None;
         let mut previous: Option<&Located<IrNode>> = None;
 
         for (index, stmt) in statements.iter().enumerate() {
-            if run_in_transaction && open_block.is_none() {
-                open_block = Some(OpenBlock {
-                    start: index,
-                    kind: TransactionWindowKind::ToolTransaction,
-                });
+            if let (Some(kind), None) = (surrounding_transaction, open_block) {
+                open_block = Some(OpenBlock { start: index, kind });
             }
             match (open_block, transaction_control(&stmt.node)) {
                 (Some(block), Some(TransactionControl::Commit | TransactionControl::Rollback)) => {
@@ -224,7 +255,9 @@ impl TransactionWindow {
     pub fn is_transaction_block(&self) -> bool {
         match self.kind {
             TransactionWindowKind::Autocommit => false,
-            TransactionWindowKind::ToolTransaction | TransactionWindowKind::BeginBlock => true,
+            TransactionWindowKind::ToolTransaction
+            | TransactionWindowKind::ImplicitTransaction
+            | TransactionWindowKind::BeginBlock => true,
         }
     }
 
@@ -252,12 +285,34 @@ fn same_statement(previous: &Located<IrNode>, next: &Located<IrNode>) -> bool {
         && transaction_control(&next.node).is_none()
 }
 
+/// True when `statements`, the statements of one unit, come from two or
+/// more SQL statements. The nodes of one SQL statement share its span and
+/// follow each other, transaction control included: the two nodes of
+/// `COMMIT AND CHAIN` are one statement here, which [`same_statement`] does
+/// not say.
+///
+/// The count holds because the parser gives every SQL statement at least one
+/// node, which its test
+/// `every_statement_of_a_multi_statement_source_yields_at_least_one_node`
+/// pins: a statement without a node would not be counted.
+fn holds_several_sql_statements(statements: &[Located<IrNode>]) -> bool {
+    statements
+        .iter()
+        .zip(statements.iter().skip(1))
+        .any(|(previous, next)| previous.span != next.span)
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
-    use super::TransactionWindowKind::{Autocommit, BeginBlock, ToolTransaction};
+    use super::TransactionWindowKind::{
+        Autocommit, BeginBlock, ImplicitTransaction, ToolTransaction,
+    };
     use super::*;
+    use crate::input::TransactionMode::{
+        OneQueryPerFile, OneStatementAtATime, OneTransactionPerFile,
+    };
     use crate::parser::pg_query::parse_sql;
     use crate::rules::test_helpers::normalized;
 
@@ -269,15 +324,28 @@ mod tests {
         sql: &str,
         run_in_transaction: bool,
     ) -> Vec<(Range<usize>, TransactionWindowKind)> {
-        TransactionWindows::new(&statements(sql), run_in_transaction)
+        window_shapes_in_mode(
+            sql,
+            TransactionMode::from_run_in_transaction(run_in_transaction),
+        )
+    }
+
+    fn window_shapes_in_mode(
+        sql: &str,
+        mode: TransactionMode,
+    ) -> Vec<(Range<usize>, TransactionWindowKind)> {
+        TransactionWindows::new(&statements(sql), mode)
             .iter()
             .map(|window| (window.statement_range(), window.kind()))
             .collect()
     }
 
     #[rstest]
-    fn empty_unit_has_no_windows(#[values(true, false)] run_in_transaction: bool) {
-        assert_eq!(window_shapes("", run_in_transaction), []);
+    fn empty_unit_has_no_windows(
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
+    ) {
+        assert_eq!(window_shapes_in_mode("", mode), []);
     }
 
     #[test]
@@ -588,8 +656,8 @@ mod tests {
                    COMMIT;";
         let unit_statements = statements(sql);
 
-        let tool = TransactionWindows::new(&unit_statements, true);
-        let file = TransactionWindows::new(&unit_statements, false);
+        let tool = TransactionWindows::new(&unit_statements, OneTransactionPerFile);
+        let file = TransactionWindows::new(&unit_statements, OneStatementAtATime);
 
         let blocks = |windows: &TransactionWindows| -> Vec<bool> {
             windows
@@ -597,8 +665,10 @@ mod tests {
                 .map(TransactionWindow::is_transaction_block)
                 .collect()
         };
+        let query = TransactionWindows::new(&unit_statements, OneQueryPerFile);
         assert_eq!(blocks(&tool), [true]);
         assert_eq!(blocks(&file), [false, true]);
+        assert_eq!(blocks(&query), [true]);
     }
 
     #[test]
@@ -609,7 +679,7 @@ mod tests {
                    COMMIT AND CHAIN;
                    DROP TABLE c;";
         let unit_statements = statements(sql);
-        let windows = TransactionWindows::new(&unit_statements, false);
+        let windows = TransactionWindows::new(&unit_statements, OneStatementAtATime);
 
         let ranges: Vec<Option<Range<usize>>> = (0..=unit_statements.len())
             .map(|index| {
@@ -641,7 +711,7 @@ mod tests {
              DROP TABLE b;
              COMMIT;",
         );
-        let windows = TransactionWindows::new(&unit_statements, false);
+        let windows = TransactionWindows::new(&unit_statements, OneStatementAtATime);
 
         let lines: Vec<Vec<usize>> = windows
             .iter()
@@ -701,12 +771,12 @@ mod tests {
         }
     }
 
-    fn every_windowed_unit(run_in_transaction: bool) -> Vec<WindowedUnit> {
+    fn every_windowed_unit(mode: TransactionMode) -> Vec<WindowedUnit> {
         every_unit_with_at_most(4)
             .into_iter()
             .map(|sql| {
                 let unit_statements = statements(&sql);
-                let windows = TransactionWindows::new(&unit_statements, run_in_transaction);
+                let windows = TransactionWindows::new(&unit_statements, mode);
                 WindowedUnit {
                     sql,
                     statements: unit_statements,
@@ -728,8 +798,11 @@ mod tests {
     }
 
     #[rstest]
-    fn every_statement_is_in_exactly_one_window(#[values(true, false)] run_in_transaction: bool) {
-        for unit in every_windowed_unit(run_in_transaction) {
+    fn every_statement_is_in_exactly_one_window(
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
+    ) {
+        for unit in every_windowed_unit(mode) {
             let sql = &unit.sql;
             let mut next_statement = 0;
             for window in &unit.windows {
@@ -754,8 +827,11 @@ mod tests {
     }
 
     #[rstest]
-    fn every_begin_block_starts_with_begin(#[values(true, false)] run_in_transaction: bool) {
-        for unit in every_windowed_unit(run_in_transaction) {
+    fn every_begin_block_starts_with_begin(
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
+    ) {
+        for unit in every_windowed_unit(mode) {
             for block in unit.windows_of_kind(BeginBlock) {
                 assert!(block.first().is_some_and(is_begin), "{}", unit.sql);
             }
@@ -764,9 +840,10 @@ mod tests {
 
     #[rstest]
     fn a_block_ends_with_commit_or_rollback_unless_it_runs_to_the_end_of_the_unit(
-        #[values(true, false)] run_in_transaction: bool,
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
     ) {
-        for unit in every_windowed_unit(run_in_transaction) {
+        for unit in every_windowed_unit(mode) {
             let sql = &unit.sql;
             for window in unit.windows.iter().filter(|w| w.is_transaction_block()) {
                 let block = window.statements_in(&unit.statements);
@@ -783,9 +860,10 @@ mod tests {
 
     #[rstest]
     fn every_autocommit_window_is_one_statement_without_begin(
-        #[values(true, false)] run_in_transaction: bool,
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
     ) {
-        for unit in every_windowed_unit(run_in_transaction) {
+        for unit in every_windowed_unit(mode) {
             for window in unit.windows_of_kind(Autocommit) {
                 assert!(
                     window.windows(2).all(|pair| pair[0].span == pair[1].span),
@@ -798,19 +876,168 @@ mod tests {
     }
 
     #[rstest]
-    fn every_window_is_a_tool_transaction_exactly_when_run_in_transaction_is_on(
-        #[values(true, false)] run_in_transaction: bool,
+    fn every_window_is_a_tool_transaction_exactly_in_one_transaction_per_file_mode(
+        #[values(OneTransactionPerFile, OneStatementAtATime, OneQueryPerFile)]
+        mode: TransactionMode,
     ) {
-        for unit in every_windowed_unit(run_in_transaction) {
+        for unit in every_windowed_unit(mode) {
             for window in &unit.windows {
                 assert_eq!(
                     window.kind() == ToolTransaction,
-                    run_in_transaction,
+                    mode == OneTransactionPerFile,
                     "{:?} in {}",
                     window.statement_range(),
                     unit.sql
                 );
             }
+        }
+    }
+
+    #[rstest]
+    #[case::create_index_concurrently("CREATE INDEX CONCURRENTLY idx_a ON a (id);", 0..1)]
+    #[case::several_tables_in_one_drop("DROP TABLE a, b;", 0..2)]
+    #[case::comments_around_the_statement(
+        "-- adds the index\n\
+         CREATE INDEX CONCURRENTLY idx_a ON a (id);\n\
+         /* nothing else */",
+        0..1
+    )]
+    #[case::empty_statements_around_the_statement(
+        ";CREATE INDEX CONCURRENTLY i ON t (x);;",
+        0..1
+    )]
+    #[case::end_outside_a_transaction("COMMIT;", 0..1)]
+    fn one_query_of_one_statement_runs_outside_a_transaction_block(
+        #[case] sql: &str,
+        #[case] nodes: Range<usize>,
+    ) {
+        assert_eq!(
+            window_shapes_in_mode(sql, OneQueryPerFile),
+            [(nodes, Autocommit)]
+        );
+    }
+
+    #[test]
+    fn one_query_holding_only_begin_opens_a_block_as_a_statement_on_its_own_does() {
+        assert_eq!(
+            window_shapes_in_mode("BEGIN;", OneQueryPerFile),
+            window_shapes_in_mode("BEGIN;", OneStatementAtATime)
+        );
+    }
+
+    #[test]
+    fn one_query_holding_only_commit_and_chain_is_one_statement() {
+        assert_eq!(
+            window_shapes_in_mode("COMMIT AND CHAIN;", OneQueryPerFile),
+            [(0..1, Autocommit), (1..2, BeginBlock)]
+        );
+    }
+
+    #[test]
+    fn one_query_the_parser_rejects_is_one_statement_outside_a_transaction_block() {
+        let rejected = "CREATE TABLE a (id int);
+                        NOT A STATEMENT;
+                        DROP TABLE b;";
+        let unit_statements = statements(rejected);
+        assert!(
+            matches!(unit_statements.as_slice(), [stmt] if matches!(stmt.node, IrNode::Unparseable { .. })),
+            "{unit_statements:?}"
+        );
+
+        assert_eq!(
+            window_shapes_in_mode(rejected, OneQueryPerFile),
+            [(0..1, Autocommit)]
+        );
+    }
+
+    #[rstest]
+    #[case::two_statements(
+        "SET lock_timeout = '5s';
+         CREATE INDEX CONCURRENTLY idx_a ON a (id);",
+        2
+    )]
+    #[case::two_statements_on_one_line("DROP TABLE a; DROP TABLE b;", 2)]
+    #[case::begin_and_commit_around_one_statement(
+        "BEGIN;
+         CREATE INDEX CONCURRENTLY idx_a ON a (id);
+         COMMIT;",
+        3
+    )]
+    #[case::begin_after_the_first_statement(
+        "DROP TABLE a;
+         BEGIN;
+         DROP TABLE b, c;",
+        4
+    )]
+    fn one_query_of_several_statements_is_one_implicit_transaction_whatever_begin_it_holds(
+        #[case] sql: &str,
+        #[case] node_count: usize,
+    ) {
+        assert_eq!(
+            window_shapes_in_mode(sql, OneQueryPerFile),
+            [(0..node_count, ImplicitTransaction)]
+        );
+    }
+
+    #[rstest]
+    #[case::commit("COMMIT;")]
+    #[case::rollback("ROLLBACK;")]
+    fn end_in_one_query_starts_a_new_implicit_transaction_for_the_one_statement_after_it(
+        #[case] end: &str,
+    ) {
+        let sql = format!(
+            "DROP TABLE a;
+             {end}
+             CREATE INDEX CONCURRENTLY idx_b ON b (id);"
+        );
+
+        assert_eq!(
+            window_shapes_in_mode(&sql, OneQueryPerFile),
+            [(0..2, ImplicitTransaction), (2..3, ImplicitTransaction)]
+        );
+    }
+
+    #[test]
+    fn end_as_the_last_statement_of_one_query_opens_no_window() {
+        let sql = "BEGIN;
+                   DROP TABLE a;
+                   COMMIT;";
+
+        assert_eq!(
+            window_shapes_in_mode(sql, OneQueryPerFile),
+            [(0..3, ImplicitTransaction)]
+        );
+    }
+
+    fn with_tool_transactions_as_implicit(
+        windows: &TransactionWindows,
+    ) -> Vec<(Range<usize>, TransactionWindowKind)> {
+        windows
+            .iter()
+            .map(|window| match window.kind() {
+                ToolTransaction => (window.statement_range(), ImplicitTransaction),
+                kind => (window.statement_range(), kind),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_query_windows_follow_the_number_of_sql_statements_in_the_unit() {
+        for unit in every_windowed_unit(OneQueryPerFile) {
+            let sql = &unit.sql;
+            let same_windows_as = match sql.lines().count() {
+                0 | 1 => OneStatementAtATime,
+                _ => OneTransactionPerFile,
+            };
+
+            assert_eq!(
+                with_tool_transactions_as_implicit(&unit.windows),
+                with_tool_transactions_as_implicit(&TransactionWindows::new(
+                    &unit.statements,
+                    same_windows_as
+                )),
+                "{sql}"
+            );
         }
     }
 }

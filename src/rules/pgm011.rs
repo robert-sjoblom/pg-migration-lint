@@ -49,6 +49,7 @@ mod tests {
     use super::*;
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
+    use crate::input::TransactionMode;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
@@ -279,7 +280,7 @@ mod tests {
             }],
             source_file: PathBuf::from("migrations/001.sql"),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         apply(&mut catalog, &unit);
 

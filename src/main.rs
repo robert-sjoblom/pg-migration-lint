@@ -29,9 +29,9 @@ mod github;
 mod paths;
 
 use pg_migration_lint::config::{MIGRATION_STRATEGIES, OutputFormat, unknown_value_message};
-use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::SqlLoader;
+use pg_migration_lint::input::{MigrationHistory, TransactionMode};
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter};
 use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
@@ -679,8 +679,10 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
-            let run_in_tx = config.migrations.run_in_transaction.unwrap_or(true);
-            let loader = SqlLoader::new(run_in_tx);
+            let transaction_mode = TransactionMode::from_run_in_transaction(
+                config.migrations.run_in_transaction.unwrap_or(true),
+            );
+            let loader = SqlLoader::new(transaction_mode);
             let history = loader
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;
@@ -920,7 +922,7 @@ mod repeated_findings_tests {
             statements: vec![statement],
             source_file: PathBuf::from(source_file),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
 
@@ -1129,7 +1131,7 @@ mod strip_prefix_hunk_routing_tests {
                 statements: vec![statement],
                 source_file: PathBuf::from(source_file),
                 source_line_offset: 1,
-                run_in_transaction: true,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
             }],
         }
     }

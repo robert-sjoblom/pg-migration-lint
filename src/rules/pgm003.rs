@@ -60,6 +60,7 @@ fn transaction_block_message(
         TransactionWindowKind::ToolTransaction => Some(tool_transaction_message(
             end_of_the_previous_tool_transaction(window, statements),
         )),
+        TransactionWindowKind::ImplicitTransaction => Some(implicit_transaction_message()),
         TransactionWindowKind::BeginBlock => window
             .statements_in(statements)
             .first()
@@ -83,6 +84,15 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
              for plain SQL see --explain PGM003)."
         ),
     }
+}
+
+fn implicit_transaction_message() -> String {
+    "CONCURRENTLY cannot run inside a transaction block. The migration tool sends this \
+     file as one query, and PostgreSQL runs every statement of a query of several \
+     statements in a transaction block: a BEGIN in the file changes nothing, and a \
+     statement after a COMMIT runs in a new one. Move this statement to a migration \
+     file of its own that holds nothing else, not even a SET."
+        .to_string()
 }
 
 fn begin_block_message(opening_line: usize) -> String {
@@ -124,6 +134,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::Catalog;
+    use crate::input::TransactionMode;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
@@ -339,6 +350,65 @@ mod tests {
     ) {
         let findings = findings_for_change(change, run_in_transaction);
         assert_eq!(finding_lines(&findings), [expected_line], "{findings:?}");
+    }
+
+    fn findings_for_change_sent_as_one_query(change: &str) -> Vec<Finding> {
+        let before = catalog_from_sql(ORDERS);
+        let after = catalog_from_sql(&format!("{ORDERS}\n{change}"));
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql", mode: TransactionMode::OneQueryPerFile);
+        RuleId::Pgm003.check(&normalized(parse_sql(change)), &ctx)
+    }
+
+    #[rstest]
+    #[case::create_index("CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);")]
+    #[case::drop_index("DROP INDEX CONCURRENTLY orders_status_idx;")]
+    #[case::reindex("-- rebuilds every index\nREINDEX TABLE CONCURRENTLY orders;")]
+    fn concurrently_statement_alone_in_one_query_no_finding(#[case] change: &str) {
+        let findings = findings_for_change_sent_as_one_query(change);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[rstest]
+    #[case::after_a_set(
+        "SET lock_timeout = '5s';
+         CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);",
+        &[2]
+    )]
+    #[case::in_a_begin_block(
+        "BEGIN;
+         CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);
+         COMMIT;",
+        &[2]
+    )]
+    #[case::alone_after_a_commit(
+        "ALTER TABLE orders ADD COLUMN note text;
+         COMMIT;
+         CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);",
+        &[3]
+    )]
+    #[case::two_concurrently_statements(
+        "CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);
+         DROP INDEX CONCURRENTLY orders_status_idx;",
+        &[1, 2]
+    )]
+    fn every_concurrently_statement_in_one_query_of_several_statements_fires(
+        #[case] change: &str,
+        #[case] expected_lines: &[usize],
+    ) {
+        let findings = findings_for_change_sent_as_one_query(change);
+
+        assert_eq!(finding_lines(&findings), expected_lines, "{findings:?}");
+        for finding in &findings {
+            assert_eq!(
+                finding.message,
+                "CONCURRENTLY cannot run inside a transaction block. The migration tool sends \
+                 this file as one query, and PostgreSQL runs every statement of a query of \
+                 several statements in a transaction block: a BEGIN in the file changes \
+                 nothing, and a statement after a COMMIT runs in a new one. Move this \
+                 statement to a migration file of its own that holds nothing else, not even \
+                 a SET."
+            );
+        }
     }
 
     #[test]

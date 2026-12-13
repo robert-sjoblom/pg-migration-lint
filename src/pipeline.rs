@@ -105,7 +105,7 @@ fn run_rules(
         catalog_before,
         catalog_after,
         tables_created_in_change,
-        run_in_transaction: unit.run_in_transaction,
+        transaction_mode: unit.transaction_mode,
         file: &unit.source_file,
     };
 
@@ -127,6 +127,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::builder::{CatalogAssertions, TEST_DEFAULT_SCHEMA, test_relation};
+    use crate::input::TransactionMode;
     use crate::normalize::resolve_units;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::Severity;
@@ -141,7 +142,7 @@ mod tests {
             statements: parse_sql(sql),
             source_file: PathBuf::from(file),
             source_line_offset: 1,
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         resolve_units(vec![parsed], TEST_DEFAULT_SCHEMA)
             .pop()

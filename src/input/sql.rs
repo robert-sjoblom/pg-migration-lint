@@ -4,7 +4,9 @@
 //! pg_query parser, and returns parser-form `MigrationUnit`s, which
 //! `normalize::resolve_units` prepares for catalog replay and linting.
 
-use crate::input::{LoadError, MigrationHistory, MigrationUnit, without_byte_order_mark};
+use crate::input::{
+    LoadError, MigrationHistory, MigrationUnit, TransactionMode, without_byte_order_mark,
+};
 use crate::parser::ir::QualifiedName;
 use crate::parser::pg_query::parse_sql;
 use std::cmp::Ordering;
@@ -20,13 +22,13 @@ use std::path::{Path, PathBuf};
 /// any letter case, is never loaded, so nothing after the loader knows it
 /// exists.
 pub struct SqlLoader {
-    run_in_transaction: bool,
+    transaction_mode: TransactionMode,
 }
 
 impl SqlLoader {
-    /// Create a new `SqlLoader` with the given default `run_in_transaction` value.
-    pub fn new(run_in_transaction: bool) -> Self {
-        Self { run_in_transaction }
+    /// Create a new `SqlLoader` whose units all get `transaction_mode`.
+    pub fn new(transaction_mode: TransactionMode) -> Self {
+        Self { transaction_mode }
     }
 
     /// Load migrations from the given paths.
@@ -96,7 +98,7 @@ impl SqlLoader {
             statements,
             source_file: path.to_path_buf(),
             source_line_offset: 1,
-            run_in_transaction: self.run_in_transaction,
+            transaction_mode: self.transaction_mode,
         })
     }
 }
@@ -104,7 +106,7 @@ impl SqlLoader {
 impl Default for SqlLoader {
     fn default() -> Self {
         Self {
-            run_in_transaction: true,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
 }
@@ -265,7 +267,10 @@ mod tests {
         assert_eq!(unit.id, "V001__create_users.sql");
         assert_eq!(unit.source_file, file_path);
         assert_eq!(unit.source_line_offset, 1);
-        assert!(unit.run_in_transaction);
+        assert_eq!(
+            unit.transaction_mode,
+            TransactionMode::OneTransactionPerFile
+        );
         assert!(!unit.statements.is_empty());
     }
 
@@ -620,9 +625,9 @@ mod tests {
         fs::write(&file_path, "CREATE TABLE users (id integer PRIMARY KEY);")
             .expect("Failed to write test file");
 
-        let loader = SqlLoader::new(false);
+        let loader = SqlLoader::new(TransactionMode::OneStatementAtATime);
         let unit = loader.load_file(&file_path).expect("Failed to load file");
-        assert!(!unit.run_in_transaction);
+        assert_eq!(unit.transaction_mode, TransactionMode::OneStatementAtATime);
     }
 
     #[test]
@@ -634,7 +639,10 @@ mod tests {
 
         let loader = SqlLoader::default();
         let unit = loader.load_file(&file_path).expect("Failed to load file");
-        assert!(unit.run_in_transaction);
+        assert_eq!(
+            unit.transaction_mode,
+            TransactionMode::OneTransactionPerFile
+        );
     }
 
     #[test]
