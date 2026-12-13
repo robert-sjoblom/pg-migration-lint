@@ -5,15 +5,15 @@ expression: run.stdout
 CRITICAL PGM001 migrations/V003__index_notes.sql:2
   CREATE INDEX on existing table 'notes' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes.
 
-CRITICAL PGM028 migrations/V003__index_notes.sql:1
-  Statement fails to parse: syntax error at end of input. It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM028 lists the causes.
+CRITICAL PGM902 migrations/V003__index_notes.sql:1
+  Statement fails to parse: syntax error at end of input. It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.
 
-CRITICAL PGM028 migrations/V005__five_typos.sql:1
-  Statement fails to parse: syntax error at or near "int". It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM028 lists the causes.
+CRITICAL PGM902 migrations/V005__five_typos.sql:1
+  Statement fails to parse: syntax error at or near "int". It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.
   Also at lines 2, 3, 4, 6.
 
-CRITICAL PGM028 migrations/V006__unterminated_string.sql:1
-  This migration cannot be split into statements: unterminated quoted string at or near "'one row per order; DROP TABLE notes; ". None of its statements is linted, and the migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM028 lists the causes.
+CRITICAL PGM902 migrations/V006__unterminated_string.sql:1
+  This migration cannot be split into statements: unterminated quoted string at or near "'one row per order; DROP TABLE notes; ". None of its statements is linted, and the migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.
 
-CRITICAL PGM028 migrations/V009__grant_to_placeholder_role.sql:1
-  Statement holds the unresolved placeholder '${APP_ROLE}' and fails to parse: syntax error at or near "$". The linter reads the text before the placeholder is replaced, so it cannot lint the statement, and the statements and migrations after it are linted as if it changed nothing. Define the value where the linter can see it (for Liquibase, a <property> tag in the changelog), or suppress PGM028 on this statement.
+CRITICAL PGM902 migrations/V009__grant_to_placeholder_role.sql:1
+  Statement holds the unresolved placeholder '${APP_ROLE}' and fails to parse: syntax error at or near "$". The linter reads the text before the placeholder is replaced, so it cannot lint the statement, and the statements and migrations after it are linted as if it changed nothing. Define the value where the linter can see it (for Liquibase, a <property> tag in the changelog), or suppress PGM902 on this statement.

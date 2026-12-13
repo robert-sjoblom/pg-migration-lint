@@ -32,7 +32,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
 2. **Parser** (`src/parser/`): Converts SQL to Intermediate Representation (IR) using `pg_query` bindings. A source that does not parse as a whole is parsed statement by statement (`parse_statement_by_statement`), so only the statements that fail become `Unparseable`
 3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
-5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM028, PGM101-PGM109, PGM201-PGM205, PGM302, PGM401-PGM403, PGM501-PGM509)
+5. **Rules** (`src/rules/`): Lints changed files against rules (PGM001-PGM024, PGM101-PGM109, PGM201-PGM205, PGM302, PGM401-PGM403, PGM501-PGM509, PGM902)
 6. **Output** (`src/output/`): Text on stdout (the default, no file written) or a SARIF file, whose path the run prints on stderr. `[output] formats` applies to the plain lint run only: `github-review` (`write_sarif_report` in `src/github.rs`) writes the SARIF file on every run
 
 Between rules and output, `lint_history` in `src/main.rs` applies suppression comments and `dedup_findings` per unit (one finding per rule and dedup key: the first at the key's highest severity), then `group_repeated_findings` (`src/rules/finding.rs`) merges one rule's findings at one severity in one file into one `Finding` with `additional_locations` once there are `output.group_threshold` (default 5) of them. Every reporter renders those locations. Before the reports are written, `normalize_report_paths` (`src/main.rs`, `paths::report_path`) makes every finding's path relative to the working directory, without `./`, and applies `output.strip_prefix`; the SARIF reporter percent-encodes it into `artifactLocation.uri`. A next-statement suppression covers one statement in a SQL file and the whole changeset in a Liquibase XML changelog (`SuppressionScope` in `src/suppress.rs`).
@@ -70,7 +70,7 @@ pub enum IrNode<N = ResolvedName> {
 }
 ```
 
-`parse_sql` (`src/parser/pg_query.rs`) parses the whole source first. Only when that fails does it split the source at the semicolons `pg_query::scan` reports and parse each statement on its own, with the spans the whole parse would give (first token to semicolon); a test parses every fixture file both ways and compares. A statement that fails is `Unparseable` with a `ParseFailure { error, extent }` in `parse_error`, which PGM028 reports; its message names an unresolved `${...}` or `{{...}}` placeholder when the statement's text holds one. A statement that fails with `syntax error at end of input` is retried together with the pieces after it, up to `MAX_PIECES_OF_ONE_STATEMENT` (256), which keeps `CREATE RULE ... DO (a; b)` and `BEGIN ATOMIC` bodies whole. A source the scanner rejects (unterminated string, comment or dollar quote) is one `Unparseable` node with `ParseFailureExtent::UnsplitSource` and the scanner's message, from its first line that is neither blank nor a comment (so a next-statement suppression at the top of the file reaches it) to its last. `pg_query::split_with_scanner` is not used: it drops a statement that holds no keyword. `tests/pg_query_spike.rs` documents all of this.
+`parse_sql` (`src/parser/pg_query.rs`) parses the whole source first. Only when that fails does it split the source at the semicolons `pg_query::scan` reports and parse each statement on its own, with the spans the whole parse would give (first token to semicolon); a test parses every fixture file both ways and compares. A statement that fails is `Unparseable` with a `ParseFailure { error, extent }` in `parse_error`, which PGM902 reports; its message names an unresolved `${...}` or `{{...}}` placeholder when the statement's text holds one. A statement that fails with `syntax error at end of input` is retried together with the pieces after it, up to `MAX_PIECES_OF_ONE_STATEMENT` (256), which keeps `CREATE RULE ... DO (a; b)` and `BEGIN ATOMIC` bodies whole. A source the scanner rejects (unterminated string, comment or dollar quote) is one `Unparseable` node with `ParseFailureExtent::UnsplitSource` and the scanner's message, from its first line that is neither blank nor a comment (so a next-statement suppression at the top of the file reaches it) to its last. `pg_query::split_with_scanner` is not used: it drops a statement that holds no keyword. `tests/pg_query_spike.rs` documents all of this.
 
 The IR is generic over its relation-name type `N`, and so are `CreateTable`, `AlterTable`, `AlterTableAction`, `TableConstraint`, `CreateIndex`, `DropIndex` and the other name-bearing types. The parser emits `IrNode<QualifiedName>`; normalization produces the default `IrNode<ResolvedName>`, which is what replay and the rules see. Bare names (`RENAME TO` targets, index names in `CREATE INDEX`, constraint and column names) stay `String`.
 
@@ -196,12 +196,13 @@ Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical 
 
 #### Rules (47 total)
 
-**0xx — Unsafe DDL** (PGM001–PGM028): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together), statements that fail to parse (PGM028).
+**0xx — Unsafe DDL** (PGM001–PGM024): Missing CONCURRENTLY, table rewrites, unsafe constraint additions, silent side effects from DROP COLUMN, VACUUM FULL, REINDEX, partition operations (naming the partitioned parents one transaction locks together).
 **1xx — Type Anti-patterns** (PGM101–PGM109): timestamp without tz, timestamp(0) rounding, char(n), money, serial, json, integer PK, varchar(n), floating-point. PGM108 (varchar(n)) is opt-in.
 **2xx — Destructive Operations** (PGM201–PGM205): DROP TABLE, TRUNCATE (each MAJOR with CASCADE), DROP SCHEMA CASCADE.
 **3xx — DML in Migrations** (PGM302): UPDATE, DELETE on existing tables; MAJOR without a WHERE clause.
 **4xx — Idempotency Guards** (PGM401–PGM403): Missing IF EXISTS / IF NOT EXISTS, misleading IF NOT EXISTS no-ops. Opt-in.
 **5xx — Schema Design** (PGM501–PGM509): Missing FK index, no PK, UNIQUE NOT NULL instead of PK, renames, unlogged tables, redundant indexes, mixed-case/reserved-word identifiers.
+**9xx — Meta-behavior** (PGM902): Statements that fail to parse, which no other rule checks.
 
 ## Development Workflow
 
@@ -318,7 +319,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.
 - Down migrations (name ends in `.down.sql`, any letter case) are ignored: the SQL loader drops them, and nothing in normalize, replay, the pipeline, the rules or the drivers knows about them. `_down.sql` is not a down convention: a forward migration must never be skipped
-- Error paths: config errors exit 2. A statement that fails to parse is never a tool error: in a changed file it is a PGM028 finding, in a file that is only replayed `lint_history` prints `MigrationUnit::parse_failure_warning` on stderr (with the path as reports write it) and there is no finding, so an old file never fails a later run. A suppression comment does not silence that warning. Replay skips the statement either way and records nothing about it
+- Error paths: config errors exit 2. A statement that fails to parse is never a tool error: in a changed file it is a PGM902 finding, in a file that is only replayed `lint_history` prints `MigrationUnit::parse_failure_warning` on stderr (with the path as reports write it) and there is no finding, so an old file never fails a later run. A suppression comment does not silence that warning. Replay skips the statement either way and records nothing about it
 - Never write inline spike tests or temporary test files — always add spike tests to `tests/pg_query_spike.rs`
 
 ## Key Files Reference

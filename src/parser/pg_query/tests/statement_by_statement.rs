@@ -264,7 +264,7 @@ fn copy_from_stdin_data_holding_a_quote_makes_the_source_unsplittable() {
 }
 
 #[rstest]
-#[case::line_comment("-- pgm-lint:suppress PGM028\nCOMMENT ON TABLE a IS 'oops;\n", 2)]
+#[case::line_comment("-- pgm-lint:suppress PGM902\nCOMMENT ON TABLE a IS 'oops;\n", 2)]
 #[case::blank_lines_and_comments(
     "\n-- one\n\n/* two\n   three */\n  -- four\nCOMMENT ON TABLE a IS 'oops;\n",
     7

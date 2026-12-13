@@ -6,14 +6,15 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 47 lint rules across six categories:
+`pg-migration-lint` ships with 47 lint rules across seven categories:
 
-- **Unsafe DDL** (PGM001-PGM028) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
+- **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
 - **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
 - **Destructive Operations** (PGM201-PGM205) — flag data-loss operations. `DROP TABLE` and `TRUNCATE` are MAJOR with `CASCADE`.
 - **DML in Migrations** (PGM302) — flag `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
 - **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
+- **Meta-behavior** (PGM902) — a statement that fails to parse, which the linter could not check.
 
 ## How to use
 
@@ -877,51 +878,6 @@ ALTER TABLE measurements ATTACH PARTITION measurements_2025
 
 ---
 
-### PGM028 — Statement fails to parse
-{: #pgm028}
-
-**Severity**: Critical
-
-Reports a statement that fails to parse. The linter reads SQL with PostgreSQL's own parser (the grammar of PostgreSQL 18). A statement with a real syntax error is one PostgreSQL rejects too: the migration fails when it runs, and a runner that sends the file as one query, as golang-migrate does by default, then runs none of the file. A statement can also fail to parse because the linter reads text that is not yet what runs: see the placeholders below.
-
-The statement is not linted, and it is not replayed into the schema the linter builds: the statements and migrations after it are linted as if it changed nothing. The other statements of the file are linted as usual. The message quotes the parser's error, which names the token the parser stopped at.
-
-Fix or suppress this finding before the ones after it. When the statement that fails is a `CREATE TABLE`, the linter has not seen that table created, so later statements on it are reported as changes to an existing table.
-
-**Example** (flagged):
-```sql
-ALTER TABLE orders ADD COLUM note text;
-```
-
-**Fix**: correct the statement.
-```sql
-ALTER TABLE orders ADD COLUMN note text;
-```
-
-**Placeholders**: a `${name}` placeholder, or a template placeholder in double braces, is replaced before the SQL runs, by Liquibase (a changelog property), by a template step or by the deploy environment. The linter reads the text before that, so the statement fails to parse although what runs may be valid. The finding names the first placeholder of the statement. It stays Critical, because the linter cannot lint the statement or know what it does to the schema.
-
-**Example** (flagged, an unresolved placeholder):
-```sql
-GRANT SELECT ON orders TO ${APP_ROLE};
-```
-
-For Liquibase, define the property where the linter can see it, in a `<property>` tag of the changelog, and the statement is read with its value. Otherwise suppress the finding on that statement. The statement is then still not linted and not replayed.
-
-**Still reported**, acknowledged with a suppression comment:
-```sql
--- pgm-lint:suppress PGM028
-GRANT SELECT ON orders TO ${APP_ROLE};
-```
-
-**What else fails to parse**:
-- `psql` meta-commands (`\set`, `\i`, `\connect`) and the data lines of `COPY ... FROM stdin`. Only `psql` understands them; a migration runner sends them to the server, which rejects them. A meta-command has no semicolon, so it is reported together with the statement that follows it.
-- Syntax of a PostgreSQL version newer than the linter's parser.
-- An unterminated string, `/* comment` or dollar quote. The file cannot be split into statements then, so there is one finding for the whole file, which says so and quotes the scanner's error, and none of the file's statements is linted. It starts at the file's first line that is neither blank nor a comment, so a suppression comment above that line suppresses it.
-
-A migration that is not among the changed files gets no finding. A statement of such a migration that fails to parse gives a warning on stderr instead, so a file that was merged long ago does not fail every later run. A suppression comment does not silence that warning: suppression applies to findings, and the warning says that the schema the linter builds is missing that statement, which stays true.
-
----
-
 ## 1xx — Type Anti-pattern Rules
 
 These rules flag column types that should be avoided per the PostgreSQL wiki's ["Don't Do This"](https://wiki.postgresql.org/wiki/Don't_Do_This) recommendations.
@@ -1601,6 +1557,53 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 
 ---
 
+## 9xx — Meta-behavior Rules
+
+### PGM902 — Statement fails to parse
+{: #pgm902}
+
+**Severity**: Critical
+
+Reports a statement that fails to parse. The linter reads SQL with PostgreSQL's own parser (the grammar of PostgreSQL 18). A statement with a real syntax error is one PostgreSQL rejects too: the migration fails when it runs, and a runner that sends the file as one query, as golang-migrate does by default, then runs none of the file. A statement can also fail to parse because the linter reads text that is not yet what runs: see the placeholders below.
+
+The statement is not linted, and it is not replayed into the schema the linter builds: the statements and migrations after it are linted as if it changed nothing. The other statements of the file are linted as usual. The message quotes the parser's error, which names the token the parser stopped at.
+
+Fix or suppress this finding before the ones after it. When the statement that fails is a `CREATE TABLE`, the linter has not seen that table created, so later statements on it are reported as changes to an existing table.
+
+**Example** (flagged):
+```sql
+ALTER TABLE orders ADD COLUM note text;
+```
+
+**Fix**: correct the statement.
+```sql
+ALTER TABLE orders ADD COLUMN note text;
+```
+
+**Placeholders**: a `${name}` placeholder, or a template placeholder in double braces, is replaced before the SQL runs, by Liquibase (a changelog property), by a template step or by the deploy environment. The linter reads the text before that, so the statement fails to parse although what runs may be valid. The finding names the first placeholder of the statement. It stays Critical, because the linter cannot lint the statement or know what it does to the schema.
+
+**Example** (flagged, an unresolved placeholder):
+```sql
+GRANT SELECT ON orders TO ${APP_ROLE};
+```
+
+For Liquibase, define the property where the linter can see it, in a `<property>` tag of the changelog, and the statement is read with its value. Otherwise suppress the finding on that statement. The statement is then still not linted and not replayed.
+
+**Still reported**, acknowledged with a suppression comment:
+```sql
+-- pgm-lint:suppress PGM902
+GRANT SELECT ON orders TO ${APP_ROLE};
+```
+
+**What else fails to parse**:
+- `psql` meta-commands (`\set`, `\i`, `\connect`) and the data lines of `COPY ... FROM stdin`. Only `psql` understands them; a migration runner sends them to the server, which rejects them. A meta-command has no semicolon, so it is reported together with the statement that follows it.
+- Syntax of a PostgreSQL version newer than the linter's parser.
+- An unterminated string, `/* comment` or dollar quote. The file cannot be split into statements then, so there is one finding for the whole file, which says so and quotes the scanner's error, and none of the file's statements is linted. It starts at the file's first line that is neither blank nor a comment, so a suppression comment above that line suppresses it.
+
+A migration that is not among the changed files gets no finding. A statement of such a migration that fails to parse gives a warning on stderr instead, so a file that was merged long ago does not fail every later run. A suppression comment does not silence that warning: suppression applies to findings, and the warning says that the schema the linter builds is missing that statement, which stays true.
+
+---
+
 ## Quick reference table
 
 | Rule | Severity | Default | Description |
@@ -1627,7 +1630,6 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
 | [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
 | [PGM024](#pgm024) | Major | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM028](#pgm028) | Critical | On | Statement fails to parse |
 | [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
 | [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |
 | [PGM103](#pgm103) | Minor | On | Column uses char(n) type |
@@ -1652,3 +1654,4 @@ CREATE TABLE users (id bigint PRIMARY KEY, order_status text);
 | [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
 | [PGM508](#pgm508) | Minor | On | Duplicate or redundant index detected (prefix of another index) |
 | [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
+| [PGM902](#pgm902) | Critical | On | Statement fails to parse |

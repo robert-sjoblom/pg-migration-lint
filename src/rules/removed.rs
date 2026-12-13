@@ -188,6 +188,7 @@ mod tests {
     fn an_existing_rule_and_an_unknown_id_are_not_removed_rules() {
         assert_eq!(RemovedRule::find("PGM001"), None);
         assert_eq!(RemovedRule::find("PGM999"), None);
+        assert_eq!(RemovedRule::find("PGM028"), None);
         assert_eq!(RemovedRule::find("pgm023"), None);
     }
 

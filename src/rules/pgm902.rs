@@ -1,16 +1,16 @@
-#![doc = include_str!("docs/pgm028.md")]
+#![doc = include_str!("docs/pgm902.md")]
 
 use crate::parser::ir::{IrNode, Located, ParseFailure, ParseFailureExtent};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Statement fails to parse";
 
-pub(super) const EXPLAIN: &str = include_str!("docs/pgm028.md");
+pub(super) const EXPLAIN: &str = include_str!("docs/pgm902.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
 
 const WHERE_THE_CAUSES_ARE_LISTED: &str =
-    "The parser is that of PostgreSQL 18; --explain PGM028 lists the causes.";
+    "The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.";
 
 pub(super) fn check(
     rule: impl Rule,
@@ -42,7 +42,7 @@ fn message(raw_sql: &str, failure: &ParseFailure) -> String {
              {error}. The linter reads the text before the placeholder is replaced, so it \
              cannot lint the statement, and the statements and migrations after it are linted \
              as if it changed nothing. Define the value where the linter can see it (for \
-             Liquibase, a <property> tag in the changelog), or suppress PGM028 on this \
+             Liquibase, a <property> tag in the changelog), or suppress PGM902 on this \
              statement."
         ),
         (ParseFailureExtent::Statement, None) => format!(
@@ -80,7 +80,7 @@ mod tests {
         let before = Catalog::new();
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
-        RuleId::Pgm028.check(&normalized(parse_sql(change)), &ctx)
+        RuleId::Pgm902.check(&normalized(parse_sql(change)), &ctx)
     }
 
     fn lines_reported(change: &str) -> Vec<(usize, usize)> {

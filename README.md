@@ -146,20 +146,21 @@ Seven details matter here:
 
 pg-migration-lint targets currently supported PostgreSQL versions (14+). Rule advice (e.g. recommending `REINDEX CONCURRENTLY` or `DETACH PARTITION CONCURRENTLY`) assumes a modern PostgreSQL release. Running against migrations intended for older, unsupported versions may produce false positives.
 
-Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax such as a table-level `NOT NULL column` constraint is understood. A statement that uses syntax added after PostgreSQL 18 fails to parse: PGM028 reports it, and it is neither linted nor replayed into the catalog.
+Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax such as a table-level `NOT NULL column` constraint is understood. A statement that uses syntax added after PostgreSQL 18 fails to parse: PGM902 reports it, and it is neither linted nor replayed into the catalog.
 
 ## Rules
 
-pg-migration-lint ships with 47 rules across six categories. 43 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
+pg-migration-lint ships with 47 rules across seven categories. 43 run by default; PGM108 and the three Idempotency Guards (PGM401-PGM403) are opt-in and run only when the configuration enables them:
 
-- **Unsafe DDL (PGM001-PGM028)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
-`VACUUM FULL`, `CLUSTER`, statements that fail to parse.
+- **Unsafe DDL (PGM001-PGM024)** -- mostly Critical/Major (a few Minor/Info). Missing `CONCURRENTLY`, table rewrites, unsafe constraint additions, silent side effects from `DROP COLUMN`,
+`VACUUM FULL`, `CLUSTER`.
 - **Type Anti-patterns (PGM101-PGM109)** -- mostly Minor/Info (PGM107 is Major). `timestamp` without time zone, `char(n)`, `money`, `serial`, `json`, `integer` primary keys fed by a sequence, `varchar(n)`, floating-point columns.
 Derived from the PostgreSQL wiki "Don't Do This" page. PGM108 (`varchar(n)`) is opt-in (off by default), as a length limit is often a deliberate constraint. Enable it with `enabled = ["PGM108"]` under `[rules]`.
 - **Destructive Operations (PGM201-PGM205)** -- Minor, Major with `CASCADE`; PGM205 is Critical. `DROP TABLE`, `TRUNCATE`, `DROP SCHEMA CASCADE`.
 - **DML in Migrations (PGM302)** -- Minor, or Major without a `WHERE` clause. `UPDATE`, `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)** -- Minor, opt-in (off by default). Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops. Enable them with `enabled = ["PGM401", "PGM402", "PGM403"]` under `[rules]`.
 - **Schema Design (PGM501-PGM509)** -- Major/Minor/Info. Missing FK index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
+- **Meta-behavior (PGM902)** -- Critical. A statement that fails to parse, which the linter could not check.
 
 Use `--explain <RULE_ID>` for a detailed explanation of any rule, including why it is dangerous and how to fix it:
 
@@ -495,7 +496,7 @@ Format names are read in any letter case, on the command line and in the config 
 | 1 | One or more findings at or above the threshold (blocks CI) |
 | 2 | Tool error (invalid config, missing files, I/O error) |
 
-A SQL statement that fails to parse is not a tool error. In a changed file it is a Critical finding (PGM028) on that statement, and the rest of the file is linted as usual. In a file that is not changed it gives a warning on stderr and no finding, so a file that was merged long ago does not fail every later run. Either way the statement is not replayed, so later migrations are linted as if it changed nothing. A statement that holds a placeholder such as `${name}`, which is replaced before the SQL runs, fails to parse too: the finding names the placeholder, and the answer is to define the value where the linter can see it (a `<property>` tag in a Liquibase changelog) or to suppress the finding. A suppression comment does not silence the stderr warning of an unchanged file: it suppresses findings, and the warning says that the schema the linter builds is missing that statement, which stays true. Until 3.0 the whole file was skipped without a finding or a warning.
+A SQL statement that fails to parse is not a tool error. In a changed file it is a Critical finding (PGM902) on that statement, and the rest of the file is linted as usual. In a file that is not changed it gives a warning on stderr and no finding, so a file that was merged long ago does not fail every later run. Either way the statement is not replayed, so later migrations are linted as if it changed nothing. A statement that holds a placeholder such as `${name}`, which is replaced before the SQL runs, fails to parse too: the finding names the placeholder, and the answer is to define the value where the linter can see it (a `<property>` tag in a Liquibase changelog) or to suppress the finding. A suppression comment does not silence the stderr warning of an unchanged file: it suppresses findings, and the warning says that the schema the linter builds is missing that statement, which stays true. Until 3.0 the whole file was skipped without a finding or a warning.
 
 ## Building from Source
 

@@ -109,6 +109,11 @@ const FAMILIES: &[FamilyMeta] = &[
         heading: "5xx — Schema Design Rules",
         intro: None,
     },
+    FamilyMeta {
+        prefix: "9xx",
+        heading: "9xx — Meta-behavior Rules",
+        intro: None,
+    },
 ];
 
 /// Build the template context from all rule IDs and their markdown bodies.

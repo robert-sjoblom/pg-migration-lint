@@ -1,2 +1,2 @@
--- pgm-lint:suppress PGM028
+-- pgm-lint:suppress PGM902
 ALTER TABLE customers ADD COLUM nickname text;

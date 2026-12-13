@@ -71,7 +71,6 @@ mod pgm020;
 mod pgm021;
 mod pgm022;
 mod pgm024;
-mod pgm028;
 
 // 1xx — Type anti-patterns
 mod pgm101;
@@ -106,6 +105,7 @@ mod pgm505;
 mod pgm506;
 mod pgm508;
 mod pgm509;
+mod pgm902;
 
 /// Trait that every rule implements.
 pub trait Rule: Send + Sync {
@@ -223,6 +223,7 @@ mod tests {
         assert!(RuleId::Pgm201 < RuleId::Pgm302);
         assert!(RuleId::Pgm302 < RuleId::Pgm401);
         assert!(RuleId::Pgm402 < RuleId::Pgm501);
+        assert!(RuleId::Pgm509 < RuleId::Pgm902);
         // Within a family
         assert!(RuleId::Pgm001 < RuleId::Pgm017);
     }
