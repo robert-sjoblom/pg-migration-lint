@@ -426,6 +426,41 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::bigserial("id bigserial")]
+    #[case::identity("id bigint GENERATED ALWAYS AS IDENTITY")]
+    fn test_add_pk_using_index_on_a_serial_or_identity_column_is_not_reported(
+        #[case] column: &str,
+    ) {
+        let messages = messages_for_change(
+            &format!(
+                "CREATE TABLE orders ({column}, status text);
+                 CREATE UNIQUE INDEX orders_id_idx ON orders (id);"
+            ),
+            "ALTER TABLE orders ADD CONSTRAINT orders_pkey PRIMARY KEY USING INDEX orders_id_idx;",
+        );
+        assert_eq!(messages, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn test_add_pk_using_index_on_a_serial_column_after_drop_not_null_fires() {
+        let messages = messages_for_change(
+            "CREATE TABLE orders (id bigserial, status text);
+             ALTER TABLE orders ALTER COLUMN id DROP NOT NULL;
+             CREATE UNIQUE INDEX orders_id_idx ON orders (id);",
+            "ALTER TABLE orders ADD CONSTRAINT orders_pkey PRIMARY KEY USING INDEX orders_id_idx;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "ADD PRIMARY KEY USING INDEX 'orders_id_idx' on table 'orders': \
+                 column(s) [id] are nullable. PostgreSQL will implicitly SET NOT NULL under \
+                 ACCESS EXCLUSIVE lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
+                 constraint first."
+            ]
+        );
+    }
+
     #[test]
     fn test_add_pk_using_index_of_a_same_named_index_in_another_schema_fires() {
         let before = catalog_from_sql(

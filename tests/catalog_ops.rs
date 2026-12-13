@@ -221,3 +221,47 @@ fn not_null_table_constraint_makes_its_column_not_null_unless_not_valid() {
         ]
     );
 }
+
+#[test]
+fn unique_identity_and_serial_columns_are_a_unique_not_null_key_until_not_null_is_dropped() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V010__identity_and_serial_keys.sql"],
+        &["PGM502", "PGM503"],
+    );
+    let reported: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("PGM502", "Table 'import_rows' has no primary key."),
+            (
+                "PGM503",
+                "Table 'audit_entries' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
+                 Functionally equivalent but PRIMARY KEY is conventional and more explicit."
+            ),
+            (
+                "PGM503",
+                "Table 'import_batches' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
+                 Functionally equivalent but PRIMARY KEY is conventional and more explicit."
+            ),
+            (
+                "PGM503",
+                "Table 'sync_cursors' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
+                 Functionally equivalent but PRIMARY KEY is conventional and more explicit."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn primary_key_using_a_unique_index_on_an_identity_column_sets_no_not_null() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V011__identity_key_to_primary_key.sql"],
+        &["PGM016"],
+    );
+    assert_eq!(rule_line_message(&findings), []);
+}

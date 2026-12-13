@@ -7,7 +7,7 @@ This directory contains test fixtures for pg-migration-lint.
 - `repos/` - Full fixture repositories for integration tests
   - `all-rules/` - One violation per rule, expect findings for all rules
   - `bridge-table/` - Tests PGM501 on a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs, expect no PGM501 finding. The FK on `y_id` is an accepted false negative: PostgreSQL does not use that index for it (`verify/tests/fk/pgm501_fk_nonleading_index_column.sql`)
-  - `catalog-ops/` - Tests catalog operations: DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes, an `ADD PRIMARY KEY USING INDEX` of another table's index and a `CREATE UNIQUE INDEX` onto another table's index name, which replay leaves out
+  - `catalog-ops/` - Tests catalog operations: DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes, an `ADD PRIMARY KEY USING INDEX` of another table's index and a `CREATE UNIQUE INDEX` onto another table's index name, which replay leaves out; `V010` and `V011` have UNIQUE identity and serial columns, which are NOT NULL without saying so
   - `clean/` - All migrations correct when every file is changed, expect 0 findings (`V003` indexes a table `V001` created without `CONCURRENTLY`)
   - `enterprise/` - Realistic 31-file migration history based on anonymized production schema
   - `fk-with-later-index/` - Tests PGM501 FK detection across migration boundaries: an FK added before its covering index, the index dropped again later, created again, and then renamed and dropped under its new name in one file

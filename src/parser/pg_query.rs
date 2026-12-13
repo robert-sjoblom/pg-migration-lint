@@ -738,6 +738,12 @@ fn convert_column_def(
             (constraints.len() > constraints_before).then(|| constraints.len() - 1);
     }
 
+    // PostgreSQL makes a serial or identity column NOT NULL and rejects NULL
+    // written on one (`verify/tests/other/implicit_not_null.sql`).
+    if is_serial || generated == Some(GeneratedColumn::Identity) {
+        nullable = false;
+    }
+
     let col_def = ColumnDef {
         name: col_name,
         type_name,

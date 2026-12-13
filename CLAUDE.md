@@ -292,7 +292,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
-- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations, which replay takes without a warning; `V005` and `V006` are statements PostgreSQL rejects and replay leaves out (`V006` prints the `CREATE INDEX ... skipped` warning)
+- `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations, which replay takes without a warning; `V005` and `V006` are statements PostgreSQL rejects and replay leaves out (`V006` prints the `CREATE INDEX ... skipped` warning); `V010` and `V011` have UNIQUE identity and serial columns, which the catalog records as NOT NULL
 - `clean/` - All migrations correct when every file is changed, expect 0 findings (`V003` indexes a table `V001` created without `CONCURRENTLY`)
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it

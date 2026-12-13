@@ -80,6 +80,7 @@ mod tests {
     #[case::stored_expression("id_text text NOT NULL GENERATED ALWAYS AS (id::text) STORED")]
     #[case::virtual_expression("id_text text NOT NULL GENERATED ALWAYS AS (id::text) VIRTUAL")]
     #[case::serial("seq bigserial NOT NULL")]
+    #[case::serial_without_not_null("seq bigserial")]
     fn not_null_column_that_postgres_fills_in_no_finding(#[case] column: &str) {
         let messages = crate::rules::test_helpers::messages_for_change(
             RuleId::Pgm008,
