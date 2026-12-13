@@ -164,6 +164,15 @@ struct GithubReviewArgs {
     /// Identical semantics to the flat CLI mode's `--fail-on`.
     #[arg(long)]
     fail_on: Option<String>,
+
+    /// Names the comments this run owns on the pull request. A run edits
+    /// and deletes only comments of its own scope, so several runs can
+    /// lint one pull request. Defaults to where the run lints, relative to
+    /// the repository root: the `--config` file when one is given, the
+    /// working directory otherwise. Set it when two runs on one pull
+    /// request would get the same default.
+    #[arg(long)]
+    comment_scope: Option<String>,
 }
 
 fn main() {

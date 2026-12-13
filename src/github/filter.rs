@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use pg_migration_lint::{Finding, FindingLocation, RuleId};
 
-use crate::paths::without_curdir_components;
+use crate::paths::{lexically_normalized, without_curdir_components};
 
 use super::files::LineRange;
 
@@ -131,6 +131,33 @@ impl PathNormalizer {
             .strip_prefix(&self.repo_root)
             .map(Path::to_path_buf)
             .ok()
+    }
+
+    /// Where a run lints from, for [`super::comments::CommentScope`]:
+    /// `path` as it is written, made absolute against the working directory
+    /// and with its `.` components and `dir/..` pairs removed, as a path
+    /// relative to the repository root, or as that absolute path when it is
+    /// outside the repository.
+    ///
+    /// `path` itself is never resolved, so two symlinks to one file, each
+    /// in the directory of another service, stay two paths. Only the
+    /// directory of an absolute `path` that is not under the repository
+    /// root as written is, to find out whether it is the root spelled
+    /// through a symlink.
+    pub fn repo_relative_as_written(&self, path: &Path) -> PathBuf {
+        let absolute = lexically_normalized(&self.working_dir.join(path));
+        let in_repo = |path: &Path| {
+            path.strip_prefix(&self.repo_root)
+                .map(Path::to_path_buf)
+                .ok()
+        };
+        let through_resolved_directory = || {
+            let directory = std::fs::canonicalize(absolute.parent()?).ok()?;
+            in_repo(&directory.join(absolute.file_name()?))
+        };
+        in_repo(&absolute)
+            .or_else(through_resolved_directory)
+            .unwrap_or(absolute)
     }
 
     /// Shared core of the two `normalize_*` methods: drops `./`

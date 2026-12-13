@@ -77,6 +77,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
+| `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`; see [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
@@ -95,13 +96,65 @@ The action runs on every push, and each run compares its findings with the comme
 - The comment of a finding that is gone is deleted. When someone replied in its thread, it is instead edited to say that the finding is no longer reported, so the replies stay. The action never resolves a thread itself.
 - When you change the line a comment sits on and the finding is still there, GitHub marks the old comment as outdated. The action treats it like a finding that is gone and comments on the current line.
 - A group of [repeated findings](#repeated-findings) has one comment, identified by the group's first statement in the diff. When that statement goes away, or another one comes before it, the group gets a new comment.
-- The summary comment is a single comment that is edited in place, and deleted when the pull request has no findings left.
+- The summary comment is a single comment per job that is edited in place, and deleted when the job has no findings left.
 
 The action recognises its own comments by their exact text: the way they start and the hidden HTML comment they end with. If you edit one of them, keep both, or the action no longer sees the comment as its own and posts a new one. Quoting a comment or replying to it is always safe: the action never changes a comment that only quotes one of its own.
 
 With Liquibase changelogs the line of a finding is not always the line of the changelog file, most of all with the `update-sql` strategy, so after a push that shifts a changelog file a comment can be posted again or end up on another changeset's finding.
 
-The comments belong to the pull request, not to a job. If two jobs run the action on the same pull request, for example with different `working-directory` or `config-path` inputs, each removes the other's inline comments and overwrites the other's summary. Run the action once per pull request.
+### Several jobs on one pull request
+
+More than one job can run the action on the same pull request, for example one job per service of a monorepo. This needs v3.0.0 or later: with an older release, the jobs on one pull request remove each other's comments.
+
+```yaml
+jobs:
+  lint-migrations:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [billing, orders]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: robert-sjoblom/pg-migration-lint@v2
+        with:
+          working-directory: services/${{ matrix.service }}
+```
+
+Every comment the action writes carries a scope in its hidden marker, and a run compares, edits and deletes only the comments of its own scope. Each job therefore keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
+
+The scope is where the job lints, relative to the repository root:
+
+- the `config-path` file, when the input is set, for example `services/billing/ci/lint.toml`;
+- the `working-directory` otherwise, for example `services/billing`, or `.` for the repository root. A `config-path` that names `pg-migration-lint.toml` in the working directory, the file the tool reads anyway, counts as not set.
+
+It does not depend on the job's name, the run or the runner, so it is the same on every push. The summary comment of every scope but `.` names its scope in the title, as in ``## pg-migration-lint (`services/billing`)``.
+
+Two jobs that have the same `working-directory` and `config-path` have the same scope and would remove each other's comments. That happens with a matrix whose legs differ in something else only, since GitHub gives the legs of a matrix one job id and the action does not look at it. Give each leg a scope of its own:
+
+```yaml
+      - uses: robert-sjoblom/pg-migration-lint@v2
+        with:
+          comment-scope: ${{ matrix.name }}
+```
+
+Any text works as a scope, up to 200 bytes in the form the marker holds it (a letter, a digit, `.`, `_`, `/` or `-` is one byte, anything else three per byte); a longer one is an error and the step fails. An explicit scope is taken literally: `services/billing/` is another scope than `services/billing`, and only `.` is the scope of the repository root. A job whose `comment-scope` is the scope another job derives shares that job's comments, and the two remove each other's.
+
+Keep the scope the same from push to push. It changes when you rename the service directory, and when you set, remove, rename or move `config-path` on an existing setup: a job at the repository root that gets `config-path: ci/lint.toml` goes from the scope `.` to `ci/lint.toml`. On pull requests that are open at that moment, the comments and the summary of the old scope are no longer any job's. They are left as they are until someone deletes them, and the job posts its findings again under the new scope. To keep the old comments, set `comment-scope` to the old scope along with the change: `comment-scope: .` in the example.
+
+A config file or working directory outside the repository root, such as a config file generated in the runner's temporary directory, has no path relative to the root. The scope is then its absolute path, which the summary title shows and which a self-hosted runner with another checkout or temporary directory does not share. The action prints a warning in the job log when that happens; set `comment-scope` to a name of your own.
+
+When directories in the repository are symlinks, write `config-path` relative to the working directory, or set `comment-scope`: an absolute `config-path` can be named through the directory its symlinks lead to, which two jobs may share.
+
+Comments that a release before scopes left on a pull request have none. Any job takes them for its own, and this settles once per pull request:
+
+- The job that sees such an inline comment first keeps it when it matches one of its findings, and the comment then carries that job's scope. Otherwise the job removes it. When the comment's finding is another job's, that job posts a comment of its own.
+- A comment with replies is not deleted. The job that sees it first without a matching finding edits it to say that the finding is no longer reported, also when the finding is another job's and still there. The replies stay under the edited comment, and the other job posts a new comment for the finding.
+- The old summary comment goes to one job, and the other job creates its own.
+- The legs of a matrix run at the same time, so two jobs can both act on the same old comment. One more run of each job, such as the next push, may be needed before every job has only its own comments.
+
+When the jobs are in different workflows, give each workflow a `concurrency:` group name of its own. With one shared name and `cancel-in-progress`, the workflows cancel each other, and a cancelled job does not update its comments.
 
 ### Down migrations
 

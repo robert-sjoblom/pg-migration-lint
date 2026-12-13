@@ -899,6 +899,30 @@ fn github_review_rejects_a_bad_fail_on_flag_before_it_needs_a_pull_request() {
     }
 }
 
+#[cfg(feature = "github-review")]
+#[test]
+fn github_review_rejects_a_comment_scope_over_the_limit_with_exit_2_before_any_request() {
+    let output = Command::new(binary_path())
+        .args(["github-review", "--pr", "1", "--repo", "o/r"])
+        .args([
+            "--github-token",
+            "unused",
+            "--comment-scope",
+            &"a".repeat(201),
+        ])
+        .env_remove("GITHUB_API_URL")
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: --comment-scope is too long: it takes 201 bytes in a comment's marker and the \
+         limit is 200. A letter, a digit and each of `.`, `_`, `/` and `-` takes one byte, any \
+         other byte of the scope takes three\n"
+    );
+}
+
 #[test]
 fn unknown_format_in_the_config_file_exits_2_before_linting() {
     let tmp = tempfile::tempdir().expect("tempdir");
