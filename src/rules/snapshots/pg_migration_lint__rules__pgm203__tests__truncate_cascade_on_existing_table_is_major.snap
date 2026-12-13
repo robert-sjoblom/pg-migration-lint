@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm203.rs
+expression: findings
+---
+- rule_id: PGM203
+  severity: Major
+  message: "TRUNCATE TABLE 'audit_trail' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to 'audit_trail', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Verify the full cascade chain is intentionally truncated."
+  file: migrations/006.sql
+  start_line: 1
+  end_line: 1

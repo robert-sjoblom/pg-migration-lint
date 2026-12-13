@@ -21,14 +21,8 @@ expression: findings
   start_line: 26
   end_line: 26
 - rule_id: PGM203
-  severity: Minor
-  message: "TRUNCATE TABLE 'event_log' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers."
-  file: 010-cleanup.xml
-  start_line: 12
-  end_line: 12
-- rule_id: PGM204
   severity: Major
-  message: "TRUNCATE TABLE 'event_log' CASCADE silently extends to all tables with foreign key references to 'event_log', and recursively to their dependents. Verify the full cascade chain is intentionally truncated."
+  message: "TRUNCATE TABLE 'event_log' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to 'event_log', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Verify the full cascade chain is intentionally truncated."
   file: 010-cleanup.xml
   start_line: 12
   end_line: 12

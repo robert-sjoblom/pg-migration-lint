@@ -8,6 +8,7 @@ mod tests {
     use pg_migration_lint::input::RawMigrationUnit;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
     use pg_migration_lint::input::liquibase_updatesql::UpdateSqlLoader;
+    use pg_migration_lint::rules::Severity;
     use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
     use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
 
@@ -219,7 +220,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // TRUNCATE TABLE event_log CASCADE should trigger PGM203 + PGM204
         let pgm203_bridge: Vec<_> = findings
             .iter()
             .filter(|f| f.rule_id.as_str() == "PGM203")
@@ -227,25 +227,13 @@ mod tests {
         assert_eq!(
             pgm203_bridge.len(),
             1,
-            "Expected exactly 1 PGM203 finding (TRUNCATE TABLE on existing table).\nAll findings: {:?}",
+            "Expected exactly 1 PGM203 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
             findings
                 .iter()
                 .map(|f| format!("{}: {}", f.rule_id, f.message))
                 .collect::<Vec<_>>()
         );
-        let pgm204_bridge: Vec<_> = findings
-            .iter()
-            .filter(|f| f.rule_id.as_str() == "PGM204")
-            .collect();
-        assert_eq!(
-            pgm204_bridge.len(),
-            1,
-            "Expected exactly 1 PGM204 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
-            findings
-                .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(pgm203_bridge[0].severity, Severity::Major);
 
         insta::assert_yaml_snapshot!(findings, {
             "[].file" => insta::dynamic_redaction(|value, _path| {
@@ -399,7 +387,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // TRUNCATE TABLE event_log CASCADE should trigger PGM203 + PGM204
         let pgm203_usql: Vec<_> = findings
             .iter()
             .filter(|f| f.rule_id.as_str() == "PGM203")
@@ -407,25 +394,13 @@ mod tests {
         assert_eq!(
             pgm203_usql.len(),
             1,
-            "Expected exactly 1 PGM203 finding (TRUNCATE TABLE on existing table).\nAll findings: {:?}",
+            "Expected exactly 1 PGM203 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
             findings
                 .iter()
                 .map(|f| format!("{}: {}", f.rule_id, f.message))
                 .collect::<Vec<_>>()
         );
-        let pgm204_usql: Vec<_> = findings
-            .iter()
-            .filter(|f| f.rule_id.as_str() == "PGM204")
-            .collect();
-        assert_eq!(
-            pgm204_usql.len(),
-            1,
-            "Expected exactly 1 PGM204 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
-            findings
-                .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(pgm203_usql[0].severity, Severity::Major);
 
         insta::assert_yaml_snapshot!(findings, {
             "[].file" => insta::dynamic_redaction(|value, _path| {

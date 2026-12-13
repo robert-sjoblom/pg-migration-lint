@@ -16,7 +16,7 @@ const UNSEEN_TABLE_NOTE_ENDING: &str =
     "it assumes the table exists and knows nothing else about it.";
 
 /// The rules that report a statement because its table is an existing one.
-const EXISTING_TABLE_RULES: [RuleId; 25] = [
+const EXISTING_TABLE_RULES: [RuleId; 23] = [
     RuleId::Pgm001,
     RuleId::Pgm004,
     RuleId::Pgm005,
@@ -35,9 +35,7 @@ const EXISTING_TABLE_RULES: [RuleId; 25] = [
     RuleId::Pgm021,
     RuleId::Pgm024,
     RuleId::Pgm201,
-    RuleId::Pgm202,
     RuleId::Pgm203,
-    RuleId::Pgm204,
     RuleId::Pgm302,
     RuleId::Pgm501,
     RuleId::Pgm504,

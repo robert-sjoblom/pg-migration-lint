@@ -111,14 +111,8 @@ expression: findings
   start_line: 18
   end_line: 18
 - rule_id: PGM201
-  severity: Minor
-  message: "DROP TABLE 'legacy_older' removes an existing table. This is irreversible and all data will be lost. The linter has not seen 'legacy_older' created in the migration history: it assumes the table exists and knows nothing else about it."
-  file: migrations/001.sql
-  start_line: 19
-  end_line: 19
-- rule_id: PGM202
   severity: Major
-  message: "DROP TABLE CASCADE on 'legacy_older' will silently drop dependent objects. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected. The linter has not seen 'legacy_older' created in the migration history: it assumes the table exists and knows nothing else about it."
+  message: "DROP TABLE 'legacy_older' CASCADE removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected. The linter has not seen 'legacy_older' created in the migration history: it assumes the table exists and knows nothing else about it."
   file: migrations/001.sql
   start_line: 19
   end_line: 19
@@ -129,14 +123,8 @@ expression: findings
   start_line: 20
   end_line: 20
 - rule_id: PGM203
-  severity: Minor
-  message: "TRUNCATE TABLE 'legacy_audit' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers. The linter has not seen 'legacy_audit' created in the migration history: it assumes the table exists and knows nothing else about it."
-  file: migrations/001.sql
-  start_line: 21
-  end_line: 21
-- rule_id: PGM204
   severity: Major
-  message: "TRUNCATE TABLE 'legacy_audit' CASCADE silently extends to all tables with foreign key references to 'legacy_audit', and recursively to their dependents. Verify the full cascade chain is intentionally truncated. The linter has not seen 'legacy_audit' created in the migration history: it assumes the table exists and knows nothing else about it."
+  message: "TRUNCATE TABLE 'legacy_audit' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to 'legacy_audit', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Verify the full cascade chain is intentionally truncated. The linter has not seen 'legacy_audit' created in the migration history: it assumes the table exists and knows nothing else about it."
   file: migrations/001.sql
   start_line: 21
   end_line: 21

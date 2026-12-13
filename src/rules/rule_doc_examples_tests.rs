@@ -293,12 +293,11 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm022, SHOP_WITH_INDEXES),
     schema(RuleId::Pgm024, PARTITIONED),
     schema(RuleId::Pgm201, SHOP),
-    schema(RuleId::Pgm202, SHOP),
     schema(
         RuleId::Pgm203,
-        "CREATE TABLE audit_trail (id bigint PRIMARY KEY);",
+        "CREATE TABLE audit_trail (id bigint PRIMARY KEY);
+         CREATE TABLE customers (id bigint PRIMARY KEY);",
     ),
-    schema(RuleId::Pgm204, SHOP),
     schema(
         RuleId::Pgm205,
         "CREATE TABLE myschema.events (id bigint PRIMARY KEY);",

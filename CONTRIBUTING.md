@@ -250,17 +250,12 @@ pub fn check_column_types(
 ) -> Vec<Finding>
 ```
 
-### `existing_table_check::check_existing_table`
+### `existing_table_check::tables_with_foreign_key_to`
 
-For rules that flag one kind of statement on a pre-existing table (PGM201 and PGM203). `extract` matches the `IrNode` variant the rule cares about and returns the table name with the finding's message, or `None` for every other statement. A finding is emitted when `ctx.is_existing_table()` holds, and carries the table as its dedup key, so the rule reports each table at most once per unit:
+PGM201 and PGM203 report `CASCADE` at a higher severity than the plain statement, so they build their findings themselves: a finding is emitted when `ctx.is_existing_table()` holds, and the one without `CASCADE` carries the table as its dedup key, so the rule reports each table at most once per unit. For the dependencies their `CASCADE` message lists they share `tables_with_foreign_key_to`. It returns the sorted display names of the other tables in the catalog with a foreign key that references the table directly:
 
 ```rust
-pub fn check_existing_table(
-    statements: &[Located<IrNode>],
-    ctx: &LintContext<'_>,
-    rule: impl Rule,
-    extract: impl FnMut(&IrNode) -> Option<(&ResolvedName, String)>,
-) -> Vec<Finding>
+pub fn tables_with_foreign_key_to(catalog: &Catalog, table: &RelationName) -> Vec<String>
 ```
 
 ### `using_index`
@@ -389,7 +384,7 @@ Rule IDs follow the pattern `PGM<family><number>`:
 
 All variants live in a single flat `RuleId` enum (no per-family sub-enums). Gaps within a family are intentional. Do not reuse retired IDs.
 
-**Proposed rules** use 4-digit IDs (e.g., PGM1202). When promoted to stable, they become 3-digit, typically keeping the same last three digits (e.g., PGM1202 → PGM202).
+**Proposed rules** use 4-digit IDs (e.g., PGM1403). When promoted to stable, they become 3-digit, typically keeping the same last three digits (e.g., PGM1403 → PGM403).
 
 ## Generated documentation (`docs/rules.md`)
 

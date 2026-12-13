@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm201.rs
+expression: findings
+---
+- rule_id: PGM201
+  severity: Major
+  message: "DROP TABLE 'customers' CASCADE removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected. The linter has not seen 'customers' created in the migration history: it assumes the table exists and knows nothing else about it."
+  file: migrations/010.sql
+  start_line: 1
+  end_line: 1

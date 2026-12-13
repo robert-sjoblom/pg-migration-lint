@@ -296,7 +296,7 @@ Format: `PGMnnn`. Stable across versions. Never reused.
 - **PGM4xx**: Idempotency guard rules
 - **PGM5xx**: Schema design & informational rules
 
-**Removed rules**: PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM303, PGM507 and PGM901 (all removed in 3.0). PGM901 was the only rule in the PGM9xx range (meta-behaviors), which is now empty. The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
+**Removed rules**: PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901 (all removed in 3.0). PGM901 was the only rule in the PGM9xx range (meta-behaviors), which is now empty. The ID of a removed rule is still accepted in `rules.disabled`, in `rules.enabled` and in suppression comments, where it does nothing. In a suppression comment (`suppress` and `suppress-file`, SQL and XML form) it is accepted silently: nothing is printed, it suppresses nothing, and the other IDs of the comment still apply, so a migration that has already been applied never needs editing because a rule was removed. In the configuration file each list that names the ID prints one warning to stderr when the configuration is loaded, `Warning: rule 'PGM023' in {list} was removed in 3.0 and is ignored`, where `{list}` is `rules.disabled` or `rules.enabled`; an ID in both lists gives two lines. `--explain` of a removed rule exits 2 with `Error: rule PGM023 was removed in 3.0`. An ID that never existed is handled as before: a config error in `[rules]`, an "unknown rule" warning in a suppression comment, `Unknown rule` from `--explain`.
 
 ### 4.2 v1 Rules
 
@@ -346,7 +346,7 @@ DROP TABLE orders_old;                     -- PGM201 with the note when orders i
 
 | On an unseen table | Rules |
 |---|---|
-| Reported from the statement alone, with the note | PGM001, PGM004, PGM006, PGM008, PGM009, PGM014, PGM015, PGM016 and PGM017 without `USING INDEX`, PGM018, PGM019, PGM020 (at MINOR), PGM021, PGM024 for `CREATE TABLE ... PARTITION OF` an unseen parent, PGM201, PGM202, PGM203, PGM204, PGM302, PGM504, PGM505 |
+| Reported from the statement alone, with the note | PGM001, PGM004, PGM006, PGM008, PGM009, PGM014, PGM015, PGM016 and PGM017 without `USING INDEX`, PGM018, PGM019, PGM020 (at MINOR), PGM021, PGM024 for `CREATE TABLE ... PARTITION OF` an unseen parent, PGM201, PGM203, PGM302, PGM504, PGM505 |
 | Reported with the note, because the rule reports a statement unless the catalog shows what makes it safe, and for an unseen table it shows nothing | PGM005 (no validated CHECK is known on an unseen child), PGM007 (the old type is `unknown`, so no cast counts as safe, and the message says the linter cannot tell whether the change rewrites the table), PGM013 (no CHECK is known that proves the column not null), PGM501 (no covering index is known; the message says so) |
 | Not reported: the rule reports what the catalog shows the statement breaks, duplicates or locks | PGM002 (which table an index belongs to), PGM010 and PGM011 (the constraints a dropped column is part of), PGM016 and PGM017 with `USING INDEX` (the index, and for PGM016 its columns), PGM024 for `DROP TABLE` (whether the table is a partition), PGM107 for a key column the statement does not add itself (the column's type and whether a sequence fills it), PGM508 (the table's other indexes) |
 | Unaffected: reports a statement whatever its table, or only tables the statement itself creates. No note | PGM003, PGM022, PGM028, PGM101 to PGM106, PGM107 for `CREATE TABLE` and for a key column the statement adds itself, PGM108, PGM109, PGM205, PGM401, PGM402, PGM403, PGM502, PGM503, PGM506, PGM509 |
@@ -724,43 +724,33 @@ The partitioned-table variants of PGM001, PGM016 and PGM017 need `is_partitioned
 
 #### PGM201 — `DROP TABLE` on existing table
 
-- **Severity**: MINOR
-- **Triggers**: `DROP TABLE` targeting an existing table (§4.2).
-- **Does not fire when**:
+- **Severity**: MINOR. MAJOR when the statement has `CASCADE`.
+- **Triggers**: `DROP TABLE`, with or without `CASCADE`, targeting an existing table (§4.2).
+- **Findings per table**: the MINOR findings carry the table as dedup key, so a unit keeps one per table. A MAJOR finding has no dedup key: every `DROP TABLE ... CASCADE` is reported, also on a table that has a MINOR finding. `DROP TABLE a, b CASCADE` gives one MAJOR finding per existing table it names, each with its own message, all on the statement's lines.
+- **Known FK dependencies**: the tables in `catalog_before`, other than the dropped table, with a foreign key that references it, by display name, sorted and comma-separated. Only the MAJOR message lists them.
+- **Grouped findings**: grouping is by file, rule, severity and the unseen-table note (§7.3), so the MINOR and the MAJOR findings of a file are counted and grouped separately.
+- **Does not fire when**, with or without `CASCADE`:
   - Table is new (in `tables_created_in_change`)
   - The history has seen the table's name and holds no table for it (§4.2)
-- **Message**: `DROP TABLE '{table}' removes an existing table. This is irreversible and all data will be lost.`
-
-#### PGM202 — `DROP TABLE CASCADE` on existing table
-
-- **Severity**: MAJOR
-- **Triggers**: `DROP TABLE ... CASCADE` targeting an existing table (§4.2).
-- **Does not fire when**:
-  - Table is new (in `tables_created_in_change`)
-  - The history has seen the table's name and holds no table for it (§4.2)
-  - `DROP TABLE` without `CASCADE` (handled by PGM201)
-- **Message (no known FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop all dependent objects (views, foreign keys, triggers). Review dependencies before proceeding.`
-- **Message (with FK deps)**: `DROP TABLE CASCADE on '{table}' will silently drop dependent objects. Known FK dependencies from: {dep_tables}.`
+- **Replaces PGM202**: `DROP TABLE ... CASCADE` got a PGM201 finding and a PGM202 finding until 3.0, and gets one PGM201 finding at MAJOR now. PGM202 is a removed rule ID (§4.1) and is not mapped to PGM201: a suppression comment that names PGM202 is read silently and suppresses nothing, and `rules.disabled = ["PGM202"]` warns and disables nothing. For a configuration this cuts both ways: disabling PGM201 now also silences the `CASCADE` finding, which PGM202 used to report on its own, and a configuration that disabled PGM202 now gets the `CASCADE` finding under PGM201.
+- **Message (without `CASCADE`)**: `DROP TABLE '{table}' removes an existing table. This is irreversible and all data will be lost.`
+- **Message (`CASCADE`, no known FK deps)**: `DROP TABLE '{table}' CASCADE removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected.`
+- **Message (`CASCADE`, with FK deps)**: `DROP TABLE '{table}' CASCADE removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Known FK dependencies from: {dep_tables}.`
 
 #### PGM203 — `TRUNCATE TABLE` on existing table
 
-- **Severity**: MINOR
-- **Triggers**: `TRUNCATE TABLE` targeting an existing table (§4.2).
-- **Does not fire when**:
+- **Severity**: MINOR. MAJOR when the statement has `CASCADE`.
+- **Triggers**: `TRUNCATE TABLE`, with or without `CASCADE`, targeting an existing table (§4.2).
+- **Findings per table**: the MINOR findings carry the table as dedup key, so a unit keeps one per table. A MAJOR finding has no dedup key: every `TRUNCATE ... CASCADE` is reported, also on a table that has a MINOR finding. `TRUNCATE a, b CASCADE` gives one MAJOR finding per existing table it names, each with its own message, all on the statement's lines.
+- **Known FK dependencies**: the tables in `catalog_before`, other than the truncated table, with a foreign key that references it, by display name, sorted and comma-separated. Only the MAJOR message lists them. The list has only the tables that reference the truncated table directly, while `TRUNCATE ... CASCADE` also truncates the tables that reference those, at any depth.
+- **Grouped findings**: grouping is by file, rule, severity and the unseen-table note (§7.3), so the MINOR and the MAJOR findings of a file are counted and grouped separately.
+- **Does not fire when**, with or without `CASCADE`:
   - Table is new (in `tables_created_in_change`)
   - The history has seen the table's name and holds no table for it (§4.2)
-- **Message**: `TRUNCATE TABLE '{table}' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers.`
-
-#### PGM204 — `TRUNCATE TABLE CASCADE` on existing table
-
-- **Severity**: MAJOR
-- **Triggers**: `TRUNCATE TABLE ... CASCADE` where the target is an existing table (§4.2).
-- **Does not fire when**:
-  - Table is new (in `tables_created_in_change`)
-  - The history has seen the table's name and holds no table for it (§4.2)
-  - `TRUNCATE` without `CASCADE` (handled by PGM203)
-- **Message (no known FK deps)**: `TRUNCATE TABLE '{table}' CASCADE silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. Verify the full cascade chain is intentionally truncated.`
-- **Message (with FK deps)**: `TRUNCATE TABLE '{table}' CASCADE silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. Known FK dependencies from: {dep_tables}.`
+- **Replaces PGM204**: `TRUNCATE ... CASCADE` got a PGM203 finding and a PGM204 finding until 3.0, and gets one PGM203 finding at MAJOR now. PGM204 is a removed rule ID (§4.1) and is not mapped to PGM203: a suppression comment that names PGM204 is read silently and suppresses nothing, and `rules.disabled = ["PGM204"]` warns and disables nothing. For a configuration this cuts both ways: disabling PGM203 now also silences the `CASCADE` finding, which PGM204 used to report on its own, and a configuration that disabled PGM204 now gets the `CASCADE` finding under PGM203.
+- **Message (without `CASCADE`)**: `TRUNCATE TABLE '{table}' removes all rows from an existing table. This is irreversible and does not fire ON DELETE triggers.`
+- **Message (`CASCADE`, no known FK deps)**: `TRUNCATE TABLE '{table}' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Verify the full cascade chain is intentionally truncated.`
+- **Message (`CASCADE`, with FK deps)**: `TRUNCATE TABLE '{table}' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to '{table}', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Known FK dependencies from: {dep_tables}.`
 
 #### PGM205 — `DROP SCHEMA CASCADE`
 
@@ -1165,7 +1155,7 @@ strategy = "auto"
 [rules]
 # Rule IDs to disable globally. Findings from disabled rules are not emitted.
 # Invalid rule IDs cause a config-load error (exit 2). The ID of a removed
-# rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM301, PGM303, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
+# rule (PGM012, PGM023, PGM025, PGM026, PGM027, PGM202, PGM204, PGM301, PGM303, PGM507 and PGM901, removed in 3.0) is ignored, here and in enabled, with one
 # warning on stderr per list that names it.
 disabled = []
 
@@ -1436,3 +1426,4 @@ pg-migration-lint/
 | 1.62    | 2026-12-13 | PGM107 reports only a single-column primary key of type `integer` or `smallint` that a sequence fills (3.0, breaking) (#565): a `serial` or `smallserial` column, an identity column, or a column with a `nextval()` default. It reported every `integer` or `smallint` member of any primary key, and on real migration histories 123 of 158 findings were on keys no sequence feeds (tenant ids, members of composite keys, hand-numbered lookup tables), which cannot run out. A primary key of several columns is no longer reported, also when a sequence fills one of its members (a known limitation). #391's own example, `ADD COLUMN id int NOT NULL, ADD PRIMARY KEY (id)`, stays silent, as no sequence feeds the column. Severity stays MAJOR and the message is unchanged. `ALTER TABLE ... ADD PRIMARY KEY` now also reads a column the statement itself adds, retypes or gives a default (#391), so `ADD COLUMN id serial PRIMARY KEY` and `ADD COLUMN id serial, ADD PRIMARY KEY (id)` are reported, on an unseen table too (without the unseen-table note), and `ALTER COLUMN id TYPE bigint, ADD PRIMARY KEY (id)` is not. A column the table holds decides before the statement's `ADD COLUMN` of the same name, unless the statement drops it. With `USING INDEX` the index must have one column. The catalog records whether a column was created as an identity column (`ColumnState::is_identity`). Known limitations, among them `ALTER COLUMN ... ADD GENERATED ... AS IDENTITY` and a `nextval()` default set after the key exists, are listed with the rule. |
 | 1.63    | 2026-12-13 | A statement that fails to parse is reported, and no longer hides its file (3.0, breaking) (#352). Parsing is per statement: when a file does not parse as a whole it is split at its semicolons and each statement is parsed on its own, so the statements that parse are linted and replayed, where the whole file used to be skipped without a finding or a warning (§3.2). Added PGM028 (statement fails to parse, CRITICAL), one finding per such statement of a changed file, on the statement's lines; it is suppressed, disabled, grouped and counted for `--fail-on` like any other finding. Breaking: a run over a changed file with such a statement now has a CRITICAL finding and, with the default `--fail-on`, exits 1 where it exited 0, and the file's other statements now get their findings. A statement of a replayed file that fails to parse gives a warning on stderr and no finding, so an old file does not fail later runs (§8). Replay still skips such a statement and records nothing about it. The same holds for the SQL of a Liquibase changeset. A statement that holds an unresolved `${...}` or `{{...}}` placeholder gets a message that names it, and a file that cannot be split into statements gets a message that says so with the scanner's error. |
 | 1.64    | 2026-12-13 | PGM501 judges a foreign key's coverage at the end of its source file (#566). A foreign key that one unit adds and leaves uncovered is not reported when a later unit of the same file, such as the next changeset of a Liquibase changelog file, gives it a covering index. Each changeset is a unit of its own, so the rule reported the usual changelog that adds the foreign keys in one changeset and the indexes in the next: 23 of 250 findings on real histories, all false. An index counts when it exists after the last changeset of the key's file; one created after that does not, and plain SQL files, one unit each, are judged as before. The key is followed through later renames of its table, its constraint and its columns, and is not reported when it or its table is dropped by the end of the file. A key on an unseen table stays reported, as no catalog holds an index of such a table. The drop check (trigger 2) stays per unit; the Catalog lookup bullet and a known limitation record what the end-of-file check leaves out. |
+| 1.65    | 2026-12-13 | Merged PGM202 (`DROP TABLE CASCADE` on existing table) into PGM201 and PGM204 (`TRUNCATE TABLE CASCADE` on existing table) into PGM203, and removed both as rules (3.0, breaking) (#568). A statement with `CASCADE` got two findings, one from each rule of the pair. PGM201 and PGM203 report MINOR as before without `CASCADE` and MAJOR with it, in one finding whose message says what `CASCADE` adds and lists the known FK dependencies as the removed rules did. The scope is unchanged: all four rules reported only an existing table (§4.2), and the `CASCADE` messages end with the unseen-table note on an unseen table, as those of PGM202 and PGM204 did. The MINOR findings are kept once per table as before; every statement with `CASCADE` is reported, as PGM202 and PGM204 reported it. PGM202 and PGM204 are listed with the removed rules in §4.1 and are not mapped to PGM201 and PGM203: a suppression comment naming one suppresses nothing. |
