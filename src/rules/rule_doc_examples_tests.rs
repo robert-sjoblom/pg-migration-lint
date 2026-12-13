@@ -19,6 +19,12 @@
 //!   One whose label names only `transaction_mode = "one_query_per_file"` is
 //!   linted as one query. In a transaction of the migration tool it has to
 //!   be reported by PGM003, or the remark is stale.
+//! - Any other migration is linted in a transaction of the migration tool
+//!   (`transaction_mode = "one_transaction_per_file"`, or a Liquibase
+//!   changeset), where PGM003 reports the most: what a doc recommends without
+//!   naming a mode has to hold there too. Its own rule has to judge it the
+//!   same under the default mode, `one_query_per_file`, or the label has to
+//!   name the mode: a reader who sets no `transaction_mode` gets the default.
 //!
 //! The rules are the default set plus the documented rule, which matters
 //! for the opt-in ones. [`SCHEMAS_BEFORE`] holds the schema the docs do not
@@ -39,6 +45,8 @@ use crate::suppress::parse_suppressions;
 const OUTSIDE_A_TRANSACTION: &str = "outside a transaction";
 const ONE_STATEMENT_AT_A_TIME: &str = "`transaction_mode = \"one_statement_at_a_time\"`";
 const ONE_QUERY_PER_FILE: &str = "`transaction_mode = \"one_query_per_file\"`";
+const ONE_TRANSACTION_PER_FILE: &str = "`transaction_mode = \"one_transaction_per_file\"`";
+const MODE_OF_A_MIGRATION_THAT_NAMES_NONE: TransactionMode = TransactionMode::OneTransactionPerFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExampleKind {
@@ -71,17 +79,19 @@ impl DocExample<'_> {
         self.label.lines().next().unwrap_or_default()
     }
 
-    fn documented_transaction_mode(&self, block: &str) -> TransactionMode {
+    fn documented_transaction_mode(&self, block: &str) -> Option<TransactionMode> {
         let first_line = block.lines().next().unwrap_or_default();
         if self.label.contains(OUTSIDE_A_TRANSACTION)
             || self.label.contains(ONE_STATEMENT_AT_A_TIME)
             || (first_line.starts_with("--") && first_line.contains(OUTSIDE_A_TRANSACTION))
         {
-            TransactionMode::OneStatementAtATime
+            Some(TransactionMode::OneStatementAtATime)
         } else if self.label.contains(ONE_QUERY_PER_FILE) {
-            TransactionMode::OneQueryPerFile
+            Some(TransactionMode::OneQueryPerFile)
+        } else if self.label.contains(ONE_TRANSACTION_PER_FILE) {
+            Some(TransactionMode::OneTransactionPerFile)
         } else {
-            TransactionMode::OneTransactionPerFile
+            None
         }
     }
 }
@@ -541,28 +551,44 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             }
         }
 
-        let documented_modes: Vec<TransactionMode> = migrations
+        let named_modes: Vec<Option<TransactionMode>> = migrations
             .iter()
             .map(|migration| example.documented_transaction_mode(migration))
             .collect();
-        let lint = |as_documented: bool| -> Vec<Vec<Finding>> {
+        let documented_modes: Vec<TransactionMode> = named_modes
+            .iter()
+            .map(|named| named.unwrap_or(MODE_OF_A_MIGRATION_THAT_NAMES_NONE))
+            .collect();
+        let lint = |modes: &[TransactionMode]| -> Vec<Vec<Finding>> {
             let changes: Vec<ChangedMigration<'_>> = migrations
                 .iter()
-                .zip(&documented_modes)
-                .map(|(sql, documented)| ChangedMigration {
+                .zip(modes)
+                .map(|(sql, mode)| ChangedMigration {
                     sql,
-                    transaction_mode: if as_documented {
-                        *documented
-                    } else {
-                        TransactionMode::OneTransactionPerFile
-                    },
+                    transaction_mode: *mode,
                 })
                 .collect();
             findings_per_changed_migration(&rules, &history, &changes)
         };
-        let findings_per_migration = lint(true);
+        let findings_per_migration = lint(&documented_modes);
         let findings: Vec<Finding> = findings_per_migration.iter().flatten().cloned().collect();
         let own_fired = findings.iter().any(|finding| finding.rule_id == rule);
+
+        if named_modes.contains(&None) {
+            let modes_of_a_reader_with_no_setting: Vec<TransactionMode> = named_modes
+                .iter()
+                .map(|named| named.unwrap_or(TransactionMode::DEFAULT_FOR_PLAIN_SQL))
+                .collect();
+            let own_fired_by_default = lint(&modes_of_a_reader_with_no_setting)
+                .iter()
+                .flatten()
+                .any(|finding| finding.rule_id == rule);
+            if own_fired_by_default != own_fired {
+                check.problems.push(format!(
+                    "{title}: {rule} judges it differently under the default transaction_mode; name the mode in the label"
+                ));
+            }
+        }
         let kept: Vec<&KeptFinding> = tables
             .kept_findings
             .iter()
@@ -642,7 +668,10 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
         let runs_outside_a_tool_transaction =
             |mode: &TransactionMode| *mode != TransactionMode::OneTransactionPerFile;
         if documented_modes.iter().any(runs_outside_a_tool_transaction) {
-            let in_a_transaction = lint(false);
+            let in_a_transaction = lint(&vec![
+                TransactionMode::OneTransactionPerFile;
+                migrations.len()
+            ]);
             for ((migration, documented), findings) in migrations
                 .iter()
                 .zip(&documented_modes)
@@ -900,4 +929,32 @@ fn checker_runs_a_fix_against_the_history_its_example_shows() {
             .any(|found| found.contains("PGM001 still reports the fix")),
         "got {problems:?}"
     );
+}
+
+const SHOP_FOR_PGM003: Tables<'static> = Tables {
+    schemas: &[schema(RuleId::Pgm003, SHOP)],
+    kept_findings: &[],
+    blocks_not_linted: &[],
+};
+
+#[rstest::rstest]
+#[case::no_mode_named("**Example** (bad):", &["PGM003 judges it differently under the default transaction_mode"])]
+#[case::one_transaction_per_file_named(
+    "**Example** (bad, under `transaction_mode = \"one_transaction_per_file\"`):",
+    &[]
+)]
+fn an_example_reported_only_in_a_tool_transaction_has_to_name_that_mode(
+    #[case] label: &str,
+    #[case] expected_problems: &[&str],
+) {
+    let rule_doc = format!(
+        "{label}\n```sql\nCREATE INDEX CONCURRENTLY idx_orders_email ON orders (email);\n```\n"
+    );
+
+    let problems = check_doc(RuleId::Pgm003, &rule_doc, &SHOP_FOR_PGM003).problems;
+
+    assert_eq!(problems.len(), expected_problems.len(), "got {problems:?}");
+    for (found, expected) in problems.iter().zip(expected_problems) {
+        assert!(found.contains(expected), "got {problems:?}");
+    }
 }

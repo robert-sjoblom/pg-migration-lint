@@ -254,8 +254,8 @@ default_schema = "public"
 #     statements after it run in a new one. golang-migrate never does this.
 # Any other value is a config error (exit 2). The "liquibase" strategy
 # ignores the key: each changeset carries its own runInTransaction.
-# Default: "one_transaction_per_file"
-transaction_mode = "one_transaction_per_file"
+# Default: "one_query_per_file"
+transaction_mode = "one_query_per_file"
 
 [liquibase]
 # Path to liquibase-bridge.jar.
@@ -332,11 +332,11 @@ enabled = []
 fail_on = "critical"
 ```
 
-golang-migrate never opens a transaction around a file. Unless `x-multi-statement` is on, it sends the file as one query: PostgreSQL runs a file that holds a single statement outside a transaction block, and a file of several statements inside one. That is why golang-migrate's documentation says to give `CREATE INDEX CONCURRENTLY` a file of its own when multi-statement mode is off. `transaction_mode = "one_query_per_file"` models it: PGM003 reports a `CONCURRENTLY` statement only in a file that holds another statement. A `COMMIT` before the statement does not get it out of a transaction, as PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction, and PGM003 reports it. With `x-multi-statement=true`, write `transaction_mode = "one_statement_at_a_time"`.
+golang-migrate never opens a transaction around a file. Unless `x-multi-statement` is on, it sends the file as one query: PostgreSQL runs a file that holds a single statement outside a transaction block, and a file of several statements inside one. That is why golang-migrate's documentation says to give `CREATE INDEX CONCURRENTLY` a file of its own when multi-statement mode is off. `transaction_mode = "one_query_per_file"`, the default, models it: PGM003 reports a `CONCURRENTLY` statement only in a file that holds another statement. A `COMMIT` before the statement does not get it out of a transaction, as PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction, and PGM003 reports it. With `x-multi-statement=true`, write `transaction_mode = "one_statement_at_a_time"`.
 
-The default is `"one_transaction_per_file"`, under which PGM003 reports a `CONCURRENTLY` statement in every plain SQL file, a file of one statement included. A golang-migrate repository therefore sets the key.
+A configuration without the key is linted that way. Where the default is wrong for the runner, it shows as a finding: PGM003 reports a `CONCURRENTLY` statement in a file of several statements, and its message names the line to add when the runner sends one statement at a time. A runner that wraps each file in a transaction needs `transaction_mode = "one_transaction_per_file"`, under which PGM003 reports a `CONCURRENTLY` statement in every plain SQL file, a file of one statement included. That was the behaviour without the key until 3.0.
 
-`run_in_transaction` was removed in 3.0. A configuration that still has it is a config error (exit 2) that says what to write in its place: `transaction_mode = "one_statement_at_a_time"` for `false`, and for `true` either `transaction_mode = "one_transaction_per_file"`, when the runner really wraps each file in a transaction, or one of the two golang-migrate values. Under `strategy = "liquibase"`, which never read the key, and in a configuration that already sets `transaction_mode`, the message says to delete the line.
+`run_in_transaction` was removed in 3.0. A configuration that still has it is a config error (exit 2) that says what to write in its place. For `false`: `transaction_mode = "one_statement_at_a_time"` with golang-migrate and `x-multi-statement=true`, or any runner that sends each statement on its own, and deleting the line with golang-migrate without it, as the default accepts a `CONCURRENTLY` statement in a file of its own. For `true`: either `transaction_mode = "one_transaction_per_file"`, when the runner really wraps each file in a transaction, or what fits golang-migrate: deleting the line, as the default is what golang-migrate does unless `x-multi-statement` is on, or `transaction_mode = "one_statement_at_a_time"` with `x-multi-statement=true`. Under `strategy = "liquibase"`, which never read the key, and in a configuration that already sets `transaction_mode`, the message says to delete the line.
 
 ## Suppression
 

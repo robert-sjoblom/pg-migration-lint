@@ -22,6 +22,7 @@ fn make_ctx<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
+        // PGM003 reports a unit of one CONCURRENTLY statement only in this mode.
         transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
     }

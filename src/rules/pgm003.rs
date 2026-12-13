@@ -72,11 +72,12 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
     match previous_end {
         None => "CONCURRENTLY cannot run inside a transaction. Run this migration \
                  outside one. Liquibase: runInTransaction=\"false\" on the changeset. \
-                 Plain SQL: when the migration tool opens no transaction around the file, \
-                 tell the linter with transaction_mode in the config (all files): \
-                 \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" \
-                 for golang-migrate with x-multi-statement=true. Or acknowledge this file \
-                 with -- pgm-lint:suppress-file PGM003."
+                 Plain SQL: transaction_mode = \"one_transaction_per_file\" in the config \
+                 says the migration tool runs every file in a transaction. If the tool runs \
+                 this file outside one, acknowledge it with \
+                 -- pgm-lint:suppress-file PGM003. If it opens no transaction around any \
+                 file, change the setting: \"one_query_per_file\" for golang-migrate, \
+                 \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true."
             .to_string(),
         Some(ToolTransactionEnd { keyword, line }) => format!(
             "CONCURRENTLY cannot run inside a transaction. The {keyword} on line {line} \
@@ -89,12 +90,14 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
 }
 
 fn implicit_transaction_message() -> String {
-    "CONCURRENTLY cannot run inside a transaction block. The migration tool sends this \
-     file as one query, and PostgreSQL runs every statement of a query of several \
-     statements in a transaction block. Move this statement to a file of its own that \
-     holds nothing else. If the migration tool sends one statement at a time \
-     (golang-migrate with x-multi-statement=true), say so in the config: \
-     transaction_mode = \"one_statement_at_a_time\"."
+    "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to \
+     PostgreSQL in one query, as golang-migrate sends it by default \
+     (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every \
+     statement of a query of several statements in a transaction block. Move this \
+     statement to a file of its own that holds nothing else. If the migration tool sends \
+     one statement at a time (golang-migrate with x-multi-statement=true), say so under \
+     [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it \
+     runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
         .to_string()
 }
 
@@ -406,12 +409,15 @@ mod tests {
         for finding in &findings {
             assert_eq!(
                 finding.message,
-                "CONCURRENTLY cannot run inside a transaction block. The migration tool sends \
-                 this file as one query, and PostgreSQL runs every statement of a query of \
-                 several statements in a transaction block. Move this statement to a file \
-                 of its own that holds nothing else. If the migration tool sends one \
-                 statement at a time (golang-migrate with x-multi-statement=true), say so \
-                 in the config: transaction_mode = \"one_statement_at_a_time\"."
+                "CONCURRENTLY cannot run inside a transaction block. This file is linted as \
+                 sent to PostgreSQL in one query, as golang-migrate sends it by default \
+                 (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL \
+                 runs every statement of a query of several statements in a transaction \
+                 block. Move this statement to a file of its own that holds nothing else. \
+                 If the migration tool sends one statement at a time (golang-migrate with \
+                 x-multi-statement=true), say so under [migrations] in the config: \
+                 transaction_mode = \"one_statement_at_a_time\". If it runs each file in a \
+                 transaction: transaction_mode = \"one_transaction_per_file\"."
             );
         }
     }

@@ -3,6 +3,9 @@
 //! right or wrong. Several of them are wrong or missing today, and the test
 //! names say what is reported, so that a fix shows up here as a changed
 //! expectation.
+//!
+//! The files are linted with no `transaction_mode` set, so as golang-migrate
+//! sends them by default, unless the test names another mode.
 
 use std::path::PathBuf;
 
@@ -11,20 +14,23 @@ use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::rules::dedup_findings;
 use pg_migration_lint::{Finding, LintPipeline, RuleId, Severity, normalize};
 
-const IN_A_TRANSACTION: bool = true;
-const OUTSIDE_A_TRANSACTION: bool = false;
-
 fn migrations_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/repos/go-migrate-real-world/migrations")
 }
 
-fn lint_only(file_name: &str, in_tool_transaction: bool) -> Vec<Finding> {
-    let history = SqlLoader::new(TransactionMode::from_run_in_transaction(
-        in_tool_transaction,
-    ))
-    .load(&[migrations_dir()])
-    .expect("Failed to load go-migrate-real-world fixture");
+fn lint_only(file_name: &str) -> Vec<Finding> {
+    lint_only_with(SqlLoader::default(), file_name)
+}
+
+fn lint_only_in_mode(file_name: &str, mode: TransactionMode) -> Vec<Finding> {
+    lint_only_with(SqlLoader::new(mode), file_name)
+}
+
+fn lint_only_with(loader: SqlLoader, file_name: &str) -> Vec<Finding> {
+    let history = loader
+        .load(&[migrations_dir()])
+        .expect("Failed to load go-migrate-real-world fixture");
     let units = normalize::resolve_units(history.units, "public");
     let changed_file = migrations_dir().join(file_name);
     let every_rule: Vec<RuleId> = RuleId::lint_rules().collect();
@@ -56,15 +62,25 @@ fn rules_and_lines(findings: &[Finding]) -> Vec<(RuleId, usize)> {
 }
 
 fn reported(file_name: &str) -> Vec<(RuleId, usize)> {
-    rules_and_lines(&lint_only(file_name, IN_A_TRANSACTION))
+    rules_and_lines(&lint_only(file_name))
 }
 
-fn reported_outside_a_transaction(file_name: &str) -> Vec<(RuleId, usize)> {
-    rules_and_lines(&lint_only(file_name, OUTSIDE_A_TRANSACTION))
+fn reported_in_mode(file_name: &str, mode: TransactionMode) -> Vec<(RuleId, usize)> {
+    rules_and_lines(&lint_only_in_mode(file_name, mode))
 }
+
+fn pgm003_messages(file_name: &str) -> Vec<String> {
+    lint_only(file_name)
+        .into_iter()
+        .filter(|finding| finding.rule_id == RuleId::Pgm003)
+        .map(|finding| finding.message)
+        .collect()
+}
+
+const SETTING_FOR_ONE_STATEMENT_AT_A_TIME: &str = "transaction_mode = \"one_statement_at_a_time\"";
 
 fn the_one_finding_of(rule: RuleId, file_name: &str) -> Finding {
-    let mut of_the_rule: Vec<Finding> = lint_only(file_name, IN_A_TRANSACTION)
+    let mut of_the_rule: Vec<Finding> = lint_only(file_name)
         .into_iter()
         .filter(|finding| finding.rule_id == rule)
         .collect();
@@ -72,8 +88,8 @@ fn the_one_finding_of(rule: RuleId, file_name: &str) -> Finding {
     of_the_rule.remove(0)
 }
 
-fn pgm024_several_parents_sentences(file_name: &str, in_tool_transaction: bool) -> Vec<String> {
-    lint_only(file_name, in_tool_transaction)
+fn pgm024_several_parents_sentences(file_name: &str, mode: TransactionMode) -> Vec<String> {
+    lint_only_in_mode(file_name, mode)
         .into_iter()
         .filter(|finding| finding.rule_id == RuleId::Pgm024)
         .map(|finding| {
@@ -148,7 +164,10 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
         ]
     );
     assert_eq!(
-        pgm024_several_parents_sentences("000007_partition_loans.up.sql", IN_A_TRANSACTION),
+        pgm024_several_parents_sentences(
+            "000007_partition_loans.up.sql",
+            TransactionMode::DEFAULT_FOR_PLAIN_SQL
+        ),
         [
             holds_together("'loans', 'loan_notes'"),
             holds_together("'loans', 'loan_notes'"),
@@ -190,29 +209,41 @@ fn a_primary_key_added_to_a_partitioned_parent_is_advised_to_build_it_partition_
 }
 
 #[test]
-fn unique_indexes_built_concurrently_and_promoted_to_primary_keys_are_reported_as_inside_a_transaction_by_default_though_the_file_runs_statement_by_statement()
+fn unique_indexes_built_concurrently_and_promoted_to_primary_keys_are_reported_as_sent_in_one_query_by_default_and_each_finding_names_the_setting_for_a_file_that_runs_statement_by_statement()
  {
+    let file_name = "000010_add_loan_note_keys.up.sql";
+
     assert_eq!(
-        reported("000010_add_loan_note_keys.up.sql"),
+        reported(file_name),
         [
             (RuleId::Pgm003, 1),
             (RuleId::Pgm003, 2),
             (RuleId::Pgm003, 3),
         ]
     );
+    let messages = pgm003_messages(file_name);
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.contains(SETTING_FOR_ONE_STATEMENT_AT_A_TIME)),
+        "Got: {messages:?}"
+    );
 }
 
 #[test]
-fn unique_indexes_built_concurrently_and_promoted_to_primary_keys_get_no_finding_outside_a_transaction()
+fn unique_indexes_built_concurrently_and_promoted_to_primary_keys_get_no_finding_under_one_statement_at_a_time()
  {
     assert_eq!(
-        reported_outside_a_transaction("000010_add_loan_note_keys.up.sql"),
+        reported_in_mode(
+            "000010_add_loan_note_keys.up.sql",
+            TransactionMode::OneStatementAtATime
+        ),
         []
     );
 }
 
 #[test]
-fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reported_once_per_parent_naming_both()
+fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reported_once_per_parent_naming_both_in_every_transaction_mode()
  {
     let file_name = "000012_split_2026_into_quarters.up.sql";
     let expected = [
@@ -230,37 +261,51 @@ fn dropping_and_creating_partitions_of_two_parents_in_one_transaction_is_reporte
         (RuleId::Pgm402, 17),
     ];
 
-    assert_eq!(reported(file_name), expected);
-    assert_eq!(reported_outside_a_transaction(file_name), expected);
-
     let both_findings_name_both_parents = [
         holds_together("'loan_notes', 'loans'"),
         holds_together("'loan_notes', 'loans'"),
     ];
-    assert_eq!(
-        pgm024_several_parents_sentences(file_name, IN_A_TRANSACTION),
-        both_findings_name_both_parents
-    );
-    assert_eq!(
-        pgm024_several_parents_sentences(file_name, OUTSIDE_A_TRANSACTION),
-        both_findings_name_both_parents
-    );
+
+    assert_eq!(reported(file_name), expected);
+    for mode in [
+        TransactionMode::OneQueryPerFile,
+        TransactionMode::OneStatementAtATime,
+        TransactionMode::OneTransactionPerFile,
+    ] {
+        assert_eq!(reported_in_mode(file_name, mode), expected, "{mode:?}");
+        assert_eq!(
+            pgm024_several_parents_sentences(file_name, mode),
+            both_findings_name_both_parents,
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]
-fn a_file_holding_only_one_create_index_concurrently_is_reported_as_inside_a_transaction_by_default_though_a_single_statement_is_no_transaction_block()
- {
-    assert_eq!(
-        reported("000013_hold_notes_p2024_kind_index.up.sql"),
-        [(RuleId::Pgm003, 1)]
-    );
+fn a_file_holding_only_one_create_index_concurrently_gets_no_finding_by_default() {
+    assert_eq!(reported("000013_hold_notes_p2024_kind_index.up.sql"), []);
 }
 
 #[test]
-fn a_file_holding_only_one_create_index_concurrently_gets_no_finding_outside_a_transaction() {
+fn a_file_holding_only_one_create_index_concurrently_gets_no_finding_under_one_statement_at_a_time()
+{
     assert_eq!(
-        reported_outside_a_transaction("000013_hold_notes_p2024_kind_index.up.sql"),
+        reported_in_mode(
+            "000013_hold_notes_p2024_kind_index.up.sql",
+            TransactionMode::OneStatementAtATime
+        ),
         []
+    );
+}
+
+#[test]
+fn a_file_holding_only_one_create_index_concurrently_is_reported_under_one_transaction_per_file() {
+    assert_eq!(
+        reported_in_mode(
+            "000013_hold_notes_p2024_kind_index.up.sql",
+            TransactionMode::OneTransactionPerFile
+        ),
+        [(RuleId::Pgm003, 1)]
     );
 }
 
@@ -293,10 +338,12 @@ fn a_do_block_that_checks_the_parent_index_is_valid_and_complete_gets_no_finding
 }
 
 #[test]
-fn a_repair_migration_of_concurrent_index_statements_is_reported_as_inside_a_transaction_by_default_though_the_file_runs_statement_by_statement()
+fn a_repair_migration_of_concurrent_index_statements_is_reported_as_sent_in_one_query_by_default_and_each_finding_names_the_setting_for_a_file_that_runs_statement_by_statement()
  {
+    let file_name = "000020_repair_open_loan_indexes.up.sql";
+
     assert_eq!(
-        reported("000020_repair_open_loan_indexes.up.sql"),
+        reported(file_name),
         [
             (RuleId::Pgm003, 1),
             (RuleId::Pgm003, 2),
@@ -306,13 +353,23 @@ fn a_repair_migration_of_concurrent_index_statements_is_reported_as_inside_a_tra
             (RuleId::Pgm003, 8),
         ]
     );
+    let messages = pgm003_messages(file_name);
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.contains(SETTING_FOR_ONE_STATEMENT_AT_A_TIME)),
+        "Got: {messages:?}"
+    );
 }
 
 #[test]
-fn a_repair_migration_gets_no_finding_outside_a_transaction_though_it_drops_without_concurrently_a_parent_index_no_migration_creates()
+fn a_repair_migration_gets_no_finding_under_one_statement_at_a_time_though_it_drops_without_concurrently_a_parent_index_no_migration_creates()
  {
     assert_eq!(
-        reported_outside_a_transaction("000020_repair_open_loan_indexes.up.sql"),
+        reported_in_mode(
+            "000020_repair_open_loan_indexes.up.sql",
+            TransactionMode::OneStatementAtATime
+        ),
         []
     );
 }
@@ -415,12 +472,11 @@ fn add_column_backfill_and_tighten_in_one_file_reports_the_scan_the_check_the_un
 
 #[test]
 fn a_backfill_without_where_is_major_and_the_filtered_update_after_it_minor() {
-    let severities: Vec<(usize, Severity)> =
-        lint_only("000027_add_branch_desk_no.up.sql", IN_A_TRANSACTION)
-            .into_iter()
-            .filter(|finding| finding.rule_id == RuleId::Pgm302)
-            .map(|finding| (finding.start_line, finding.severity))
-            .collect();
+    let severities: Vec<(usize, Severity)> = lint_only("000027_add_branch_desk_no.up.sql")
+        .into_iter()
+        .filter(|finding| finding.rule_id == RuleId::Pgm302)
+        .map(|finding| (finding.start_line, finding.severity))
+        .collect();
 
     assert_eq!(severities, [(13, Severity::Major), (14, Severity::Minor)]);
 }

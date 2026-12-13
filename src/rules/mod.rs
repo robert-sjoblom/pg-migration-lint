@@ -151,13 +151,14 @@ pub enum TableScope {
 
 #[cfg(test)]
 mod tests {
-    use strum::IntoEnumIterator;
+    use strum::{IntoEnumIterator, VariantArray};
 
     use crate::catalog::builder::CatalogBuilder;
+    use crate::input::TransactionMode;
     use crate::parser::ir::TransactionControl;
     use crate::rules::rule_id::RuleId;
     use crate::rules::severity::Severity;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located_at};
 
     use super::*;
 
@@ -246,17 +247,15 @@ mod tests {
             TransactionControl::Rollback,
         ]
         .into_iter()
-        .map(|control| located(IrNode::TransactionControl(control)))
+        .zip(1..)
+        .map(|(control, line)| located_at(IrNode::TransactionControl(control), line))
         .collect();
 
-        for in_tool_transaction in [true, false] {
-            lint_ctx!(ctx, &catalog, &catalog, "migrations/002.sql", txn: in_tool_transaction);
+        for &mode in TransactionMode::VARIANTS {
+            lint_ctx!(ctx, &catalog, &catalog, "migrations/002.sql", mode: mode);
             for rule in RuleId::iter() {
                 let findings = rule.check(&statements, &ctx);
-                assert!(
-                    findings.is_empty(),
-                    "{rule} with txn: {in_tool_transaction}: {findings:?}"
-                );
+                assert!(findings.is_empty(), "{rule} under {mode:?}: {findings:?}");
             }
         }
     }

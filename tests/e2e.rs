@@ -1232,14 +1232,17 @@ fn a_removed_migrations_key_exits_2_saying_it_never_had_any_effect(
 }
 
 const RUN_IN_TRANSACTION_TRUE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
-    in 3.0. Write transaction_mode in its place. If the runner really wraps each file in a \
-    transaction: transaction_mode = \"one_transaction_per_file\". golang-migrate does not: for \
-    it write transaction_mode = \"one_query_per_file\", which is what it does unless \
-    x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" with \
-    x-multi-statement=true";
+    in 3.0. If the runner really wraps each file in a transaction, write \
+    transaction_mode = \"one_transaction_per_file\" in its place. golang-migrate does not: for \
+    it delete this line, as the default, transaction_mode = \"one_query_per_file\", is what it \
+    does unless x-multi-statement is on, or write \
+    transaction_mode = \"one_statement_at_a_time\" in its place with x-multi-statement=true";
 const RUN_IN_TRANSACTION_FALSE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
-    in 3.0. Write transaction_mode = \"one_statement_at_a_time\" in its place, which is the \
-    same behaviour";
+    in 3.0. With golang-migrate and x-multi-statement=true, or any runner that sends each \
+    statement on its own, write transaction_mode = \"one_statement_at_a_time\" in its place, \
+    which is the same behaviour. With golang-migrate without it, delete this line: the default, \
+    transaction_mode = \"one_query_per_file\", accepts a CONCURRENTLY statement in a file of \
+    its own";
 const RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE: &str = "migrations.run_in_transaction was \
     removed in 3.0. It was never read under strategy = \"liquibase\", where the bridge gives the \
     setting per changeset; delete this line";
@@ -1350,14 +1353,12 @@ fn files_pgm003_reports_in_the_transaction_modes_fixture(migrations_settings: &s
         .collect()
 }
 
-#[rstest::rstest]
-#[case::key_absent("")]
-#[case::key_written("transaction_mode = \"one_transaction_per_file\"\n")]
-fn one_transaction_per_file_reports_concurrently_alone_in_a_file_and_beside_a_statement(
-    #[case] migrations_settings: &str,
-) {
+#[test]
+fn one_transaction_per_file_reports_concurrently_alone_in_a_file_and_beside_a_statement() {
     assert_eq!(
-        files_pgm003_reports_in_the_transaction_modes_fixture(migrations_settings),
+        files_pgm003_reports_in_the_transaction_modes_fixture(
+            "transaction_mode = \"one_transaction_per_file\"\n"
+        ),
         [
             FILE_OF_ONE_CONCURRENTLY_STATEMENT,
             FILE_OF_A_SET_AND_A_CONCURRENTLY_STATEMENT
@@ -1365,12 +1366,14 @@ fn one_transaction_per_file_reports_concurrently_alone_in_a_file_and_beside_a_st
     );
 }
 
-#[test]
-fn one_query_per_file_reports_concurrently_only_beside_another_statement() {
+#[rstest::rstest]
+#[case::key_absent("")]
+#[case::key_written("transaction_mode = \"one_query_per_file\"\n")]
+fn one_query_per_file_the_default_reports_concurrently_only_beside_another_statement(
+    #[case] migrations_settings: &str,
+) {
     assert_eq!(
-        files_pgm003_reports_in_the_transaction_modes_fixture(
-            "transaction_mode = \"one_query_per_file\"\n"
-        ),
+        files_pgm003_reports_in_the_transaction_modes_fixture(migrations_settings),
         [FILE_OF_A_SET_AND_A_CONCURRENTLY_STATEMENT]
     );
 }
@@ -1386,16 +1389,13 @@ fn one_statement_at_a_time_reports_no_concurrently_statement_outside_a_begin_blo
 }
 
 #[test]
-fn one_query_per_file_message_names_the_setting_for_one_statement_at_a_time() {
+fn without_transaction_mode_the_pgm003_message_names_the_setting_for_one_statement_at_a_time() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations = fixture_path("transaction-modes").join("migrations");
     let config_path = tmp.path().join("pg-migration-lint.toml");
     std::fs::write(
         &config_path,
-        format!(
-            "[migrations]\npaths = [\"{}\"]\ntransaction_mode = \"one_query_per_file\"\n",
-            migrations.display()
-        ),
+        format!("[migrations]\npaths = [\"{}\"]\n", migrations.display()),
     )
     .expect("write config");
 
@@ -1410,12 +1410,15 @@ fn one_query_per_file_message_names_the_setting_for_one_statement_at_a_time() {
     assert_eq!(output.status.code(), Some(1), "stdout: {stdout}");
     assert!(
         stdout.contains(
-            "  CONCURRENTLY cannot run inside a transaction block. The migration tool sends \
-             this file as one query, and PostgreSQL runs every statement of a query of several \
-             statements in a transaction block. Move this statement to a file of its own that \
-             holds nothing else. If the migration tool sends one statement at a time \
-             (golang-migrate with x-multi-statement=true), say so in the config: \
-             transaction_mode = \"one_statement_at_a_time\".\n"
+            "  CONCURRENTLY cannot run inside a transaction block. This file is linted as sent \
+             to PostgreSQL in one query, as golang-migrate sends it by default \
+             (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs \
+             every statement of a query of several statements in a transaction block. Move \
+             this statement to a file of its own that holds nothing else. If the migration \
+             tool sends one statement at a time (golang-migrate with x-multi-statement=true), \
+             say so under [migrations] in the config: \
+             transaction_mode = \"one_statement_at_a_time\". If it runs each file in a \
+             transaction: transaction_mode = \"one_transaction_per_file\".\n"
         ),
         "stdout: {stdout}"
     );

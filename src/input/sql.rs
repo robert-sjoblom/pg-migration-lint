@@ -267,10 +267,7 @@ mod tests {
         assert_eq!(unit.id, "V001__create_users.sql");
         assert_eq!(unit.source_file, file_path);
         assert_eq!(unit.source_line_offset, 1);
-        assert_eq!(
-            unit.transaction_mode,
-            TransactionMode::OneTransactionPerFile
-        );
+        assert_eq!(unit.transaction_mode, TransactionMode::OneQueryPerFile);
         assert!(!unit.statements.is_empty());
     }
 
@@ -631,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn test_loader_default_produces_transaction_true() {
+    fn the_default_loader_sends_one_query_per_file() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         let file_path = dir.path().join("V001__create_users.sql");
         fs::write(&file_path, "CREATE TABLE users (id integer PRIMARY KEY);")
@@ -639,10 +636,7 @@ mod tests {
 
         let loader = SqlLoader::default();
         let unit = loader.load_file(&file_path).expect("Failed to load file");
-        assert_eq!(
-            unit.transaction_mode,
-            TransactionMode::OneTransactionPerFile
-        );
+        assert_eq!(unit.transaction_mode, TransactionMode::OneQueryPerFile);
     }
 
     #[test]

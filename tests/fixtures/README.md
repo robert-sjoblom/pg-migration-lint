@@ -24,7 +24,7 @@ This directory contains test fixtures for pg-migration-lint.
   - `repeated-findings/` - Grouping: 20 `DROP TABLE` without IF EXISTS in one file (PGM201 and PGM401 floods), and a file where one suppressed statement keeps PGM401 below `group_threshold`
   - `schema-qualified/` - Tests schema-qualified names and cross-schema references
   - `suppressed/` - All violations suppressed via inline comments, expect 0 findings
-  - `transaction-modes/` - `[migrations] transaction_mode`: a file that holds one `CREATE INDEX CONCURRENTLY` (PGM003 under `one_transaction_per_file` only) and a file that holds a `SET` before one (PGM003 under `one_transaction_per_file` and `one_query_per_file`, not under `one_statement_at_a_time`)
+  - `transaction-modes/` - `[migrations] transaction_mode`: a file that holds one `CREATE INDEX CONCURRENTLY` (PGM003 under `one_transaction_per_file` only) and a file that holds a `SET` before one (PGM003 under `one_transaction_per_file` and under `one_query_per_file`, which is also the run without the key, not under `one_statement_at_a_time`)
   - `unpadded-versions/` - Tests the file order with version numbers of different widths: `V10__index_orders.sql` indexes without CONCURRENTLY the table `V2__create_orders.sql` creates, and gets PGM001 because `V2` is replayed before `V10`
 
 ## Usage
