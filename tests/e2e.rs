@@ -3914,6 +3914,52 @@ fn a_changed_list_that_names_no_migration_says_no_file_was_linted() {
     );
 }
 
+fn unmatched_changed_file_warnings(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with("Warning: changed file"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_changed_sql_file_under_the_migrations_path_that_matches_no_migration_warns_once_and_exits_0() {
+    let output = lint_paired_downs(
+        Some(&[
+            "000002_index_users_emial.up.sql",
+            "./000002_index_users_emial.up.sql",
+        ]),
+        "info",
+    );
+
+    let unmatched = fixture_path("paired-downs").join("migrations/000002_index_users_emial.up.sql");
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!(
+            "Warning: changed file '{}' is under migrations.paths but is not a loaded \
+             migration, so it was not linted. Check the spelling and letter case of its path; \
+             only .sql files directly in a migrations.paths directory are loaded. \
+             A deleted file needs no linting.",
+            unmatched.display()
+        )]
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        linted_files_summaries(&String::from_utf8_lossy(&output.stderr)),
+        ["pg-migration-lint: linted 0 of 3 migration file(s)"]
+    );
+}
+
+#[rstest::rstest]
+#[case::down_migration("000001_create_users.down.sql")]
+#[case::linted_migration("000002_index_users_email.up.sql")]
+fn a_changed_file_that_is_no_unmatched_migration_gets_no_warning(#[case] changed_file: &str) {
+    let output = lint_paired_downs(Some(&[changed_file]), "none");
+
+    assert_eq!(unmatched_changed_file_warnings(&output), [] as [&str; 0]);
+    assert_eq!(output.status.code(), Some(0));
+}
+
 #[test]
 fn the_linted_files_summary_comes_before_the_count_of_findings() {
     let stderr = stderr_of_linting_paired_downs(None);
@@ -4114,6 +4160,18 @@ fn migration_starting_with_a_byte_order_mark_is_replayed_for_later_migrations() 
 /// place of the `liquibase` binary that prints `update_sql_output`.
 #[cfg(unix)]
 fn lint_update_sql_output(update_sql_output: &str) -> Output {
+    let tmp = update_sql_project(update_sql_output);
+
+    run_lint(&[
+        "--config",
+        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
+    ])
+}
+
+/// A project whose `changelog.xml` holds no changeset and whose `liquibase`
+/// binary is a script that prints `update_sql_output`.
+#[cfg(unix)]
+fn update_sql_project(update_sql_output: &str) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -4135,8 +4193,76 @@ fn lint_update_sql_output(update_sql_output: &str) -> Output {
          [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"./liquibase\"\n",
     )
     .expect("write config");
+    tmp
+}
 
-    run_lint(&["--config", &config_path.to_string_lossy()])
+#[cfg(unix)]
+#[test]
+fn every_changeset_of_a_changed_changelog_file_is_linted() {
+    let tmp = update_sql_project(
+        "-- Changeset changelog.xml::customers::dev\n\
+         CREATE TABLE customers (id bigint PRIMARY KEY);\n\
+         -- Changeset changelog.xml::orders::dev\n\
+         CREATE TABLE orders (id bigint);\n\
+         -- Changeset changelog.xml::invoices::dev\n\
+         CREATE TABLE invoices (id bigint);\n",
+    );
+
+    let output = run_lint(&[
+        "--config",
+        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
+        "--changed-files",
+        &tmp.path().join("changelog.xml").to_string_lossy(),
+    ]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let tables_without_a_primary_key: Vec<&str> = ["customers", "orders", "invoices"]
+        .into_iter()
+        .filter(|table| stdout.contains(&format!("Table '{table}' has no primary key")))
+        .collect();
+    assert_eq!(
+        tables_without_a_primary_key,
+        ["orders", "invoices"],
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_master_does_not() {
+    let tmp = update_sql_project(
+        "-- Changeset changes/001.xml::tables::dev\n\
+         CREATE TABLE customers (id bigint PRIMARY KEY);\n",
+    );
+    let not_included = tmp.path().join("changes/002.xml");
+    std::fs::create_dir(tmp.path().join("changes")).expect("mkdir");
+    std::fs::write(
+        &not_included,
+        "<databaseChangeLog><changeSet/></databaseChangeLog>",
+    )
+    .expect("write changelog");
+    let changed_files = comma_join(&[tmp.path().join("changelog.xml"), not_included.clone()]);
+
+    let output = run_lint(&[
+        "--config",
+        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
+        "--changed-files",
+        &changed_files,
+        "--fail-on",
+        "info",
+    ]);
+
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!(
+            "Warning: changed file '{}' is under the changelog directory but no changeset was \
+             loaded from it, so it was not linted. Either no changelog includes it, or its \
+             changesets are recorded under another path (logicalFilePath). \
+             A deleted file needs no linting.",
+            not_included.display()
+        )]
+    );
+    assert_eq!(output.status.code(), Some(0));
 }
 
 #[cfg(unix)]

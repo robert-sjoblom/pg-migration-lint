@@ -145,7 +145,8 @@ fn is_sql_file(path: &Path) -> bool {
 
 /// Whether `load` loads the file: it has a `.sql` extension and is not named
 /// like a down migration.
-fn is_forward_migration_file(path: &Path) -> bool {
+#[doc(hidden)]
+pub fn is_forward_migration_file(path: &Path) -> bool {
     let is_down = path
         .file_name()
         .is_some_and(|name| is_down_migration(&name.to_string_lossy()));

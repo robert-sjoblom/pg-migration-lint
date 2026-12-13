@@ -46,7 +46,7 @@ pub fn without_curdir_components(path: &Path) -> PathBuf {
 /// is not resolved. `..` components that climb above the start of a relative
 /// path are kept, and those that climb above the root of an absolute path
 /// are dropped, as the root is its own parent.
-fn lexically_normalized(path: &Path) -> PathBuf {
+pub fn lexically_normalized(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
