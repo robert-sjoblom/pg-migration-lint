@@ -1,0 +1,49 @@
+name: Dockerfile.test
+
+# `make bridge-verify` and `make bridge-generate` build Dockerfile.test to run
+# the bridge tests in an image that has the JDK and the Liquibase CLI. No other
+# workflow uses that file, so this one runs `make bridge-verify` to report when
+# it stops working.
+#
+# The image takes a full Maven and Cargo build from scratch, so a pull request
+# runs this only when it touches what the image is built from: the Dockerfile,
+# the Makefile target, the bridge, or the dependencies. Any other change can
+# still break it: the image pins its Rust version while the other workflows
+# use stable, so code or a test can come to need a newer toolchain than the
+# image has. The weekly run reports those.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile.test
+      - .dockerignore
+      - Makefile
+      - bridge/pom.xml
+      - bridge/src/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/dockerfile-test.yml
+  schedule:
+    - cron: "0 6 * * 1" # Weekly on Monday at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerfile-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dockerfile-test:
+    name: Dockerfile.test (build and run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image and run the tests in it
+        run: make bridge-verify

@@ -16,6 +16,8 @@
 #
 # To verify all tests pass:
 #   make bridge-verify
+#
+# CI builds and runs this image in .github/workflows/dockerfile-test.yml.
 # =============================================================================
 
 # ---------------------------------------------------------------------------
@@ -85,25 +87,30 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 
 # Create minimal stub sources so `cargo fetch` resolves all dependencies.
-# These will be overwritten in the next COPY, but the dependency layer is cached.
+# The project copy below overwrites them, but the dependency layer is cached.
 RUN mkdir -p src && \
     echo 'pub fn _stub() {}' > src/lib.rs && \
     echo 'fn main() {}' > src/main.rs && \
     cargo fetch
 
-# -- Layer 2: Copy the bridge JAR and golden file --
+# -- Layer 2: Copy the whole project --
+# Tests read files from all over the repository: `include_str!` of the README,
+# SPEC.md, docs/ and examples/ at compile time, fixtures at run time. Copying
+# everything that `.dockerignore` lets through means a test that starts to
+# read another file needs no change here.
+COPY . .
+
+# -- Layer 3: Copy the bridge JAR and golden file --
+# After the project copy, so the golden file generated in stage 1 replaces the
+# committed one (`make bridge-generate` extracts it from here).
 COPY --from=bridge-build /build/bridge/target/liquibase-bridge-1.0.0.jar bridge/target/liquibase-bridge-1.0.0.jar
 COPY --from=bridge-build /build/bridge/src/test/resources/fixtures/full-changelog.expected.json bridge/src/test/resources/fixtures/full-changelog.expected.json
-
-# -- Layer 3: Copy the full Rust project source --
-COPY src/ src/
-COPY tests/ tests/
 
 # -- Layer 4: Build (compile check) including bridge-tests feature --
 RUN cargo build --tests --features bridge-tests 2>&1
 
 # -- Layer 5: Run all tests and clippy --
-# Snapshots are already committed in the repo and copied via COPY tests/ above,
-# so we run in verify mode (no INSTA_UPDATE).
+# Snapshots are already committed in the repo and copied with the project
+# above, so we run in verify mode (no INSTA_UPDATE).
 ENV PG_LINT_LIQUIBASE_PATH=/usr/local/bin/liquibase
 CMD ["sh", "-c", "cargo test --features bridge-tests && cargo clippy -- -D warnings"]
