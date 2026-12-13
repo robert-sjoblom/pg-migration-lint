@@ -2,16 +2,21 @@ package com.pgmigrationlint;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import liquibase.GlobalConfiguration;
 import liquibase.Scope;
 import liquibase.change.Change;
 import liquibase.change.ChangeFactory;
+import liquibase.change.core.ExecuteShellCommandChange;
 import liquibase.change.core.RawSQLChange;
+import liquibase.change.custom.CustomChangeWrapper;
 import liquibase.changelog.ChangeLogParameters;
 import liquibase.changelog.ChangeSet;
 import liquibase.changelog.DatabaseChangeLog;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
 import liquibase.database.OfflineConnection;
+import liquibase.executor.ExecutorService;
+import liquibase.executor.LoggingExecutor;
 import liquibase.parser.ChangeLogParser;
 import liquibase.parser.ChangeLogParserFactory;
 import liquibase.resource.CompositeResourceAccessor;
@@ -25,6 +30,7 @@ import liquibase.statement.SqlStatement;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -61,8 +67,15 @@ import java.util.stream.Collectors;
  * changeset that is not found in its file has xml_line 1; unless it is an
  * XML one, all its statements are then on that line, see layOutSql.
  *
+ * The bridge only reads changelogs and generates SQL. It runs nothing a
+ * changelog names: see withNothingRun, generateSqlAsUpdateSqlDoes,
+ * isNeverRun and RefusingChangeLogParameters. Preconditions are parsed and
+ * never checked.
+ *
  * Exits 2 on an argument it does not know or that lacks its value, so that a
- * caller passing an option of a later release is told, not ignored.
+ * caller passing an option of a later release is told, not ignored. Exits 3
+ * (REFUSED_EXIT_STATUS) when it refuses the changelog, and 1 on every other
+ * failure.
  *
  * Output: JSON array to stdout matching the format expected by pg-migration-lint's
  * BridgeChangeset struct.
@@ -74,6 +87,18 @@ public class LiquibaseBridge {
      * paths. The caller reads it as proof that this bridge knows them.
      */
     static final String SEARCH_PATHS_LINE_START = "Search paths: ";
+
+    /** Why an executeCommand or customChange change is skipped, on its stderr line. */
+    static final String NEVER_RUN =
+        "the bridge does not run commands or custom code of a changelog; the change has no SQL";
+
+    /**
+     * The exit status of a run that refused its changelog: it holds something
+     * the bridge will not do (see refusalIn). The caller reads the status as
+     * "do not hand this changelog to another loader"; every other failure
+     * exits 1. Bridges from before the refusals existed never exit with it.
+     */
+    static final int REFUSED_EXIT_STATUS = 3;
 
     static final String USAGE =
         "Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...";
@@ -107,9 +132,42 @@ public class LiquibaseBridge {
                 System.err.println(SEARCH_PATHS_LINE_START
                     + String.join(", ", arguments.searchPaths));
             }
+            String refusal = refusalIn(e);
+            if (refusal != null) {
+                System.err.println("Error processing changelog: " + refusal);
+                System.exit(REFUSED_EXIT_STATUS);
+                return;
+            }
             System.err.println("Error processing changelog: " + e.getMessage());
             e.printStackTrace(System.err);
             System.exit(1);
+        }
+    }
+
+    /**
+     * Why the bridge refused the changelog, on one line, when the failure is
+     * such a refusal, also one that Liquibase's exceptions wrap: a value of
+     * the form `text!{class}` or the filter class of an includeAll. Null for
+     * every other failure.
+     */
+    static String refusalIn(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RefusingChangeLogParameters.RefusedValueException
+                    || cause instanceof FilterClassNotLoadedException) {
+                return cause.getMessage();
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    /** Thrown for the class an includeAll names as its filter; its message is one line. */
+    static final class FilterClassNotLoadedException extends ClassNotFoundException {
+        FilterClassNotLoadedException(String className) {
+            super("the bridge does not load the class '" + className + "' that an includeAll"
+                + " names as its filter; the bridge does not read a changelog that names one");
         }
     }
 
@@ -167,6 +225,139 @@ public class LiquibaseBridge {
 
     static List<ChangesetEntry> processChangelog(String changelogPath, List<String> searchPaths)
             throws Exception {
+        return withNothingRun(() -> entriesOf(changelogPath, searchPaths));
+    }
+
+    /**
+     * Runs the bridge's work so that nothing a changelog names is run, under
+     * settings that neither the environment (LIQUIBASE_* variables), system
+     * properties nor a changelog can loosen, as a value in the Scope outranks
+     * every other source Liquibase reads:
+     *
+     * - XML is parsed securely (no remote lookups for entities and schemas);
+     * - no change is told to execute;
+     * - Liquibase's customChange, which constructs the class the changelog
+     *   names while it is parsed, is replaced by CustomChangeNotLoaded;
+     * - the thread's context class loader, by which Liquibase loads the
+     *   class an includeAll names as its filter or resourceComparator, loads
+     *   no class. Liquibase's own classes come from the loader in the Scope.
+     *
+     * These are not layers over one another. Only the command of an
+     * executeCommand is stopped more than once: by the setting here, by the
+     * logging executor (generateSqlAsUpdateSqlDoes) and by isNeverRun, each
+     * enough alone. The class of a customChange is kept from being
+     * constructed by the stand-in alone, the class of an includeAll by the
+     * class loader alone, and the class of a `text!{class}` value by
+     * RefusingChangeLogParameters alone.
+     */
+    static <T> T withNothingRun(Scope.ScopedRunnerWithReturn<T> work) throws Exception {
+        Thread thread = Thread.currentThread();
+        ClassLoader classLoader = thread.getContextClassLoader();
+        Map<String, Object> settings = new HashMap<>();
+        settings.put(GlobalConfiguration.SECURE_PARSING.getKey(), Boolean.TRUE);
+        settings.put(Change.SHOULD_EXECUTE, Boolean.FALSE);
+        settings.put(Scope.Attr.classLoader.name(), Scope.getCurrentScope().getClassLoader());
+        thread.setContextClassLoader(new ResourcesOnly(classLoader));
+        try {
+            return Scope.child(settings, () -> {
+                ChangeFactory changeFactory =
+                    Scope.getCurrentScope().getSingleton(ChangeFactory.class);
+                changeFactory.unregister(CustomChangeNotLoaded.NAME);
+                changeFactory.register(new CustomChangeNotLoaded());
+                return work.run();
+            });
+        } finally {
+            thread.setContextClassLoader(classLoader);
+        }
+    }
+
+    /**
+     * Serves the resources of the class loader it stands in for and loads no
+     * class. The JDK asks it too, for its XML parser, and goes on without.
+     */
+    private static final class ResourcesOnly extends ClassLoader {
+        ResourcesOnly(ClassLoader resources) {
+            super(resources);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (isAskedBy("determineResourceComparator")) {
+                System.err.println("Warning: the bridge does not load the class '" + name
+                    + "' that an includeAll names as its resourceComparator; the files are"
+                    + " read in Liquibase's standard order");
+            } else if (isAskedBy("handleIncludeAll")) {
+                throw new FilterClassNotLoadedException(name);
+            }
+            throw new ClassNotFoundException(
+                name + " (the bridge loads no class that a changelog names)");
+        }
+
+        /**
+         * Whether the named method of DatabaseChangeLog is what asks for the
+         * class: the innermost of its methods on the stack, as the files of
+         * an includeAll are parsed under handleIncludeAll too.
+         */
+        private static boolean isAskedBy(String methodOfDatabaseChangeLog) {
+            return StackWalker.getInstance().walk(frames -> frames
+                .filter(frame -> DatabaseChangeLog.class.getName().equals(frame.getClassName()))
+                .findFirst()
+                .map(frame -> methodOfDatabaseChangeLog.equals(frame.getMethodName()))
+                .orElse(false));
+        }
+    }
+
+    /**
+     * Registers a logging executor for the database, which is what
+     * `liquibase update-sql` generates SQL under. A change that acts when it
+     * is run against a database (executeCommand starts its command, output
+     * prints its message) only describes itself when the executor is a
+     * logging one. Nothing is written: the SQL is read from the generators.
+     */
+    private static void generateSqlAsUpdateSqlDoes(Database database) {
+        ExecutorService executors = Scope.getCurrentScope().getSingleton(ExecutorService.class);
+        LoggingExecutor logging = new LoggingExecutor(
+            executors.getExecutor("jdbc", database), Writer.nullWriter(), database);
+        executors.setExecutor("jdbc", database, logging);
+        executors.setExecutor("logging", database, logging);
+    }
+
+    /**
+     * An offline PostgreSQL database, so that Liquibase generates SQL without
+     * a database to connect to, with a logging executor registered for it.
+     */
+    static Database offlineDatabase(ResourceAccessor resourceAccessor) throws Exception {
+        OfflineConnection connection = new OfflineConnection(
+                "offline:postgresql?outputLiquibaseSql=none",
+                resourceAccessor
+        );
+        Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(connection);
+        generateSqlAsUpdateSqlDoes(database);
+        return database;
+    }
+
+    /**
+     * Whether the change is one that runs a command or code of the
+     * changelog's choosing. generateStatements is never called for it,
+     * whatever executor is registered.
+     */
+    static boolean isNeverRun(Change change) {
+        return change instanceof ExecuteShellCommandChange
+            || change instanceof CustomChangeWrapper
+            || change instanceof CustomChangeNotLoaded;
+    }
+
+    private static String nameOf(Change change) {
+        try {
+            return Scope.getCurrentScope().getSingleton(ChangeFactory.class)
+                .getChangeMetaData(change).getName();
+        } catch (RuntimeException e) {
+            return change.getClass().getSimpleName();
+        }
+    }
+
+    private static List<ChangesetEntry> entriesOf(String changelogPath, List<String> searchPaths)
+            throws Exception {
         File changelogFile = new File(changelogPath).getAbsoluteFile();
         if (!changelogFile.exists()) {
             throw new IllegalArgumentException("Changelog file not found: " + changelogFile);
@@ -188,17 +379,11 @@ public class LiquibaseBridge {
 
         ResourceAccessor resourceAccessor = resourceAccessorOver(resourceRoots);
 
-        // Use an offline PostgreSQL connection so Liquibase can generate SQL
-        // without requiring an actual database.
-        OfflineConnection connection = new OfflineConnection(
-                "offline:postgresql?outputLiquibaseSql=none",
-                resourceAccessor
-        );
-        Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(connection);
+        Database database = offlineDatabase(resourceAccessor);
 
         ChangeLogParser parser = ChangeLogParserFactory.getInstance()
                 .getParser(relativeChangelog, resourceAccessor);
-        ChangeLogParameters parameters = new ChangeLogParameters(database);
+        RefusingChangeLogParameters parameters = new RefusingChangeLogParameters(database);
         DatabaseChangeLog changeLog = parser.parse(relativeChangelog, parameters, resourceAccessor);
 
         List<ChangesetEntry> entries = new ArrayList<>();
@@ -222,10 +407,21 @@ public class LiquibaseBridge {
                 boolean hasSql = false;
                 for (Change change : changes) {
                     List<String> statementsOfChange = new ArrayList<>();
-                    for (SqlStatement statement : change.generateStatements(database)) {
+                    if (isNeverRun(change)) {
+                        System.err.println("Warning: Skipped change '" + nameOf(change)
+                            + "' of changeset '" + changeSet.getId() + "' ("
+                            + changeSet.getFilePath() + "): " + NEVER_RUN);
+                        statementsOfEachChange.add(statementsOfChange);
+                        continue;
+                    }
+                    SqlStatement[] statements = change.generateStatements(database);
+                    for (SqlStatement statement
+                            : statements == null ? SqlStatement.EMPTY_SQL_STATEMENT : statements) {
+                        // A statement that only acts when it is run, such as
+                        // that of an output change, has no SQL: null.
                         Sql[] sqls = SqlGeneratorFactory.getInstance()
                                 .generateSql(statement, database);
-                        for (Sql sql : sqls) {
+                        for (Sql sql : sqls == null ? new Sql[0] : sqls) {
                             statementsOfChange.add(sql.toSql());
                             hasSql = true;
                         }
@@ -276,6 +472,9 @@ public class LiquibaseBridge {
 
                 entries.add(entry);
             } catch (Exception e) {
+                if (refusalIn(e) != null) {
+                    throw e;
+                }
                 skippedCount++;
                 System.err.println("Warning: Skipped changeset '"
                     + changeSet.getId() + "' (" + changeSet.getFilePath()
@@ -458,12 +657,12 @@ public class LiquibaseBridge {
      * replaced, or the text itself when Liquibase refuses to expand it.
      */
     private static String withPropertiesFilledIn(
-            String text, ChangeLogParameters parameters, DatabaseChangeLog changeLog) {
+            String text, RefusingChangeLogParameters parameters, DatabaseChangeLog changeLog) {
         if (!text.contains("${")) {
             return text;
         }
         try {
-            return parameters.expandExpressions(text, changeLog);
+            return parameters.filledIn(text, changeLog);
         } catch (Exception e) {
             return text;
         }
