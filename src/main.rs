@@ -43,7 +43,7 @@ use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
 use pg_migration_lint::rules::{Rule, RuleId, WrittenRuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
-use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions};
+use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
 use pg_migration_lint::{Config, Finding, LintPipeline};
 
 /// Default config file name used when --config is not explicitly provided.
@@ -469,7 +469,7 @@ fn lint_history_counting_files(
                     String::new()
                 }
             };
-            let suppressions = parse_suppressions(&source);
+            let suppressions = parse_suppressions_of_file(&source, &unit.source_file);
 
             let suppression_scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
             unit_findings.retain(|f| {

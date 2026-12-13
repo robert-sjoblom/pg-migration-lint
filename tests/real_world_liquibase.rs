@@ -288,14 +288,14 @@ mod bridge {
     }
 
     #[test]
-    fn the_changesets_of_one_formatted_sql_file_are_all_reported_at_line_one() {
+    fn the_changesets_of_one_formatted_sql_file_are_each_reported_at_the_line_of_their_statement() {
         assert_eq!(
             reported("025-index-loans.sql"),
             [
-                (RuleId::Pgm001, 1),
-                (RuleId::Pgm001, 1),
-                (RuleId::Pgm402, 1),
-                (RuleId::Pgm402, 1),
+                (RuleId::Pgm001, 4),
+                (RuleId::Pgm001, 7),
+                (RuleId::Pgm402, 4),
+                (RuleId::Pgm402, 7),
             ]
         );
     }

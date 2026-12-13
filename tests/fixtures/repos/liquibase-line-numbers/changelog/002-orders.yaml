@@ -1,0 +1,54 @@
+databaseChangeLog:
+  - changeSet:
+      id: create-orders
+      author: alice
+      changes:
+        - createTable:
+            tableName: orders
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+                  constraints:
+                    primaryKey: true
+              - column:
+                  name: account_id
+                  type: bigint
+
+  # orders are listed per account
+  - changeSet:
+      id: index-and-constrain-orders
+      author: alice
+      changes:
+        - createIndex:
+            indexName: orders_account_idx
+            tableName: orders
+            columns:
+              - column:
+                  name: account_id
+        - addForeignKeyConstraint:
+            constraintName: orders_account_fk
+            baseTableName: orders
+            baseColumnNames: account_id
+            referencedTableName: accounts
+            referencedColumnNames: id
+        - sql:
+            sql: |
+              CREATE INDEX orders_id_account_idx ON orders (id, account_id);
+              DROP INDEX orders_id_account_idx;
+
+  - changeSet:
+      id: index-customers-city
+      author: carol
+      changes:
+        - createIndex:
+            indexName: customers_city_idx
+            tableName: customers
+            columns:
+              - column:
+                  name: city
+        - sql:
+            sql: |
+              -- city and name are filtered together
+              CREATE INDEX customers_city_name_idx
+                  ON customers (city, name);

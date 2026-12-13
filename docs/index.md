@@ -11,7 +11,7 @@ Static analysis for PostgreSQL migration files. Catches unsafe DDL, type anti-pa
 
 - [Rule Reference](rules) -- all 47 lint rules with examples and fixes (PGM108 and PGM401-PGM403 are opt-in, off by default)
 - [GitHub Actions Integration](github-actions) -- the GitHub Action for PR review comments, and SARIF upload to Code Scanning
-- [Liquibase XML Support](liquibase) -- bridge JAR and update-sql configuration
+- [Liquibase Support](liquibase) -- bridge JAR and update-sql configuration
 - [GitHub Repository](https://github.com/robert-sjoblom/pg-migration-lint)
 
 ## Installation

@@ -5,11 +5,14 @@
 //! - SQL: `-- pgm-lint:suppress-file PGM001,PGM501` - suppress entire file
 //! - XML: `<!-- pgm-lint:suppress PGM001 -->` - suppress the changeset it stands above or in
 //! - XML: `<!-- pgm-lint:suppress-file PGM001,PGM501 -->` - suppress entire file
+//! - YAML: `# pgm-lint:suppress PGM001` - suppress the changeset or the change it stands above
+//! - YAML: `# pgm-lint:suppress-file PGM001,PGM501` - suppress entire file
 
 use crate::input::without_byte_order_mark;
 use std::{
     collections::{HashMap, HashSet},
     ops::RangeInclusive,
+    path::Path,
     str::FromStr,
 };
 
@@ -24,16 +27,34 @@ pub struct Suppressions {
     /// Rules suppressed for a specific line (the statement after the comment).
     /// Key: line number of the statement (not the comment).
     line_level: HashMap<usize, HashSet<RuleId>>,
+
+    /// Rules suppressed for a line that only a unit placed on its changeset's
+    /// line reads ([`SuppressionScope::StatementOrChangeset`]): a
+    /// `--changeset` line of a formatted SQL changelog, and the lines of the
+    /// YAML node under a `#` directive. A unit whose loader does not know
+    /// the changeset's line has finding lines counted from the changeset,
+    /// which would meet these lines by accident.
+    changelog_line_level: HashMap<usize, HashSet<RuleId>>,
 }
 
 impl Suppressions {
     /// Return all distinct rule IDs referenced by any suppression directive.
     pub fn rule_ids(&self) -> HashSet<RuleId> {
         let mut ids: HashSet<RuleId> = self.file_level.iter().cloned().collect();
-        for rules in self.line_level.values() {
+        for rules in self
+            .line_level
+            .values()
+            .chain(self.changelog_line_level.values())
+        {
             ids.extend(rules.iter());
         }
         ids
+    }
+
+    fn is_suppressed_on_a_changelog_line(&self, rule_id: RuleId, line: usize) -> bool {
+        self.changelog_line_level
+            .get(&line)
+            .is_some_and(|rules| rules.contains(&rule_id))
     }
 
     /// Check if a rule is suppressed at a given line.
@@ -59,6 +80,9 @@ impl Suppressions {
     /// In a [`SuppressionScope::Changeset`] the finding's own line is not
     /// looked at: a next-statement directive that targets any line of the
     /// changeset covers every finding of the changeset.
+    /// In a [`SuppressionScope::StatementOrChangeset`] a directive covers the
+    /// finding on the line it targets, and every finding of the changeset
+    /// when it targets the line that opens the changeset.
     pub fn is_suppressed_in(
         &self,
         rule_id: RuleId,
@@ -67,6 +91,11 @@ impl Suppressions {
     ) -> bool {
         match scope {
             SuppressionScope::Statement => self.is_suppressed(rule_id, finding_line),
+            SuppressionScope::StatementOrChangeset { changeset_line } => {
+                self.is_suppressed(rule_id, finding_line)
+                    || self.is_suppressed_on_a_changelog_line(rule_id, finding_line)
+                    || self.is_suppressed_on_a_changelog_line(rule_id, *changeset_line)
+            }
             SuppressionScope::Changeset(lines) => {
                 self.file_level.contains(&rule_id)
                     || self.line_level.iter().any(|(target_line, rules)| {
@@ -88,6 +117,15 @@ pub enum SuppressionScope {
     /// statements Liquibase generated, not lines of the XML, so they cannot
     /// be matched against the line a directive targets.
     Changeset(RangeInclusive<usize>),
+    /// The statement on the line the directive targets, as in
+    /// [`Statement`](Self::Statement), or every finding of the Liquibase
+    /// formatted SQL, YAML or JSON changeset that opens on `changeset_line`
+    /// when the directive targets that line. The lines of such a unit's
+    /// findings are lines of the source file.
+    StatementOrChangeset {
+        /// The `--changeset` line, or the line of the `changeSet` key.
+        changeset_line: usize,
+    },
 }
 
 impl SuppressionScope {
@@ -100,12 +138,32 @@ impl SuppressionScope {
     /// several lines (the bridge reports the line of the `id` attribute). The
     /// scope runs from the `<changeSet` line through the line that closes the
     /// element, or to the line before the next `<changeSet>` when no closing
-    /// tag comes first. Anything else is [`SuppressionScope::Statement`]: a
-    /// plain SQL file, or a Liquibase unit whose changeset line is not known.
+    /// tag comes first.
+    ///
+    /// It is [`SuppressionScope::StatementOrChangeset`] when that line opens
+    /// a changeset of another Liquibase format: a `--changeset` line of a
+    /// formatted SQL changelog, or the line of a `changeSet` key in YAML or
+    /// JSON.
+    ///
+    /// Anything else is [`SuppressionScope::Statement`]: a plain SQL file, or
+    /// a Liquibase unit whose changeset line is not known.
     pub fn of_unit(source: &str, unit_line: usize) -> Self {
-        let lines: Vec<&str> = source.lines().collect();
+        let lines: Vec<&str> = without_byte_order_mark(source).lines().collect();
         let Some(opening_index) = changeset_opening_tag_index(&lines, unit_line) else {
-            return Self::Statement;
+            let unit_text = unit_line
+                .checked_sub(1)
+                .and_then(|index| lines.get(index))
+                .map_or("", |line| line.trim());
+            let opens_a_changeset = (is_formatted_sql_changelog(&lines)
+                && opens_a_formatted_sql_changeset(unit_text))
+                || names_a_yaml_change_set(unit_text);
+            return if opens_a_changeset {
+                Self::StatementOrChangeset {
+                    changeset_line: unit_line,
+                }
+            } else {
+                Self::Statement
+            };
         };
         let opening_line = opening_index + 1;
         if lines[opening_index].contains(CHANGESET_CLOSE) {
@@ -146,6 +204,84 @@ fn changeset_opening_tag_index(lines: &[&str], unit_line: usize) -> Option<usize
         }
     }
     None
+}
+
+/// Whether the lines are those of a Liquibase formatted SQL changelog: the
+/// first line that is not blank is the `--liquibase formatted sql` header.
+fn is_formatted_sql_changelog(lines: &[&str]) -> bool {
+    lines
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .and_then(|header| header.strip_prefix("--"))
+        .map(|header| header.trim_start().to_ascii_lowercase())
+        .and_then(|header| {
+            header
+                .strip_prefix("liquibase")
+                .map(|rest| rest.trim_start().starts_with("formatted"))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether a trimmed line of a formatted SQL changelog opens a changeset:
+/// `--changeset author:id`, in any letter case.
+fn opens_a_formatted_sql_changeset(trimmed: &str) -> bool {
+    let Some(after_dashes) = trimmed.strip_prefix("--") else {
+        return false;
+    };
+    let after_dashes = after_dashes.trim_start();
+    const KEYWORD: &str = "changeset";
+    after_dashes
+        .get(..KEYWORD.len())
+        .is_some_and(|keyword| keyword.eq_ignore_ascii_case(KEYWORD))
+        && after_dashes[KEYWORD.len()..].starts_with(char::is_whitespace)
+}
+
+/// Whether a trimmed line holds the `changeSet` key of a YAML or JSON
+/// changelog: `- changeSet:`, `changeSet:` or `"changeSet": {`.
+fn names_a_yaml_change_set(trimmed: &str) -> bool {
+    let key = trimmed
+        .strip_prefix('-')
+        .map_or(trimmed, |after_dash| after_dash.trim_start());
+    ["changeSet", "\"changeSet\"", "'changeSet'"]
+        .iter()
+        .filter_map(|written| key.strip_prefix(written))
+        .any(|after_key| after_key.trim_start().starts_with(':'))
+}
+
+/// The comments a file's suppression directives are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommentSyntax {
+    /// `-- ...` and single-line `<!-- ... -->`: SQL files and XML changelogs.
+    SqlAndXml,
+    /// `# ...` as well: a YAML changelog, whose `sql` changes can hold SQL
+    /// comments too.
+    Yaml,
+}
+
+impl CommentSyntax {
+    fn of_file(file: &Path) -> Self {
+        let is_yaml = file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml")
+            });
+        if is_yaml { Self::Yaml } else { Self::SqlAndXml }
+    }
+
+    fn is_comment_line(self, trimmed: &str) -> bool {
+        is_comment_line(trimmed) || (self == Self::Yaml && trimmed.starts_with('#'))
+    }
+
+    fn directive_in(self, trimmed: &str) -> Option<Directive<'_>> {
+        extract_directive(trimmed).or_else(|| {
+            (self == Self::Yaml)
+                .then(|| trimmed.strip_prefix('#'))
+                .flatten()
+                .and_then(|body| parse_directive_body(body.trim()))
+        })
+    }
 }
 
 /// The kind of suppression directive found in a comment.
@@ -233,71 +369,183 @@ fn multi_line_xml_comment_end(lines: &[&str], index: usize) -> Option<usize> {
 /// Supports both SQL-style (`-- pgm-lint:...`) and XML-style
 /// (`<!-- pgm-lint:... -->`) single-line comments. A next-statement
 /// directive targets the next line that is not empty and not in a comment;
-/// a multi-line XML comment is skipped like a single-line one. Must be
-/// called before IR parsing (operates on raw text). A UTF-8 byte order mark
-/// at the start of the text is skipped, so a directive on the first line is
-/// read.
+/// a multi-line XML comment is skipped like a single-line one. In a
+/// Liquibase formatted SQL changelog a `--changeset` line is not passed over
+/// as a comment: a directive directly above it targets it, which
+/// [`SuppressionScope::StatementOrChangeset`] reads as the whole changeset.
+/// Must be called before IR parsing (operates on raw text). A UTF-8 byte
+/// order mark at the start of the text is skipped, so a directive on the
+/// first line is read.
 pub fn parse_suppressions(source: &str) -> Suppressions {
+    parse_suppressions_written_as(source, CommentSyntax::SqlAndXml)
+}
+
+/// Parse the suppression comments of the migration file `file`, whose text
+/// is `source`, as [`parse_suppressions`] does. In a YAML file (`.yaml`,
+/// `.yml`) a directive may also be a `#` comment
+/// (`# pgm-lint:suppress PGM001`), and `#` comments are passed over on the
+/// way to the line a directive targets.
+pub fn parse_suppressions_of_file(source: &str, file: &Path) -> Suppressions {
+    parse_suppressions_written_as(source, CommentSyntax::of_file(file))
+}
+
+fn parse_suppressions_written_as(source: &str, syntax: CommentSyntax) -> Suppressions {
     let mut suppressions = Suppressions::default();
     let lines: Vec<&str> = without_byte_order_mark(source).lines().collect();
+    let is_formatted_sql = is_formatted_sql_changelog(&lines);
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-
-        if let Some(directive) = extract_directive(trimmed) {
-            match directive {
-                Directive::File(rules_str) => {
-                    for rule_id in rules_str.split(',') {
-                        let rule_id = rule_id.trim();
-                        match WrittenRuleId::from_str(rule_id) {
-                            Ok(WrittenRuleId::Existing(rule_id)) => {
-                                suppressions.file_level.insert(rule_id);
-                            }
-                            Ok(WrittenRuleId::Removed(_)) => {}
-                            Err(_) => eprintln!(
-                                "Warning: unknown rule '{rule_id}' in suppress-file comment, ignoring"
-                            ),
-                        }
-                    }
+        let Some(directive) = syntax.directive_in(trimmed) else {
+            continue;
+        };
+        match directive {
+            Directive::File(rules_str) => {
+                let rules = rules_written_in(rules_str, "suppress-file comment");
+                suppressions.file_level.extend(rules);
+            }
+            Directive::NextStatement(rules_str) => {
+                let rules = rules_written_in(rules_str, "suppression comment");
+                let is_yaml_comment = syntax == CommentSyntax::Yaml && trimmed.starts_with('#');
+                let targets = targets_of_the_directive(&lines, idx, syntax, is_formatted_sql);
+                let (statement_index, changelog_indexes) = if is_yaml_comment {
+                    (None, targets.yaml_node_indexes(&lines, syntax))
+                } else {
+                    (
+                        targets.next_line_index,
+                        targets.changeset_line_index.into_iter().collect(),
+                    )
+                };
+                if let Some(target_index) = statement_index {
+                    suppressions
+                        .line_level
+                        .entry(target_index + 1)
+                        .or_default()
+                        .extend(rules.iter().copied());
                 }
-                Directive::NextStatement(rules_str) => {
-                    let mut multi_line_comment_end = None;
-                    for (next_idx, next_line_raw) in lines.iter().enumerate().skip(idx + 1) {
-                        if multi_line_comment_end.is_some_and(|end| next_idx <= end) {
-                            continue;
-                        }
-                        let next_line = next_line_raw.trim();
-                        multi_line_comment_end = multi_line_xml_comment_end(&lines, next_idx);
-                        if multi_line_comment_end.is_some() {
-                            continue;
-                        }
-                        if !next_line.is_empty() && !is_comment_line(next_line) {
-                            // Statement line is 1-based
-                            let statement_line = next_idx + 1;
-                            let rule_set =
-                                suppressions.line_level.entry(statement_line).or_default();
-
-                            for rule_id in rules_str.split(',') {
-                                let rule_id = rule_id.trim();
-                                match WrittenRuleId::from_str(rule_id) {
-                                    Ok(WrittenRuleId::Existing(rule_id)) => {
-                                        rule_set.insert(rule_id);
-                                    }
-                                    Ok(WrittenRuleId::Removed(_)) => {}
-                                    Err(_) => eprintln!(
-                                        "Warning: unknown rule '{rule_id}' in suppression comment, ignoring"
-                                    ),
-                                }
-                            }
-                            break;
-                        }
-                    }
+                for target_index in changelog_indexes {
+                    suppressions
+                        .changelog_line_level
+                        .entry(target_index + 1)
+                        .or_default()
+                        .extend(rules.iter().copied());
                 }
             }
         }
     }
 
     suppressions
+}
+
+/// The rules a directive lists. A removed rule is left out silently, an
+/// unknown one with a warning on stderr that names the kind of comment.
+fn rules_written_in(rules_str: &str, comment_kind: &str) -> Vec<RuleId> {
+    rules_str
+        .split(',')
+        .filter_map(|rule_id| {
+            let rule_id = rule_id.trim();
+            match WrittenRuleId::from_str(rule_id) {
+                Ok(WrittenRuleId::Existing(rule_id)) => Some(rule_id),
+                Ok(WrittenRuleId::Removed(_)) => None,
+                Err(_) => {
+                    eprintln!("Warning: unknown rule '{rule_id}' in {comment_kind}, ignoring");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// The lines that the next-statement directive on one line targets, as
+/// 0-based indexes.
+#[derive(Debug, Default)]
+struct DirectiveTargets {
+    /// The next line that is not empty and not in a comment.
+    next_line_index: Option<usize>,
+    /// In a formatted SQL changelog, the first `--changeset` line passed
+    /// over on the way to that line.
+    changeset_line_index: Option<usize>,
+}
+
+impl DirectiveTargets {
+    /// Every line of the YAML node that starts on the next line, which is
+    /// what a `#` directive covers: a change's statements are reported on
+    /// several of them.
+    fn yaml_node_indexes(&self, lines: &[&str], syntax: CommentSyntax) -> Vec<usize> {
+        self.next_line_index
+            .into_iter()
+            .flat_map(|first_index| {
+                std::iter::once(first_index).chain(later_line_indexes_of_the_yaml_node(
+                    lines,
+                    first_index,
+                    syntax,
+                ))
+            })
+            .collect()
+    }
+}
+
+fn targets_of_the_directive(
+    lines: &[&str],
+    directive_index: usize,
+    syntax: CommentSyntax,
+    is_formatted_sql: bool,
+) -> DirectiveTargets {
+    let mut targets = DirectiveTargets::default();
+    let mut multi_line_comment_end = None;
+    for (next_idx, next_line_raw) in lines.iter().enumerate().skip(directive_index + 1) {
+        if multi_line_comment_end.is_some_and(|end| next_idx <= end) {
+            continue;
+        }
+        let next_line = next_line_raw.trim();
+        multi_line_comment_end = multi_line_xml_comment_end(lines, next_idx);
+        if multi_line_comment_end.is_some() || next_line.is_empty() {
+            continue;
+        }
+        if syntax.is_comment_line(next_line) {
+            if is_formatted_sql
+                && targets.changeset_line_index.is_none()
+                && opens_a_formatted_sql_changeset(next_line)
+            {
+                targets.changeset_line_index = Some(next_idx);
+            }
+            continue;
+        }
+        targets.next_line_index = Some(next_idx);
+        break;
+    }
+    targets
+}
+
+/// The 0-based indexes of the lines after `first_index` that belong to the
+/// YAML node starting there: those before the next line that is indented no
+/// deeper than it. Blank lines and comment lines do not end the node, and
+/// neither do the items of a sequence written at the indentation of its key
+/// (`changes:` followed by `- createIndex:` in the same column).
+fn later_line_indexes_of_the_yaml_node(
+    lines: &[&str],
+    first_index: usize,
+    syntax: CommentSyntax,
+) -> Vec<usize> {
+    let indentation = |line: &str| line.len() - line.trim_start().len();
+    let is_sequence_item = |trimmed: &str| trimmed == "-" || trimmed.starts_with("- ");
+    let node_indentation = indentation(lines[first_index]);
+    let node_is_a_key = !is_sequence_item(lines[first_index].trim());
+    lines
+        .iter()
+        .enumerate()
+        .skip(first_index + 1)
+        .take_while(|(_, line)| {
+            let trimmed = line.trim();
+            trimmed.is_empty()
+                || syntax.is_comment_line(trimmed)
+                || indentation(line) > node_indentation
+                || (node_is_a_key
+                    && indentation(line) == node_indentation
+                    && is_sequence_item(trimmed))
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 #[cfg(test)]
@@ -915,5 +1163,436 @@ ALTER TABLE foo ADD COLUMN baz int;
 
         assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 2, &scope));
         assert!(!suppressions.is_suppressed_in(RuleId::Pgm001, 3, &scope));
+    }
+
+    const FORMATTED_SQL_CHANGELOG: &str = "\
+--liquibase formatted sql
+
+-- pgm-lint:suppress PGM101
+--changeset dev:create-accounts
+--comment: the accounts table
+CREATE TABLE accounts (id bigint PRIMARY KEY, opened_at timestamp);
+CREATE TABLE notes (id bigint PRIMARY KEY, written_at timestamp);
+
+--changeset dev:index-accounts
+CREATE INDEX accounts_idx ON accounts (id);
+-- pgm-lint:suppress PGM001
+--comment: small table
+CREATE INDEX accounts_opened_idx ON accounts (opened_at);
+";
+
+    #[test]
+    fn a_unit_on_a_formatted_sql_changeset_line_has_statement_or_changeset_scope() {
+        assert_eq!(
+            SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 4),
+            SuppressionScope::StatementOrChangeset { changeset_line: 4 }
+        );
+        assert_eq!(
+            SuppressionScope::of_unit("--LIQUIBASE FORMATTED SQL\n-- ChangeSet dev:1\n", 2),
+            SuppressionScope::StatementOrChangeset { changeset_line: 2 }
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::statement_line(6)]
+    #[case::comment_line(5)]
+    #[case::header_line(1)]
+    fn a_unit_on_another_line_of_a_formatted_sql_changelog_has_statement_scope(
+        #[case] unit_line: usize,
+    ) {
+        assert_eq!(
+            SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, unit_line),
+            SuppressionScope::Statement
+        );
+    }
+
+    #[test]
+    fn a_changeset_comment_in_a_file_without_the_formatted_sql_header_is_a_comment() {
+        let source = "-- pgm-lint:suppress PGM001\n--changeset dev:1\nCREATE INDEX a ON t (a);\n";
+
+        assert_eq!(
+            SuppressionScope::of_unit(source, 2),
+            SuppressionScope::Statement
+        );
+        assert!(parse_suppressions(source).is_suppressed(RuleId::Pgm001, 3));
+    }
+
+    #[test]
+    fn a_comment_above_a_formatted_sql_changeset_line_covers_every_statement_of_it() {
+        let suppressions = parse_suppressions(FORMATTED_SQL_CHANGELOG);
+        let first_changeset = SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 4);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm101, 6, &first_changeset));
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm101, 7, &first_changeset));
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm502, 6, &first_changeset));
+    }
+
+    #[test]
+    fn a_comment_above_a_formatted_sql_changeset_line_does_not_cover_the_next_changeset() {
+        let suppressions = parse_suppressions(FORMATTED_SQL_CHANGELOG);
+        let second_changeset = SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 9);
+
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm101, 10, &second_changeset));
+    }
+
+    #[test]
+    fn a_comment_above_a_statement_of_a_formatted_sql_changeset_covers_that_statement_only() {
+        let suppressions = parse_suppressions(FORMATTED_SQL_CHANGELOG);
+        let second_changeset = SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 9);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 13, &second_changeset));
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm001, 10, &second_changeset));
+    }
+
+    const YAML_CHANGELOG: &str = "\
+databaseChangeLog:
+  # pgm-lint:suppress PGM101
+  # the accounts table
+  - changeSet:
+      id: create-accounts
+      author: dev
+      changes:
+        - createTable:
+            tableName: accounts
+        - createTable:
+            tableName: notes
+  - changeSet:
+      id: index-accounts
+      author: dev
+      changes:
+        - createIndex:
+            indexName: accounts_idx
+        # pgm-lint:suppress PGM001
+
+        - createIndex:
+            indexName: accounts_opened_idx
+        - sql:
+            sql: |
+              -- pgm-lint:suppress PGM001
+              CREATE INDEX accounts_id_idx ON accounts (id);
+";
+
+    fn yaml_suppressions() -> Suppressions {
+        parse_suppressions_of_file(YAML_CHANGELOG, Path::new("db/changelog/001-accounts.yaml"))
+    }
+
+    #[rstest::rstest]
+    #[case::yaml("  - changeSet:", 1)]
+    #[case::yaml_without_a_dash("    changeSet :", 1)]
+    #[case::json("    {\n      \"changeSet\": {", 2)]
+    fn a_unit_on_the_line_of_a_change_set_key_has_statement_or_changeset_scope(
+        #[case] source: &str,
+        #[case] unit_line: usize,
+    ) {
+        assert_eq!(
+            SuppressionScope::of_unit(source, unit_line),
+            SuppressionScope::StatementOrChangeset {
+                changeset_line: unit_line
+            }
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::another_key("  - changeSetId: 4")]
+    #[case::a_value("      id: changeSet")]
+    #[case::a_change("        - createTable:")]
+    fn a_unit_on_another_yaml_line_has_statement_scope(#[case] source: &str) {
+        assert_eq!(
+            SuppressionScope::of_unit(source, 1),
+            SuppressionScope::Statement
+        );
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_change_set_covers_every_change_of_it() {
+        let suppressions = yaml_suppressions();
+        let first_changeset = SuppressionScope::of_unit(YAML_CHANGELOG, 4);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm101, 8, &first_changeset));
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm101, 10, &first_changeset));
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_change_set_does_not_cover_the_next_change_set() {
+        let suppressions = yaml_suppressions();
+        let second_changeset = SuppressionScope::of_unit(YAML_CHANGELOG, 12);
+
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm101, 16, &second_changeset));
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_change_covers_that_change_only() {
+        let suppressions = yaml_suppressions();
+        let second_changeset = SuppressionScope::of_unit(YAML_CHANGELOG, 12);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 20, &second_changeset));
+        assert!(!suppressions.is_suppressed_in(RuleId::Pgm001, 16, &second_changeset));
+    }
+
+    #[test]
+    fn a_sql_comment_above_a_statement_of_a_yaml_sql_change_covers_that_statement() {
+        let suppressions = yaml_suppressions();
+        let second_changeset = SuppressionScope::of_unit(YAML_CHANGELOG, 12);
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 25, &second_changeset));
+    }
+
+    #[test]
+    fn a_yaml_file_level_comment_covers_the_file() {
+        let source = format!("# pgm-lint:suppress-file PGM502\n{YAML_CHANGELOG}");
+        let suppressions = parse_suppressions_of_file(&source, Path::new("changes.YML"));
+
+        assert!(suppressions.is_suppressed(RuleId::Pgm502, 9));
+    }
+
+    #[rstest::rstest]
+    #[case::sql("db/001.sql")]
+    #[case::xml("db/001.xml")]
+    #[case::json("db/001.json")]
+    #[case::no_extension("db/001")]
+    fn a_hash_comment_is_a_directive_in_a_yaml_file_only(#[case] file: &str) {
+        let source = "# pgm-lint:suppress-file PGM502\n# pgm-lint:suppress PGM001\nCREATE INDEX a ON t (a);\n";
+
+        let suppressions = parse_suppressions_of_file(source, Path::new(file));
+
+        assert!(!suppressions.is_suppressed(RuleId::Pgm502, 3));
+        assert!(!suppressions.is_suppressed(RuleId::Pgm001, 3));
+    }
+
+    #[test]
+    fn a_comment_above_a_changeset_line_covers_the_next_statement_of_a_unit_with_statement_scope() {
+        let suppressions = parse_suppressions(FORMATTED_SQL_CHANGELOG);
+        let unit_of_a_loader_without_changeset_lines =
+            SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 1);
+
+        assert_eq!(
+            unit_of_a_loader_without_changeset_lines,
+            SuppressionScope::Statement
+        );
+        assert!(suppressions.is_suppressed_in(
+            RuleId::Pgm101,
+            6,
+            &unit_of_a_loader_without_changeset_lines
+        ));
+        assert!(!suppressions.is_suppressed_in(
+            RuleId::Pgm101,
+            7,
+            &unit_of_a_loader_without_changeset_lines
+        ));
+    }
+
+    const YAML_SQL_CHANGES: &str = "\
+databaseChangeLog:
+  - changeSet:
+      id: index-accounts
+      author: dev
+      changes:
+        # pgm-lint:suppress PGM001
+        - sql:
+            sql: CREATE INDEX accounts_a_idx ON accounts (a)
+        - sql:
+            sql: CREATE INDEX accounts_b_idx ON accounts (b)
+        # pgm-lint:suppress PGM001
+        - sql:
+            stripComments: true
+            sql: |
+              CREATE INDEX accounts_c_idx ON accounts (c);
+
+              CREATE INDEX accounts_d_idx ON accounts (d);
+        - sql:
+            # pgm-lint:suppress PGM001
+            sql: CREATE INDEX accounts_e_idx ON accounts (e)
+            comment: looked up by e
+        - createIndex:
+            indexName: accounts_f_idx
+        # pgm-lint:suppress PGM001
+
+  # the next changeset
+  - changeSet:
+      id: index-notes
+      author: dev
+      changes:
+        - createIndex:
+            indexName: notes_idx
+        - createIndex:
+            indexName: notes_other_idx
+  - changeSet:
+      id: index-drafts
+      author: dev
+      changes:
+        - createIndex:
+            indexName: drafts_idx
+";
+
+    fn lines_of_yaml_sql_changes_suppressed_for_pgm001() -> Vec<usize> {
+        let suppressions =
+            parse_suppressions_of_file(YAML_SQL_CHANGES, Path::new("db/changelog/changes.yaml"));
+        let a_change_set_no_comment_stands_above =
+            SuppressionScope::StatementOrChangeset { changeset_line: 2 };
+        (1..=YAML_SQL_CHANGES.lines().count())
+            .filter(|line| {
+                suppressions.is_suppressed_in(
+                    RuleId::Pgm001,
+                    *line,
+                    &a_change_set_no_comment_stands_above,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_change_covers_every_line_of_that_change_and_no_other() {
+        let suppressed = lines_of_yaml_sql_changes_suppressed_for_pgm001();
+
+        for line_of_a_change_under_a_comment in [7, 8, 12, 13, 14, 15, 16, 17] {
+            assert!(
+                suppressed.contains(&line_of_a_change_under_a_comment),
+                "line {line_of_a_change_under_a_comment}: {suppressed:?}"
+            );
+        }
+        for line_of_a_change_without_a_comment in [9, 10, 22, 23] {
+            assert!(
+                !suppressed.contains(&line_of_a_change_without_a_comment),
+                "line {line_of_a_change_without_a_comment}: {suppressed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_key_of_a_change_covers_that_key_only() {
+        let suppressed = lines_of_yaml_sql_changes_suppressed_for_pgm001();
+
+        assert!(suppressed.contains(&20), "{suppressed:?}");
+        assert!(!suppressed.contains(&18), "{suppressed:?}");
+        assert!(!suppressed.contains(&21), "{suppressed:?}");
+    }
+
+    #[test]
+    fn a_yaml_comment_left_at_the_end_of_a_change_set_covers_the_next_change_set_whole() {
+        let suppressed = lines_of_yaml_sql_changes_suppressed_for_pgm001();
+
+        for line_of_the_next_change_set in 27..=34 {
+            assert!(
+                suppressed.contains(&line_of_the_next_change_set),
+                "line {line_of_the_next_change_set}: {suppressed:?}"
+            );
+        }
+        for line_of_the_change_set_after_it in 35..=40 {
+            assert!(
+                !suppressed.contains(&line_of_the_change_set_after_it),
+                "line {line_of_the_change_set_after_it}: {suppressed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sql_comment_in_a_yaml_file_covers_the_next_line_only() {
+        let source = "\
+        - sql:
+            sql: |
+              -- pgm-lint:suppress PGM001
+              CREATE INDEX accounts_a_idx
+                  ON accounts (a);
+              CREATE INDEX accounts_b_idx ON accounts (b);
+";
+        let suppressions = parse_suppressions_of_file(source, Path::new("changes.yaml"));
+
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 4));
+        assert!(!suppressions.is_suppressed(RuleId::Pgm001, 5));
+        assert!(!suppressions.is_suppressed(RuleId::Pgm001, 6));
+    }
+
+    #[test]
+    fn a_changeset_line_under_a_comment_is_no_target_for_a_unit_without_a_changeset_line() {
+        let suppressions = parse_suppressions(FORMATTED_SQL_CHANGELOG);
+        let unit_numbered_from_its_changeset =
+            SuppressionScope::of_unit(FORMATTED_SQL_CHANGELOG, 1);
+
+        assert_eq!(
+            unit_numbered_from_its_changeset,
+            SuppressionScope::Statement
+        );
+        assert!(!suppressions.is_suppressed_in(
+            RuleId::Pgm101,
+            4,
+            &unit_numbered_from_its_changeset
+        ));
+    }
+
+    #[test]
+    fn a_yaml_hash_comment_covers_no_line_for_a_unit_without_a_changeset_line() {
+        let suppressions =
+            parse_suppressions_of_file(YAML_SQL_CHANGES, Path::new("db/changelog/changes.yaml"));
+
+        let suppressed: Vec<usize> = (1..=YAML_SQL_CHANGES.lines().count())
+            .filter(|line| {
+                suppressions.is_suppressed_in(RuleId::Pgm001, *line, &SuppressionScope::Statement)
+            })
+            .collect();
+
+        assert_eq!(suppressed, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_sql_comment_in_a_yaml_sql_change_covers_the_next_line_for_a_unit_without_a_changeset_line()
+    {
+        let suppressions = yaml_suppressions();
+
+        assert!(suppressions.is_suppressed_in(RuleId::Pgm001, 25, &SuppressionScope::Statement));
+    }
+
+    const YAML_WITH_SEQUENCES_AT_THE_INDENTATION_OF_THEIR_KEYS: &str = "\
+databaseChangeLog:
+# pgm-lint:suppress PGM101
+- changeSet:
+    id: index-accounts
+    author: dev
+    # pgm-lint:suppress PGM001
+    changes:
+    - createIndex:
+        indexName: accounts_a_idx
+    - createIndex:
+        indexName: accounts_b_idx
+    rollback:
+    - dropIndex:
+        indexName: accounts_a_idx
+- changeSet:
+    id: index-notes
+    author: dev
+    changes:
+    - createIndex:
+        indexName: notes_a_idx
+    # pgm-lint:suppress PGM001
+    - createIndex:
+        indexName: notes_b_idx
+    - createIndex:
+        indexName: notes_c_idx
+";
+
+    fn lines_with_sequences_at_the_indentation_of_their_keys_suppressed(
+        rule: RuleId,
+    ) -> Vec<usize> {
+        let source = YAML_WITH_SEQUENCES_AT_THE_INDENTATION_OF_THEIR_KEYS;
+        let suppressions = parse_suppressions_of_file(source, Path::new("changes.yaml"));
+        let no_line_of_the_file = SuppressionScope::StatementOrChangeset { changeset_line: 0 };
+        (1..=source.lines().count())
+            .filter(|line| suppressions.is_suppressed_in(rule, *line, &no_line_of_the_file))
+            .collect()
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_key_covers_the_sequence_written_at_the_indentation_of_the_key() {
+        assert_eq!(
+            lines_with_sequences_at_the_indentation_of_their_keys_suppressed(RuleId::Pgm001),
+            vec![7, 8, 9, 10, 11, 22, 23]
+        );
+    }
+
+    #[test]
+    fn a_yaml_comment_above_a_change_set_at_the_indentation_of_its_parent_covers_that_one_only() {
+        assert_eq!(
+            lines_with_sequences_at_the_indentation_of_their_keys_suppressed(RuleId::Pgm101),
+            (3..=14).collect::<Vec<usize>>()
+        );
     }
 }

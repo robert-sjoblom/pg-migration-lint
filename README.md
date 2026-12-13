@@ -389,7 +389,7 @@ A configuration without the key is linted that way. Where the default is wrong f
 
 ## Suppression
 
-Sometimes a finding is intentional and should be suppressed. pg-migration-lint supports inline suppression comments in both SQL and XML files.
+Sometimes a finding is intentional and should be suppressed. pg-migration-lint supports inline suppression comments in SQL files and in Liquibase XML, formatted SQL and YAML changelogs.
 
 ### SQL files
 
@@ -447,6 +447,47 @@ The same directives work inside XML comments:
 In an XML changelog, `pgm-lint:suppress` covers the whole changeset: put the comment directly above the `<changeSet>` line, or anywhere inside the changeset, and it suppresses the listed rules for every statement the changeset generates. It cannot pick one statement of a changeset, because findings are numbered by the generated SQL, not by XML lines. The `<changeSet` tag may be wrapped over several lines. This needs the bridge JAR, which reports where each changeset starts. It finds a changeset by the text `id="..."` with double quotes and no spaces around `=`: a changeset written `id='...'` or `id = "..."` is not found, and `pgm-lint:suppress` does nothing for it. For such a changeset, and with the `update-sql` strategy, use `pgm-lint:suppress-file`.
 
 Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments spanning multiple lines are not parsed for directives. Other comments, single-line or multi-line, may stand between a directive and the `<changeSet>` line.
+
+### Liquibase formatted SQL and YAML files
+
+In a formatted SQL changelog (`--liquibase formatted sql`), a comment directly above a `--changeset` line covers every statement of that changeset, and a comment directly above a statement covers that statement:
+
+```sql
+-- pgm-lint:suppress PGM001
+--changeset dev:index-orders
+CREATE INDEX orders_status_idx ON orders (status);
+CREATE INDEX orders_created_idx ON orders (created_at);
+
+--changeset dev:index-customers
+CREATE INDEX customers_name_idx ON customers (name);
+-- pgm-lint:suppress PGM001
+CREATE INDEX customers_email_idx ON customers (email);
+```
+
+In a YAML changelog the directives are `#` comments. A comment covers the YAML node it stands directly above, down to the next line that is indented no deeper: above a `- changeSet:` line that is every change of the changeset, and above a change (`- createIndex:`, `- sql:`) every statement of that change:
+
+```yaml
+databaseChangeLog:
+  # pgm-lint:suppress PGM001
+  - changeSet:
+      id: index-orders
+      author: dev
+      changes:
+        - createIndex:
+            indexName: orders_status_idx
+            tableName: orders
+            columns:
+              - column:
+                  name: status
+```
+
+```yaml
+# pgm-lint:suppress-file PGM001,PGM501
+```
+
+A directive reaches over blank lines and comment lines (`--` lines and, in YAML, `#` lines; not a line that holds a `/* ... */` comment, which is itself the line covered) to the next line, so one left at the end of a changeset (above its `--rollback` lines, or a dangling `#` comment before the next `- changeSet:`) covers the next changeset. To cover one statement of a YAML `sql` block that holds several, write a `-- pgm-lint:suppress` comment above the statement, inside the block. A JSON changelog has no comments and cannot hold a directive.
+
+`pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. With an older JAR, and with the `update-sql` strategy, the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing: use `pgm-lint:suppress-file`. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
 
 ## CLI Reference
 

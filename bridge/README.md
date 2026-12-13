@@ -19,6 +19,14 @@ The bridge takes a Liquibase changelog XML file as input, iterates through all c
 ]
 ```
 
+`xml_file` and `xml_line` are named for XML but hold the file and the changeset's line for every changelog format. Line N of `sql` stands for line `xml_line + N - 1` of the file:
+
+- XML: `xml_line` is the line that holds `id="..."`, and `sql` has one statement per line.
+- Formatted SQL: `xml_line` is the `--changeset` line. Each statement is found in the lines of the changeset (`StatementFinder`) and laid out on the line it starts on (`LineAlignedSql`), with blank lines for the lines that hold no statement.
+- YAML and JSON: `xml_line` is the line of the `changeSet` key (`ChangelogFile` reads the file with SnakeYAML, which Liquibase uses for both). The statements of a change are on the line that names the change; those of a `sql` change are looked for in its lines first.
+
+A formatted SQL, YAML or JSON changeset the bridge does not find in its file has `xml_line` 1 and every statement on line 1 of `sql`, and the bridge counts it in one warning on stderr. An XML changeset it does not find has `xml_line` 1 and one statement per line.
+
 The Rust side (`src/input/liquibase_bridge.rs`) parses this JSON and feeds the SQL into the standard linting pipeline.
 
 ## Building
