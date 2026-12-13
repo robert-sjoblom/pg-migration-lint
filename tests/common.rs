@@ -133,11 +133,11 @@ pub fn lint_fixture_inner<S: AsRef<str>>(
     let mut pipeline = LintPipeline::new();
     let mut all_findings: Vec<Finding> = Vec::new();
 
-    for unit in &units {
+    for (index, unit) in units.iter().enumerate() {
         let is_changed = changed.is_empty() || changed.contains(&unit.source_file);
 
         if is_changed {
-            let mut unit_findings = pipeline.lint(unit, &active_rules);
+            let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &active_rules);
 
             if !skip_suppress {
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();

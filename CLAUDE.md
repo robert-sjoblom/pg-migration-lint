@@ -171,10 +171,12 @@ pub struct LintContext<'a> {
     pub named_like_temporary_tables_of_unit: HashSet<RelationName>,  // unqualified names the unit also creates a temporary table under: never unseen
     pub transaction_mode: TransactionMode,  // From MigrationUnit metadata
     pub file: &'a Path,
+    pub rest_of_file: Option<RestOfFile<'a>>,  // Later units up to the last one from the same source file, and the
+                                               // pipeline's cell for the catalog after them; None for a file's last unit
 }
 ```
 
-Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). The two-catalog approach enables single-pass replay without needing separate replay runs.
+Most rules read `catalog_before`, directly or through `is_existing_table` and the shared helpers, to tell pre-existing tables from ones created in the change and to look up the schema the statements run against. `catalog_after` is for post-file checks (PGM501, PGM502, PGM503, PGM508). It is the state after the unit, which for a Liquibase changelog file is one changeset, not the file; `ctx.catalog_at_end_of_file()` replays the rest of the file (`ctx.units_in_rest_of_file()`) on a copy of it without printing replay warnings (`replay::catalog_after_units`), and PGM501 calls it for a foreign key the unit leaves uncovered. That catalog is the same for every unit of one source file, so it is built on the first call into a cell `LintPipeline` owns, one per source file (`end_of_file_catalogs`), and the file's later units read it. That is correct only because the drivers give the pipeline every unit in order. The pipeline finds a file's last unit by a count it takes once from `later_units` (`units_after_last_of_file`), so a plain SQL file costs one lookup. The two-catalog approach enables single-pass replay without needing separate replay runs.
 
 "Existing table" is decided in one place, `LintContext::is_existing_table`: not created in the change (`is_created_in_change`), and either in `catalog_before` or unseen (`is_unseen_table`: not a `pg_temp` name, not an unqualified name the unit creates a temporary table under in another statement (`named_like_temporary_tables_of_unit`, which `pipeline::run_rules` fills from `IrNode::table_names`, so `DROP TABLE IF EXISTS tmp_ids; CREATE TEMPORARY TABLE tmp_ids (...)` is silent), and neither catalog has seen a relation of that name, so the table was there before the history starts). The catalogs hold nothing about an unseen table. A rule that reports a statement because its table is existing passes its finding through `ctx.with_unseen_table_note(..)`, which appends the one sentence saying the linter has not seen the table created and sets `Finding::has_unseen_table_note`; `alter_table_check` and `existing_table_check` do it for the rules built on them. `group_repeated_findings` never merges a finding that has the note with one that does not. A rule that reports what the catalog shows (constraints a `DROP COLUMN` removes, a redundant index, a `USING INDEX` target) stays silent on an unseen table. Both answers are per unit, not per statement. PGM504 alone judges an unseen table by the state just before its statement (`is_unseen_table_before` with `replay::map_with_state_before_if_needed`), so the rename-away in a table swap is reported; the pipeline adds a name a unit renames a created table to to `tables_created_in_change` after that unit's rules have run. The parser builds `AlterTable` and `RenameColumn` only for statements written for a table (`ALTER VIEW`, `ALTER FOREIGN TABLE`, `ALTER SEQUENCE`, `ALTER TYPE` and `ALTER MATERIALIZED VIEW` are `Ignored`). SPEC §4.2 "Existing, new and unseen tables" lists every rule and the known limitations. `src/rules/unseen_table_tests.rs` covers them together.
 
@@ -237,18 +239,20 @@ pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit);
 
 `MigrationUnit` defaults to `MigrationUnit<ResolvedName>`, so replay only accepts units that have been through `resolve_units`. `apply` is `apply_statements` followed by `end_session`, which removes the unit's temporary tables.
 
-`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files and `replay` for the rest. Every unit is a forward migration:
+`LintPipeline` (`src/pipeline.rs`) drives replay. It owns the catalog and `tables_created_in_change`; `main.rs` feeds it the resolved units in order, calling `lint` for changed files, with the units after the linted one, and `replay` for the rest. Every unit is a forward migration:
 ```rust
 impl LintPipeline {
     fn replay(&mut self, unit: &MigrationUnit) {
         apply(&mut self.catalog, unit);
     }
 
-    fn lint(&mut self, unit: &MigrationUnit, rules: &[RuleId]) -> Vec<Finding> {
+    fn lint(&mut self, unit: &MigrationUnit, later_units: &[MigrationUnit], rules: &[RuleId]) -> Vec<Finding> {
         let catalog_before = self.catalog.clone();
         apply_statements(&mut self.catalog, unit);
         record tables the unit creates in self.tables_created_in_change;
         run rules with (&catalog_before, &self.catalog);  // catalog_after is current catalog
+                                                          // rest_of_file = later_units up to the last from unit's file,
+                                                          // with the cell kept for that file; None for its last unit
         end_session(&mut self.catalog);                   // the unit's temporary tables go
     }
 }

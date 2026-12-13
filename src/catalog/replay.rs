@@ -463,6 +463,24 @@ pub(crate) fn created_index_names(
     )
 }
 
+/// `catalog` with `units` replayed on top, as the pipeline's replay of them
+/// leaves it: each unit's session ends with the unit, which also ends the
+/// session `catalog` was left in, so no temporary table remains. With no
+/// units the result is `catalog` as it is, its temporary tables included.
+/// The replay runs on a copy of `catalog`, and its warnings are dropped, as
+/// [`map_with_state_before`] drops its own: the pipeline's own replay of the
+/// same units reports them.
+pub(crate) fn catalog_after_units(catalog: &Catalog, units: &[MigrationUnit]) -> Catalog {
+    let mut replayed = catalog.clone();
+    for unit in units {
+        for located in &unit.statements {
+            let _warning = apply_node(&mut replayed, &located.node);
+        }
+        end_session(&mut replayed);
+    }
+    replayed
+}
+
 /// Call `visit` on each of `statements` with the catalog just before it:
 /// `catalog` with the statements before it replayed on top, as the
 /// pipeline's replay of the unit leaves it at that point. The replay runs on

@@ -26,6 +26,7 @@ fn make_ctx<'a>(
         // PGM003 reports a unit of one CONCURRENTLY statement only in this mode.
         transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
+        rest_of_file: None,
     }
 }
 

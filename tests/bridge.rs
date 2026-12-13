@@ -45,11 +45,11 @@ mod tests {
         let mut pipeline = LintPipeline::new();
         let mut all_findings: Vec<Finding> = Vec::new();
 
-        for unit in &units {
+        for (index, unit) in units.iter().enumerate() {
             let is_changed = changed_set.is_empty() || changed_set.contains(&unit.id);
 
             if is_changed {
-                let mut unit_findings = pipeline.lint(unit, &all_rules);
+                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
                 let suppressions = parse_suppressions(&source);
@@ -501,14 +501,14 @@ mod tests {
         let mut pipeline = LintPipeline::new();
         let mut all_findings: Vec<Finding> = Vec::new();
 
-        for unit in &units {
+        for (index, unit) in units.iter().enumerate() {
             let is_changed = changed_files.is_empty()
                 || changed_files
                     .iter()
                     .any(|cf| unit.source_file.ends_with(cf));
 
             if is_changed {
-                let mut unit_findings = pipeline.lint(unit, &all_rules);
+                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
 
                 let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
                 let suppressions = parse_suppressions(&source);

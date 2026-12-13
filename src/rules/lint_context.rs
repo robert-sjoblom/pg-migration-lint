@@ -1,7 +1,8 @@
-use std::{collections::HashSet, path::Path};
+use std::{cell::OnceCell, collections::HashSet, path::Path};
 
 use crate::Catalog;
-use crate::input::TransactionMode;
+use crate::catalog::replay;
+use crate::input::{MigrationUnit, TransactionMode};
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, TableScope, TransactionWindows};
@@ -40,6 +41,31 @@ pub struct LintContext<'a> {
 
     /// The source file being linted.
     pub file: &'a Path,
+
+    /// The rest of the unit's source file. `None` when the unit is the last
+    /// of its file, as every plain SQL file's only unit is.
+    pub rest_of_file: Option<RestOfFile<'a>>,
+}
+
+/// What follows a unit in its source file: the units after it in the
+/// history, up to the last one from the same file, and the place the catalog
+/// at the end of the file is kept once a rule has asked for it
+/// ([`LintContext::catalog_at_end_of_file`]).
+pub struct RestOfFile<'a> {
+    units: &'a [MigrationUnit],
+    catalog_at_end: &'a OnceCell<Catalog>,
+}
+
+impl<'a> RestOfFile<'a> {
+    /// `units` follow the context's unit, the last of them from its source
+    /// file. `catalog_at_end` is empty, or holds the catalog after them that
+    /// an earlier unit of the same file built.
+    pub fn new(units: &'a [MigrationUnit], catalog_at_end: &'a OnceCell<Catalog>) -> Self {
+        Self {
+            units,
+            catalog_at_end,
+        }
+    }
 }
 
 impl<'a> LintContext<'a> {
@@ -186,6 +212,30 @@ impl<'a> LintContext<'a> {
             self.catalog_before
                 .get_table(parent_key)
                 .map_or_else(|| parent_key.name.clone(), |p| p.display_name.clone()),
+        )
+    }
+
+    /// The units that follow the current one in the history, up to the last
+    /// one from the same source file. Empty when the current unit is the
+    /// last of its file.
+    pub fn units_in_rest_of_file(&self) -> &'a [MigrationUnit] {
+        self.rest_of_file.as_ref().map_or(&[], |rest| rest.units)
+    }
+
+    /// The catalog once the current unit's source file is done: `catalog_after`
+    /// with [`units_in_rest_of_file`](Self::units_in_rest_of_file) replayed on
+    /// top. `None` when the unit is the last of its file, where
+    /// `catalog_after` is that state.
+    ///
+    /// The rest of the file is replayed on the first call, unless an earlier
+    /// unit of the file already did ([`RestOfFile`]), so a unit whose rules
+    /// never ask replays nothing. The replay prints no warnings: the
+    /// pipeline's own replay of those units does.
+    pub fn catalog_at_end_of_file(&self) -> Option<&Catalog> {
+        let rest = self.rest_of_file.as_ref()?;
+        Some(
+            rest.catalog_at_end
+                .get_or_init(|| replay::catalog_after_units(self.catalog_after, rest.units)),
         )
     }
 

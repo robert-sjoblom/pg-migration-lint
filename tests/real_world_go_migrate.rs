@@ -38,9 +38,9 @@ fn lint_only_with(loader: SqlLoader, file_name: &str) -> Vec<Finding> {
     let mut pipeline = LintPipeline::new();
     let mut findings = Vec::new();
     let mut linted_units = 0;
-    for unit in &units {
+    for (index, unit) in units.iter().enumerate() {
         if unit.source_file == changed_file {
-            let mut unit_findings = pipeline.lint(unit, &every_rule);
+            let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &every_rule);
             dedup_findings(&mut unit_findings);
             findings.extend(unit_findings);
             linted_units += 1;
