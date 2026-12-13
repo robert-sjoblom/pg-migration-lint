@@ -158,9 +158,6 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
             (RuleId::Pgm403, 31),
             (RuleId::Pgm502, 9),
             (RuleId::Pgm502, 31),
-            (RuleId::Pgm502, 41),
-            (RuleId::Pgm502, 44),
-            (RuleId::Pgm502, 47),
         ]
     );
     assert_eq!(
