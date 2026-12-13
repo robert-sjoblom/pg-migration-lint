@@ -86,9 +86,7 @@ mod pgm109;
 
 // 2xx — Destructive operations
 mod pgm201;
-mod pgm202;
 mod pgm203;
-mod pgm204;
 mod pgm205;
 
 // 3xx — DML in migrations
@@ -206,7 +204,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 49);
+        assert_eq!(RuleId::iter().count(), 47);
     }
 
     #[test]

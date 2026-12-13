@@ -381,7 +381,6 @@ fn create_table_if_not_exists_after_drop_table_cascade_is_reported_as_a_no_op_th
         reported("000021_reset_visits.up.sql"),
         [
             (RuleId::Pgm201, 1),
-            (RuleId::Pgm202, 1),
             (RuleId::Pgm401, 1),
             (RuleId::Pgm403, 3),
             (RuleId::Pgm502, 3),

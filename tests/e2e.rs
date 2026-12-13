@@ -1867,6 +1867,99 @@ fn a_removed_rule_in_a_next_statement_comment_leaves_the_other_rules_of_the_comm
     assert_eq!(output.status.code(), Some(0));
 }
 
+fn lint_a_changed_migration_after_the_one_creating_orders(changed_sql: &str) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations_dir).expect("create migrations dir");
+    std::fs::write(
+        migrations_dir.join("V001__create_orders.sql"),
+        ORDERS_WITH_A_PRIMARY_KEY,
+    )
+    .expect("write migration");
+    let changed_path = migrations_dir.join("V002__changed.sql");
+    std::fs::write(&changed_path, changed_sql).expect("write migration");
+    let config_path = write_temp_config(tmp.path(), "migrations", "out", &["text"], "none");
+
+    run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--changed-files",
+        &changed_path.to_string_lossy(),
+    ])
+}
+
+fn severity_rule_and_line_of_each_text_finding(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (severity, rest) = line.split_once(' ')?;
+            let (rule, location) = rest.split_once(' ')?;
+            let (_, line_number) = location.rsplit_once(':')?;
+            (severity.chars().all(|c| c.is_ascii_uppercase()) && rule.starts_with("PGM"))
+                .then(|| format!("{severity} {rule} line {line_number}"))
+        })
+        .collect()
+}
+
+#[rstest::rstest]
+#[case::drop_table("PGM201", "DROP TABLE IF EXISTS orders")]
+#[case::truncate("PGM203", "TRUNCATE TABLE orders")]
+fn a_plain_statement_and_a_cascade_statement_on_one_table_are_reported_as_one_minor_and_one_major_finding(
+    #[case] rule: &str,
+    #[case] statement: &str,
+) {
+    let output = lint_a_changed_migration_after_the_one_creating_orders(&format!(
+        "{statement};\n{statement};\n{statement} CASCADE;\n"
+    ));
+
+    assert_eq!(
+        severity_rule_and_line_of_each_text_finding(&output),
+        [
+            format!("MINOR {rule} line 1"),
+            format!("MAJOR {rule} line 3")
+        ]
+    );
+}
+
+#[rstest::rstest]
+#[case::drop_table("PGM201", "DROP TABLE IF EXISTS orders CASCADE;")]
+#[case::truncate("PGM203", "TRUNCATE TABLE orders CASCADE;")]
+fn a_next_statement_suppression_of_the_merged_rule_suppresses_its_cascade_finding(
+    #[case] rule: &str,
+    #[case] statement: &str,
+) {
+    let output = lint_a_changed_migration_after_the_one_creating_orders(&format!(
+        "-- pgm-lint:suppress {rule}\n{statement}\n{statement}\n"
+    ));
+
+    assert_eq!(
+        severity_rule_and_line_of_each_text_finding(&output),
+        [format!("MAJOR {rule} line 3")]
+    );
+}
+
+#[rstest::rstest]
+#[case::drop_table("PGM202", "DROP TABLE IF EXISTS orders CASCADE;", "PGM201")]
+#[case::truncate("PGM204", "TRUNCATE TABLE orders CASCADE;", "PGM203")]
+fn a_suppression_of_a_removed_cascade_rule_leaves_the_statement_reported_by_the_rule_it_was_merged_into(
+    #[case] removed_rule: &str,
+    #[case] statement: &str,
+    #[case] reported_as: &str,
+) {
+    let output = lint_a_changed_migration_after_the_one_creating_orders(&format!(
+        "-- pgm-lint:suppress {removed_rule}\n{statement}\n"
+    ));
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(reported_as), "stdout: {stdout}");
+    assert!(stdout.contains("CASCADE"), "stdout: {stdout}");
+    assert!(!stdout.contains(removed_rule), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains(removed_rule), "stderr: {stderr}");
+    assert!(stderr.contains("1 finding(s)"), "stderr: {stderr}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
 #[test]
 fn a_suppression_of_the_removed_pgm303_leaves_the_delete_reported_as_pgm302() {
     let tmp = tempfile::tempdir().expect("tempdir");

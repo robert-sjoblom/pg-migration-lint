@@ -1,4 +1,6 @@
--- pgm-lint:suppress-file PGM201,PGM202,PGM203,PGM204,PGM401
+-- pgm-lint:suppress-file PGM201,PGM203,PGM401
+
+TRUNCATE TABLE audit_trail;
 
 TRUNCATE TABLE audit_trail CASCADE;
 

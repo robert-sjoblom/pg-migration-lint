@@ -27,10 +27,10 @@ pub struct Finding {
     ///
     /// When set, at most one finding per `(rule_id, dedup_key)` is kept
     /// after suppression filtering: the first at the key's highest
-    /// severity. Set by `existing_table_check` (PGM201, PGM203) and by
-    /// PGM302, for a statement with a `WHERE` clause, to collapse findings
-    /// on the same table into one, and by PGM024 to collapse findings under
-    /// the same partitioned parent.
+    /// severity. Set by PGM201 and PGM203, for a statement without
+    /// `CASCADE`, and by PGM302, for a statement with a `WHERE` clause, to
+    /// collapse findings on the same table into one, and by PGM024 to
+    /// collapse findings under the same partitioned parent.
     #[serde(skip)]
     pub dedup_key: Option<RelationName>,
     /// True when the finding is on an unseen table and its message ends

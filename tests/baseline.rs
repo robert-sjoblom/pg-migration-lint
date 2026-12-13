@@ -1,6 +1,6 @@
 mod common;
 
-use pg_migration_lint::rules::RuleId;
+use pg_migration_lint::rules::{RuleId, Severity};
 use std::collections::HashSet;
 
 #[test]
@@ -35,6 +35,31 @@ fn test_all_rules_trigger() {
             common::format_findings(&findings)
         );
     }
+}
+
+#[test]
+fn truncate_is_minor_without_cascade_and_major_with_it_on_the_same_table_and_drop_table_cascade_is_major()
+ {
+    let findings = common::lint_fixture_rules(
+        "all-rules",
+        &["V007__drop_cascade.sql"],
+        &["PGM201", "PGM203"],
+    );
+
+    let rule_severity_and_line: Vec<(RuleId, Severity, usize)> = findings
+        .iter()
+        .map(|f| (f.rule_id, f.severity, f.start_line))
+        .collect();
+    assert_eq!(
+        rule_severity_and_line,
+        [
+            (RuleId::Pgm201, Severity::Major, 8),
+            (RuleId::Pgm203, Severity::Minor, 2),
+            (RuleId::Pgm203, Severity::Major, 5),
+        ],
+        "{}",
+        common::format_findings(&findings)
+    );
 }
 
 #[test]

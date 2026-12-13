@@ -117,18 +117,12 @@ pub enum RuleId {
     Pgm109,
 
     // 2xx — Destructive operations
-    /// Dropping an existing table.
+    /// `DROP TABLE` on existing table, with or without `CASCADE`.
     #[strum(serialize = "PGM201")]
     Pgm201,
-    /// `DROP TABLE CASCADE` on existing table.
-    #[strum(serialize = "PGM202")]
-    Pgm202,
-    /// `TRUNCATE TABLE` on existing table.
+    /// `TRUNCATE TABLE` on existing table, with or without `CASCADE`.
     #[strum(serialize = "PGM203")]
     Pgm203,
-    /// `TRUNCATE TABLE CASCADE` on existing table.
-    #[strum(serialize = "PGM204")]
-    Pgm204,
     /// `DROP SCHEMA CASCADE`.
     #[strum(serialize = "PGM205")]
     Pgm205,
@@ -327,9 +321,7 @@ dispatch_rules! {
     Pgm109 => pgm109,
     // 2xx — Destructive operations
     Pgm201 => pgm201,
-    Pgm202 => pgm202,
     Pgm203 => pgm203,
-    Pgm204 => pgm204,
     Pgm205 => pgm205,
     // 3xx — DML in migrations
     Pgm302 => pgm302,
