@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use octocrab::Octocrab;
-use octocrab::models::repos::DiffEntry;
+use octocrab::models::repos::{DiffEntry, DiffEntryStatus};
 
 #[cfg(test)]
 mod tests;
@@ -38,9 +38,13 @@ pub struct LineRange {
 /// hunks.
 ///
 /// Returns `(changed_files, hunks)`:
-/// - `changed_files` -- every changed file's path, in the order the GitHub
-///   API returned them. Renamed files are keyed by their *new* path
-///   (`DiffEntry::filename`), never `previous_filename`.
+/// - `changed_files` -- the path of every changed file the pull request
+///   leaves in the repository, in the order the GitHub API returned them. A
+///   file it deletes (status `removed`) is left out: there is nothing of it
+///   to lint, and as a changed file it would get the warning for a migration
+///   that was not linted. Renamed files are keyed by their *new* path
+///   (`DiffEntry::filename`), never `previous_filename`, so the old path of
+///   a rename is not among them either.
 /// - `hunks` -- a map from that same path to its list of inline-eligible
 ///   [`LineRange`]s. Every changed file has an entry, possibly empty
 ///   (GitHub omitted `patch`, or every hunk was pure-deletion).
@@ -83,6 +87,9 @@ fn changed_files_and_hunks_from_entries(
     let mut hunks = HashMap::with_capacity(entries.len());
 
     for entry in entries {
+        if entry.status == DiffEntryStatus::Removed {
+            continue;
+        }
         // Key off `filename` (the new path), never `previous_filename`.
         let path = PathBuf::from(&entry.filename);
         let ranges = entry

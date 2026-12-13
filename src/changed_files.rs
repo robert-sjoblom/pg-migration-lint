@@ -28,7 +28,69 @@ const CHANGESET_MARKERS: [&str; 5] = [
     "-- changeset",
 ];
 
-/// The stderr warning for `entry`, a changed file that matched no migration
+/// A changed file that matched no migration unit and plausibly is a
+/// migration: what [`unmatched_changed_file`] found to warn about.
+///
+/// Only `github-review` reads the file and the bare message, for its
+/// annotations, so without that feature they are unused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
+pub struct UnmatchedChangedFile {
+    file: PathBuf,
+    message: String,
+}
+
+#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
+impl UnmatchedChangedFile {
+    fn new(file: &Path, message: impl FnOnce(&str) -> String) -> Self {
+        Self {
+            file: file.to_path_buf(),
+            message: message(&on_one_line(file)),
+        }
+    }
+
+    /// The changed-files entry, as it was given.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// Why the file was not linted and what to do about it, on one line
+    /// whatever the file is named.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The line printed on stderr.
+    pub fn stderr_warning(&self) -> String {
+        format!("Warning: {}", self.message)
+    }
+}
+
+/// `file` with each control character written as its escape sequence (a line
+/// break as `\n`). A file name may hold a line break, and the name of a pull
+/// request's file is chosen by its author: printed as it is, what follows the
+/// break would start a line of the log, where a GitHub Actions runner reads
+/// `::command::` as a workflow command.
+fn on_one_line(file: &Path) -> String {
+    control_characters_escaped(&file.display().to_string(), &[])
+}
+
+/// `text` with each control character, and the line and paragraph separators
+/// U+2028 and U+2029, written as its escape sequence (`\n`, `\u{1b}`), but
+/// for those in `kept`, which the caller escapes in another way.
+pub fn control_characters_escaped(text: &str, kept: &[char]) -> String {
+    text.chars()
+        .flat_map(|character| {
+            let breaks_or_controls =
+                character.is_control() || matches!(character, '\u{2028}' | '\u{2029}');
+            let escaped = (breaks_or_controls && !kept.contains(&character))
+                .then(|| character.escape_default().collect::<Vec<char>>());
+            escaped.unwrap_or_else(|| vec![character])
+        })
+        .collect()
+}
+
+/// What to warn about for `entry`, a changed file that matched no migration
 /// unit, or `None` when it is not plausibly a migration.
 ///
 /// With a plain SQL strategy the entry is warned about when it lies inside a
@@ -38,15 +100,17 @@ const CHANGESET_MARKERS: [&str; 5] = [
 /// With Liquibase it is warned about when it lies in the directory tree of a
 /// `migrations.paths` changelog or, when `liquibase_search_paths` are
 /// configured, in one of them (a changelog may include files from anywhere in
-/// its resource roots), has a changelog extension, and either does
-/// not exist or opens a changeset ([`opens_a_changeset`]). A changelog that
-/// only includes other files (usually the master changelog) is therefore
-/// left alone. A file with another extension is never opened.
-pub fn unmatched_changed_file_warning(
+/// its resource roots), has a changelog extension and opens a changeset
+/// ([`opens_a_changeset`]). A changelog that only includes other files
+/// (usually the master changelog) is therefore left alone, and so is a file
+/// that does not exist: nothing tells a deleted `package.json` beside a master
+/// changelog at the repository root from a changelog. A file with another
+/// extension is never opened.
+pub fn unmatched_changed_file(
     entry: &Path,
     migrations: &MigrationsConfig,
     liquibase_search_paths: &[PathBuf],
-) -> Option<String> {
+) -> Option<UnmatchedChangedFile> {
     let liquibase = migrations.strategy == "liquibase";
     let under_search_paths = liquibase && !liquibase_search_paths.is_empty();
     let scopes = if under_search_paths {
@@ -66,13 +130,14 @@ pub fn unmatched_changed_file_warning(
 
     if !liquibase {
         return is_forward_migration_file(entry).then(|| {
-            format!(
-                "Warning: changed file '{}' is under migrations.paths but is not a loaded \
-                 migration, so it was not linted. Check the spelling and letter case of its \
-                 path; only .sql files directly in a migrations.paths directory are loaded. \
-                 A deleted file needs no linting.",
-                entry.display()
-            )
+            UnmatchedChangedFile::new(entry, |entry| {
+                format!(
+                    "changed file '{entry}' is under migrations.paths but is not a loaded \
+                     migration, so it was not linted. Check the spelling and letter case of \
+                     its path; only .sql files directly in a migrations.paths directory are \
+                     loaded. A deleted file needs no linting."
+                )
+            })
         });
     }
 
@@ -81,19 +146,19 @@ pub fn unmatched_changed_file_warning(
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     });
-    (has_changelog_extension && (!file.exists() || opens_a_changeset(&file))).then(|| {
-        format!(
-            "Warning: changed file '{}' is under {} but no changeset \
-             was loaded from it, so it was not linted. Either no changelog includes it, or \
-             its changesets are recorded under another path (logicalFilePath). \
-             A deleted file needs no linting.",
-            entry.display(),
-            if under_search_paths {
-                "liquibase.search_paths"
-            } else {
-                "the changelog directory"
-            }
-        )
+    (has_changelog_extension && opens_a_changeset(&file)).then(|| {
+        let scope = if under_search_paths {
+            "liquibase.search_paths"
+        } else {
+            "the changelog directory"
+        };
+        UnmatchedChangedFile::new(entry, |entry| {
+            format!(
+                "changed file '{entry}' is under {scope} but no changeset was loaded from \
+                 it, so it was not linted. Either no changelog includes it, or its changesets \
+                 are recorded under another path (logicalFilePath)."
+            )
+        })
     })
 }
 
@@ -191,7 +256,8 @@ mod tests {
             let mut migrations = pg_migration_lint::Config::default().migrations;
             migrations.strategy = strategy.to_string();
             migrations.paths = vec![self.root.path().join(path)];
-            unmatched_changed_file_warning(entry, &migrations, &[])
+            unmatched_changed_file(entry, &migrations, &[])
+                .map(|unmatched| unmatched.stderr_warning())
         }
 
         fn sql_warning(&self, entry: &str) -> Option<String> {
@@ -230,7 +296,8 @@ mod tests {
             .iter()
             .map(|root| repo.root.path().join(root))
             .collect();
-        unmatched_changed_file_warning(&repo.root.path().join(entry), &migrations, &search_paths)
+        unmatched_changed_file(&repo.root.path().join(entry), &migrations, &search_paths)
+            .map(|unmatched| unmatched.stderr_warning())
     }
 
     #[test]
@@ -327,7 +394,6 @@ mod tests {
     #[case::xml("db/changelog/changesets/001.xml")]
     #[case::yaml("db/changelog/changesets/002.yaml")]
     #[case::formatted_sql("db/changelog/changesets/003.sql")]
-    #[case::missing_file("db/changelog/changesets/009.xml")]
     fn a_changelog_with_changesets_under_the_masters_directory_is_warned_about(
         #[case] entry: &str,
     ) {
@@ -341,9 +407,66 @@ mod tests {
                 "Warning: changed file '{entry}' is under the changelog directory but no \
                  changeset was loaded from it, so it was not linted. Either no changelog \
                  includes it, or its changesets are recorded under another path \
-                 (logicalFilePath). A deleted file needs no linting."
+                 (logicalFilePath)."
             )
         );
+    }
+
+    #[rstest]
+    #[case::changelog_named_file("db/changelog/changesets/009.xml")]
+    #[case::deleted_package_json("db/changelog/package.json")]
+    #[case::deleted_workflow("db/changelog/.github/workflows/ci.yml")]
+    fn a_file_that_does_not_exist_gets_no_warning_with_liquibase(#[case] entry: &str) {
+        assert_eq!(Repo::liquibase().liquibase_warning(entry), None);
+    }
+
+    #[rstest]
+    #[case::line_separator("V002__x\u{2028}.sql", "V002__x\\u{2028}.sql")]
+    #[case::paragraph_separator("V002__x\u{2029}.sql", "V002__x\\u{2029}.sql")]
+    #[case::next_line("V002__x\u{85}.sql", "V002__x\\u{85}.sql")]
+    fn a_unicode_line_break_in_the_file_name_is_escaped_in_the_stderr_warning(
+        #[case] name: &str,
+        #[case] escaped_name: &str,
+    ) {
+        let warning = Repo::sql()
+            .sql_warning(&format!("services/a/db/migrations/{name}"))
+            .expect("a warning");
+
+        assert!(
+            warning.starts_with(&format!(
+                "Warning: changed file 'services/a/db/migrations/{escaped_name}' is under \
+                 migrations.paths"
+            )),
+            "{warning:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_break_in_the_file_name_does_not_break_the_warning_into_lines() {
+        let repo = Repo::sql();
+        let entry = "services/a/db/migrations/V002__x\r\n::error::made up.sql";
+
+        let unmatched = unmatched_changed_file(
+            Path::new(entry),
+            &{
+                let mut migrations = pg_migration_lint::Config::default().migrations;
+                migrations.paths = vec![repo.root.path().join("services/a/db/migrations")];
+                migrations
+            },
+            &[],
+        )
+        .expect("an .sql file under the migrations path");
+
+        assert_eq!(unmatched.file(), Path::new(entry));
+        assert!(
+            unmatched.stderr_warning().starts_with(
+                "Warning: changed file 'services/a/db/migrations/V002__x\\r\\n::error::made up.sql' \
+                 is under migrations.paths"
+            ),
+            "{}",
+            unmatched.stderr_warning()
+        );
+        assert_eq!(unmatched.stderr_warning().lines().count(), 1);
     }
 
     #[test]

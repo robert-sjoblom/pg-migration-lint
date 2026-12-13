@@ -29,6 +29,7 @@ mod changed_files;
 mod github;
 mod paths;
 
+use changed_files::UnmatchedChangedFile;
 use pg_migration_lint::config::{
     FailOn, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
 };
@@ -353,7 +354,7 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
 /// A down migration file has no unit in `history`, as the loader leaves it
 /// out, so one named in `changed_files` matches nothing and is not linted.
 /// A changed file that matches no unit and plausibly is a migration gets a
-/// warning on stderr ([`changed_files::unmatched_changed_file_warning`]).
+/// warning on stderr ([`changed_files::unmatched_changed_file`]).
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
@@ -369,18 +370,38 @@ fn lint_history(
     config: &Config,
     changed_files: Option<&[PathBuf]>,
 ) -> Vec<Finding> {
-    let (findings, linted_files) = lint_history_counting_files(history, config, changed_files);
-    eprintln!("{}", linted_files.summary());
-    findings
+    lint_history_listing_unmatched_files(history, config, changed_files).0
 }
 
-/// [`lint_history`] without its summary line: the findings, and how many of
-/// the loaded migration files were linted.
+/// [`lint_history`], which also returns the changed files it warned about on
+/// stderr because they matched no migration, in the order of `changed_files`,
+/// for a caller that reports them elsewhere too (`github-review` annotates
+/// them).
+fn lint_history_listing_unmatched_files(
+    history: MigrationHistory,
+    config: &Config,
+    changed_files: Option<&[PathBuf]>,
+) -> (Vec<Finding>, Vec<UnmatchedChangedFile>) {
+    let run = lint_history_counting_files(history, config, changed_files);
+    eprintln!("{}", run.linted_files.summary());
+    (run.findings, run.unmatched_changed_files)
+}
+
+/// What [`lint_history_counting_files`] returns.
+struct LintRun {
+    findings: Vec<Finding>,
+    /// How many of the loaded migration files were linted.
+    linted_files: LintedFiles,
+    /// The changed files that were warned about on stderr.
+    unmatched_changed_files: Vec<UnmatchedChangedFile>,
+}
+
+/// [`lint_history`] without its summary line.
 fn lint_history_counting_files(
     history: MigrationHistory,
     config: &Config,
     changed_files: Option<&[PathBuf]>,
-) -> (Vec<Finding>, LintedFiles) {
+) -> LintRun {
     let units = normalize::resolve_units(history.units, &config.migrations.default_schema);
 
     // Build changed files set for O(1) lookup. Canonicalize paths where
@@ -492,18 +513,20 @@ fn lint_history_counting_files(
         }
     }
 
-    let mut unmatched_changed_files: HashSet<PathBuf> = HashSet::new();
+    let mut seen_unmatched_files: HashSet<PathBuf> = HashSet::new();
+    let mut unmatched_changed_files: Vec<UnmatchedChangedFile> = Vec::new();
     for changed_file in changed_files.unwrap_or(&[]) {
         let comparable = comparable_changed_file(changed_file);
         if !matched_changed_files.contains(&comparable)
-            && unmatched_changed_files.insert(comparable)
-            && let Some(warning) = changed_files::unmatched_changed_file_warning(
+            && seen_unmatched_files.insert(comparable)
+            && let Some(unmatched) = changed_files::unmatched_changed_file(
                 changed_file,
                 &config.migrations,
                 &config.liquibase.search_paths,
             )
         {
-            eprintln!("{warning}");
+            eprintln!("{}", unmatched.stderr_warning());
+            unmatched_changed_files.push(unmatched);
         }
     }
 
@@ -529,10 +552,11 @@ fn lint_history_counting_files(
         loaded: migration_files.len(),
     };
 
-    (
-        group_repeated_findings(all_findings, config.output.group_threshold),
+    LintRun {
+        findings: group_repeated_findings(all_findings, config.output.group_threshold),
         linted_files,
-    )
+        unmatched_changed_files,
+    }
 }
 
 /// How many migration files a run linted, out of those it loaded. Files are
@@ -1524,6 +1548,65 @@ mod strip_prefix_hunk_routing_tests {
         }
     }
 
+    fn files_with_a_timestamp_finding(findings: &[Finding]) -> Vec<&str> {
+        let mut files: Vec<&str> = findings
+            .iter()
+            .filter(|finding| finding.rule_id == RuleId::Pgm101)
+            .filter_map(|finding| finding.file.to_str())
+            .collect();
+        files.sort_unstable();
+        files
+    }
+
+    #[test]
+    fn one_changed_entry_that_is_the_suffix_of_several_migration_files_lints_each_of_them() {
+        let history = history_of_units_from(&[
+            "services/a/db/changelog/orders.xml",
+            "services/b/db/changelog/orders.xml",
+            "services/b/db/changelog/customers.xml",
+        ]);
+        let changed_files = vec![PathBuf::from("db/changelog/orders.xml")];
+
+        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            [
+                "services/a/db/changelog/orders.xml",
+                "services/b/db/changelog/orders.xml"
+            ]
+        );
+        assert_eq!(run.unmatched_changed_files, []);
+    }
+
+    #[test]
+    fn a_migration_file_named_by_two_changed_entries_is_linted_once() {
+        let history = history_of_units_from(&[
+            "services/a/db/changelog/orders.xml",
+            "services/a/db/changelog/customers.xml",
+        ]);
+        let changed_files = vec![
+            PathBuf::from("services/a/db/changelog/orders.xml"),
+            PathBuf::from("./services/a/db/changelog/orders.xml"),
+            PathBuf::from("a/db/changelog/orders.xml"),
+        ];
+
+        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            ["services/a/db/changelog/orders.xml"]
+        );
+        assert_eq!(
+            run.linted_files,
+            LintedFiles {
+                linted: 1,
+                loaded: 2
+            }
+        );
+        assert_eq!(run.unmatched_changed_files, []);
+    }
+
     #[test]
     fn a_changelog_file_with_several_changesets_counts_as_one_file() {
         let history = history_of_units_from(&[
@@ -1534,8 +1617,9 @@ mod strip_prefix_hunk_routing_tests {
         ]);
         let changed_files = vec![PathBuf::from("db/changelog/orders.xml")];
 
-        let (_, linted_files) =
-            lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+        let linted_files =
+            lint_history_counting_files(history, &Config::default(), Some(&changed_files))
+                .linted_files;
 
         assert_eq!(
             linted_files,

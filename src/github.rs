@@ -269,7 +269,9 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // changed files instead of a `--changed-files` CLI value.
     let config = crate::load_config(&resolved.config)?;
     let history = crate::load_migrations(&config)?;
-    let mut all_findings = crate::lint_history(history, &config, Some(&changed_files));
+    let (mut all_findings, unmatched_files) =
+        crate::lint_history_listing_unmatched_files(history, &config, Some(&changed_files));
+    write_unmatched_file_annotations(&unmatched_files, &mut std::io::stdout());
 
     // Must route findings against `hunks` before `crate::normalize_report_paths`
     // runs below -- `hunks`' keys are never stripped.
@@ -518,6 +520,69 @@ fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> Stri
             WorkflowCommandPart::Message
         ),
     )
+}
+
+/// The most annotations one run makes of changed files that were not linted.
+///
+/// The Actions runner keeps the first 10 annotations of each level that a
+/// step prints and drops the rest. These are printed first, at the level
+/// `warning`, so at least 10 - 4 = 6 remain for the findings a run annotates
+/// when it cannot post comments, also if the 10 were counted over all levels.
+const MAX_UNMATCHED_FILE_ANNOTATIONS: usize = 4;
+
+/// Writes [`unmatched_file_annotations`] to `annotations`, one per line.
+fn write_unmatched_file_annotations(
+    unmatched_files: &[crate::changed_files::UnmatchedChangedFile],
+    annotations: &mut dyn std::io::Write,
+) {
+    for annotation in unmatched_file_annotations(unmatched_files) {
+        let _ = writeln!(annotations, "{annotation}");
+    }
+}
+
+/// One `warning` workflow command per changed file that looks like a
+/// migration and was not linted, so that the pull request shows what
+/// otherwise is only a line of the job log. There are never more than
+/// [`MAX_UNMATCHED_FILE_ANNOTATIONS`]: with more files than that, the last
+/// one counts the files that got none and points to the log, which has the
+/// warning of every file.
+///
+/// A control character in the file's path is written as in the message
+/// (`\u{1b}`), but for the carriage return and line feed, which
+/// [`escape_workflow_command`] percent-encodes.
+fn unmatched_file_annotations(
+    unmatched_files: &[crate::changed_files::UnmatchedChangedFile],
+) -> Vec<String> {
+    const TITLE: &str = "pg-migration-lint: file not linted";
+    let title = escape_workflow_command(TITLE, WorkflowCommandPart::Property);
+    let annotated = if unmatched_files.len() > MAX_UNMATCHED_FILE_ANNOTATIONS {
+        MAX_UNMATCHED_FILE_ANNOTATIONS - 1
+    } else {
+        unmatched_files.len()
+    };
+    let (annotated, others) = unmatched_files.split_at(annotated);
+
+    let of_each_file = annotated.iter().map(|unmatched| {
+        format!(
+            "::warning file={},title={title}::{}",
+            escape_workflow_command(
+                &crate::changed_files::control_characters_escaped(
+                    &github_path(unmatched.file()),
+                    &['\r', '\n']
+                ),
+                WorkflowCommandPart::Property
+            ),
+            escape_workflow_command(unmatched.message(), WorkflowCommandPart::Message),
+        )
+    });
+    let of_the_others = (!others.is_empty()).then(|| {
+        format!(
+            "::warning title={title}::{} more changed files look like migrations and were \
+             not linted, see the job log",
+            others.len()
+        )
+    });
+    of_each_file.chain(of_the_others).collect()
 }
 
 /// The part of a workflow command a text is written into, which decides
@@ -1050,6 +1115,166 @@ mod tests {
         assert_eq!(
             escape_workflow_command("db/a,b:c%.sql\n", WorkflowCommandPart::Property),
             "db/a%2Cb%3Ac%25.sql%0A"
+        );
+    }
+
+    fn unmatched_sql_files(names: &[&str]) -> Vec<crate::changed_files::UnmatchedChangedFile> {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let migrations_dir = repo.path().join("db/migrations");
+        std::fs::create_dir_all(&migrations_dir).expect("mkdir");
+        let mut migrations = Config::default().migrations;
+        migrations.paths = vec![migrations_dir.clone()];
+        names
+            .iter()
+            .map(|name| {
+                crate::changed_files::unmatched_changed_file(
+                    &std::path::Path::new("db/migrations").join(name),
+                    &migrations,
+                    &[],
+                )
+                .expect("an .sql file under the migrations path")
+            })
+            .collect()
+    }
+
+    fn written_unmatched_file_annotations(names: &[&str]) -> Vec<String> {
+        let mut annotations = Vec::new();
+        write_unmatched_file_annotations(&unmatched_sql_files(names), &mut annotations);
+        String::from_utf8(annotations)
+            .expect("annotations are UTF-8")
+            .lines()
+            .map(|line| {
+                line.rsplit("db/migrations/")
+                    .next()
+                    .unwrap_or(line)
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unmatched_file_annotation_names_the_file_and_carries_the_warning() {
+        let unmatched = unmatched_sql_files(&["V2__typo.sql"]);
+
+        assert_eq!(
+            unmatched_file_annotations(&unmatched),
+            [
+                "::warning file=db/migrations/V2__typo.sql,title=pg-migration-lint%3A file not \
+                 linted::changed file 'db/migrations/V2__typo.sql' is under migrations.paths but is not a loaded migration, so it was \
+                 not linted. Check the spelling and letter case of its path; only .sql files \
+                 directly in a migrations.paths directory are loaded. A deleted file needs no \
+                 linting."
+            ]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::line_break_then_a_command(
+        "V2\n::error::made up.sql",
+        "/V2%0A%3A%3Aerror%3A%3Amade up.sql,title=",
+        "/V2\\n::error::made up.sql' is"
+    )]
+    #[case::carriage_return(
+        "V2\r::stop-commands::x.sql",
+        "/V2%0D%3A%3Astop-commands%3A%3Ax.sql,title=",
+        "/V2\\r::stop-commands::x.sql' is"
+    )]
+    #[case::property_separators(
+        "V2,line=1,title=x::y.sql",
+        "/V2%2Cline=1%2Ctitle=x%3A%3Ay.sql,title=pg-migration-lint%3A file not linted::",
+        "/V2,line=1,title=x::y.sql' is"
+    )]
+    #[case::already_percent_encoded_line_break(
+        "V2%0A::error::made up.sql",
+        "/V2%250A%3A%3Aerror%3A%3Amade up.sql,title=",
+        "/V2%250A::error::made up.sql' is"
+    )]
+    fn an_unmatched_file_annotation_of_a_hostile_file_name_is_one_escaped_command(
+        #[case] name: &str,
+        #[case] escaped_property: &str,
+        #[case] escaped_in_message: &str,
+    ) {
+        let unmatched = unmatched_sql_files(&[name]);
+        let mut written = Vec::new();
+
+        write_unmatched_file_annotations(&unmatched, &mut written);
+
+        let written = String::from_utf8(written).expect("annotations are UTF-8");
+        assert_eq!(written.lines().count(), 1, "{written}");
+        assert!(written.starts_with("::warning file="), "{written}");
+        assert!(written.contains(escaped_property), "{written}");
+        assert!(written.contains(escaped_in_message), "{written}");
+        let properties = written
+            .trim_start_matches("::warning ")
+            .split("::")
+            .next()
+            .expect("properties");
+        assert_eq!(
+            properties
+                .split(',')
+                .map(|property| property.split('=').next())
+                .collect::<Vec<_>>(),
+            [Some("file"), Some("title")],
+            "{written}"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::escape("V2\u{1b}[2K.sql", "db/migrations/V2\\u{1b}[2K.sql")]
+    #[case::nul("V2\0.sql", "db/migrations/V2\\u{0}.sql")]
+    #[case::delete("V2\u{7f}.sql", "db/migrations/V2\\u{7f}.sql")]
+    #[case::next_line("V2\u{85}.sql", "db/migrations/V2\\u{85}.sql")]
+    #[case::line_separator("V2\u{2028}.sql", "db/migrations/V2\\u{2028}.sql")]
+    #[case::paragraph_separator("V2\u{2029}.sql", "db/migrations/V2\\u{2029}.sql")]
+    fn an_unmatched_file_annotation_escapes_control_characters_in_its_path_as_in_its_message(
+        #[case] name: &str,
+        #[case] escaped_path: &str,
+    ) {
+        let annotations = unmatched_file_annotations(&unmatched_sql_files(&[name]));
+
+        assert_eq!(annotations.len(), 1);
+        assert!(
+            annotations[0].starts_with(&format!(
+                "::warning file={escaped_path},title=pg-migration-lint%3A file not \
+                 linted::changed file '{escaped_path}' is under migrations.paths"
+            )),
+            "{:?}",
+            annotations[0]
+        );
+    }
+
+    #[test]
+    fn as_many_unmatched_files_as_the_cap_each_get_an_annotation() {
+        let annotations = written_unmatched_file_annotations(&["a.sql", "b.sql", "c.sql", "d.sql"]);
+
+        assert_eq!(annotations.len(), MAX_UNMATCHED_FILE_ANNOTATIONS);
+        assert!(
+            annotations
+                .iter()
+                .all(|line| !line.contains("more changed files"))
+        );
+    }
+
+    #[test]
+    fn unmatched_files_beyond_the_cap_are_counted_in_one_last_annotation() {
+        let annotations = written_unmatched_file_annotations(&[
+            "a.sql", "b.sql", "c.sql", "d.sql", "e.sql", "f.sql", "g.sql",
+        ]);
+
+        assert_eq!(annotations.len(), MAX_UNMATCHED_FILE_ANNOTATIONS);
+        assert!(annotations[2].starts_with("c.sql' is under migrations.paths"));
+        assert_eq!(
+            annotations[3],
+            "::warning title=pg-migration-lint%3A file not linted::4 more changed files look \
+             like migrations and were not linted, see the job log"
+        );
+    }
+
+    #[test]
+    fn no_unmatched_file_writes_no_annotation() {
+        assert_eq!(
+            written_unmatched_file_annotations(&[]),
+            Vec::<String>::new()
         );
     }
 

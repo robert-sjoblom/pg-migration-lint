@@ -166,6 +166,27 @@ mod entry_computation_tests {
     }
 
     #[test]
+    fn a_file_the_pull_request_removes_is_not_a_changed_file() {
+        let mut entries = entries_fixture();
+        entries.push(diff_entry(serde_json::json!({
+            "filename": "migrations/002-dropped.sql",
+            "status": "removed",
+            "additions": 0,
+            "deletions": 3,
+            "changes": 3,
+            "contents_url": "https://api.github.com/repos/o/r/contents/migrations/002-dropped.sql",
+            "patch": "@@ -1,3 +0,0 @@\n-a\n-b\n-c"
+        })));
+        let removed = PathBuf::from("migrations/002-dropped.sql");
+
+        let (changed_files, hunks) = changed_files_and_hunks_from_entries(&entries);
+
+        assert_eq!(changed_files.len(), entries.len() - 1);
+        assert!(!changed_files.contains(&removed));
+        assert!(!hunks.contains_key(&removed));
+    }
+
+    #[test]
     fn no_entries_yields_empty_results() {
         let (changed_files, hunks) = changed_files_and_hunks_from_entries(&[]);
         assert!(changed_files.is_empty());
