@@ -1,6 +1,8 @@
 #![doc = include_str!("docs/pgm502.md")]
 
-use crate::parser::ir::{IrNode, Located, TablePersistence};
+use crate::catalog::Catalog;
+use crate::names::RelationName;
+use crate::parser::ir::{AlterTableAction, CreateTable, IrNode, Located, TablePersistence};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Table without primary key";
@@ -16,49 +18,93 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    for stmt in statements {
-        if let IrNode::CreateTable(ref ct) = stmt.node {
-            // Skip temporary tables.
-            if ct.persistence == TablePersistence::Temporary {
-                continue;
-            }
-
-            let table_key = ct.name.relation();
-
-            // Partition children inherit PK from their parent.
-            if ctx.partition_child_inherits_pk(ct.partition_of.as_ref(), table_key) {
-                continue;
-            }
-
-            // Post-file check: look at catalog_after to see if a PK was added.
-            let table_state = ctx.catalog_after.get_table(table_key);
-            let has_pk = table_state.map(|t| t.has_primary_key).unwrap_or(false);
-
-            if !has_pk {
-                // Check for PGM503 condition: UNIQUE NOT NULL substitute.
-                // If PGM503 would fire, suppress PGM502.
-                let has_unique_not_null = table_state
-                    .map(|t| t.has_unique_not_null())
-                    .unwrap_or(false);
-
-                if !has_unique_not_null {
-                    findings.push(rule.make_finding(
-                        format!("Table '{}' has no primary key.", ct.name.display_name()),
-                        ctx.file,
-                        &stmt.span,
-                    ));
-                }
-            }
+    for (index, stmt) in statements.iter().enumerate() {
+        let IrNode::CreateTable(ref ct) = stmt.node else {
+            continue;
+        };
+        if ct.persistence == TablePersistence::Temporary {
+            continue;
         }
+
+        let table_state = ctx.catalog_after.get_table(ct.name.relation());
+        if table_state.is_some_and(|table| table.parent_table.is_some())
+            || was_created_with_a_key_from_its_parent(ct, ctx.catalog_after)
+            || ends_attached_to_a_parent_missing_from_the_catalog(
+                ct.name.relation(),
+                &statements[index + 1..],
+                ctx.catalog_after,
+            )
+        {
+            continue;
+        }
+        // PGM503 reports a table whose key is a UNIQUE NOT NULL instead.
+        if table_state.is_some_and(|table| table.has_primary_key || table.has_unique_not_null()) {
+            continue;
+        }
+
+        let table = ct.name.display_name();
+        let message = if ct.partition_by.is_some() {
+            format!(
+                "Partitioned table '{table}' has no primary key. \
+                 Its partitions are not reported separately."
+            )
+        } else {
+            format!("Table '{table}' has no primary key.")
+        };
+        findings.push(rule.make_finding(message, ctx.file, &stmt.span));
     }
 
     findings
 }
 
+/// A table created with `PARTITION OF` gets a copy of its parent's primary
+/// key and keeps it when detached. The catalog does not record that copy, so
+/// a table that is no longer a partition is judged by its parent: one with a
+/// key, or one the history never creates, whose key state is unknown.
+fn was_created_with_a_key_from_its_parent(ct: &CreateTable, catalog_after: &Catalog) -> bool {
+    ct.partition_of.as_ref().is_some_and(|parent| {
+        catalog_after
+            .get_table(parent.relation())
+            .is_none_or(|parent| parent.has_primary_key)
+    })
+}
+
+/// Replay records no `ATTACH PARTITION` to a parent the catalog does not
+/// have, so the table's `parent_table` stays unset and the statements have
+/// to tell: the last attach or detach that names the table decides.
+fn ends_attached_to_a_parent_missing_from_the_catalog(
+    table: &RelationName,
+    later_statements: &[Located<IrNode>],
+    catalog_after: &Catalog,
+) -> bool {
+    later_statements
+        .iter()
+        .filter_map(|stmt| match &stmt.node {
+            IrNode::AlterTable(alter_table) => Some(alter_table),
+            _ => None,
+        })
+        .flat_map(|alter_table| {
+            alter_table
+                .actions
+                .iter()
+                .map(move |action| (alter_table.name.relation(), action))
+        })
+        .filter_map(|(parent, action)| match action {
+            AlterTableAction::AttachPartition { child } if child.relation() == table => {
+                Some(!catalog_after.has_table(parent))
+            }
+            AlterTableAction::DetachPartition { child, .. } if child.relation() == table => {
+                Some(false)
+            }
+            _ => None,
+        })
+        .next_back()
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
@@ -295,190 +341,247 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_partition_child_parent_has_pk_suppressed() {
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("parent", |t| {
-                t.column("id", "integer", false)
-                    .pk(&["id"])
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("child", |t| {
-                t.column("id", "integer", false).partition_of("parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)])
-                .with_partition_of(QualifiedName::unqualified("parent")),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+    fn messages_for(before: &Catalog, sql: &str) -> Vec<String> {
+        let stmts = normalized(parse_sql(sql));
+        let after = replayed(before, &stmts);
+        lint_ctx!(ctx, before, &after, "migrations/002.sql");
+        RuleId::Pgm502
+            .check(&stmts, &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect()
     }
 
+    const KEYLESS_PARENT_MESSAGE: &str = "Partitioned table 'events' has no primary key. Its partitions are not reported separately.";
+
     #[test]
-    fn test_partition_child_parent_no_pk_fires() {
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("parent", |t| {
-                t.column("id", "integer", false)
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("child", |t| {
-                t.column("id", "integer", false).partition_of("parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)])
-                .with_partition_of(QualifiedName::unqualified("parent")),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
-        assert_eq!(findings.len(), 1, "Should fire when parent lacks PK");
+    fn keyless_partitioned_parent_is_reported_once_and_its_partitions_are_not() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE events (at timestamptz NOT NULL, payload jsonb) PARTITION BY RANGE (at);
+             CREATE TABLE events_2026 PARTITION OF events
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+             CREATE TABLE events_2027 PARTITION OF events
+                 FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');",
+        );
+        assert_eq!(messages, [KEYLESS_PARENT_MESSAGE]);
     }
 
-    #[test]
-    fn test_partition_child_parent_not_in_catalog_suppressed() {
-        let before = Catalog::new();
-        // Parent is NOT in the catalog (incremental CI case).
-        let after = CatalogBuilder::new()
-            .table("child", |t| {
-                t.column("id", "integer", false)
-                    .partition_of("unknown_parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)])
-                .with_partition_of(QualifiedName::unqualified("unknown_parent")),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
-        assert!(findings.is_empty());
+    fn keyless_partitioned_events() -> Catalog {
+        catalog_from_sql(
+            "CREATE TABLE events (at timestamptz NOT NULL, payload jsonb) PARTITION BY RANGE (at);",
+        )
     }
 
-    #[test]
-    fn test_partitioned_parent_no_pk_fires() {
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("parent", |t| {
-                t.column("id", "integer", false)
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("parent"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)])
-                .with_partition_by(
-                    crate::parser::ir::PartitionStrategy::Range,
-                    vec!["id".to_string()],
-                ),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
+    #[rstest]
+    #[case::partition_of(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+    )]
+    #[case::created_plain_then_attached(
+        "CREATE TABLE events_2026 (at timestamptz NOT NULL, payload jsonb);
+         ALTER TABLE events ATTACH PARTITION events_2026
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+    )]
+    #[case::partition_that_is_itself_partitioned(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') PARTITION BY HASH (at);
+         CREATE TABLE events_2026_0 PARTITION OF events_2026
+             FOR VALUES WITH (MODULUS 2, REMAINDER 0);"
+    )]
+    fn partition_of_a_keyless_parent_from_an_earlier_migration_is_not_reported(#[case] sql: &str) {
         assert_eq!(
-            findings.len(),
-            1,
-            "Partitioned parent without PK should fire normally"
+            messages_for(&keyless_partitioned_events(), sql),
+            Vec::<String>::new()
         );
     }
 
     #[test]
-    fn test_attach_partition_parent_has_pk_suppressed() {
-        // Table created without PARTITION OF, but ATTACHed as partition.
-        // The catalog's parent_table is set by replay of ATTACH PARTITION.
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("parent", |t| {
-                t.column("id", "integer", false)
-                    .pk(&["id"])
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("child", |t| {
-                t.column("id", "integer", false).partition_of("parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        // IR has no partition_of — the table was ATTACHed, not created with PARTITION OF.
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)]),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
-        assert!(
-            findings.is_empty(),
-            "ATTACH PARTITION child with parent PK should be suppressed"
+    fn attaching_a_keyless_table_from_an_earlier_migration_reports_nothing() {
+        let before = catalog_from_sql(
+            "CREATE TABLE events (at timestamptz NOT NULL, payload jsonb) PARTITION BY RANGE (at);
+             CREATE TABLE events_2026 (at timestamptz NOT NULL, payload jsonb);",
         );
+        let messages = messages_for(
+            &before,
+            "ALTER TABLE events ATTACH PARTITION events_2026
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+        );
+        assert_eq!(messages, Vec::<String>::new());
     }
 
-    #[test]
-    fn test_attach_partition_parent_no_pk_fires() {
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("parent", |t| {
-                t.column("id", "integer", false)
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("child", |t| {
-                t.column("id", "integer", false).partition_of("parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        // IR has no partition_of — ATTACHed child, parent lacks PK.
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::unqualified("child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)]),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
+    #[rstest]
+    #[case::created_as_partition(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026;"
+    )]
+    #[case::attached(
+        "CREATE TABLE events_2026 (at timestamptz NOT NULL, payload jsonb);
+         ALTER TABLE events ATTACH PARTITION events_2026
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026;"
+    )]
+    fn partition_of_a_keyless_parent_detached_in_the_same_file_is_reported(#[case] sql: &str) {
         assert_eq!(
-            findings.len(),
-            1,
-            "ATTACH PARTITION child should fire when parent lacks PK"
+            messages_for(&keyless_partitioned_events(), sql),
+            ["Table 'events_2026' has no primary key."]
+        );
+    }
+
+    fn keyed_partitioned_events() -> Catalog {
+        catalog_from_sql(
+            "CREATE TABLE events (id bigint NOT NULL, at timestamptz NOT NULL, PRIMARY KEY (id, at))
+                 PARTITION BY RANGE (at);",
+        )
+    }
+
+    #[rstest]
+    #[case::partition_of(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+    )]
+    #[case::created_plain_then_attached(
+        "CREATE TABLE events_2026 (id bigint NOT NULL, at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2026
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+    )]
+    #[case::partition_of_then_detached_keeps_its_copy_of_the_key(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026;"
+    )]
+    fn partition_of_a_parent_with_a_primary_key_is_not_reported(#[case] sql: &str) {
+        assert_eq!(
+            messages_for(&keyed_partitioned_events(), sql),
+            Vec::<String>::new()
+        );
+    }
+
+    #[rstest]
+    #[case::partition_of(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+    )]
+    #[case::partition_of_then_detached(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026;"
+    )]
+    #[case::schema_qualified("CREATE TABLE audit.events_2026 PARTITION OF audit.events DEFAULT;")]
+    #[case::created_plain_then_attached(
+        "CREATE TABLE events_2027 (at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2027
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');"
+    )]
+    #[case::created_plain_then_attached_detached_and_attached_again(
+        "CREATE TABLE events_2027 (at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2027 DEFAULT;
+         ALTER TABLE events DETACH PARTITION events_2027;
+         ALTER TABLE events ATTACH PARTITION events_2027
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');"
+    )]
+    fn partition_of_a_parent_the_history_never_creates_is_not_reported(#[case] sql: &str) {
+        assert_eq!(messages_for(&Catalog::new(), sql), Vec::<String>::new());
+    }
+
+    #[rstest]
+    #[case::detached_again(
+        "CREATE TABLE events_2027 (at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2027
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
+         ALTER TABLE events DETACH PARTITION events_2027;"
+    )]
+    #[case::another_table_is_attached(
+        "CREATE TABLE events_2027 (at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2028
+             FOR VALUES FROM ('2028-01-01') TO ('2029-01-01');"
+    )]
+    #[case::attach_precedes_the_create(
+        "ALTER TABLE events ATTACH PARTITION events_2027
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
+         CREATE TABLE events_2027 (at timestamptz NOT NULL);"
+    )]
+    fn plain_table_not_left_attached_to_a_parent_the_history_never_creates_is_reported(
+        #[case] sql: &str,
+    ) {
+        assert_eq!(
+            messages_for(&Catalog::new(), sql),
+            ["Table 'events_2027' has no primary key."]
         );
     }
 
     #[test]
-    fn test_schema_qualified_partition_parent_suppressed() {
-        let before = Catalog::new();
-        let after = CatalogBuilder::new()
-            .table("myschema.parent", |t| {
-                t.column("id", "integer", false)
-                    .pk(&["id"])
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("myschema.child", |t| {
-                t.column("id", "integer", false)
-                    .partition_of("myschema.parent");
-            })
-            .build();
-        lint_ctx!(ctx, &before, &after, "migrations/001.sql");
-
-        let stmts = vec![located(IrNode::CreateTable(
-            CreateTable::test(QualifiedName::qualified("myschema", "child"))
-                .with_columns(vec![ColumnDef::test("id", "integer").with_nullable(false)])
-                .with_partition_of(QualifiedName::qualified("myschema", "parent")),
-        ))];
-
-        let findings = RuleId::Pgm502.check(&stmts, &ctx);
-        assert!(
-            findings.is_empty(),
-            "Schema-qualified partition child with parent PK should be suppressed"
+    fn partition_of_a_schema_qualified_parent_with_a_primary_key_is_not_reported() {
+        let before = catalog_from_sql(
+            "CREATE TABLE audit.events (id bigint, at timestamptz, PRIMARY KEY (id, at))
+                 PARTITION BY RANGE (at);",
         );
+        let messages = messages_for(
+            &before,
+            "CREATE TABLE audit.events_2026 PARTITION OF audit.events
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+        );
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[rstest]
+    #[case::default_schema_is_not_shown("events", "events")]
+    #[case::default_schema_as_written("public.events", "public.events")]
+    #[case::other_schema("audit.events", "audit.events")]
+    fn partitioned_table_message_names_the_table_as_the_statement_wrote_it(
+        #[case] written: &str,
+        #[case] shown: &str,
+    ) {
+        let messages = messages_for(
+            &Catalog::new(),
+            &format!("CREATE TABLE {written} (at timestamptz NOT NULL) PARTITION BY RANGE (at);"),
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Partitioned table '{shown}' has no primary key. \
+                 Its partitions are not reported separately."
+            )]
+        );
+    }
+
+    #[test]
+    fn keyless_partitioned_table_dropped_in_the_same_file_gets_the_partitioned_message() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE events (at timestamptz NOT NULL, payload jsonb) PARTITION BY RANGE (at);
+             DROP TABLE events;",
+        );
+        assert_eq!(messages, [KEYLESS_PARENT_MESSAGE]);
+    }
+
+    #[test]
+    fn detached_partition_that_is_itself_partitioned_is_reported_as_a_partitioned_table() {
+        let messages = messages_for(
+            &keyless_partitioned_events(),
+            "CREATE TABLE events_2026 PARTITION OF events
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') PARTITION BY HASH (at);
+             CREATE TABLE events_2026_0 PARTITION OF events_2026
+                 FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+             ALTER TABLE events DETACH PARTITION events_2026;",
+        );
+        assert_eq!(
+            messages,
+            ["Partitioned table 'events_2026' has no primary key. \
+              Its partitions are not reported separately."]
+        );
+    }
+
+    #[test]
+    fn partition_of_a_parent_with_unique_not_null_and_no_primary_key_is_not_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE events (at timestamptz NOT NULL, UNIQUE (at)) PARTITION BY RANGE (at);
+             CREATE TABLE events_2026 PARTITION OF events
+                 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+        );
+        assert_eq!(messages, Vec::<String>::new());
     }
 
     #[test]

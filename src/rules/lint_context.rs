@@ -153,9 +153,9 @@ impl<'a> LintContext<'a> {
         }
     }
 
-    /// Check whether a partition child should be exempt from PK-related rules
-    /// (PGM502, PGM503) because its parent has a PK or the parent is not in
-    /// the catalog.
+    /// Check whether a partition child should be exempt from PGM503 because
+    /// its parent has a PK or the parent is not in the catalog. PGM502 does
+    /// not use this: it reports no partition at all.
     ///
     /// Checks two sources:
     /// 1. The IR's `partition_of` field (`CREATE TABLE child PARTITION OF parent`).
