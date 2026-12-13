@@ -121,6 +121,7 @@ jobs:
           tar -czf pg-migration-lint-x86_64-linux.tar.gz -C artifacts pg-migration-lint
           sha256sum pg-migration-lint-x86_64-linux.tar.gz > pg-migration-lint-x86_64-linux.tar.gz.sha256
           cp artifacts/liquibase-bridge.jar liquibase-bridge.jar
+          sha256sum liquibase-bridge.jar > liquibase-bridge.jar.sha256
 
       - name: Upload assets to release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
@@ -130,6 +131,7 @@ jobs:
             pg-migration-lint-x86_64-linux.tar.gz
             pg-migration-lint-x86_64-linux.tar.gz.sha256
             liquibase-bridge.jar
+            liquibase-bridge.jar.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

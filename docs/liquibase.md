@@ -17,6 +17,8 @@ bridge_jar_path = "tools/liquibase-bridge.jar"
 strategy = "auto"
 ```
 
+With the [GitHub Action](github-actions#liquibase-changelogs) and its `bridge: true` input, leave `bridge_jar_path` out: the action installs the JAR and the linter finds it. Set `strategy = "bridge"` there, so that a bridge that cannot run is an error and not a silent fallback to `update-sql`.
+
 `[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`, and `[liquibase] strategy` is `"auto"`, `"bridge"` or `"update-sql"`. Any other value in either is a config error (exit 2).
 
 For Liquibase, `paths` must point to the root changelog file (e.g. `migrations.xml`), not the directory containing it. The tool follows `<include>` elements from this entrypoint to discover changesets in order.
@@ -81,9 +83,28 @@ Limitation: an include written with a `classpath:` prefix (`file: classpath:db/c
 
 The tool uses a two-tier approach for Liquibase XML processing (JRE required):
 
-1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Download `liquibase-bridge.jar` from the [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) and place it at the configured `bridge_jar_path`. Requires a JRE.
+1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Requires a JRE. Where the JAR comes from depends on how you run the linter:
+
+   - **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against the release's `liquibase-bridge.jar.sha256`, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
+   - **Anywhere else**, download `liquibase-bridge.jar` from the [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) your binary came from and place it at the configured `bridge_jar_path`. From v3.0.0 on a release also has `liquibase-bridge.jar.sha256`: run `sha256sum -c liquibase-bridge.jar.sha256` next to the JAR to check the download.
 
 2. **`liquibase update-sql` (secondary)** -- If the bridge JAR is unavailable but the Liquibase binary is on the PATH, the tool invokes `liquibase update-sql` for less structured but functional output.
+
+## Which JAR is used
+
+The linter takes the path of the bridge JAR from the first of these that applies:
+
+1. `bridge_jar_path` under `[liquibase]` in the config file. A relative path is resolved against the directory of the config file.
+2. The environment variable `PG_MIGRATION_LINT_BRIDGE_JAR`, when it is set and not empty. The GitHub Action sets it with `bridge: true`. The path is used as it is written, so a relative one is relative to the working directory.
+3. The default, `tools/liquibase-bridge.jar`, next to the config file, or in the working directory when there is no config file.
+
+When the JAR is not at a path that the variable set, the error names the variable: `Bridge JAR not found at: <path> (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. For the other two it names the path alone.
+
+`pg-migration-lint --validate-config` prints the path and which of the three set it, for example `bridge JAR: found (<runner temp>/pg-migration-lint-bridge/liquibase-bridge.jar; set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`.
+
+## Java
+
+The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. With `strategy = "bridge"` it is the error of the run. With `strategy = "auto"` the linter then tries `liquibase update-sql`, and the message is part of the error only when that fails too. When `update-sql` succeeds and the JAR's path came from `PG_MIGRATION_LINT_BRIDGE_JAR`, the run goes on and prints one warning on stderr, `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` followed by the bridge's error, whatever made the bridge fail (`..., <path>, is not there` when the JAR is missing). The one exception is a JAR older than this release that ignored `search_paths`: it gets the warning that says so, and no second one. Set `strategy = "bridge"` when you install the JAR with the GitHub Action, so that a bridge that cannot run fails the run instead.
 
 ## Notes
 

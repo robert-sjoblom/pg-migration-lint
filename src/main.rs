@@ -600,7 +600,7 @@ fn load_config(config_path: &Option<PathBuf>) -> Result<pg_migration_lint::Confi
                     "Warning: Config file {} not found, using defaults",
                     default_path.display()
                 );
-                Ok(pg_migration_lint::Config::default())
+                Ok(pg_migration_lint::Config::without_file())
             }
         }
     }
@@ -856,16 +856,18 @@ fn check_liquibase_tools(
 ) {
     use std::process::Command;
 
+    let jar_source = lb.bridge_jar_source;
+
     println!("  liquibase sub-strategy: {}", lb.strategy);
 
     // Bridge JAR
     match lb.bridge_jar_path {
         Some(ref path) if path.exists() => {
-            println!("  bridge JAR: found ({})", path.display());
+            println!("  bridge JAR: found ({}; {jar_source})", path.display());
         }
         Some(ref path) => {
-            let msg = format!("bridge JAR not found: {}", path.display());
-            println!("  bridge JAR: NOT found ({})", path.display());
+            let msg = format!("bridge JAR not found: {} ({jar_source})", path.display());
+            println!("  bridge JAR: NOT found ({}; {jar_source})", path.display());
             if lb.strategy == "bridge" {
                 errors.push(msg);
             }

@@ -136,6 +136,17 @@ Nine details matter here:
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`. Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
+| `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified against the release's `liquibase-bridge.jar.sha256`, and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/github-actions#liquibase-changelogs). |
+
+For Liquibase XML changelogs, set `bridge: true` (action code and release v3.0.0 or newer). The action installs the bridge JAR of the same release as the binary, verified against its checksum, and the linter uses it when the config file sets no `liquibase.bridge_jar_path`: no download step, no path. The bridge needs a `java` of version 17 or newer on `PATH`; GitHub-hosted `ubuntu-latest` runners have one, on other runners add `actions/setup-java` before the action. Set `strategy = "bridge"` under `[liquibase]` so that a bridge that cannot run fails the run; with the default `"auto"` the linter falls back to `liquibase update-sql` when the runner has that binary, with only a warning.
+
+```yaml
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@v3
+        with:
+          bridge: true
+          fail-on: major
+```
 
 ### Outputs
 
@@ -279,8 +290,10 @@ default_schema = "public"
 transaction_mode = "one_query_per_file"
 
 [liquibase]
-# Path to liquibase-bridge.jar.
-# Default: "tools/liquibase-bridge.jar"
+# Path to liquibase-bridge.jar. Running it needs a java on PATH.
+# Default: the path in the environment variable PG_MIGRATION_LINT_BRIDGE_JAR
+# when it is set and not empty (the GitHub Action sets it with `bridge: true`),
+# otherwise "tools/liquibase-bridge.jar". A path written here always wins.
 bridge_jar_path = "tools/liquibase-bridge.jar"
 
 # Path to the liquibase binary (used by the "update-sql" secondary strategy).
@@ -471,7 +484,7 @@ COMMANDS:
 
 `--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse or is invalid (for example an unknown `strategy`). Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
 
-With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liquibase` binary and a configured `properties_file` can be found. It exits 2 when:
+With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liquibase` binary and a configured `properties_file` can be found. The bridge JAR line names the path and what set it: `set by liquibase.bridge_jar_path`, `set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR`, or `the default`. It exits 2 when:
 
 - `[liquibase] strategy = "bridge"` and the JAR is missing
 - `[liquibase] strategy = "update-sql"` and the binary cannot be found

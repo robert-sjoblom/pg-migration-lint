@@ -7,7 +7,9 @@
 //! The bridge jar is a small Java program that embeds Liquibase and produces
 //! JSON with exact changeset-to-SQL-to-line mapping.
 
-use crate::config::{LIQUIBASE_STRATEGIES, LiquibaseConfig, unknown_value_message};
+use crate::config::{
+    BRIDGE_JAR_ENV, BridgeJarSource, LIQUIBASE_STRATEGIES, LiquibaseConfig, unknown_value_message,
+};
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::TransactionMode;
@@ -25,6 +27,22 @@ const JAR_NOT_FOUND: &str = "Bridge JAR not found";
 
 /// Start of the error for a `java` that could not be started.
 const JAVA_NOT_STARTED: &str = "Failed to execute java";
+
+const JAVA_PROGRAM: &str = "java";
+
+/// The error for a `java` that could not be started. A `java` that is not
+/// on PATH gets the fix instead of the operating system's "No such file".
+fn java_not_started_message(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "{JAVA_NOT_STARTED}: no `java` was found on PATH. The Liquibase bridge JAR needs \
+             a Java runtime: install one, or in GitHub Actions add an actions/setup-java \
+             step before the lint step (GitHub-hosted Ubuntu runners already have Java)."
+        )
+    } else {
+        format!("{JAVA_NOT_STARTED}: {error}")
+    }
+}
 
 /// Loader that uses the Liquibase bridge JAR to extract migration SQL.
 ///
@@ -107,6 +125,14 @@ impl BridgeLoader {
     /// does not know them: the JAR is older than this release and ignored
     /// them.
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
+        self.load_with_java(JAVA_PROGRAM, changelog_path)
+    }
+
+    fn load_with_java(
+        &self,
+        java_program: &str,
+        changelog_path: &Path,
+    ) -> Result<Vec<RawMigrationUnit>, LoadError> {
         if !self.jar_path.exists() {
             return Err(LoadError::BridgeError {
                 message: format!("{JAR_NOT_FOUND} at: {}", self.jar_path.display()),
@@ -118,7 +144,7 @@ impl BridgeLoader {
             Some(locate_changelog(changelog_path, &self.search_paths)?.root)
         };
 
-        let output = Command::new("java")
+        let output = Command::new(java_program)
             .arg("-jar")
             .arg(&self.jar_path)
             .arg("--changelog")
@@ -129,8 +155,8 @@ impl BridgeLoader {
                     .flat_map(|root| [OsStr::new("--search-path"), root.as_os_str()]),
             )
             .output()
-            .map_err(|e| LoadError::BridgeError {
-                message: format!("{JAVA_NOT_STARTED}: {}", e),
+            .map_err(|error| LoadError::BridgeError {
+                message: java_not_started_message(&error),
             })?;
 
         if !output.status.success() {
@@ -339,19 +365,82 @@ fn load_auto(
             Ok(units) => return Ok(units),
             Err(failure) => failure,
         };
-    let updatesql_failure = match attempt_if_configured(&config.binary_path, || {
-        load_with_updatesql(config, paths)
-    }) {
-        Ok(units) => {
-            if let Some(warning) = fell_back_from_an_older_jar_warning(&bridge_failure, config) {
-                eprintln!("{warning}");
+    let updatesql_failure =
+        match attempt_if_configured(&config.binary_path, || load_with_updatesql(config, paths)) {
+            Ok(units) => {
+                if let Some(warning) = fell_back_to_update_sql_warning(&bridge_failure, config) {
+                    eprintln!("{warning}");
+                }
+                return Ok(units);
             }
-            return Ok(units);
-        }
-        Err(failure) => failure,
-    };
+            Err(failure) => failure,
+        };
 
     Err(auto_strategy_error(&bridge_failure, &updatesql_failure))
+}
+
+/// The one stderr warning for an `auto` run that `update-sql` completed
+/// after the bridge failed, or none when the failure needs no word. A JAR
+/// from before search paths existed gets the warning that says so, also when
+/// [`BRIDGE_JAR_ENV`] names it: that names the cause and its fix.
+fn fell_back_to_update_sql_warning(
+    bridge_failure: &LoaderFailure,
+    config: &LiquibaseConfig,
+) -> Option<String> {
+    fell_back_from_an_older_jar_warning(bridge_failure, config)
+        .or_else(|| installed_jar_not_used_warning(bridge_failure, config))
+}
+
+/// The stderr warning for an `auto` run that `update-sql` completed after
+/// the bridge JAR that [`BRIDGE_JAR_ENV`] names failed, so a JAR that was
+/// installed for the run is not left unused without a word.
+fn installed_jar_not_used_warning(
+    bridge_failure: &LoaderFailure,
+    config: &LiquibaseConfig,
+) -> Option<String> {
+    if config.bridge_jar_source != BridgeJarSource::Environment {
+        return None;
+    }
+    let LoaderFailure::Failed(failure) = bridge_failure else {
+        return None;
+    };
+    let jar = config.bridge_jar_path.as_ref()?;
+    let jar_is_missing = matches!(
+        failure,
+        LoadError::BridgeError { message } if message.starts_with(JAR_NOT_FOUND)
+    );
+    let why = if jar_is_missing {
+        "is not there".to_string()
+    } else {
+        format!(
+            "was not used: {}",
+            bridge_failure.describe("bridge_jar_path")
+        )
+    };
+    Some(format!(
+        "Warning: the bridge JAR that {BRIDGE_JAR_ENV} names, {}, {why}\n\
+         The changelogs were loaded with liquibase update-sql instead. Set strategy = \"bridge\" \
+         under [liquibase] to make a bridge that fails an error.",
+        jar.display(),
+    ))
+}
+
+/// A missing JAR's error with the environment variable that named its path,
+/// as the path is then in no file the reader can look at.
+fn naming_the_variable_behind_a_missing_jar(
+    error: LoadError,
+    source: BridgeJarSource,
+) -> LoadError {
+    match error {
+        LoadError::BridgeError { message }
+            if source == BridgeJarSource::Environment && message.starts_with(JAR_NOT_FOUND) =>
+        {
+            LoadError::BridgeError {
+                message: format!("{message} ({source})"),
+            }
+        }
+        other => other,
+    }
 }
 
 /// Why one loader of the `auto` strategy produced nothing.
@@ -453,7 +542,9 @@ fn load_with_bridge(
 
     let loader = BridgeLoader::with_search_paths(jar_path.clone(), config.search_paths.clone());
     load_each_changelog(paths, |path| {
-        let mut units = loader.load(path)?;
+        let mut units = loader.load(path).map_err(|error| {
+            naming_the_variable_behind_a_missing_jar(error, config.bridge_jar_source)
+        })?;
         if config.search_paths.is_empty() {
             resolve_source_paths(&mut units, directory_of(path));
         }
@@ -752,6 +843,7 @@ mod tests {
     fn config_with_bridge_jar(jar: &str) -> LiquibaseConfig {
         LiquibaseConfig {
             bridge_jar_path: Some(PathBuf::from(jar)),
+            bridge_jar_source: BridgeJarSource::default(),
             binary_path: None,
             properties_file: None,
             search_paths: vec![PathBuf::from("src/main/resources")],
@@ -835,6 +927,7 @@ mod tests {
         for strategy in LIQUIBASE_STRATEGIES {
             let config = LiquibaseConfig {
                 bridge_jar_path: Some(dir.path().join("no-such-bridge.jar")),
+                bridge_jar_source: BridgeJarSource::default(),
                 binary_path: Some(dir.path().join("no-such-liquibase")),
                 properties_file: None,
                 search_paths: vec![root.clone()],
@@ -860,6 +953,7 @@ mod tests {
     fn test_load_liquibase_unknown_strategy() {
         let config = LiquibaseConfig {
             bridge_jar_path: None,
+            bridge_jar_source: BridgeJarSource::default(),
             binary_path: None,
             properties_file: None,
             search_paths: Vec::new(),
@@ -880,6 +974,7 @@ mod tests {
         for strategy in LIQUIBASE_STRATEGIES {
             let config = LiquibaseConfig {
                 bridge_jar_path: None,
+                bridge_jar_source: BridgeJarSource::default(),
                 binary_path: None,
                 properties_file: None,
                 search_paths: Vec::new(),
@@ -895,6 +990,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn java_missing_from_path_is_reported_with_the_fix() {
+        let jar = tempfile::NamedTempFile::new().expect("temp file standing in for the JAR");
+        let loader = BridgeLoader::new(jar.path().to_path_buf());
+
+        let error = loader
+            .load_with_java(
+                "no-such-java-program-for-pg-migration-lint-tests",
+                Path::new("changelog.xml"),
+            )
+            .expect_err("a java that is not on PATH should not load anything");
+
+        match error {
+            LoadError::BridgeError { message } => assert_eq!(
+                message,
+                "Failed to execute java: no `java` was found on PATH. The Liquibase bridge JAR \
+                 needs a Java runtime: install one, or in GitHub Actions add an \
+                 actions/setup-java step before the lint step (GitHub-hosted Ubuntu runners \
+                 already have Java)."
+            ),
+            other => panic!("expected a bridge error, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn java_that_exists_but_cannot_be_started_keeps_the_operating_system_error() {
+        let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied");
+
+        assert_eq!(
+            java_not_started_message(&error),
+            "Failed to execute java: permission denied"
+        );
     }
 
     #[test]
@@ -993,11 +1122,153 @@ mod tests {
     fn auto_config(bridge_jar: Option<&str>, binary: Option<&str>) -> LiquibaseConfig {
         LiquibaseConfig {
             bridge_jar_path: bridge_jar.map(PathBuf::from),
+            bridge_jar_source: BridgeJarSource::default(),
             binary_path: binary.map(PathBuf::from),
             properties_file: None,
             search_paths: Vec::new(),
             strategy: "auto".to_string(),
         }
+    }
+
+    fn bridge_config_with_a_missing_jar(source: BridgeJarSource) -> LiquibaseConfig {
+        LiquibaseConfig {
+            bridge_jar_path: Some(PathBuf::from("no-such-dir/liquibase-bridge.jar")),
+            bridge_jar_source: source,
+            strategy: "bridge".to_string(),
+            ..LiquibaseConfig::default()
+        }
+    }
+
+    fn bridge_error_message(config: &LiquibaseConfig) -> String {
+        match load_liquibase(config, &[PathBuf::from("changelog.xml")]) {
+            Err(LoadError::BridgeError { message }) => message,
+            other => panic!("expected a bridge error, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_jar_named_by_the_environment_variable_is_reported_with_the_variable() {
+        let config = bridge_config_with_a_missing_jar(BridgeJarSource::Environment);
+
+        assert_eq!(
+            bridge_error_message(&config),
+            "Bridge JAR not found at: no-such-dir/liquibase-bridge.jar \
+             (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)"
+        );
+    }
+
+    #[rstest::rstest]
+    fn missing_jar_from_the_config_file_or_the_default_is_reported_by_its_path_alone(
+        #[values(BridgeJarSource::ConfigFile, BridgeJarSource::BuiltInDefault)]
+        source: BridgeJarSource,
+    ) {
+        let config = bridge_config_with_a_missing_jar(source);
+
+        assert_eq!(
+            bridge_error_message(&config),
+            "Bridge JAR not found at: no-such-dir/liquibase-bridge.jar"
+        );
+    }
+
+    fn java_not_found() -> LoaderFailure {
+        LoaderFailure::Failed(LoadError::BridgeError {
+            message: java_not_started_message(&std::io::Error::from(std::io::ErrorKind::NotFound)),
+        })
+    }
+
+    #[test]
+    fn fallback_to_update_sql_warns_that_the_installed_jar_was_not_used_and_why() {
+        let config = LiquibaseConfig {
+            bridge_jar_path: Some(PathBuf::from("/runner/temp/liquibase-bridge.jar")),
+            bridge_jar_source: BridgeJarSource::Environment,
+            ..LiquibaseConfig::default()
+        };
+
+        assert_eq!(
+            installed_jar_not_used_warning(&java_not_found(), &config).as_deref(),
+            Some(
+                "Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, \
+                 /runner/temp/liquibase-bridge.jar, was not used: Failed to execute java: no \
+                 `java` was found on PATH. The Liquibase bridge JAR needs a Java runtime: \
+                 install one, or in GitHub Actions add an actions/setup-java step before the \
+                 lint step (GitHub-hosted Ubuntu runners already have Java).\n\
+                 The changelogs were loaded with liquibase update-sql instead. Set strategy = \
+                 \"bridge\" under [liquibase] to make a bridge that fails an error."
+            )
+        );
+    }
+
+    #[test]
+    fn fallback_from_a_missing_jar_that_the_variable_names_says_the_path_and_the_variable_once() {
+        let config = LiquibaseConfig {
+            strategy: "auto".to_string(),
+            ..bridge_config_with_a_missing_jar(BridgeJarSource::Environment)
+        };
+        let missing_jar = LoaderFailure::Failed(
+            load_with_bridge(&config, &[PathBuf::from("changelog.xml")])
+                .expect_err("a JAR that is not there should not load"),
+        );
+
+        assert_eq!(
+            installed_jar_not_used_warning(&missing_jar, &config).as_deref(),
+            Some(
+                "Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, \
+                 no-such-dir/liquibase-bridge.jar, is not there\n\
+                 The changelogs were loaded with liquibase update-sql instead. Set strategy = \
+                 \"bridge\" under [liquibase] to make a bridge that fails an error."
+            )
+        );
+    }
+
+    #[test]
+    fn fallback_from_an_older_jar_that_the_variable_names_warns_once_about_the_older_jar() {
+        let config = LiquibaseConfig {
+            bridge_jar_path: Some(PathBuf::from("/runner/temp/liquibase-bridge.jar")),
+            bridge_jar_source: BridgeJarSource::Environment,
+            search_paths: vec![PathBuf::from("src/main/resources")],
+            ..LiquibaseConfig::default()
+        };
+        let older_jar = LoaderFailure::Failed(LoadError::OlderBridgeJar {
+            message: "the JAR ignored the search paths".to_string(),
+        });
+
+        let warning = fell_back_to_update_sql_warning(&older_jar, &config)
+            .expect("a fallback from an older JAR should warn");
+
+        assert_eq!(
+            Some(warning),
+            fell_back_from_an_older_jar_warning(&older_jar, &config)
+        );
+    }
+
+    #[test]
+    fn fallback_from_a_bridge_without_java_at_the_jar_the_variable_names_warns_about_that_jar() {
+        let config = LiquibaseConfig {
+            bridge_jar_path: Some(PathBuf::from("/runner/temp/liquibase-bridge.jar")),
+            bridge_jar_source: BridgeJarSource::Environment,
+            ..LiquibaseConfig::default()
+        };
+
+        assert_eq!(
+            fell_back_to_update_sql_warning(&java_not_found(), &config),
+            installed_jar_not_used_warning(&java_not_found(), &config)
+        );
+    }
+
+    #[rstest::rstest]
+    fn fallback_to_update_sql_from_a_jar_the_variable_does_not_name_gives_no_such_warning(
+        #[values(BridgeJarSource::ConfigFile, BridgeJarSource::BuiltInDefault)]
+        source: BridgeJarSource,
+    ) {
+        let config = LiquibaseConfig {
+            bridge_jar_source: source,
+            ..LiquibaseConfig::default()
+        };
+
+        assert_eq!(
+            installed_jar_not_used_warning(&java_not_found(), &config),
+            None
+        );
     }
 
     fn auto_failure_message(config: &LiquibaseConfig) -> String {

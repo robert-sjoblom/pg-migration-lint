@@ -47,6 +47,15 @@
 #                              `binary-is-symlink` (a symbolic link named
 #                              like the binary, to the downloaded tarball,
 #                              a regular file next to it).
+#   GH_STUB_JAR_MODE           the state of the release's liquibase-bridge.jar
+#                              asset: `ok` (the default: listed and
+#                              downloadable), `unlisted` or `download-fails`.
+#   GH_STUB_JAR_SHA256_MODE    the state of the release's
+#                              liquibase-bridge.jar.sha256 asset: `unlisted`
+#                              (the default, as on releases before v3.0.0),
+#                              `match`, `mismatch`, `download-fails` or
+#                              `names-another-file`, as for
+#                              GH_STUB_SHA256_MODE.
 #   GH_STUB_RELEASE_VIEW_ERROR makes every `gh release view <tag>` fail with
 #                              this message on stderr, known tag or not, like
 #                              an API error or a rate limit.
@@ -65,6 +74,9 @@ set -euo pipefail
 : "${GH_STUB_KNOWN_TAGS:?}"
 : "${GH_STUB_SHA256_MODE:?}"
 tarball_mode="${GH_STUB_TARBALL_MODE:-ok}"
+jar_mode="${GH_STUB_JAR_MODE:-ok}"
+jar_sha256_mode="${GH_STUB_JAR_SHA256_MODE:-unlisted}"
+readonly JAR_NAME="liquibase-bridge.jar"
 
 case "$GH_STUB_SHA256_MODE" in
   match|mismatch|unlisted|download-fails|empty|names-another-file|truncated-hash|bsd-tag|crlf) ;;
@@ -73,6 +85,14 @@ esac
 case "$tarball_mode" in
   ok|unlisted|download-fails|extra-members|without-binary|binary-is-directory|binary-is-symlink) ;;
   *) echo "gh-stub: unknown GH_STUB_TARBALL_MODE: $tarball_mode" >&2; exit 99 ;;
+esac
+case "$jar_mode" in
+  ok|unlisted|download-fails) ;;
+  *) echo "gh-stub: unknown GH_STUB_JAR_MODE: $jar_mode" >&2; exit 99 ;;
+esac
+case "$jar_sha256_mode" in
+  match|mismatch|unlisted|download-fails|names-another-file) ;;
+  *) echo "gh-stub: unknown GH_STUB_JAR_SHA256_MODE: $jar_sha256_mode" >&2; exit 99 ;;
 esac
 
 printf 'gh %s\n' "$*" >> "$GH_STUB_LOG"
@@ -118,9 +138,15 @@ case "${1:-} ${2:-}" in
       echo "release not found" >&2
       exit 1
     fi
-    asset_names=("liquibase-bridge.jar")
+    asset_names=()
+    [[ "$jar_mode" == unlisted ]] || asset_names+=("$JAR_NAME")
+    [[ "$jar_sha256_mode" == unlisted ]] || asset_names+=("$JAR_NAME.sha256")
     [[ "$tarball_mode" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz")
     [[ "$GH_STUB_SHA256_MODE" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz.sha256")
+    if [[ ${#asset_names[@]} -eq 0 ]]; then
+      jq -n '{assets: []}' | jq -r "$jq_filter"
+      exit
+    fi
     printf '%s\n' "${asset_names[@]}" | jq -R '{name: .}' | jq -s '{assets: .}' | jq -r "$jq_filter"
     exit
     ;;
@@ -143,8 +169,11 @@ case "${1:-} ${2:-}" in
     : "$tag" "$repo" # asserted by the caller via the invocation log, not here
     mkdir -p "$dir"
 
+    checksum_mode="$GH_STUB_SHA256_MODE"
+    [[ "$pattern" == "$JAR_NAME.sha256" ]] && checksum_mode="$jar_sha256_mode"
     asset_mode="$tarball_mode"
-    [[ "$pattern" == *.sha256 ]] && asset_mode="$GH_STUB_SHA256_MODE"
+    [[ "$pattern" == "$JAR_NAME" ]] && asset_mode="$jar_mode"
+    [[ "$pattern" == *.sha256 ]] && asset_mode="$checksum_mode"
     case "$asset_mode" in
       unlisted)
         echo "no assets match the file pattern" >&2
@@ -160,7 +189,7 @@ case "${1:-} ${2:-}" in
       tarball_name="${pattern%.sha256}"
       real_line="$(cd "$dir" && sha256sum "$tarball_name")"
       real_hash="${real_line%% *}"
-      case "$GH_STUB_SHA256_MODE" in
+      case "$checksum_mode" in
         match) printf '%s\n' "$real_line" > "$dir/$pattern" ;;
         mismatch)
           bad_line="0${real_line:1}"
@@ -173,6 +202,11 @@ case "${1:-} ${2:-}" in
         bsd-tag) printf 'SHA256 (%s) = %s\n' "$tarball_name" "$real_hash" > "$dir/$pattern" ;;
         crlf) printf '%s\r\n' "$real_line" > "$dir/$pattern" ;;
       esac
+      exit 0
+    fi
+
+    if [[ "$pattern" == "$JAR_NAME" ]]; then
+      printf 'fake-jar-contents' > "$dir/$pattern"
       exit 0
     fi
 

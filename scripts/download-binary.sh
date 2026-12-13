@@ -4,7 +4,9 @@
 # the action's `version` input names or, without it, the one that matches
 # this composite action's own pinned ref, verify it, extract the binary and
 # nothing else, and add its directory to PATH so later composite-action steps
-# can call `pg-migration-lint` directly.
+# can call `pg-migration-lint` directly. With INSTALL_BRIDGE=true it also
+# installs the Liquibase bridge JAR of the same release, verified the same
+# way, and hands its path to the linter through $GITHUB_ENV.
 #
 # Which release a ref installs:
 #   `vN`, such as `v2`    the newest published release of that major. It is
@@ -87,6 +89,12 @@
 #                             action.yml forwards
 #                             it through the step's `env:` block, never by
 #                             interpolating it into the `run:` script.
+#   INSTALL_BRIDGE            The action's `bridge` input: `true` installs
+#                             the release's liquibase-bridge.jar as well,
+#                             `false`, empty or unset does not. Any other
+#                             value is an error before any `gh` call.
+#   GITHUB_ENV                Runner-provided file. Required, and written
+#                             to, only with INSTALL_BRIDGE=true.
 #   RUNNER_TEMP               Preferred scratch directory. Falls back to
 #                             `mktemp -d` when unset (e.g. under manual
 #                             testing outside a real runner).
@@ -108,6 +116,36 @@
 # name no release older than v2.16.0, and an exact release tag ref runs the
 # script of its own release.
 #
+# Bridge JAR: with INSTALL_BRIDGE=true the script downloads
+# liquibase-bridge.jar from the release it installs the binary from, never
+# from another one, into a directory of its own that is not on PATH, and
+# verifies it against the release's liquibase-bridge.jar.sha256 exactly as it
+# verifies the archive. It then appends
+# `PG_MIGRATION_LINT_BRIDGE_JAR=<path of the JAR>` to $GITHUB_ENV, which the
+# linter reads as the default of `liquibase.bridge_jar_path`, so the
+# consumer's config needs no path. v3.0.0 is the first release with a
+# liquibase-bridge.jar.sha256 and the first whose binary reads the variable,
+# so an older release with INSTALL_BRIDGE=true is an error before any `gh`
+# call, whether the `version` input, an exact release tag ref or the
+# Cargo.toml of a branch or commit SHA ref names it. Each of those names one
+# release exactly: when it lacks the JAR or its checksum the run fails, and
+# no other release is looked at. Only a major-version ref such as `v3`
+# chooses among releases, and with INSTALL_BRIDGE=true it resolves to the
+# newest one that has all four assets; a major-version ref older than `v3`
+# is an error before any `gh` call too.
+# With INSTALL_BRIDGE=true a JAR that a previous run left in the directory is
+# removed before the release is chosen or looked up,
+# so a run that fails at any later point leaves no JAR for a variable that an
+# earlier step exported to point at. A JAR that cannot be downloaded or
+# verified fails the run, and so does an archive the binary cannot be
+# extracted from after the JAR was verified: in both cases no JAR is left in
+# the directory, nothing is written to $GITHUB_ENV or $GITHUB_PATH, and no
+# binary is installed. Without INSTALL_BRIDGE=true (`false`, empty or unset)
+# no JAR asset is asked for or downloaded, a release needs none, and a JAR
+# and a variable that an earlier step of the job set up are left as they are.
+# Running the JAR takes a `java` on PATH, which this script neither installs
+# nor checks.
+#
 # Only the member named `pg-migration-lint` is extracted from the archive,
 # after any binary a previous run left in the install directory is removed,
 # so the directory added to PATH never holds another member of the archive
@@ -128,12 +166,30 @@ readonly BINARY_VERSION_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+$'
 # so every release that the `version` input or the Cargo.toml of a branch or
 # commit SHA ref may name can be verified.
 readonly MINIMUM_BINARY_VERSION='v2.16.0'
+readonly BRIDGE_JAR_ASSET='liquibase-bridge.jar'
+readonly BRIDGE_JAR_VARIABLE='PG_MIGRATION_LINT_BRIDGE_JAR'
+# v3.0.0 is the first release with a .sha256 asset for the bridge JAR, and
+# the first whose binary reads BRIDGE_JAR_VARIABLE.
+readonly MINIMUM_BRIDGE_VERSION='v3.0.0'
 
 : "${ACTION_REPOSITORY:?ACTION_REPOSITORY is required — see header comment}"
 : "${ACTION_REF:?ACTION_REF is required — see header comment}"
 : "${GITHUB_PATH:?GITHUB_PATH is required (normally set by the GitHub Actions runner)}"
 : "${RUNNER_OS:?RUNNER_OS is required (normally set by the GitHub Actions runner)}"
 : "${RUNNER_ARCH:?RUNNER_ARCH is required (normally set by the GitHub Actions runner)}"
+
+# %q keeps a value with newlines on one line, so it cannot start a line with
+# a `::` workflow command in the job log.
+case "${INSTALL_BRIDGE:-false}" in
+  true | false) readonly BRIDGE_REQUESTED="${INSTALL_BRIDGE:-false}" ;;
+  *)
+    printf "ERROR: the 'bridge' input of the %s action must be true or false, but it is %q.\n" "$BINARY_NAME" "$INSTALL_BRIDGE" >&2
+    exit 1
+    ;;
+esac
+if [[ "$BRIDGE_REQUESTED" == true ]]; then
+  : "${GITHUB_ENV:?GITHUB_ENV is required when the bridge input is true (normally set by the GitHub Actions runner)}"
+fi
 
 if [[ "$RUNNER_OS" != "$ASSET_RUNNER_OS" || "$RUNNER_ARCH" != "$ASSET_RUNNER_ARCH" ]]; then
   echo "ERROR: the ${BINARY_NAME} action supports only Linux x86_64 runners (got RUNNER_OS=${RUNNER_OS}, RUNNER_ARCH=${RUNNER_ARCH}). Run the job on a Linux x86_64 runner such as ubuntu-latest." >&2
@@ -153,7 +209,18 @@ done
 # major during that window instead of failing. The first release of a major
 # has no previous one: until its assets are uploaded the run fails and says
 # that the major has no release with both assets.
-readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")) | .tag_name"
+# When the bridge JAR is requested, a release also needs the JAR and its
+# checksum, for the same reason. This applies to a `vN` ref only: every
+# other ref and the `version` input name one release exactly, which is
+# installed whole or not at all.
+if [[ "$BRIDGE_REQUESTED" == true ]]; then
+  readonly REQUIRED_ASSETS_JQ="any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\") and any(.assets[]; .name == \"${BRIDGE_JAR_ASSET}\") and any(.assets[]; .name == \"${BRIDGE_JAR_ASSET}.sha256\")"
+  readonly REQUIRED_ASSETS="all of the ${ASSET_PATTERN}, ${ASSET_PATTERN}.sha256, ${BRIDGE_JAR_ASSET} and ${BRIDGE_JAR_ASSET}.sha256 assets"
+else
+  readonly REQUIRED_ASSETS_JQ="any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")"
+  readonly REQUIRED_ASSETS="both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets"
+fi
+readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(${REQUIRED_ASSETS_JQ}) | .tag_name"
 
 newest_verifiable_release() {
   local repo="$1" tag_regex="$2" release_tags
@@ -282,6 +349,15 @@ release_tag_named_by_manifest() {
   printf '%s\n' "$tag"
 }
 
+fail_if_bridge_needs_a_newer_major() {
+  local major="$1"
+
+  if [[ "$BRIDGE_REQUESTED" == true ]] && ! is_at_least "${major}.0.0" "$MINIMUM_BRIDGE_VERSION"; then
+    echo "ERROR: the 'bridge' input of the ${BINARY_NAME} action is true, but the action is pinned to the major version tag ${major}, and every ${major}.x.y release is older than ${MINIMUM_BRIDGE_VERSION}, the first release with a ${BRIDGE_JAR_ASSET}.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed. Use the action from ${MINIMUM_BRIDGE_VERSION} on, or set 'bridge' to false and give the linter a JAR of your own with liquibase.bridge_jar_path in its config file." >&2
+    return 1
+  fi
+}
+
 # Resolve the release tag to download from the ref the action was pinned to:
 #   - a major-version tag such as `v2` (moved to each v2.x.y release by
 #     .github/workflows/release-please.yml): the newest published v2.x.y
@@ -302,12 +378,13 @@ resolve_tag() {
   fi
 
   if [[ "$kind" == major_tag ]]; then
+    fail_if_bridge_needs_a_newer_major "$ref" || return 1
     if ! tag="$(newest_verifiable_release "$repo" "^${ref}\.[0-9]+\.[0-9]+$")"; then
       echo "ERROR: could not list the releases of ${repo} to resolve ${ref}." >&2
       return 1
     fi
     if [[ -z "$tag" ]]; then
-      echo "ERROR: ${repo} has no published ${ref}.x.y release with both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets (drafts and prereleases do not count). Pin the action to an existing release tag instead." >&2
+      echo "ERROR: ${repo} has no published ${ref}.x.y release with ${REQUIRED_ASSETS} (drafts and prereleases do not count). Pin the action to an existing release tag instead." >&2
       return 1
     fi
     printf '%s\n' "$tag"
@@ -317,6 +394,15 @@ resolve_tag() {
   echo "ERROR: the action ref '${ref}' is neither a release tag (vX.Y.Z) nor a major version tag (vN), so it names no release here. Pin the action to a release tag, a major version tag or a commit SHA, or set the action's 'version' input." >&2
   return 1
 }
+
+# Before the release is chosen or looked up, so that a run that asks for the
+# bridge and fails at any later point leaves no JAR from an earlier step behind.
+scratch_dir="${RUNNER_TEMP:-$(mktemp -d)}"
+bridge_dir="${scratch_dir}/pg-migration-lint-bridge"
+if [[ "$BRIDGE_REQUESTED" == true ]]; then
+  mkdir -p "$bridge_dir"
+  rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
+fi
 
 if [[ -n "${BINARY_VERSION:-}" ]]; then
   tag="$(release_tag_for_version "$BINARY_VERSION")"
@@ -336,6 +422,11 @@ else
   # release only after that commit is merged, and its own release branch
   # carries the bumped version before that.
   readonly RELEASE_MAY_NOT_BE_PUBLISHED_YET=" A release is published shortly after its release commit is merged, and gets its assets a few minutes later: if the ref is the release commit of ${tag}, or a commit soon after it, run the job again. If the ref is a commit whose version was bumped without a release, set the action's 'version' input to the release to install."
+fi
+
+if [[ "$BRIDGE_REQUESTED" == true ]] && ! is_at_least "$tag" "$MINIMUM_BRIDGE_VERSION"; then
+  echo "ERROR: the 'bridge' input of the ${BINARY_NAME} action is true, but release ${tag}${TAG_SOURCE} is older than ${MINIMUM_BRIDGE_VERSION}, the first release with a ${BRIDGE_JAR_ASSET}.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed. Install ${MINIMUM_BRIDGE_VERSION} or newer, or set 'bridge' to false and give the linter a JAR of your own with liquibase.bridge_jar_path in its config file." >&2
+  exit 1
 fi
 
 # 2>&1 so a failure message can quote what gh said. On success a stray
@@ -393,20 +484,35 @@ download_verified_asset() {
   fi
 }
 
-install_dir="${RUNNER_TEMP:-$(mktemp -d)}/pg-migration-lint-bin"
+install_dir="${scratch_dir}/pg-migration-lint-bin"
 mkdir -p "$install_dir"
 rm -rf -- "${install_dir:?}/$BINARY_NAME"
 
 download_verified_asset "$ASSET_PATTERN" "$install_dir" || exit 1
 
+if [[ "$BRIDGE_REQUESTED" == true ]]; then
+  if ! download_verified_asset "$BRIDGE_JAR_ASSET" "$bridge_dir"; then
+    rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
+    echo "ERROR: the 'bridge' input of the ${BINARY_NAME} action is true, and the bridge JAR of release ${tag} could not be installed, so nothing was installed." >&2
+    exit 1
+  fi
+fi
+
 if ! tar -xzf "$install_dir/$ASSET_PATTERN" -C "$install_dir" "$BINARY_NAME" \
   || [[ ! -f "$install_dir/$BINARY_NAME" || -L "$install_dir/$BINARY_NAME" ]]; then
   rm -rf -- "${install_dir:?}/$BINARY_NAME"
+  if [[ "$BRIDGE_REQUESTED" == true ]]; then
+    rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
+  fi
   echo "ERROR: could not extract ${BINARY_NAME} from ${ASSET_PATTERN} of release ${tag}: the archive must hold the binary as a regular file named ${BINARY_NAME}. Nothing was installed." >&2
   exit 1
 fi
 chmod +x "$install_dir/$BINARY_NAME"
 
 echo "$install_dir" >> "$GITHUB_PATH"
-
 echo "Installed ${BINARY_NAME} (${tag}) to ${install_dir}"
+
+if [[ "$BRIDGE_REQUESTED" == true ]]; then
+  echo "${BRIDGE_JAR_VARIABLE}=${bridge_dir}/${BRIDGE_JAR_ASSET}" >> "$GITHUB_ENV"
+  echo "Installed ${BRIDGE_JAR_ASSET} (${tag}) to ${bridge_dir} and set ${BRIDGE_JAR_VARIABLE}"
+fi

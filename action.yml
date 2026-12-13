@@ -51,6 +51,23 @@ inputs:
       it.
     required: false
     default: ''
+  bridge:
+    description: >-
+      `true` also installs the Liquibase bridge JAR (`liquibase-bridge.jar`)
+      of the same release as the binary, verified against the release's
+      `liquibase-bridge.jar.sha256`, and sets the environment variable
+      `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job. The
+      linter uses that JAR when the config file does not set
+      `liquibase.bridge_jar_path`, so a Liquibase repository needs no
+      download step and no path. A JAR that cannot be verified fails the
+      step and nothing is installed; so does a release older than v3.0.0,
+      the first with a checksum for the JAR. The bridge needs a `java` of
+      version 17 or newer on PATH: GitHub-hosted `ubuntu-latest` runners
+      have one, on other runners add `actions/setup-java` before this
+      action. `false`, the default, downloads no JAR, and so does an empty
+      value. Any other value is an error.
+    required: false
+    default: 'false'
 
 outputs:
   exit-code:
@@ -96,6 +113,11 @@ runs:
         # not `vX.Y.Z` or `X.Y.Z`, or is older than v2.16.0, before it makes
         # any `gh` call.
         BINARY_VERSION: ${{ inputs.version }}
+        # The script accepts `true` and `false` and nothing else. With
+        # `true` it appends PG_MIGRATION_LINT_BRIDGE_JAR to $GITHUB_ENV,
+        # which the github-review step below, and every later step of the
+        # job, then has in its environment.
+        INSTALL_BRIDGE: ${{ inputs.bridge }}
         GH_TOKEN: ${{ inputs.github-token }}
       # Quoted $GITHUB_ACTION_PATH rather than an interpolated
       # `${{ github.action_path }}`: on Windows that is a backslash path,
