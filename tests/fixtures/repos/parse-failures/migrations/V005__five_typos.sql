@@ -1,0 +1,6 @@
+ALTER TABLE orders ADD COLUM a int;
+ALTER TABLE orders ADD COLUM b int;
+ALTER TABLE orders ADD COLUM c int;
+ALTER TABLE orders ADD COLUM d int;
+ALTER TABLE orders ADD COLUMN e int;
+ALTER TABLE orders ADD COLUM f int;

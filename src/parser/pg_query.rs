@@ -8,8 +8,8 @@ use crate::catalog::types::IndexState;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
     DeleteFrom, DropIndex, DropSchema, DropTable, GeneratedColumn, IndexColumn, IndexKeyOptions,
-    InsertInto, IrNode, Located, PartitionBy, PartitionStrategy, QualifiedName, Reindex,
-    ReindexObjectKind, ReindexTarget, SourceSpan, TableConstraint, TablePersistence,
+    InsertInto, IrNode, Located, ParseFailure, PartitionBy, PartitionStrategy, QualifiedName,
+    Reindex, ReindexObjectKind, ReindexTarget, SourceSpan, TableConstraint, TablePersistence,
     TransactionControl, TriggerDisableScope, TruncateTable, TypeName, UpdateTable, VacuumFull,
 };
 use pg_query::NodeEnum;
@@ -20,83 +20,249 @@ const UNKNOWN_TYPE: &str = "unknown";
 #[cfg(test)]
 mod tests;
 
+/// What PostgreSQL's parser says about a statement that stops before it is
+/// complete. Such a statement may continue past the semicolon it was cut at.
+const ERROR_AT_END_OF_INPUT: &str = "syntax error at end of input";
+
+/// The longest parser message an `Unparseable` node keeps. The message for an
+/// unterminated string quotes the source from the string to its end.
+const MAX_PARSE_ERROR_CHARS: usize = 160;
+
+/// The most pieces between semicolons that are parsed together as one
+/// statement that holds semicolons of its own. A rule's action list or a
+/// `BEGIN ATOMIC` function body with more statements than this is not kept
+/// whole. Without the bound, a construct that is never closed would be
+/// parsed again with every later statement of its file.
+const MAX_PIECES_OF_ONE_STATEMENT: usize = 256;
+
 /// Parse a SQL source string into a list of located IR nodes.
 ///
 /// Each SQL statement in the source is converted to the most specific IR node
-/// possible. Statements that fail to parse entirely are returned as a single
-/// `Unparseable` node. Statements that parse but have no IR mapping (e.g.,
-/// GRANT, COMMENT ON) are returned as `Ignored`.
+/// possible. Statements that parse but have no IR mapping (e.g., GRANT,
+/// COMMENT ON) are returned as `Ignored`.
+///
+/// A statement that fails to parse is returned as an `Unparseable` node that
+/// holds the parser's message in `parse_error`, and the statements around it
+/// are converted as usual. A source that cannot be split into statements (an
+/// unterminated string, comment or dollar quote, a NUL byte) is returned as
+/// one such node that spans all of it.
 ///
 /// Line numbers in the returned `SourceSpan`s are 1-based.
 pub fn parse_sql(source: &str) -> Vec<Located<IrNode<QualifiedName>>> {
-    let result = match pg_query::parse(source, pg_query::ParserOptions::DEFAULT) {
-        Ok(r) => r,
-        Err(_) => {
-            // Entire source failed to parse; return a single Unparseable node
-            let end_line = source.lines().count().max(1);
-            return vec![Located {
-                node: IrNode::Unparseable {
-                    raw_sql: source.to_string(),
-                },
-                span: SourceSpan {
-                    start_line: 1,
-                    end_line,
-                    start_offset: 0,
-                    end_offset: source.len(),
-                },
-            }];
-        }
-    };
+    match pg_query::parse(source, pg_query::ParserOptions::DEFAULT) {
+        Ok(result) => convert_parsed_source(source, &result.protobuf.stmts),
+        Err(_) => parse_statement_by_statement(source),
+    }
+}
 
+/// The IR of a source the parser accepted as a whole.
+fn convert_parsed_source(
+    source: &str,
+    raw_stmts: &[pg_query::protobuf::RawStmt],
+) -> Vec<Located<IrNode<QualifiedName>>> {
     let mut nodes = Vec::new();
     let line_index = LineIndex::new(source);
 
-    for raw_stmt in &result.protobuf.stmts {
+    for raw_stmt in raw_stmts {
         let start_offset = raw_stmt.stmt_location as usize;
         let end_offset = if raw_stmt.stmt_len > 0 {
             start_offset + raw_stmt.stmt_len as usize
         } else {
             source.len()
         };
-        // pg_query sets stmt_location to 0 for the first statement in a
-        // source even when it is preceded by SQL line comments. Skip both
-        // whitespace and `--` line comments so that start_line reflects the
-        // line of the actual keyword, which is what next-statement suppression
-        // directives compare against.
-        let token_start = skip_whitespace_and_line_comments(source, start_offset);
-        let start_line = line_index.line_at(token_start);
-        let end_line = line_index.line_at(end_offset.saturating_sub(1).max(start_offset));
+        let raw_sql = source.get(start_offset..end_offset).unwrap_or("");
+        let span = line_index.span_of(source, start_offset..end_offset);
 
-        let raw_sql = source
-            .get(start_offset..end_offset)
-            .unwrap_or("")
-            .to_string();
-
-        let stmt_node = raw_stmt.stmt.as_ref().and_then(|s| s.node.as_ref());
-
-        let ir_nodes = match stmt_node {
-            Some(node_enum) => convert_node(node_enum, &raw_sql),
-            None => vec![IrNode::Ignored {
-                raw_sql: raw_sql.clone(),
-            }],
-        };
-
-        let span = SourceSpan {
-            start_line,
-            end_line,
-            start_offset,
-            end_offset,
-        };
-
-        for ir_node in ir_nodes {
-            nodes.push(Located {
-                node: ir_node,
-                span: span.clone(),
-            });
-        }
+        nodes.extend(located_at(convert_raw_stmt(raw_stmt, raw_sql), &span));
     }
 
     nodes
+}
+
+/// The IR of a source the parser rejected as a whole: each statement is
+/// parsed on its own, so only those that fail are lost.
+///
+/// The scanner finds the semicolons outside strings and comments, and the
+/// source is cut at each of them. A statement that holds semicolons of its
+/// own (`CREATE RULE ... DO (a; b)`, a `BEGIN ATOMIC` function body) fails
+/// at its first one as cut short, and is retried with the text up to each
+/// following semicolon for as long as that is what the parser says, up to
+/// `MAX_PIECES_OF_ONE_STATEMENT` pieces.
+///
+/// A source the scanner rejects cannot be split. It is one `Unparseable`
+/// node with the scanner's message, from the first line that is neither
+/// blank nor a comment, where a next-statement suppression comment at the
+/// top of the file points, to the last line.
+///
+/// Spans are the ones `convert_parsed_source` gives a statement: from its
+/// first token to its semicolon, or to the end of the source without one.
+fn parse_statement_by_statement(source: &str) -> Vec<Located<IrNode<QualifiedName>>> {
+    let line_index = LineIndex::new(source);
+    let scanned = match pg_query::scan(source) {
+        Ok(scanned) => scanned,
+        Err(scan_error) => {
+            let end_line = source.lines().count().max(1);
+            let start_offset = skip_whitespace_and_comments(source);
+            return vec![Located {
+                node: IrNode::Unparseable {
+                    raw_sql: source.to_string(),
+                    parse_error: Some(ParseFailure::of_unsplit_source(parse_error_message(
+                        &scan_error,
+                    ))),
+                },
+                span: SourceSpan {
+                    start_line: line_index.line_at(start_offset).min(end_line),
+                    end_line,
+                    start_offset,
+                    end_offset: source.len(),
+                },
+            }];
+        }
+    };
+
+    let texts = statement_texts(source, &scanned.tokens);
+    let mut nodes = Vec::new();
+    let mut next = 0;
+
+    while let Some(text) = texts.get(next) {
+        let (range, ir_nodes) = match parse_one_statement(source, text.clone()) {
+            Ok(ir_nodes) => (text.clone(), ir_nodes),
+            Err(error) => {
+                let continued = (error == ERROR_AT_END_OF_INPUT)
+                    .then(|| parse_continued_statement(source, &texts[next..]))
+                    .flatten();
+                match continued {
+                    Some((texts_used, range, ir_nodes)) => {
+                        next += texts_used - 1;
+                        (range, ir_nodes)
+                    }
+                    None => (
+                        text.clone(),
+                        vec![IrNode::Unparseable {
+                            raw_sql: source.get(text.clone()).unwrap_or("").to_string(),
+                            parse_error: Some(ParseFailure::of_statement(error)),
+                        }],
+                    ),
+                }
+            }
+        };
+        let span = line_index.span_of(source, range);
+        nodes.extend(located_at(ir_nodes, &span));
+        next += 1;
+    }
+
+    nodes
+}
+
+/// The byte range of each statement of a scanned source: from the first
+/// token that is not a comment to the next semicolon, or to the end of the
+/// source for a last statement without one. Empty statements have no range.
+fn statement_texts(
+    source: &str,
+    tokens: &[pg_query::protobuf::ScanToken],
+) -> Vec<std::ops::Range<usize>> {
+    use pg_query::protobuf::Token;
+
+    let mut texts = Vec::new();
+    let mut statement_start = None;
+    for token in tokens {
+        match token.token() {
+            Token::SqlComment | Token::CComment => {}
+            Token::Ascii59 => {
+                if let Some(start) = statement_start.take() {
+                    texts.push(start..token.start as usize);
+                }
+            }
+            _ => {
+                statement_start.get_or_insert(token.start as usize);
+            }
+        }
+    }
+    if let Some(start) = statement_start {
+        texts.push(start..source.len());
+    }
+    texts
+}
+
+/// The IR nodes of the one statement at `range`, or the parser's message.
+fn parse_one_statement(
+    source: &str,
+    range: std::ops::Range<usize>,
+) -> Result<Vec<IrNode<QualifiedName>>, String> {
+    let raw_sql = source.get(range).unwrap_or("");
+    match pg_query::parse(raw_sql, pg_query::ParserOptions::DEFAULT) {
+        Ok(result) => Ok(result
+            .protobuf
+            .stmts
+            .iter()
+            .flat_map(|raw_stmt| convert_raw_stmt(raw_stmt, raw_sql))
+            .collect()),
+        Err(error) => Err(parse_error_message(&error)),
+    }
+}
+
+/// Parses the statement that starts with `texts[0]`, which the parser found
+/// cut short, together with the texts that follow it. Returns how many texts
+/// the statement spans, its range and its IR nodes, or `None` when no run of
+/// at most `MAX_PIECES_OF_ONE_STATEMENT` texts from the first one parses.
+fn parse_continued_statement(
+    source: &str,
+    texts: &[std::ops::Range<usize>],
+) -> Option<(usize, std::ops::Range<usize>, Vec<IrNode<QualifiedName>>)> {
+    let start = texts.first()?.start;
+    for (index, text) in texts
+        .iter()
+        .enumerate()
+        .take(MAX_PIECES_OF_ONE_STATEMENT)
+        .skip(1)
+    {
+        let range = start..text.end;
+        match parse_one_statement(source, range.clone()) {
+            Ok(ir_nodes) => return Some((index + 1, range, ir_nodes)),
+            Err(error) if error == ERROR_AT_END_OF_INPUT => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The parser's or the scanner's own words for why it failed, on one line
+/// and at most `MAX_PARSE_ERROR_CHARS` characters long.
+fn parse_error_message(error: &pg_query::Error) -> String {
+    let message = match error {
+        pg_query::Error::Parse(message) | pg_query::Error::Scan(message) => message.clone(),
+        other => other.to_string(),
+    };
+    let one_line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX_PARSE_ERROR_CHARS {
+        return one_line;
+    }
+    let kept: String = one_line.chars().take(MAX_PARSE_ERROR_CHARS).collect();
+    format!("{}...", kept.trim_end())
+}
+
+/// The IR nodes of one parsed statement whose text is `raw_sql`.
+fn convert_raw_stmt(
+    raw_stmt: &pg_query::protobuf::RawStmt,
+    raw_sql: &str,
+) -> Vec<IrNode<QualifiedName>> {
+    match raw_stmt.stmt.as_ref().and_then(|s| s.node.as_ref()) {
+        Some(node_enum) => convert_node(node_enum, raw_sql),
+        None => vec![IrNode::Ignored {
+            raw_sql: raw_sql.to_string(),
+        }],
+    }
+}
+
+/// Every node of one statement at that statement's span.
+fn located_at(
+    ir_nodes: Vec<IrNode<QualifiedName>>,
+    span: &SourceSpan,
+) -> impl Iterator<Item = Located<IrNode<QualifiedName>>> {
+    ir_nodes.into_iter().map(|node| Located {
+        node,
+        span: span.clone(),
+    })
 }
 
 /// Advance `pos` past any run of whitespace and SQL line comments (`-- ...`).
@@ -119,6 +285,22 @@ fn skip_whitespace_and_line_comments(source: &str, mut pos: usize) -> usize {
             }
         } else {
             return pos;
+        }
+    }
+}
+
+/// The byte offset of the first character of `source` that is neither
+/// whitespace nor part of a `--` or a closed `/* */` comment: where the
+/// first statement starts in a source the scanner cannot read. Nested block
+/// comments are not followed.
+fn skip_whitespace_and_comments(source: &str) -> usize {
+    let mut pos = 0;
+    loop {
+        pos = skip_whitespace_and_line_comments(source, pos);
+        let rest = source.get(pos..).unwrap_or("");
+        match rest.strip_prefix("/*").and_then(|body| body.find("*/")) {
+            Some(body_len) => pos += body_len + 4,
+            None => return pos,
         }
     }
 }
@@ -149,6 +331,22 @@ impl LineIndex {
         self.newline_offsets
             .partition_point(|newline| *newline < offset)
             + 1
+    }
+
+    /// The span of the statement at `offsets` in `source`.
+    ///
+    /// `pg_query` can put a statement's start before SQL line comments that
+    /// precede it. `start_line` is the line of the statement's first
+    /// keyword, which is what next-statement suppression directives compare
+    /// against.
+    fn span_of(&self, source: &str, offsets: std::ops::Range<usize>) -> SourceSpan {
+        let token_start = skip_whitespace_and_line_comments(source, offsets.start);
+        SourceSpan {
+            start_line: self.line_at(token_start),
+            end_line: self.line_at(offsets.end.saturating_sub(1).max(offsets.start)),
+            start_offset: offsets.start,
+            end_offset: offsets.end,
+        }
     }
 }
 
@@ -215,6 +413,7 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
         )],
         NodeEnum::DoStmt(_) => vec![IrNode::Unparseable {
             raw_sql: raw_sql.to_string(),
+            parse_error: None,
         }],
         _ => vec![IrNode::Ignored {
             raw_sql: raw_sql.to_string(),

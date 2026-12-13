@@ -99,7 +99,49 @@ pub enum IrNode<N = ResolvedName> {
     /// Replay skips it.
     Unparseable {
         raw_sql: String,
+        /// Why the statement failed to parse, which PGM028 reports. `None`
+        /// for a statement that parsed and is opaque.
+        parse_error: Option<ParseFailure>,
     },
+}
+
+/// Why an [`IrNode::Unparseable`] node failed to parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseFailure {
+    /// The parser's or the scanner's message, on one line.
+    pub error: String,
+    /// How much of the source the node stands for.
+    pub extent: ParseFailureExtent,
+}
+
+/// How much of a source a [`ParseFailure`] lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseFailureExtent {
+    /// One statement the parser rejected. The statements around it were
+    /// parsed on their own.
+    Statement,
+    /// A whole source the scanner rejected (an unterminated string, comment
+    /// or dollar quote, a NUL byte), which cannot be split into statements.
+    UnsplitSource,
+}
+
+impl ParseFailure {
+    /// The failure of one statement, with the parser's message.
+    pub fn of_statement(error: String) -> Self {
+        Self {
+            error,
+            extent: ParseFailureExtent::Statement,
+        }
+    }
+
+    /// The failure of a source that cannot be split into statements, with
+    /// the scanner's message.
+    pub fn of_unsplit_source(error: String) -> Self {
+        Self {
+            error,
+            extent: ParseFailureExtent::UnsplitSource,
+        }
+    }
 }
 
 impl<N> IrNode<N> {
@@ -176,7 +218,10 @@ impl<N> IrNode<N> {
             }
             | IrNode::TransactionControl(_)
             | IrNode::Ignored { raw_sql: _ }
-            | IrNode::Unparseable { raw_sql: _ } => Vec::new(),
+            | IrNode::Unparseable {
+                raw_sql: _,
+                parse_error: _,
+            } => Vec::new(),
         }
     }
 }

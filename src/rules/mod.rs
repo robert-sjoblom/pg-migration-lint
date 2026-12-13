@@ -71,6 +71,7 @@ mod pgm020;
 mod pgm021;
 mod pgm022;
 mod pgm024;
+mod pgm028;
 
 // 1xx — Type anti-patterns
 mod pgm101;
@@ -205,7 +206,7 @@ mod tests {
             assert_eq!(id, parsed, "round-trip failed for {s}");
             assert_eq!(id.as_str(), s.as_str());
         }
-        assert_eq!(RuleId::iter().count(), 48);
+        assert_eq!(RuleId::iter().count(), 49);
     }
 
     #[test]

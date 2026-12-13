@@ -368,6 +368,7 @@ fn lint_history_counting_files(
         .collect();
 
     let lint_all = changed_files.is_none();
+    let working_dir = std::env::current_dir().ok();
 
     let mut pipeline = LintPipeline::new();
 
@@ -438,6 +439,14 @@ fn lint_history_counting_files(
             all_findings.append(&mut unit_findings);
         } else {
             // Not a changed file -- just replay to build catalog
+            let displayed_file = paths::report_path(
+                &unit.source_file,
+                working_dir.as_deref(),
+                config.output.strip_prefix.as_deref(),
+            );
+            if let Some(warning) = unit.parse_failure_warning(&displayed_file) {
+                eprintln!("{warning}");
+            }
             pipeline.replay(unit);
         }
     }

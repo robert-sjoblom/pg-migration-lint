@@ -3,8 +3,8 @@
 //! Supports SQL files and Liquibase XML changesets.
 
 use crate::names::ResolvedName;
-use crate::parser::ir::{IrNode, Located, QualifiedName};
-use std::path::PathBuf;
+use crate::parser::ir::{IrNode, Located, ParseFailureExtent, QualifiedName};
+use std::path::{Path, PathBuf};
 use strum::VariantArray;
 use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -139,6 +139,47 @@ pub struct MigrationUnit<N = ResolvedName> {
     pub transaction_mode: TransactionMode,
 }
 
+impl<N> MigrationUnit<N> {
+    /// The stderr warning for a unit that is replayed without being linted
+    /// and holds a statement that fails to parse, or `None` when every
+    /// statement parsed. `displayed_file` is the unit's source file as the
+    /// reports write it.
+    ///
+    /// A changed unit gets a PGM028 finding per such statement instead. A
+    /// unit of the history gets no finding, so that a file merged long ago
+    /// does not fail every later run.
+    pub fn parse_failure_warning(&self, displayed_file: &Path) -> Option<String> {
+        let mut failures = self.statements.iter().filter_map(|stmt| match &stmt.node {
+            IrNode::Unparseable {
+                parse_error: Some(failure),
+                ..
+            } => Some((stmt.span.start_line, failure)),
+            _ => None,
+        });
+        let (line, failure) = failures.next()?;
+        let file = displayed_file.display();
+        let error = &failure.error;
+        const WHAT_FOLLOWS: &str = "so later migrations are linted as if it changed nothing.";
+        Some(match failure.extent {
+            ParseFailureExtent::UnsplitSource => format!(
+                "Warning: '{file}' line {line}: migration cannot be split into statements \
+                 ({error}). None of it is replayed, {WHAT_FOLLOWS}"
+            ),
+            ParseFailureExtent::Statement => {
+                let others = match failures.count() {
+                    0 => String::new(),
+                    1 => " 1 more statement of it fails to parse.".to_string(),
+                    more => format!(" {more} more statements of it fail to parse."),
+                };
+                format!(
+                    "Warning: '{file}' line {line}: statement fails to parse ({error}). It is \
+                     not replayed, {WHAT_FOLLOWS}{others}"
+                )
+            }
+        })
+    }
+}
+
 /// An ordered sequence of migration units representing the full history,
 /// as the loaders produce it: parsed, not yet normalized.
 ///
@@ -204,6 +245,107 @@ impl RawMigrationUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sql_file_unit(sql: &str) -> MigrationUnit<QualifiedName> {
+        RawMigrationUnit {
+            id: "V002__notes.sql".to_string(),
+            sql: sql.to_string(),
+            source_file: PathBuf::from("migrations/V002__notes.sql"),
+            source_line_offset: 1,
+            transaction_mode: TransactionMode::OneQueryPerFile,
+        }
+        .into_migration_unit()
+    }
+
+    #[test]
+    fn a_unit_whose_statements_all_parse_has_no_parse_failure_warning() {
+        let unit = sql_file_unit("CREATE TABLE notes (id bigint);\nDO $$ BEGIN NULL; END $$;");
+
+        assert_eq!(unit.parse_failure_warning(&unit.source_file), None);
+    }
+
+    #[test]
+    fn the_parse_failure_warning_names_the_file_the_line_and_the_parser_error() {
+        let unit =
+            sql_file_unit("CREATE TABLE notes (id bigint);\nALTER TABLE notes ADD COLUM b text;");
+
+        assert_eq!(
+            unit.parse_failure_warning(&unit.source_file).as_deref(),
+            Some(
+                "Warning: 'migrations/V002__notes.sql' line 2: statement fails to parse \
+                 (syntax error at or near \"text\"). It is not replayed, so later migrations \
+                 are linted as if it changed nothing."
+            )
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::two(
+        "SELEC 1;\nDROP TABLE a;\nSELEC 2;",
+        " 1 more statement of it fails to parse."
+    )]
+    #[case::three(
+        "SELEC 1;\nSELEC 2;\nSELEC 3;",
+        " 2 more statements of it fail to parse."
+    )]
+    fn the_parse_failure_warning_is_for_the_first_failure_and_counts_the_others(
+        #[case] sql: &str,
+        #[case] expected_ending: &str,
+    ) {
+        let warning = sql_file_unit(sql)
+            .parse_failure_warning(Path::new("db/V002__notes.sql"))
+            .expect("the unit has statements that fail to parse");
+
+        assert!(
+            warning.starts_with("Warning: 'db/V002__notes.sql' line 1: "),
+            "{warning}"
+        );
+        assert!(warning.ends_with(expected_ending), "{warning}");
+    }
+
+    #[test]
+    fn the_parse_failure_warning_of_an_unsplittable_file_says_none_of_it_is_replayed() {
+        let unit = sql_file_unit(
+            "-- notes\nCREATE TABLE notes (id bigint);\nCOMMENT ON TABLE notes IS 'oops;\n",
+        );
+
+        assert_eq!(
+            unit.parse_failure_warning(&unit.source_file).as_deref(),
+            Some(
+                "Warning: 'migrations/V002__notes.sql' line 2: migration cannot be split into \
+                 statements (unterminated quoted string at or near \"'oops; \"). None of it is \
+                 replayed, so later migrations are linted as if it changed nothing."
+            )
+        );
+    }
+
+    #[test]
+    fn a_liquibase_changeset_that_fails_to_parse_is_located_from_its_changeset_line() {
+        let unit = raw_unit(
+            "DELETE FROM members WHERE branch_id = ${closedBranchId};\nDELETE FROM branches WHERE id = ${closedBranchId};",
+            6,
+        )
+        .into_migration_unit();
+
+        let failures: Vec<(usize, Option<&str>)> = unit
+            .statements
+            .iter()
+            .map(|stmt| match &stmt.node {
+                IrNode::Unparseable { parse_error, .. } => (
+                    stmt.span.start_line,
+                    parse_error.as_ref().map(|failure| failure.error.as_str()),
+                ),
+                other => panic!("expected a statement that fails to parse, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            failures,
+            [
+                (6, Some("syntax error at or near \"$\"")),
+                (7, Some("syntax error at or near \"$\"")),
+            ]
+        );
+    }
 
     /// Helper: build a `RawMigrationUnit` with the given SQL and line offset.
     fn raw_unit(sql: &str, offset: usize) -> RawMigrationUnit {

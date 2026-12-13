@@ -264,7 +264,7 @@ mod bridge {
     }
 
     #[test]
-    fn deletes_that_use_an_unresolved_changelog_property_get_no_finding_as_the_changeset_does_not_parse()
+    fn deletes_that_use_an_unresolved_changelog_property_are_reported_as_statements_that_fail_to_parse()
      {
         let changeset = load_changesets()
             .into_iter()
@@ -279,7 +279,10 @@ mod bridge {
                 .all(|statement| matches!(statement.node, IrNode::Unparseable { .. })),
             "Got: {statements:#?}"
         );
-        assert_eq!(reported("024-delete-closed-branch.xml"), []);
+        assert_eq!(
+            reported("024-delete-closed-branch.xml"),
+            [(RuleId::Pgm028, 6), (RuleId::Pgm028, 7)]
+        );
     }
 
     #[test]

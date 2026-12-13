@@ -354,7 +354,13 @@ impl<'a> SessionNames<'a> {
             },
             IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
             IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
-            IrNode::Unparseable { raw_sql } => IrNode::Unparseable { raw_sql },
+            IrNode::Unparseable {
+                raw_sql,
+                parse_error,
+            } => IrNode::Unparseable {
+                raw_sql,
+                parse_error,
+            },
         }
     }
 }

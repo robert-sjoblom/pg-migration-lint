@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm028.rs
+expression: "findings_for(\"CREATE TABLE notes (id bigint PRIMARY KEY);\\nALTER TABLE notes\\n    ADD COLUM body text;\\nDROP TABLE notes;\")"
+---
+- rule_id: PGM028
+  severity: Critical
+  message: "Statement fails to parse: syntax error at or near \"text\". It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; --explain PGM028 lists the causes."
+  file: migrations/002.sql
+  start_line: 2
+  end_line: 3

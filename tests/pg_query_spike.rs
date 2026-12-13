@@ -2274,3 +2274,228 @@ fn spike_statements_that_create_a_relation_other_than_a_table_name_it_in_a_range
         NodeEnum::CreateEnumStmt(_)
     ));
 }
+
+fn parse_error(sql: &str) -> String {
+    match pg_query::parse(sql, pg_query::ParserOptions::DEFAULT) {
+        Err(pg_query::Error::Parse(message)) => message,
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
+fn statement_locations(sql: &str) -> Vec<(i32, i32)> {
+    pg_query::parse(sql, pg_query::ParserOptions::DEFAULT)
+        .expect("parse failed")
+        .protobuf
+        .stmts
+        .iter()
+        .map(|statement| (statement.stmt_location, statement.stmt_len))
+        .collect()
+}
+
+fn scanner_split(sql: &str) -> Vec<&str> {
+    pg_query::split_with_scanner(sql).expect("split_with_scanner failed")
+}
+
+fn semicolon_offsets(sql: &str) -> Vec<i32> {
+    pg_query::scan(sql)
+        .expect("scan failed")
+        .tokens
+        .iter()
+        .filter(|token| token.token() == pg_query::protobuf::Token::Ascii59)
+        .map(|token| token.start)
+        .collect()
+}
+
+#[test]
+fn spike_one_bad_statement_fails_the_whole_parse_and_the_error_has_no_position() {
+    let sql = "DROP INDEX;\nDROP TABLE t;\nCREATE INDEX t_a2 ON t (a);\n";
+
+    assert_eq!(
+        pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).map(|_| ()),
+        Err(pg_query::Error::Parse(
+            "syntax error at or near \";\"".to_string()
+        ))
+    );
+    assert_eq!(
+        pg_query::split_with_parser(sql),
+        Err(pg_query::Error::Split(
+            "syntax error at or near \";\"".to_string()
+        ))
+    );
+}
+
+#[test]
+fn spike_split_with_scanner_drops_a_statement_that_holds_no_keyword() {
+    assert_eq!(
+        scanner_split("SELECT 1; asdf; SELEC 2; SELECT 3"),
+        ["SELECT 1", " SELECT 3"]
+    );
+    assert_eq!(
+        scanner_split("DROP INDEX;\nDROP TABLE t;"),
+        ["DROP INDEX", "\nDROP TABLE t"]
+    );
+}
+
+#[test]
+fn spike_split_with_scanner_cuts_a_begin_atomic_body_at_its_semicolons() {
+    assert_eq!(
+        scanner_split(
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END;"
+        ),
+        [
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1",
+            " SELECT 2",
+            " END"
+        ]
+    );
+}
+
+#[test]
+fn spike_scan_reports_every_semicolon_as_a_token_but_not_those_in_strings_or_comments() {
+    assert_eq!(
+        semicolon_offsets("SELECT ';' /* ; */; -- ;\nDO $$ BEGIN; END $$;;"),
+        [18, 44, 45]
+    );
+    assert_eq!(
+        semicolon_offsets("CREATE RULE r AS ON INSERT TO t DO (SELECT 1; SELECT 2);"),
+        [44, 55]
+    );
+    assert_eq!(semicolon_offsets("SELECT 'å'; SELEC 'ö';"), [11, 23]);
+}
+
+#[test]
+fn spike_scan_reports_comments_as_tokens() {
+    use pg_query::protobuf::Token;
+
+    let kinds: Vec<Token> = pg_query::scan("-- a\n/* b */ SELEC 1")
+        .expect("scan failed")
+        .tokens
+        .iter()
+        .map(|token| token.token())
+        .collect();
+
+    assert_eq!(
+        kinds,
+        [
+            Token::SqlComment,
+            Token::CComment,
+            Token::Ident,
+            Token::Iconst
+        ]
+    );
+}
+
+#[test]
+fn spike_scan_accepts_psql_meta_commands_and_the_parser_rejects_them() {
+    let sql = "\\set ON_ERROR_STOP on\nCREATE TABLE a (id int);\n\\i other.sql\n\\connect db\n";
+
+    assert_eq!(semicolon_offsets(sql), [45]);
+    assert_eq!(
+        parse_error("\\set ON_ERROR_STOP on\nCREATE TABLE a (id int)"),
+        "syntax error at or near \"\\\""
+    );
+}
+
+#[test]
+fn spike_scan_fails_on_an_unterminated_string_comment_or_dollar_quote() {
+    for (sql, message) in [
+        (
+            "SELECT 1;\nSELECT 'abc;\nSELECT 2;",
+            "unterminated quoted string at or near \"'abc;\nSELECT 2;\"",
+        ),
+        (
+            "SELECT 1;\n/* abc;\nSELECT 2;",
+            "unterminated /* comment at or near \"/* abc;\nSELECT 2;\"",
+        ),
+        (
+            "SELECT 1;\nDO $$ BEGIN;\nSELECT 2;",
+            "unterminated dollar-quoted string at or near \"$$ BEGIN;\nSELECT 2;\"",
+        ),
+    ] {
+        assert_eq!(
+            pg_query::scan(sql).map(|_| ()),
+            Err(pg_query::Error::Scan(message.to_string()))
+        );
+        assert_eq!(
+            pg_query::split_with_scanner(sql),
+            Err(pg_query::Error::Split(message.to_string()))
+        );
+        assert_eq!(parse_error(sql), message);
+    }
+}
+
+#[test]
+fn spike_copy_from_stdin_data_is_scanned_as_sql() {
+    let with_quote_in_data =
+        "COPY a (id, b) FROM stdin;\n1\tfoo;bar\n2\tit's\n\\.\nDROP TABLE a;\n";
+    assert!(pg_query::scan(with_quote_in_data).is_err());
+
+    let without_quote_in_data = "COPY a (id, b) FROM stdin;\n1\tfoo;bar\n\\.\nDROP TABLE a;\n";
+    assert_eq!(semicolon_offsets(without_quote_in_data), [25, 32, 52]);
+    assert_eq!(parse_error("\n1\tfoo"), "syntax error at or near \"1\"");
+}
+
+#[test]
+fn spike_a_byte_order_mark_fails_the_first_statement() {
+    assert_eq!(
+        parse_error("\u{feff}SELECT 1;\nSELECT 2;"),
+        "syntax error at or near \"\u{feff}SELECT\""
+    );
+}
+
+#[test]
+fn spike_a_nul_byte_is_rejected_before_the_parser_and_the_scanner_run() {
+    let sql = "SELECT 1;\0SELECT 2;";
+
+    assert!(matches!(
+        pg_query::parse(sql, pg_query::ParserOptions::DEFAULT),
+        Err(pg_query::Error::Conversion(_))
+    ));
+    assert!(matches!(
+        pg_query::scan(sql),
+        Err(pg_query::Error::Conversion(_))
+    ));
+}
+
+#[test]
+fn spike_a_statement_cut_short_fails_at_end_of_input() {
+    for cut_short in [
+        "DROP INDEX",
+        "CREATE TABLE b (id int",
+        "CREATE RULE r AS ON INSERT TO t DO (SELECT 1",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2",
+    ] {
+        assert_eq!(parse_error(cut_short), "syntax error at end of input");
+    }
+}
+
+#[test]
+fn spike_a_statement_that_is_wrong_before_its_end_fails_at_a_token() {
+    assert_eq!(
+        parse_error("DROP INDEX;\nDROP TABLE t"),
+        "syntax error at or near \";\""
+    );
+    assert_eq!(
+        parse_error("CREATE TABLE b (id int;\nCREATE TABLE c (id int)"),
+        "syntax error at or near \";\""
+    );
+    assert_eq!(
+        parse_error("ALTER TABLE a ADD COLUM b int"),
+        "syntax error at or near \"int\""
+    );
+}
+
+#[test]
+fn spike_statement_location_is_the_first_token_after_comments_and_its_length_ends_at_the_semicolon()
+{
+    assert_eq!(
+        statement_locations("-- a\nSELECT 1 /* c */ ; -- x\n SELECT 2  ; SELECT 3 -- t\n"),
+        [(5, 17), (30, 10), (42, 0)]
+    );
+    assert_eq!(statement_locations(";\n-- a\n SELECT 1;"), [(8, 8)]);
+    assert_eq!(
+        statement_locations("/* a */ SELECT 1;;\n; -- only a comment\n"),
+        [(8, 8)]
+    );
+}

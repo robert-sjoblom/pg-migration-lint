@@ -442,4 +442,4 @@ make docs-sync
 - The `EXPLAIN` markdown must follow the contract in step 6, which `src/rules/rule_docs_tests.rs` checks for every rule.
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`).
 - Down migrations (name ends in `.down.sql`, any letter case) are dropped by the SQL loader, so rules never see one. A `_down.sql` file is a forward migration.
-- Error paths: parse failures on individual files warn and continue; rules don't see unparseable SQL (it becomes `IrNode::Unparseable`, which replay skips).
+- Error paths: a statement that fails to parse becomes `IrNode::Unparseable` with its `parse_error` set, and the statements around it are parsed as usual. Replay skips it, PGM028 reports it in a changed file, and a file that is only replayed gets a stderr warning (`MigrationUnit::parse_failure_warning`). No other rule sees what it says.
