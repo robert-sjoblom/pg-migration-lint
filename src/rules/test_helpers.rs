@@ -11,7 +11,12 @@ use crate::rules::{Finding, LintContext, RuleId};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Build a `LintContext` with default settings (in transaction).
+/// Build a `LintContext` for a unit the migration tool runs in a transaction
+/// ([`TransactionMode::OneTransactionPerFile`]).
+///
+/// The mode is not [`TransactionMode::DEFAULT_FOR_PLAIN_SQL`]: nodes built
+/// with [`located`] share one span, so under `OneQueryPerFile` any number of
+/// them count as one statement, outside a transaction block.
 pub fn make_ctx<'a>(
     before: &'a Catalog,
     after: &'a Catalog,
@@ -44,8 +49,10 @@ pub fn make_ctx_with_mode<'a>(
     }
 }
 
-/// Create a [`LintContext`] with default settings, reducing the 3-line
-/// `file` + `created` + `make_ctx` boilerplate to a single invocation.
+/// Create a [`LintContext`], reducing the 3-line `file` + `created` +
+/// `make_ctx` boilerplate to a single invocation. Without `txn:` or `mode:`
+/// the unit runs in a transaction of the migration tool, as [`make_ctx`]
+/// says.
 ///
 /// The macro creates hygienic bindings for `PathBuf` and `HashSet` that live
 /// in the caller's scope (satisfying the borrow lifetimes on `LintContext`).
@@ -212,8 +219,10 @@ pub fn findings_per_changed_migration(
         .collect()
 }
 
-/// The findings of `rule` for a changed migration `change` on top of the
-/// unchanged migration `history`; see [`findings_per_changed_migration`].
+/// The findings of `rule` for a changed migration `change`, run in a
+/// transaction of the migration tool, on top of the unchanged migration
+/// `history`; see [`findings_per_changed_migration`]. A tool transaction is
+/// the mode in which PGM003 reports the most.
 pub fn findings_for_change(rule: RuleId, history: &str, change: &str) -> Vec<Finding> {
     let change = ChangedMigration {
         sql: change,

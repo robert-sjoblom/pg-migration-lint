@@ -89,7 +89,7 @@ CREATE INDEX idx_orders_status ON orders (status);
 CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);
 ```
 
-`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 Does not fire when the table is created in the same set of changed files (locking an empty table is harmless).
 
@@ -112,7 +112,7 @@ DROP INDEX idx_orders_status;
 DROP INDEX CONCURRENTLY idx_orders_status;
 ```
 
-`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 ---
 
@@ -127,11 +127,11 @@ A statement runs inside a transaction block when the migration tool runs the mig
 
 The linter does not see how a migration tool sends a plain SQL file to PostgreSQL. `transaction_mode` under `[migrations]` in the configuration says it, for all plain SQL files:
 
-- `"one_query_per_file"`: the tool opens no transaction and sends the file as one query. golang-migrate does this unless `x-multi-statement` is on. PostgreSQL runs a file of one statement outside a transaction block, and every statement of a file of several statements inside one.
+- `"one_query_per_file"`, the default: the tool opens no transaction and sends the file as one query. golang-migrate does this unless `x-multi-statement` is on. PostgreSQL runs a file of one statement outside a transaction block, and every statement of a file of several statements inside one.
 - `"one_statement_at_a_time"`: the tool opens no transaction and sends each statement on its own. golang-migrate does this with `x-multi-statement=true`. A statement is in a transaction block only when the file opens one.
-- `"one_transaction_per_file"`, the default: the tool opens a transaction and runs the file in it. golang-migrate never does.
+- `"one_transaction_per_file"`: the tool opens a transaction and runs the file in it. golang-migrate never does.
 
-A `COMMIT` in a migration the tool runs in a transaction does not get the statements after it out of one. It ends the tool's transaction, and the statements after it run in a new one: a JDBC runner such as Flyway or Liquibase starts one before the next statement, and golang-migrate's default mode sends the file as one query, in which PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction. Give the `CONCURRENTLY` statement a migration of its own that runs outside a transaction instead.
+A `COMMIT` before the statement does not get it out of a transaction block. In a file sent as one query (`"one_query_per_file"`), PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction. In a migration the tool runs in a transaction, the `COMMIT` ends the tool's transaction and the tool runs the statements after it in a new one. Give the `CONCURRENTLY` statement a migration of its own that runs outside a transaction instead.
 
 **Example** (bad, a Liquibase changeset with the default `runInTransaction`):
 ```xml
@@ -147,23 +147,7 @@ A `COMMIT` in a migration the tool runs in a transaction does not get the statem
 </changeSet>
 ```
 
-**Example** (bad, a plain SQL file under `transaction_mode = "one_transaction_per_file"`, the default):
-```sql
-CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
-```
-
-**Fix** (the migration tool opens no transaction, and the configuration says so with `transaction_mode = "one_statement_at_a_time"`, or with `transaction_mode = "one_query_per_file"` as the file holds nothing else):
-```sql
-CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
-```
-
-**Still reported** (the migration tool runs every file in a transaction except this one, so `transaction_mode` stays `"one_transaction_per_file"`): the linter reads no per-file setting for plain SQL files, so the rule reports the file all the same. A `suppress-file` comment in the file acknowledges the finding:
-```sql
--- pgm-lint:suppress-file PGM003
-CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
-```
-
-**Example** (bad, a plain SQL file under `transaction_mode = "one_query_per_file"` that holds another statement):
+**Example** (bad, a plain SQL file under `transaction_mode = "one_query_per_file"`, the default, that holds another statement):
 ```sql
 SET lock_timeout = '5s';
 CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
@@ -171,6 +155,24 @@ CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
 
 **Fix** (under `transaction_mode = "one_query_per_file"`, the statement in a file of its own that holds nothing else):
 ```sql
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
+When the migration tool sends each statement on its own, as golang-migrate does with `x-multi-statement=true`, the file of the example runs as it is, and `transaction_mode = "one_statement_at_a_time"` under `[migrations]` says so.
+
+**Example** (bad, a plain SQL file under `transaction_mode = "one_transaction_per_file"`, set for a migration tool that runs every file in a transaction):
+```sql
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
+**Fix** (the migration tool opens no transaction after all, and the configuration says so with `transaction_mode = "one_statement_at_a_time"`, or with `transaction_mode = "one_query_per_file"`, the default, as the file holds nothing else):
+```sql
+CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
+```
+
+**Still reported** (the migration tool runs every file in a transaction except this one, so the configuration keeps `transaction_mode = "one_transaction_per_file"`): the linter reads no per-file setting for plain SQL files, so the rule reports the file all the same. A `suppress-file` comment in the file acknowledges the finding:
+```sql
+-- pgm-lint:suppress-file PGM003
 CREATE INDEX CONCURRENTLY idx_foo ON bar (col);
 ```
 
@@ -199,7 +201,7 @@ Detects `ALTER TABLE ... DETACH PARTITION` on a pre-existing partitioned table w
 
 Two things to plan for with `CONCURRENTLY`:
 
-1. It cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+1. It cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 2. It still waits for conflicting traffic on the parent, and an interrupted wait does not roll back. The first phase has already committed, so the child is left pending-detach in `pg_inherits` (`inhdetachpending`). Queries routed through the parent already skip the partition's rows while the rows remain in it, and the state does not self-resolve. A retry of the same `DETACH ... CONCURRENTLY` fails with SQLSTATE `55000` (hint: `FINALIZE`). Recovery is `DETACH PARTITION ... FINALIZE` or `DROP TABLE` on the child. While pending, that `DROP TABLE` still takes ACCESS EXCLUSIVE on the parent. It can lose to the same traffic that caused the interruption.
 
 When one transaction locks several partitioned parents, each parent stays locked while the transaction waits for the next. [PGM024](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm024) says so for the statements it reports, but does not count a parent locked only by a plain `DETACH PARTITION`: detach from one parent per transaction.
@@ -577,7 +579,7 @@ CREATE UNIQUE INDEX CONCURRENTLY idx_orders_pk ON orders (id);
 ALTER TABLE orders ADD PRIMARY KEY USING INDEX idx_orders_pk;
 ```
 
-`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 **Fix** when the primary key columns are nullable: `USING INDEX` alone is not enough, as PostgreSQL still runs an implicit `SET NOT NULL` (full table scan under ACCESS EXCLUSIVE). Make columns NOT NULL first using the safe CHECK-constraint pattern from [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013), which adds the CHECK in a migration of its own:
 
@@ -653,7 +655,7 @@ CREATE UNIQUE INDEX CONCURRENTLY idx_orders_email ON orders (email);
 ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE USING INDEX idx_orders_email;
 ```
 
-`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does. An index of that name that belongs to another table in the table's schema is judged as if it were the table's own, although PostgreSQL rejects the statement.
 
@@ -799,7 +801,7 @@ REINDEX INDEX CONCURRENTLY idx_orders_status;
 
 The `CONCURRENTLY` option (PostgreSQL 12+) rebuilds the index without holding an exclusive lock for the entire operation. It takes longer but allows normal reads and writes to continue.
 
-`REINDEX ... CONCURRENTLY` cannot run inside a transaction block, so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`REINDEX ... CONCURRENTLY` cannot run inside a transaction block, so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 See also [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003).
 
@@ -820,7 +822,7 @@ The rule does not fire when the same migration also drops the parent, whether by
 
 Both fixes below assume the parent has no `DEFAULT` partition, which the linter does not track. PostgreSQL's documentation says that `DETACH PARTITION ... CONCURRENTLY` is not allowed while the partitioned table has a default partition. With one, the detach has to be the plain form, which takes ACCESS EXCLUSIVE on the parent: give it a short migration of its own so that the lock is held as briefly as possible. [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004) reports that plain detach all the same. The documentation also says that `ATTACH PARTITION` takes ACCESS EXCLUSIVE on the default partition, and scans it for rows that belong in the new partition unless a `CHECK` constraint on the default partition already excludes the new partition's bounds.
 
-A finding is MAJOR when its transaction locks one parent this way: the statement does little work, so the lock is brief unless the transaction keeps it or the statement queues behind a long-running query. It is CRITICAL when its transaction locks two or more parents, and each finding in that transaction, the first one included, also names all of those parents. A transaction holds every lock it takes until it ends, so each parent stays locked while the transaction waits for the next parent's lock behind the traffic already running there, and if one lock times out, the work on every parent rolls back. A transaction is the whole file, up to a `COMMIT` in the file and again after it, when the migration tool runs the file in a transaction (`transaction_mode = "one_transaction_per_file"`) or sends a file of several statements as one query (`transaction_mode = "one_query_per_file"`, which is golang-migrate unless `x-multi-statement` is on). Otherwise, under `transaction_mode = "one_statement_at_a_time"` or in a file of one statement sent as one query, it is a `BEGIN ... COMMIT` block, or one statement on its own. `DROP TABLE a, b` is one statement, and so one transaction, even when `a` and `b` are partitions of different parents. The fixes below avoid the ACCESS EXCLUSIVE lock altogether. Where the locks are acceptable, change one parent per transaction, so that each lock is held only for that parent's own work; a separate migration per parent is the safest way to get there. A parent locked only by a plain `DETACH PARTITION` is not counted with the others. A migration reports each parent once, at the highest severity any of its transactions gives that parent.
+A finding is MAJOR when its transaction locks one parent this way: the statement does little work, so the lock is brief unless the transaction keeps it or the statement queues behind a long-running query. It is CRITICAL when its transaction locks two or more parents, and each finding in that transaction, the first one included, also names all of those parents. A transaction holds every lock it takes until it ends, so each parent stays locked while the transaction waits for the next parent's lock behind the traffic already running there, and if one lock times out, the work on every parent rolls back. A transaction is the whole file, up to a `COMMIT` in the file and again after it, when the migration tool sends a file of several statements as one query (`transaction_mode = "one_query_per_file"`, the default, which is golang-migrate unless `x-multi-statement` is on) or runs the file in a transaction (`transaction_mode = "one_transaction_per_file"`). Otherwise, under `transaction_mode = "one_statement_at_a_time"` or in a file of one statement sent as one query, it is a `BEGIN ... COMMIT` block, or one statement on its own. `DROP TABLE a, b` is one statement, and so one transaction, even when `a` and `b` are partitions of different parents. The fixes below avoid the ACCESS EXCLUSIVE lock altogether. Where the locks are acceptable, change one parent per transaction, so that each lock is held only for that parent's own work; a separate migration per parent is the safest way to get there. A parent locked only by a plain `DETACH PARTITION` is not counted with the others. A migration reports each parent once, at the highest severity any of its transactions gives that parent.
 
 **Example**:
 ```sql
@@ -841,7 +843,7 @@ ALTER TABLE measurements DETACH PARTITION measurements_2023 CONCURRENTLY;
 DROP TABLE measurements_2023;
 ```
 
-`DETACH PARTITION ... CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that. Run the drop only once the detach has finished: an interrupted detach leaves the partition pending detach, where `DROP TABLE` still takes ACCESS EXCLUSIVE on the parent (see [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004)).
+`DETACH PARTITION ... CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that. Run the drop only once the detach has finished: an interrupted detach leaves the partition pending detach, where `DROP TABLE` still takes ACCESS EXCLUSIVE on the parent (see [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004)).
 
 **Fix** for `CREATE TABLE ... PARTITION OF`:
 ```sql
@@ -1222,7 +1224,7 @@ DROP TABLE IF EXISTS legacy_orders;
 DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;
 ```
 
-The index of an existing table is dropped with `CONCURRENTLY` as well, or [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002) reports the statement. `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+The index of an existing table is dropped with `CONCURRENTLY` as well, or [PGM002](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm002) reports the statement. `DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 ---
 
@@ -1316,7 +1318,7 @@ ALTER TABLE order_items
 ALTER TABLE order_items VALIDATE CONSTRAINT fk_order;
 ```
 
-The index comes first, so the foreign key is covered from the migration that adds it. On an existing table the index is built with `CONCURRENTLY` ([PGM001](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001)), and the foreign key is added `NOT VALID` and validated in a later migration ([PGM014](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm014)). `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+The index comes first, so the foreign key is covered from the migration that adds it. On an existing table the index is built with `CONCURRENTLY` ([PGM001](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm001)), and the foreign key is added `NOT VALID` and validated in a later migration ([PGM014](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm014)). `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 **Dropping the covering index**: the rule also fires when a migration removes the last usable index covering a foreign key that already exists and stays. That happens with `DROP INDEX` (with or without `CONCURRENTLY`), with `ALTER TABLE ... DROP CONSTRAINT` of a PRIMARY KEY or UNIQUE constraint, whose index goes with it, and with `ALTER TABLE ... DROP COLUMN` of any column of the index, even one the foreign key does not use. A partition's foreign key covered by its parent's index loses that coverage when the parent's index is dropped. Each statement is checked against the schema as it stands just before it, so an index renamed earlier in the same migration is found under its new name: with `ALTER INDEX ... RENAME TO`, with `ALTER TABLE ... RENAME CONSTRAINT` of its PRIMARY KEY or UNIQUE constraint, or with `ADD CONSTRAINT ... USING INDEX`, which gives it the constraint's name. So is an index the migration created.
 
@@ -1510,7 +1512,7 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 DROP INDEX CONCURRENTLY idx_orders_cust_short;
 ```
 
-`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them: under `"one_transaction_per_file"`, the default, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
+`DROP INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 ---
 

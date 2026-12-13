@@ -68,8 +68,13 @@ pub enum TransactionMode {
 
 impl TransactionMode {
     /// The mode plain SQL files get when the config has no `[migrations]
-    /// transaction_mode`.
-    pub const DEFAULT_FOR_PLAIN_SQL: Self = Self::OneTransactionPerFile;
+    /// transaction_mode`: golang-migrate as it ships. Where it is wrong for
+    /// the runner, PGM003 reports a `CONCURRENTLY` statement in a file of
+    /// several statements, and its message names the setting to write. The
+    /// exception is a file holding one `CONCURRENTLY` statement, which is not
+    /// reported: that is wrong for a runner that wraps each file in a
+    /// transaction, where the statement fails.
+    pub const DEFAULT_FOR_PLAIN_SQL: Self = Self::OneQueryPerFile;
 
     /// The mode as `[migrations] transaction_mode` writes it, such as
     /// `one_query_per_file`.

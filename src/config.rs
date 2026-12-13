@@ -595,16 +595,20 @@ fn advice_for_run_in_transaction(
         return "Delete this line; transaction_mode is already set".to_string();
     }
     match written.as_bool() {
-        Some(true) => "Write transaction_mode in its place. \
-             If the runner really wraps each file in a transaction: \
-             transaction_mode = \"one_transaction_per_file\". \
-             golang-migrate does not: for it write \
-             transaction_mode = \"one_query_per_file\", which is what it does unless \
-             x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" \
-             with x-multi-statement=true"
+        Some(true) => "If the runner really wraps each file in a transaction, write \
+             transaction_mode = \"one_transaction_per_file\" in its place. \
+             golang-migrate does not: for it delete this line, as the default, \
+             transaction_mode = \"one_query_per_file\", is what it does unless \
+             x-multi-statement is on, or write \
+             transaction_mode = \"one_statement_at_a_time\" in its place with \
+             x-multi-statement=true"
             .to_string(),
-        Some(false) => "Write transaction_mode = \"one_statement_at_a_time\" in its place, \
-             which is the same behaviour"
+        Some(false) => "With golang-migrate and x-multi-statement=true, or any runner that \
+             sends each statement on its own, write \
+             transaction_mode = \"one_statement_at_a_time\" in its place, which is the same \
+             behaviour. With golang-migrate without it, delete this line: the default, \
+             transaction_mode = \"one_query_per_file\", accepts a CONCURRENTLY statement in \
+             a file of its own"
             .to_string(),
         None => format!(
             "Write transaction_mode in its place, with one of: {}",
@@ -748,7 +752,7 @@ const SECTION_MIGRATIONS: &str = "\
     Type: string
     Default: \"public\"
 
-  transaction_mode = \"one_transaction_per_file\"
+  transaction_mode = \"one_query_per_file\"
     How the migration runner sends a plain SQL file to PostgreSQL, which
     decides the transaction each statement runs in. PGM003 and PGM024
     read it. The \"liquibase\" strategy ignores it: each changeset carries
@@ -768,7 +772,7 @@ const SECTION_MIGRATIONS: &str = "\
     Values: \"one_query_per_file\", \"one_statement_at_a_time\",
       \"one_transaction_per_file\"
     Any other value is a config error.
-    Default: \"one_transaction_per_file\"
+    Default: \"one_query_per_file\"
 ";
 
 const SECTION_LIQUIBASE: &str = "\
@@ -1270,14 +1274,17 @@ mod tests {
     }
 
     const RUN_IN_TRANSACTION_TRUE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
-        in 3.0. Write transaction_mode in its place. If the runner really wraps each file in a \
-        transaction: transaction_mode = \"one_transaction_per_file\". golang-migrate does not: \
-        for it write transaction_mode = \"one_query_per_file\", which is what it does unless \
-        x-multi-statement is on, or transaction_mode = \"one_statement_at_a_time\" with \
-        x-multi-statement=true";
+        in 3.0. If the runner really wraps each file in a transaction, write \
+        transaction_mode = \"one_transaction_per_file\" in its place. golang-migrate does not: \
+        for it delete this line, as the default, transaction_mode = \"one_query_per_file\", is \
+        what it does unless x-multi-statement is on, or write \
+        transaction_mode = \"one_statement_at_a_time\" in its place with x-multi-statement=true";
     const RUN_IN_TRANSACTION_FALSE_WAS_REMOVED: &str = "migrations.run_in_transaction was removed \
-        in 3.0. Write transaction_mode = \"one_statement_at_a_time\" in its place, which is the \
-        same behaviour";
+        in 3.0. With golang-migrate and x-multi-statement=true, or any runner that sends each \
+        statement on its own, write transaction_mode = \"one_statement_at_a_time\" in its \
+        place, which is the same behaviour. With golang-migrate without it, delete this line: \
+        the default, transaction_mode = \"one_query_per_file\", accepts a CONCURRENTLY \
+        statement in a file of its own";
     const RUN_IN_TRANSACTION_WAS_REMOVED_UNDER_LIQUIBASE: &str = "migrations.run_in_transaction \
         was removed in 3.0. It was never read under strategy = \"liquibase\", where the bridge \
         gives the setting per changeset; delete this line";
@@ -1807,18 +1814,27 @@ mod tests {
 
     #[rstest::rstest]
     #[case::no_file_content("")]
+    #[case::empty_migrations_section("[migrations]\n")]
     #[case::migrations_section_without_the_key(
         "[migrations]\nstrategy = \"filename_lexicographic\""
     )]
-    fn absent_transaction_mode_is_one_transaction_per_file(#[case] toml: &str) {
+    fn absent_transaction_mode_is_one_query_per_file(#[case] toml: &str) {
         let config = parse_and_validate(toml).unwrap();
-        assert_eq!(
-            config.migrations.transaction_mode,
-            "one_transaction_per_file"
-        );
+        assert_eq!(config.migrations.transaction_mode, "one_query_per_file");
         assert_eq!(
             config.migrations.plain_sql_transaction_mode().unwrap(),
-            TransactionMode::OneTransactionPerFile
+            TransactionMode::OneQueryPerFile
+        );
+    }
+
+    #[test]
+    fn config_without_a_file_has_transaction_mode_one_query_per_file() {
+        assert_eq!(
+            Config::default()
+                .migrations
+                .plain_sql_transaction_mode()
+                .unwrap(),
+            TransactionMode::OneQueryPerFile
         );
     }
 
@@ -2084,7 +2100,7 @@ mod tests {
             "migrations.default_schema"
         );
         assert_eq!(
-            config.migrations.transaction_mode, "one_transaction_per_file",
+            config.migrations.transaction_mode, "one_query_per_file",
             "migrations.transaction_mode"
         );
 

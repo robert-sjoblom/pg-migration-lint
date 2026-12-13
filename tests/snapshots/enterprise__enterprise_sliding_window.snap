@@ -320,11 +320,11 @@ expression: snapshot
   step: step_10_V010__create_promotion_tables
 - findings:
     - line: 3
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
     - line: 4
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
   step: step_11_V011__create_index_concurrently
@@ -676,15 +676,15 @@ expression: snapshot
   step: step_18_V018__create_connector_tables
 - findings:
     - line: 3
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
     - line: 4
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
     - line: 5
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
   step: step_19_V019__create_index_concurrently_batch
@@ -972,11 +972,11 @@ expression: snapshot
   step: step_27_V027__create_cancellation_tables
 - findings:
     - line: 15
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
     - line: 16
-      message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
+      message: "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with x-multi-statement=true), say so under [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
       rule: PGM003
       severity: Critical
     - line: 3
