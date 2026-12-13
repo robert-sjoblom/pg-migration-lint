@@ -1,37 +1,40 @@
 //! PR comment posting for the `github-review` subcommand.
 //!
-//! [`post_comments`] implements:
-//! - Inline review comments (one per [`InlineEntry`]) are deleted-then-
-//!   reposted, matched by a hidden marker in the comment body
-//!   ([`INLINE_MARKER`]) rather than by actor/login, so this works
-//!   regardless of which token/identity posted the previous run's
-//!   comments. Reposting is a single batched
-//!   `POST /repos/{owner}/{repo}/pulls/{pr}/reviews` call, not one POST per
-//!   comment.
-//! - The summary comment (a PR "conversation"/issue comment, tagged with a
-//!   different marker, [`SUMMARY_MARKER`]) is found-then-PATCHed if it
-//!   already exists, or POSTed fresh otherwise -- never an "edit the last
-//!   comment by the current actor" shortcut, since a human could have
-//!   commented on the PR between runs.
+//! [`post_comments`] reconciles the pull request's comments with this run's
+//! findings instead of deleting and reposting them:
+//! - Inline review comments are found by a hidden marker in their body,
+//!   not by actor/login, so a changed token or identity does not matter.
+//!   [`reconcile`] decides which stay untouched, which get a new body,
+//!   which go, and which findings need a new comment. Only the new ones
+//!   are posted, as one batched review without a body
+//!   (`POST /repos/{owner}/{repo}/pulls/{pr}/reviews`); a run with nothing
+//!   new submits no review.
+//! - The summary comment (a PR "conversation"/issue comment, tagged with
+//!   [`SUMMARY_MARKER`]) is found by its shape, never as "the last comment
+//!   of the current actor", and edited in place only when its body differs.
 //!
-//! Two `octocrab` API quirks in the pinned version (see `Cargo.toml`)
-//! shaped the implementation below; both are documented inline at their
-//! call site rather than only here:
+//! A comment is the tool's own only when its body has the exact shape the
+//! tool writes, so a comment that quotes or copies a marker is left alone.
+//!
+//! Three `octocrab` API quirks in the pinned version (see `Cargo.toml`)
+//! shaped the implementation below:
 //! - [`octocrab::models::pulls::ReviewComment`] (the type
 //!   `PullRequestHandler::reviews().create_review`'s `comments` parameter
 //!   wants) is `#[non_exhaustive]` with no public constructor, so it can't
-//!   be built from outside the `octocrab` crate. Posting the batched
-//!   review below builds the same request body `create_review` would, via
-//!   `Octocrab::post`'s lower-level generic escape hatch, instead.
-//! - `IssueHandler::update_comment` sends its request via
-//!   `Octocrab::post` (i.e. an HTTP `POST`) to
+//!   be built from outside the `octocrab` crate. The batched review is sent
+//!   through `Octocrab::post` with the same request body instead.
+//! - `IssueHandler::update_comment` sends an HTTP `POST` to
 //!   `/repos/{owner}/{repo}/issues/comments/{comment_id}`, a route GitHub
-//!   only defines `GET`/`PATCH`/`DELETE` handlers for -- so calling it
-//!   would 404 in production. The summary comment's update path sends the
-//!   `PATCH` itself against the same route instead.
+//!   only defines `GET`/`PATCH`/`DELETE` handlers for. Comment bodies, of
+//!   issue comments and review comments alike, are therefore updated with
+//!   `Octocrab::patch`.
+//! - `pulls().comment(id).delete()` returns `Ok` whatever status GitHub
+//!   answers with, so a refused deletion would go unnoticed. Review comments
+//!   are deleted with `Octocrab::_delete` and the status is checked here.
 
 use anyhow::Context;
 use octocrab::Octocrab;
+use octocrab::models::CommentId;
 use pg_migration_lint::output::{also_at_lines, sarif_level};
 use pg_migration_lint::rules::DOCS_BASE_URL;
 use pg_migration_lint::{Finding, Rule as _, RuleId};
@@ -39,18 +42,16 @@ use pg_migration_lint::{Finding, Rule as _, RuleId};
 use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
 use super::{github_path, single_line};
 
+mod reconcile;
 #[cfg(test)]
 mod tests;
 
-/// Hidden marker embedded in every bot-posted inline PR review comment's
-/// body, used to find (and delete, before reposting) this tool's own past
-/// comments without relying on actor/login matching.
-const INLINE_MARKER: &str = "<!-- pg-migration-lint:inline -->";
+use reconcile::{ExistingComment, InlineMarker, InlinePlan, same_text};
 
 /// Hidden marker embedded in the bot-posted PR summary (issue) comment's
 /// body, used to find it on later runs so it can be updated in place
-/// instead of duplicated. Deliberately distinct from [`INLINE_MARKER`] --
-/// the two comment kinds live in different GitHub APIs (review comments vs.
+/// instead of duplicated. It is not an inline marker ([`reconcile`]): the
+/// two comment kinds live in different GitHub APIs (review comments vs.
 /// issue comments) and are never searched for together.
 const SUMMARY_MARKER: &str = "<!-- pg-migration-lint:summary -->";
 
@@ -77,7 +78,7 @@ struct InlineFailure<'a> {
     /// The rendered error GitHub answered the review with.
     error: &'a str,
     /// The findings the review would have posted inline.
-    unposted: &'a [InlineEntry],
+    unposted: &'a [&'a InlineEntry],
 }
 
 /// Why a finding is listed in the summary comment instead of shown inline.
@@ -122,30 +123,142 @@ impl std::fmt::Display for PullRequestRef<'_> {
     }
 }
 
-/// Posts (or updates) this run's PR comments: deletes any marker-tagged
-/// inline review comments left over from a previous run, posts fresh ones
-/// as a single batched review (skipped entirely if `inline` is empty), and
-/// creates/updates/deletes the marker-tagged PR summary comment.
+/// What [`post_comments`] did to the pull request's comments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PostedComments {
+    /// Inline comments left exactly as they were.
+    pub inline_kept: usize,
+    /// Inline comments posted for findings that had none.
+    pub inline_posted: usize,
+    /// Inline comments whose body was edited.
+    pub inline_updated: usize,
+    /// Inline comments of findings that are gone: deleted, or marked
+    /// resolved when their thread has replies.
+    pub inline_removed: usize,
+    /// Findings without a comment whose review GitHub refused. The summary
+    /// comment lists them.
+    pub inline_unposted: usize,
+    /// Edits and deletions of existing comments that GitHub refused. Each
+    /// got a warning on stderr.
+    pub failed_writes: usize,
+    /// What happened to the summary comment.
+    pub summary: SummaryChange,
+}
+
+impl PostedComments {
+    /// Whether the run changed nothing on the pull request and had nothing
+    /// to change.
+    pub fn is_unchanged(&self) -> bool {
+        self.inline_posted + self.inline_updated + self.inline_removed == 0
+            && self.is_complete()
+            && matches!(
+                self.summary,
+                SummaryChange::Unchanged | SummaryChange::Absent
+            )
+    }
+
+    /// Whether every write the run attempted went through.
+    pub fn is_complete(&self) -> bool {
+        self.inline_unposted + self.failed_writes == 0
+    }
+}
+
+impl std::fmt::Display for PostedComments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "inline comments: {} unchanged, {} new, {} updated, {} removed",
+            self.inline_kept, self.inline_posted, self.inline_updated, self.inline_removed,
+        )?;
+        if self.inline_unposted > 0 {
+            write!(
+                f,
+                ", {} not posted (listed in the summary comment)",
+                self.inline_unposted
+            )?;
+        }
+        if self.failed_writes > 0 {
+            write!(f, ", {} edit(s) or deletion(s) refused", self.failed_writes)?;
+        }
+        write!(
+            f,
+            "; summary comment {}",
+            match self.summary {
+                SummaryChange::Absent => "absent",
+                SummaryChange::Unchanged => "unchanged",
+                SummaryChange::Created => "created",
+                SummaryChange::Updated => "updated",
+                SummaryChange::Deleted => "deleted",
+            }
+        )
+    }
+}
+
+/// Why [`post_comments`] stopped, with what it had written by then.
+#[derive(Debug)]
+pub struct PostingError {
+    /// The inline comments the run posted, edited and removed before the
+    /// failure. They stay on the pull request.
+    pub written_before: PostedComments,
+    /// The failure.
+    pub error: anyhow::Error,
+}
+
+impl PostingError {
+    /// Whether the run had changed nothing on the pull request when it
+    /// failed.
+    pub fn wrote_nothing(&self) -> bool {
+        let written = &self.written_before;
+        written.inline_posted + written.inline_updated + written.inline_removed == 0
+    }
+}
+
+/// What a run did to the pull request's summary comment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SummaryChange {
+    /// There was none and none was needed.
+    #[default]
+    Absent,
+    /// It already had this run's body.
+    Unchanged,
+    /// There was none, so one was posted.
+    Created,
+    /// Its body was edited in place.
+    Updated,
+    /// The run has no findings, so it was deleted.
+    Deleted,
+}
+
+/// Reconciles the pull request's comments with this run's findings.
 ///
-/// A run with no findings at all deletes the summary comment instead of
-/// posting one, so a since-fixed pull request doesn't keep displaying an
-/// obsolete summary -- but the stale-inline-comment delete pass above
-/// always runs regardless.
+/// Inline comments ([`reconcile::plan_inline_comments`]): a finding that
+/// already has a comment keeps it, untouched when the body is the same and
+/// edited in place otherwise. A comment whose finding is gone is deleted,
+/// unless its thread has replies: they would lose the comment they answer,
+/// so it is edited to say the finding is gone. A finding without a comment
+/// gets one, and all of those are posted as one review. Nothing new means
+/// no review.
+///
+/// The summary comment is created, edited in place when its body differs,
+/// or, on a run with no findings at all, deleted. Extra summary comments,
+/// which two runs racing each other can leave, are deleted.
 ///
 /// `commit_sha` is the PR's head commit SHA -- the `commit_id` GitHub's
 /// "create a review" endpoint anchors each inline comment's `path`+`line`
 /// against.
 ///
-/// A failure to post the batched inline review is deliberately **not**
-/// fatal: the error and the findings the review would have carried are
-/// folded into the summary comment's body instead, since the delete pass
-/// above has already run and bailing out would leave the pull request
-/// worse off than before this run.
+/// A comment that is gone when the run edits or deletes it (HTTP 404)
+/// counts as dealt with. Any other failure to edit or delete one existing
+/// comment, and a failure to post the review, is deliberately **not**
+/// fatal: each gets a warning on stderr and a count in the result, and the
+/// findings the review would have carried are folded into the summary
+/// comment's body with the error.
 ///
 /// # Errors
 ///
-/// Returns an error if listing or deleting existing comments fails, or if
-/// creating/updating/deleting the summary comment fails.
+/// Returns an error if listing the existing comments fails, or if creating,
+/// updating or, on a clean run, deleting the summary comment fails. The
+/// error says what the run had written by then.
 pub async fn post_comments(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
@@ -154,46 +267,84 @@ pub async fn post_comments(
     summary: &[SummaryEntry],
     severity_counts: SeverityCounts,
     rule_ids: &[RuleId],
-) -> anyhow::Result<()> {
-    delete_marker_review_comments(octocrab, pr).await?;
+) -> Result<PostedComments, PostingError> {
+    let existing = list_own_review_comments(octocrab, pr)
+        .await
+        .map_err(|error| PostingError {
+            written_before: PostedComments::default(),
+            error,
+        })?;
+    let plan = reconcile::plan_inline_comments(&existing, inline);
+    let applied = apply_to_existing_comments(octocrab, pr, &plan).await;
+    let without_comment: Vec<&InlineEntry> = plan
+        .post
+        .iter()
+        .chain(&applied.comment_gone)
+        .copied()
+        .collect();
+
+    let mut posted = PostedComments {
+        inline_kept: plan.kept,
+        inline_posted: without_comment.len(),
+        inline_updated: applied.updated,
+        inline_removed: applied.removed,
+        failed_writes: applied.failed,
+        ..PostedComments::default()
+    };
 
     if inline.is_empty() && summary.is_empty() {
-        return delete_summary_comment(octocrab, pr).await;
+        posted.summary = delete_summary_comments(octocrab, pr)
+            .await
+            .map_err(|error| PostingError {
+                written_before: posted,
+                error,
+            })?;
+        return Ok(posted);
     }
 
-    let inline_error = match post_inline_review(octocrab, pr, commit_sha, inline).await {
+    let inline_error = match post_inline_review(octocrab, pr, commit_sha, &without_comment).await {
         Ok(()) => None,
         Err(err) => {
             let rendered = format!("{err:#}");
             eprintln!("Warning: failed to post inline review comments on {pr}: {rendered}");
+            posted.inline_posted = 0;
+            posted.inline_unposted = without_comment.len();
             Some(rendered)
         }
     };
 
     let inline_failure = inline_error.as_deref().map(|error| InlineFailure {
         error,
-        unposted: inline,
+        unposted: &without_comment,
     });
     let body = summary_comment_body(summary, severity_counts, rule_ids, inline_failure);
-    upsert_summary_comment(octocrab, pr, &body).await?;
+    let (summary_change, failed_duplicate_deletions) = upsert_summary_comment(octocrab, pr, &body)
+        .await
+        .map_err(|error| PostingError {
+            written_before: posted,
+            error,
+        })?;
+    posted.summary = summary_change;
+    posted.failed_writes += failed_duplicate_deletions;
 
-    Ok(())
+    Ok(posted)
 }
 
-/// Deletes every existing review comment on `pr` whose body contains
-/// [`INLINE_MARKER`] -- run before [`post_inline_review`] so a previous
-/// run's stale findings never linger alongside this run's fresh ones.
+/// Lists the pull request's top-level review comments that are this tool's
+/// own ([`InlineMarker::parse`]), each with whether its thread has replies.
 ///
-/// Filters by marker, not by the comment's author/login: this must keep
-/// working regardless of which token/identity posted the previous run's
-/// comments (e.g. a bot app token swapped for a PAT, or vice versa).
-async fn delete_marker_review_comments(
+/// Ownership goes by the body, not by the comment's author/login: this must
+/// keep working regardless of which token/identity posted the previous
+/// run's comments (e.g. a bot app token swapped for a PAT, or vice versa).
+/// A reply is never one of this tool's comments.
+async fn list_own_review_comments(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<ExistingComment>> {
     let first_page = octocrab
         .pulls(pr.owner, pr.repo)
         .list_comments(Some(pr.number))
+        .per_page(LISTING_PAGE_SIZE)
         .send()
         .await
         .with_context(|| format!("Failed to list review comments on {pr}"))?;
@@ -203,173 +354,345 @@ async fn delete_marker_review_comments(
         .await
         .with_context(|| format!("Failed to walk paginated review comments on {pr}"))?;
 
-    for comment in comments {
-        if !comment.body.contains(INLINE_MARKER) {
-            continue;
-        }
+    let replied_to: std::collections::HashSet<_> = comments
+        .iter()
+        .filter_map(|comment| comment.in_reply_to_id)
+        .collect();
 
-        octocrab
-            .pulls(pr.owner, pr.repo)
-            .comment(comment.id)
-            .delete()
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to delete stale inline review comment {} on {pr}",
-                    comment.id
-                )
-            })?;
-    }
-
-    Ok(())
+    Ok(comments
+        .into_iter()
+        .filter(|comment| comment.in_reply_to_id.is_none())
+        .filter_map(|comment| {
+            let marker = InlineMarker::parse(&comment.body)?;
+            Some(ExistingComment {
+                id: comment.id,
+                path: comment.path,
+                line: comment.line,
+                has_replies: replied_to.contains(&comment.id),
+                body: comment.body,
+                marker,
+            })
+        })
+        .collect())
 }
 
-/// Posts every `inline` finding as a single batched PR review (one
+/// The largest page GitHub's list endpoints return.
+const LISTING_PAGE_SIZE: u8 = 100;
+
+/// How one edit or deletion of an existing comment ended.
+enum WriteOutcome {
+    Done,
+    /// GitHub answered 404: someone, or a run racing this one, already
+    /// removed the comment.
+    CommentGone,
+    Failed(octocrab::Error),
+}
+
+impl WriteOutcome {
+    fn of<T>(result: Result<T, octocrab::Error>) -> Self {
+        match result {
+            Ok(_) => Self::Done,
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                Self::CommentGone
+            }
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
+async fn edit_review_comment(
+    octocrab: &Octocrab,
+    pr: PullRequestRef<'_>,
+    comment_id: CommentId,
+    body: &str,
+) -> WriteOutcome {
+    let route = format!(
+        "/repos/{}/{}/pulls/comments/{comment_id}",
+        pr.owner, pr.repo
+    );
+    WriteOutcome::of(
+        octocrab
+            .patch::<serde_json::Value, _, _>(route, Some(&serde_json::json!({ "body": body })))
+            .await,
+    )
+}
+
+/// Deletes one review comment.
+///
+/// Not through `octocrab`'s `pulls().comment(id).delete()`, which does not
+/// look at the response's status and so returns `Ok` for a 403 or a 404.
+async fn delete_review_comment(
+    octocrab: &Octocrab,
+    pr: PullRequestRef<'_>,
+    comment_id: CommentId,
+) -> WriteOutcome {
+    let route = format!(
+        "/repos/{}/{}/pulls/comments/{comment_id}",
+        pr.owner, pr.repo
+    );
+    match octocrab._delete(route, None::<&()>).await {
+        Ok(response) => WriteOutcome::of(octocrab::map_github_error(response).await),
+        Err(error) => WriteOutcome::Failed(error),
+    }
+}
+
+/// What [`apply_to_existing_comments`] did.
+#[derive(Default)]
+struct AppliedPlan<'a> {
+    updated: usize,
+    /// Deleted, marked resolved, or already gone.
+    removed: usize,
+    failed: usize,
+    /// Findings whose comment was to be edited but is gone, so they need a
+    /// new one.
+    comment_gone: Vec<&'a InlineEntry>,
+}
+
+/// Carries out what `plan` says about the comments that already exist:
+/// edits the changed ones, deletes the ones whose finding is gone, and
+/// marks those of them with replies as resolved instead.
+///
+/// A write GitHub refuses gets a warning on stderr and is counted; the
+/// others still run.
+async fn apply_to_existing_comments<'a>(
+    octocrab: &Octocrab,
+    pr: PullRequestRef<'_>,
+    plan: &InlinePlan<'a>,
+) -> AppliedPlan<'a> {
+    let mut applied = AppliedPlan::default();
+    let warn = |action: &str, comment_id: CommentId, error: octocrab::Error| {
+        let error = anyhow::Error::new(error);
+        eprintln!(
+            "Warning: failed to {action} inline review comment {comment_id} on {pr}: {error:#}"
+        );
+    };
+
+    for update in &plan.update {
+        match edit_review_comment(octocrab, pr, update.id, &update.body).await {
+            WriteOutcome::Done => applied.updated += 1,
+            WriteOutcome::CommentGone => applied.comment_gone.push(update.entry),
+            WriteOutcome::Failed(error) => {
+                applied.failed += 1;
+                warn("update", update.id, error);
+            }
+        }
+    }
+
+    for (comment_id, body) in &plan.mark_resolved {
+        match edit_review_comment(octocrab, pr, *comment_id, body).await {
+            WriteOutcome::Done | WriteOutcome::CommentGone => applied.removed += 1,
+            WriteOutcome::Failed(error) => {
+                applied.failed += 1;
+                warn("mark as resolved", *comment_id, error);
+            }
+        }
+    }
+
+    for comment_id in &plan.delete {
+        match delete_review_comment(octocrab, pr, *comment_id).await {
+            WriteOutcome::Done | WriteOutcome::CommentGone => applied.removed += 1,
+            WriteOutcome::Failed(error) => {
+                applied.failed += 1;
+                warn("delete", *comment_id, error);
+            }
+        }
+    }
+
+    applied
+}
+
+/// The body of a review that GitHub refuses without one.
+const REVIEW_BODY_WHEN_REQUIRED: &str = "pg-migration-lint findings";
+
+/// Posts every `new_findings` entry as a single batched PR review (one
 /// `POST /repos/{owner}/{repo}/pulls/{pr}/reviews` call carrying every
-/// comment), or does nothing at all if `inline` is empty -- an empty-
-/// `comments` review would still show up as a no-op "commented" review on
-/// the PR, which is just noise.
+/// comment), or does nothing at all when there are none.
+///
+/// The review has no body, so it adds nothing to the conversation but its
+/// comments. GitHub's documentation says a `COMMENT` review requires a
+/// body, while the web interface submits reviews without one; when GitHub
+/// answers 422 the review is sent once more with
+/// [`REVIEW_BODY_WHEN_REQUIRED`].
 async fn post_inline_review(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
     commit_sha: &str,
-    inline: &[InlineEntry],
+    new_findings: &[&InlineEntry],
 ) -> anyhow::Result<()> {
-    if inline.is_empty() {
+    if new_findings.is_empty() {
         return Ok(());
     }
 
-    // `path` and `line` both come from the entry, not `entry.finding` --
-    // see `InlineEntry`'s field docs for why.
-    let comments: Vec<serde_json::Value> = inline
+    let comments: Vec<serde_json::Value> = new_findings
         .iter()
         .map(|entry| {
             serde_json::json!({
                 "path": entry.path,
                 "line": entry.anchor_line,
                 "side": "RIGHT",
-                "body": inline_comment_body(&entry.finding),
+                "body": reconcile::inline_comment_body(entry),
             })
         })
         .collect();
 
-    let request_body = serde_json::json!({
+    let mut request_body = serde_json::json!({
         "commit_id": commit_sha,
-        "body": format!(
-            "pg-migration-lint found {} issue(s) anchored to this pull request's diff.",
-            inline.len()
-        ),
         "event": "COMMENT",
         "comments": comments,
     });
 
-    // Deliberately NOT octocrab's typed `reviews().create_review(...)` --
-    // see this module's doc comment for why its `comments: Vec<ReviewComment>`
-    // parameter can't be constructed from here. This sends the identical
-    // request body via `Octocrab::post`'s generic escape hatch instead,
-    // still as one call for every inline comment.
     let route = format!(
         "/repos/{}/{}/pulls/{}/reviews",
         pr.owner, pr.repo, pr.number
     );
-    let _: serde_json::Value = octocrab
-        .post(route, Some(&request_body))
-        .await
-        .with_context(|| format!("Failed to create the batched inline review on {pr}"))?;
-
-    Ok(())
+    let without_body: Result<serde_json::Value, _> =
+        octocrab.post(&route, Some(&request_body)).await;
+    let result = match without_body {
+        Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 422 => {
+            request_body["body"] = REVIEW_BODY_WHEN_REQUIRED.into();
+            octocrab.post(&route, Some(&request_body)).await
+        }
+        other => other,
+    };
+    result
+        .map(|_| ())
+        .with_context(|| format!("Failed to create the batched inline review on {pr}"))
 }
 
-/// Builds one inline review comment's body: a severity badge, the
-/// finding's message, its rule id, for a grouped finding a paragraph naming
-/// the lines of its other statements, and the trailing [`INLINE_MARKER`]
-/// this tool searches for on the next run. Deliberately terse -- no
-/// `--explain` text, that belongs in the summary comment instead, once per
-/// unique rule.
-///
-/// The severity badge is [`sarif_level`], not `finding.severity`'s own
-/// `Display` (the `CRITICAL`/`MAJOR`/... vocabulary) -- PR comments
-/// must show the same `error`/`warning`/`note` badges
-/// [`super::filter::count_by_severity`]'s aggregate table uses, so the two
-/// never disagree on what counts as an "error".
-fn inline_comment_body(finding: &Finding) -> String {
-    let other_lines = also_at_lines(finding.start_line, &finding.additional_locations)
-        .map(|also_at| format!("{also_at}\n\n"))
-        .unwrap_or_default();
-    format!(
-        "**{}** {} ({})\n\n{other_lines}{INLINE_MARKER}",
-        sarif_level(&finding.severity),
-        finding.message,
-        finding.rule_id
-    )
-}
-
-/// Creates-or-updates the PR's summary comment: finds the existing one by
-/// [`SUMMARY_MARKER`] (never by "the last comment this actor posted" --
-/// that shortcut breaks if a human comments on the PR between runs) and
-/// PATCHes it if found, or POSTs a fresh issue comment otherwise.
+/// Creates the PR's summary comment, or edits it in place when its body is
+/// not `body`; one that is gone when it is edited (HTTP 404) is created
+/// again. Extra summary comments are deleted, and the second value counts
+/// the ones GitHub refused to delete, each with a warning on stderr.
 async fn upsert_summary_comment(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
     body: &str,
-) -> anyhow::Result<()> {
-    match find_summary_comment_id(octocrab, pr).await? {
-        Some(comment_id) => {
-            // Deliberately NOT octocrab's `IssueHandler::update_comment` --
-            // see this module's doc comment for why it sends the wrong HTTP
-            // method. This sends the `PATCH` GitHub's API actually expects,
-            // against the same route `update_comment` computes.
-            let route = format!(
-                "/repos/{}/{}/issues/comments/{comment_id}",
-                pr.owner, pr.repo
-            );
-            let _: serde_json::Value = octocrab
-                .patch(route, Some(&serde_json::json!({ "body": body })))
-                .await
-                .with_context(|| format!("Failed to update the summary comment on {pr}"))?;
-        }
-        None => {
-            octocrab
-                .issues(pr.owner, pr.repo)
-                .create_comment(pr.number, body)
-                .await
-                .with_context(|| format!("Failed to create the summary comment on {pr}"))?;
+) -> anyhow::Result<(SummaryChange, usize)> {
+    let create = || async {
+        octocrab
+            .issues(pr.owner, pr.repo)
+            .create_comment(pr.number, body)
+            .await
+            .with_context(|| format!("Failed to create the summary comment on {pr}"))
+            .map(|_| SummaryChange::Created)
+    };
+
+    let mut existing = find_summary_comments(octocrab, pr).await?.into_iter();
+    let Some(first) = existing.next() else {
+        return Ok((create().await?, 0));
+    };
+
+    let mut deleted_duplicates = 0;
+    let mut failed_deletions = 0;
+    for duplicate in existing {
+        match delete_issue_comment(octocrab, pr, duplicate.id).await {
+            Ok(()) => deleted_duplicates += 1,
+            Err(error) => {
+                failed_deletions += 1;
+                eprintln!(
+                    "Warning: failed to delete duplicate summary comment {} on {pr}: {error:#}",
+                    duplicate.id
+                );
+            }
         }
     }
 
-    Ok(())
+    if same_text(&first.body, body) {
+        let change = if deleted_duplicates == 0 {
+            SummaryChange::Unchanged
+        } else {
+            SummaryChange::Updated
+        };
+        return Ok((change, failed_deletions));
+    }
+
+    let route = format!(
+        "/repos/{}/{}/issues/comments/{}",
+        pr.owner, pr.repo, first.id
+    );
+    let edited = octocrab
+        .patch::<serde_json::Value, _, _>(route, Some(&serde_json::json!({ "body": body })))
+        .await;
+    let change = match WriteOutcome::of(edited) {
+        WriteOutcome::Done => SummaryChange::Updated,
+        WriteOutcome::CommentGone => create().await?,
+        WriteOutcome::Failed(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to update the summary comment on {pr}"));
+        }
+    };
+    Ok((change, failed_deletions))
 }
 
-/// Deletes `pr`'s summary comment if one exists, and does nothing if it
-/// doesn't.
+/// Deletes every summary comment of `pr`.
 ///
 /// Called on a clean (zero-finding) run: this run has nothing to say, but a
 /// previous run's summary comment may still be sitting on the pull request
 /// claiming otherwise.
-async fn delete_summary_comment(octocrab: &Octocrab, pr: PullRequestRef<'_>) -> anyhow::Result<()> {
-    let Some(comment_id) = find_summary_comment_id(octocrab, pr).await? else {
-        return Ok(());
-    };
-
-    octocrab
-        .issues(pr.owner, pr.repo)
-        .delete_comment(comment_id)
-        .await
-        .with_context(|| format!("Failed to delete the stale summary comment on {pr}"))?;
-
-    Ok(())
-}
-
-/// Finds the id of `pr`'s existing summary comment (the one whose body
-/// contains [`SUMMARY_MARKER`]), if any, by walking every issue comment on
-/// the PR.
-async fn find_summary_comment_id(
+async fn delete_summary_comments(
     octocrab: &Octocrab,
     pr: PullRequestRef<'_>,
-) -> anyhow::Result<Option<octocrab::models::CommentId>> {
+) -> anyhow::Result<SummaryChange> {
+    let existing = find_summary_comments(octocrab, pr).await?;
+    for comment in &existing {
+        delete_issue_comment(octocrab, pr, comment.id)
+            .await
+            .with_context(|| format!("Failed to delete a stale summary comment on {pr}"))?;
+    }
+    Ok(if existing.is_empty() {
+        SummaryChange::Absent
+    } else {
+        SummaryChange::Deleted
+    })
+}
+
+/// Deletes one issue comment. One that is already gone (HTTP 404) counts as
+/// deleted.
+async fn delete_issue_comment(
+    octocrab: &Octocrab,
+    pr: PullRequestRef<'_>,
+    comment_id: CommentId,
+) -> anyhow::Result<()> {
+    let deleted = octocrab
+        .issues(pr.owner, pr.repo)
+        .delete_comment(comment_id)
+        .await;
+    match WriteOutcome::of(deleted) {
+        WriteOutcome::Done | WriteOutcome::CommentGone => Ok(()),
+        WriteOutcome::Failed(error) => Err(error.into()),
+    }
+}
+
+/// An issue comment that is this tool's summary comment
+/// ([`is_own_summary_comment`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SummaryComment {
+    id: CommentId,
+    body: String,
+}
+
+/// How every summary comment body of this tool starts.
+const SUMMARY_TITLE: &str = "## pg-migration-lint\n";
+
+/// Whether `body` has the exact shape of this tool's summary comment: it
+/// starts with [`SUMMARY_TITLE`] and ends with [`SUMMARY_MARKER`]. A comment
+/// that merely contains the marker, such as a quoted copy or one with text
+/// after it, is someone else's and is never edited or deleted.
+fn is_own_summary_comment(body: &str) -> bool {
+    let text = body.trim().replace("\r\n", "\n");
+    text.starts_with(SUMMARY_TITLE) && text.ends_with(SUMMARY_MARKER)
+}
+
+/// Finds `pr`'s summary comments, oldest first, by walking every issue
+/// comment on the PR. There is one unless two runs raced each other.
+async fn find_summary_comments(
+    octocrab: &Octocrab,
+    pr: PullRequestRef<'_>,
+) -> anyhow::Result<Vec<SummaryComment>> {
     let first_page = octocrab
         .issues(pr.owner, pr.repo)
         .list_comments(pr.number)
+        .per_page(LISTING_PAGE_SIZE)
         .send()
         .await
         .with_context(|| format!("Failed to list issue comments on {pr}"))?;
@@ -381,13 +704,14 @@ async fn find_summary_comment_id(
 
     Ok(comments
         .into_iter()
-        .find(|comment| {
-            comment
-                .body
-                .as_deref()
-                .is_some_and(|body| body.contains(SUMMARY_MARKER))
+        .filter_map(|comment| {
+            let body = comment.body?;
+            is_own_summary_comment(&body).then_some(SummaryComment {
+                id: comment.id,
+                body,
+            })
         })
-        .map(|comment| comment.id))
+        .collect())
 }
 
 /// Builds the summary comment's body: a severity-count table, then a list
@@ -461,7 +785,8 @@ fn summary_header(severity_counts: SeverityCounts, inline_error: Option<&str>) -
     use std::fmt::Write as _;
 
     let mut header = String::new();
-    header.push_str("## pg-migration-lint\n\n");
+    header.push_str(SUMMARY_TITLE);
+    header.push('\n');
     header.push_str("| Severity | Count |\n|---|---|\n");
     let _ = writeln!(header, "| Error | {} |", severity_counts.error);
     let _ = writeln!(header, "| Warning | {} |", severity_counts.warning);

@@ -14,7 +14,7 @@
 //! diff hunks, lints those files in-process via the same
 //! [`crate::lint_history`] pipeline the flat CLI mode uses, splits the
 //! resulting findings into inline-eligible vs. summary-only via
-//! [`filter::split_findings`], and posts/updates the PR's comments via
+//! [`filter::split_findings`], and reconciles the PR's comments with them via
 //! [`comments::post_comments`].
 
 pub mod comments;
@@ -383,33 +383,61 @@ async fn post_review_and_conclude(
     )
     .await;
     match posted {
-        // `post_comments` deliberately posts nothing on a clean run (it
-        // only clears out any stale comments a previous run left), so
-        // claiming "comments posted" here would be a lie.
-        Ok(()) if findings.all.is_empty() => {
+        Ok(posted) if findings.all.is_empty() && posted.is_unchanged() => {
             let _ = writeln!(
                 streams.log,
                 "github-review: PR #{} is clean -- no comments posted",
                 pr.number
             );
         }
-        Ok(()) => {
+        Ok(posted) if findings.all.is_empty() => {
             let _ = writeln!(
                 streams.log,
-                "github-review: PR #{} comments posted",
+                "github-review: PR #{} is clean -- {posted}",
                 pr.number
             );
         }
-        Err(err) if is_permission_error(&err) => {
+        Ok(posted) if !posted.is_complete() => {
             let _ = writeln!(
                 streams.log,
-                "Warning: {PERMISSION_ERROR_HINT}.\n\
-                 Warning: no comments were posted on PR #{}. Its {} finding(s) are the \
+                "github-review: PR #{} comments are incomplete, see the warnings above -- {posted}",
+                pr.number
+            );
+        }
+        Ok(posted) => {
+            let _ = writeln!(
+                streams.log,
+                "github-review: PR #{} comments are up to date -- {posted}",
+                pr.number
+            );
+        }
+        Err(failure) if is_permission_error(&failure.error) => {
+            let written = failure.written_before;
+            let what_was_posted = if failure.wrote_nothing() {
+                format!("no comments were posted on PR #{}", pr.number)
+            } else {
+                format!(
+                    "posting comments on PR #{} stopped part-way: {} inline comment(s) were \
+                     posted, {} updated and {} removed before it",
+                    pr.number,
+                    written.inline_posted,
+                    written.inline_updated,
+                    written.inline_removed,
+                )
+            };
+            let _ = writeln!(
+                streams.log,
+                "Warning: {}.\n\
+                 Warning: {what_was_posted}. Its {} finding(s) are the \
                  [inline] and [summary] lines above and annotations on this workflow run; \
                  the exit code follows --fail-on as usual. Cause: {}",
-                pr.number,
+                if is_rate_limit_error(&failure.error) {
+                    RATE_LIMIT_ERROR_HINT
+                } else {
+                    PERMISSION_ERROR_HINT
+                },
                 findings.all.len(),
-                single_line(&format!("{err:#}")),
+                single_line(&format!("{:#}", failure.error)),
             );
             for annotation in
                 workflow_annotations(findings.inline, findings.summary, findings.paths)
@@ -417,7 +445,7 @@ async fn post_review_and_conclude(
                 let _ = writeln!(streams.annotations, "{annotation}");
             }
         }
-        Err(err) => return Err(err.context("Failed to post PR comments")),
+        Err(failure) => return Err(failure.error.context("Failed to post PR comments")),
     }
 
     let exit_code = i32::from(fail_on.is_reached_by(findings.all));
@@ -638,8 +666,29 @@ fn is_permission_error(error: &anyhow::Error) -> bool {
     })
 }
 
-/// The actionable message [`post_review_and_conclude`] logs for a 403 from
-/// comment posting.
+/// Reports whether `error`'s cause chain contains a GitHub API error with
+/// HTTP status 403 whose message names a rate limit. GitHub answers 403,
+/// not only 429, when a primary or secondary rate limit is hit, and such a
+/// response has nothing to do with the token's permissions.
+fn is_rate_limit_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<octocrab::Error>(),
+            Some(octocrab::Error::GitHub { source, .. })
+                if source.status_code.as_u16() == 403
+                    && source.message.to_lowercase().contains("rate limit")
+        )
+    })
+}
+
+/// The message [`post_review_and_conclude`] logs for a 403 from comment
+/// posting that [`is_rate_limit_error`] recognises.
+const RATE_LIMIT_ERROR_HINT: &str = "Posting PR comments was refused by a GitHub rate limit (HTTP 403). \
+      Run the job again later; if this keeps happening, fewer runs should post to GitHub \
+      at the same time";
+
+/// The actionable message [`post_review_and_conclude`] logs for any other
+/// 403 from comment posting.
 const PERMISSION_ERROR_HINT: &str = "Posting PR comments failed with a permission error (HTTP 403). \
       Check that the workflow grants 'permissions: pull-requests: write'. \
       If this is a pull request from a fork, note that a pull_request-triggered \
@@ -1473,6 +1522,136 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_403_after_a_comment_was_removed_is_not_logged_as_no_comments_posted() {
+            let mock_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/repos/o/r/pulls/1/comments"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                        "url": "https://example.com/c",
+                        "pull_request_review_id": null,
+                        "id": 10,
+                        "node_id": "n",
+                        "diff_hunk": "",
+                        "path": "db/gone.sql",
+                        "position": null,
+                        "original_position": null,
+                        "commit_id": "c",
+                        "original_commit_id": "c",
+                        "user": null,
+                        "body": "**error** fixed since (PGM001)\n\n\
+                                 <!-- pg-migration-lint:inline key=PGM001-00ff -->",
+                        "created_at": "2024-01-01T00:00:00Z",
+                        "updated_at": "2024-01-01T00:00:00Z",
+                        "html_url": "https://example.com/c",
+                        "pull_request_url": "https://example.com/pr",
+                        "_links": {},
+                        "line": 1,
+                    }])),
+                )
+                .mount(&mock_server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/repos/o/r/pulls/comments/10"))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&mock_server)
+                .await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 403).await;
+
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
+
+            assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 1);
+            assert!(
+                conclusion.log.contains(
+                    "Warning: posting comments on PR #1 stopped part-way: 0 inline comment(s) \
+                     were posted, 0 updated and 1 removed before it. Its 2 finding(s) are"
+                ),
+                "log: {}",
+                conclusion.log
+            );
+            assert!(!conclusion.log.contains("no comments were posted"));
+            assert_eq!(conclusion.annotations.lines().count(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_403_that_names_a_rate_limit_is_not_reported_as_a_missing_permission() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            for posting in ["/repos/o/r/pulls/1/reviews", "/repos/o/r/issues/1/comments"] {
+                Mock::given(method("POST"))
+                    .and(path(posting))
+                    .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                        "message": "You have exceeded a secondary rate limit. \
+                                    Please wait a few minutes before you try again.",
+                        "documentation_url": "https://docs.github.com/rest",
+                    })))
+                    .mount(&mock_server)
+                    .await;
+            }
+
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
+
+            assert_eq!(conclusion.result.expect("a 403 is not a tool error"), 1);
+            assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
+            assert!(conclusion.log.contains(RATE_LIMIT_ERROR_HINT));
+            assert!(!conclusion.log.contains(PERMISSION_ERROR_HINT));
+            assert_eq!(conclusion.annotations.lines().count(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_review_github_refuses_is_logged_as_incomplete_and_not_as_up_to_date() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            Mock::given(method("POST"))
+                .and(path("/repos/o/r/pulls/1/reviews"))
+                .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                    "message": "Unprocessable Entity",
+                    "documentation_url": "https://docs.github.com/rest",
+                })))
+                .mount(&mock_server)
+                .await;
+            mount_comment_posting_success(&mock_server).await;
+
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
+
+            assert_eq!(
+                conclusion
+                    .result
+                    .expect("a refused review is no tool error"),
+                1
+            );
+            assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
+            assert!(
+                conclusion.log.ends_with(
+                    "github-review: PR #1 comments are incomplete, see the warnings above -- \
+                     inline comments: 0 unchanged, 0 new, 0 updated, 0 removed, \
+                     1 not posted (listed in the summary comment); summary comment created\n"
+                ),
+                "log: {}",
+                conclusion.log
+            );
+        }
+
+        #[tokio::test]
         async fn a_posting_error_other_than_403_is_a_tool_error_and_writes_no_outputs() {
             let mock_server = MockServer::start().await;
             mount_empty_comment_listings(&mock_server).await;
@@ -1509,11 +1688,10 @@ mod tests {
             assert_eq!(conclusion.result.expect("posting succeeds"), 1);
             assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
             assert_eq!(conclusion.annotations, "");
-            assert!(
-                conclusion
-                    .log
-                    .ends_with("github-review: PR #1 comments posted\n")
-            );
+            assert!(conclusion.log.ends_with(
+                "github-review: PR #1 comments are up to date -- inline comments: \
+                         0 unchanged, 1 new, 0 updated, 0 removed; summary comment created\n"
+            ));
         }
     }
 
