@@ -132,7 +132,7 @@ Seven details matter here:
 | `github-token` | `${{ github.token }}` | Token for GitHub API calls (fetching changed files, posting comments) and for downloading the action's own release binary. Usually fine to leave at its default. |
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the consumer repository root. |
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
-| `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `blocker`, `critical`, `major`, `minor`, `info`, `none`. |
+| `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `version` | _(follows the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the release follows the ref the action is pinned to; for a branch or a commit SHA that is the newest release of the action's own major version. Set it when you pin the action to a commit SHA. Exists from v2.17.0 on; older action code ignores it. |
 
 ### Outputs
@@ -347,10 +347,13 @@ enabled = []
 
 [cli]
 # Exit non-zero if any finding meets or exceeds this severity.
-# One of: "blocker", "critical", "major", "minor", "info", "none"
+# One of: "critical", "major", "minor", "info", "none"
+# ("blocker" was removed in 3.0.)
 # Default: "critical"
 fail_on = "critical"
 ```
+
+The `blocker` severity was removed in 3.0. No finding ever had it, so `fail_on = "blocker"` never failed a run. It is now an error (exit 2) before anything is linted, in the config file and as `--fail-on blocker`, and the message names the valid values. Write `none` to keep a run that never fails, or the severity you meant.
 
 golang-migrate never opens a transaction around a file. Unless `x-multi-statement` is on, it sends the file as one query: PostgreSQL runs a file that holds a single statement outside a transaction block, and a file of several statements inside one. That is why golang-migrate's documentation says to give `CREATE INDEX CONCURRENTLY` a file of its own when multi-statement mode is off. `transaction_mode = "one_query_per_file"`, the default, models it: PGM003 reports a `CONCURRENTLY` statement only in a file that holds another statement. A `COMMIT` before the statement does not get it out of a transaction, as PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction, and PGM003 reports it. With `x-multi-statement=true`, write `transaction_mode = "one_statement_at_a_time"`.
 
@@ -433,7 +436,7 @@ OPTIONS:
   --format <format>                Override output format with one of
                                    sarif, text (in any letter case)
   --fail-on <severity>             Override exit code threshold:
-                                   blocker, critical, major, minor, info, none
+                                   critical, major, minor, info, none
   --explain <rule>                 Print detailed explanation of a rule and exit
   --explain-config [section]       Print configuration reference and exit.
                                    Omit section to print all; valid sections:

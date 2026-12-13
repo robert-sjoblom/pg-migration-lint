@@ -169,7 +169,7 @@ mod pure_body_tests {
     fn summary_body_per_entry_badges_use_sarif_vocabulary_not_severity_names() {
         let summary = vec![
             SummaryEntry {
-                finding: finding(RuleId::Pgm001, Severity::Blocker, "a.sql", 1, 1),
+                finding: finding(RuleId::Pgm001, Severity::Critical, "a.sql", 1, 1),
                 reason: SummaryReason::OutsideDiff,
             },
             SummaryEntry {
@@ -184,11 +184,11 @@ mod pure_body_tests {
 
         let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
 
-        assert!(body.contains("**error**"), "Blocker maps to SARIF error");
+        assert!(body.contains("**error**"), "Critical maps to SARIF error");
         assert!(body.contains("**warning**"), "Major maps to SARIF warning");
         assert!(body.contains("**note**"), "Info maps to SARIF note");
         assert!(
-            !body.contains("BLOCKER") && !body.contains("MAJOR") && !body.contains("INFO"),
+            !body.contains("CRITICAL") && !body.contains("MAJOR") && !body.contains("INFO"),
             "must not leak the severity names into the PR comment"
         );
     }
@@ -211,7 +211,7 @@ mod pure_body_tests {
                 reason: SummaryReason::OutsideDiff,
             },
             SummaryEntry {
-                finding: finding(RuleId::Pgm201, Severity::Blocker, "b.sql", 9, 9),
+                finding: finding(RuleId::Pgm201, Severity::Critical, "b.sql", 9, 9),
                 reason: SummaryReason::PatchTooLarge,
             },
         ];
@@ -774,7 +774,7 @@ mod http_tests {
                 8,
             ),
             inline_entry(
-                finding(RuleId::Pgm201, Severity::Blocker, "c.sql", 1, 1),
+                finding(RuleId::Pgm201, Severity::Critical, "c.sql", 1, 1),
                 "c.sql",
                 1,
             ),

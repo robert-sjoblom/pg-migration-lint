@@ -48,7 +48,7 @@ dir = "build/reports/migration-lint"
 # group_threshold = 5
 
 [cli]
-# Exit non-zero when any finding is CRITICAL or above.
+# Exit non-zero when any finding is CRITICAL.
 # Set to "none" to always exit 0.
 fail_on = "critical"
 

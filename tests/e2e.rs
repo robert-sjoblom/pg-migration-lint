@@ -3,7 +3,7 @@
 //! These tests exercise the full pipeline including CLI argument parsing, config loading,
 //! output file generation, and exit codes.
 
-use pg_migration_lint::config::OutputFormat;
+use pg_migration_lint::config::{FailOn, OutputFormat};
 use pg_migration_lint::rules::RuleId;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -701,6 +701,197 @@ fn every_output_format_is_named_in_the_format_help_and_the_output_config_referen
             formats_values.contains(&format!("\"{name}\"")),
             "{name} in: {formats_values}"
         );
+    }
+}
+
+#[test]
+fn the_fail_on_help_the_cli_config_reference_and_the_error_list_the_same_values() {
+    let listed = FailOn::VALID_VALUES.join(", ");
+    let quoted = FailOn::VALID_VALUES
+        .map(|value| format!("\"{value}\""))
+        .join(", ");
+
+    let github_review_help: &[&str] = &["github-review", "--help"];
+    let help_of_every_command = [&["--help"][..], github_review_help]
+        .into_iter()
+        .filter(|args| *args != github_review_help || cfg!(feature = "github-review"));
+    for help_args in help_of_every_command {
+        let help = run_lint(help_args);
+        let help = String::from_utf8_lossy(&help.stdout);
+        let fail_on_help = paragraph_starting_with(&help, "--fail-on");
+        assert!(
+            fail_on_help.contains(&format!("({listed})")),
+            "{help_args:?}: {fail_on_help}"
+        );
+    }
+
+    let reference = run_lint(&["--explain-config", "cli"]);
+    let reference = String::from_utf8_lossy(&reference.stdout);
+    assert!(
+        reference.contains(&format!("    Values: {quoted}\n")),
+        "{reference}"
+    );
+
+    let rejected = run_lint(&["--fail-on", "sometimes"]);
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.ends_with(&format!("Valid values: {listed}\n")),
+        "stderr: {stderr}"
+    );
+}
+
+const BLOCKER_REMOVED_VALID_VALUES: &str = "was removed in 3.0. No finding ever had it, so it \
+     never failed a run; write none to keep that. Valid values: critical, major, minor, info, none";
+
+#[test]
+fn fail_on_blocker_in_the_config_file_exits_2_before_linting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("all-rules")
+            .join("migrations")
+            .to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "blocker",
+    );
+
+    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "the severity 'blocker' in cli.fail_on {BLOCKER_REMOVED_VALID_VALUES}"
+        )),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("finding(s)"), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+fn lint_all_rules_fixture_with_fail_on_flag(value: &str) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("all-rules")
+            .join("migrations")
+            .to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "critical",
+    );
+
+    run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--fail-on",
+        value,
+    ])
+}
+
+#[test]
+fn fail_on_blocker_on_the_command_line_exits_2_before_linting() {
+    let output = lint_all_rules_fixture_with_fail_on_flag("blocker");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        stderr,
+        format!("Error: the severity 'blocker' for --fail-on {BLOCKER_REMOVED_VALID_VALUES}\n")
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn unknown_fail_on_on_the_command_line_exits_2_before_linting() {
+    let output = lint_all_rules_fixture_with_fail_on_flag("sometimes");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        stderr,
+        "Error: unknown severity 'sometimes' for --fail-on. \
+         Valid values: critical, major, minor, info, none\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[rstest::rstest]
+#[case::empty("")]
+#[case::leading_space(" critical")]
+#[case::trailing_space("critical ")]
+fn an_empty_or_whitespace_padded_fail_on_flag_is_rejected_as_written(#[case] value: &str) {
+    let output = lint_all_rules_fixture_with_fail_on_flag(value);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: unknown severity '{value}' for --fail-on. \
+             Valid values: critical, major, minor, info, none\n"
+        )
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[rstest::rstest]
+#[case::removed(
+    "blocker",
+    "Error: the severity 'blocker' for --fail-on was removed in 3.0."
+)]
+#[case::unknown("sometimes", "Error: unknown severity 'sometimes' for --fail-on.")]
+fn validate_config_rejects_a_bad_fail_on_flag(#[case] value: &str, #[case] message_start: &str) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_temp_config(
+        tmp.path(),
+        &fixture_path("clean").join("migrations").to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text"],
+        "critical",
+    );
+
+    let output = run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--validate-config",
+        "--fail-on",
+        value,
+    ]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.starts_with(message_start), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[cfg(feature = "github-review")]
+#[test]
+fn github_review_rejects_a_bad_fail_on_flag_before_it_needs_a_pull_request() {
+    for (value, message) in [
+        (
+            "blocker",
+            format!("Error: the severity 'blocker' for --fail-on {BLOCKER_REMOVED_VALID_VALUES}\n"),
+        ),
+        (
+            "sometimes",
+            "Error: unknown severity 'sometimes' for --fail-on. \
+             Valid values: critical, major, minor, info, none\n"
+                .to_string(),
+        ),
+    ] {
+        let output = Command::new(binary_path())
+            .args(["github-review", "--fail-on", value])
+            .env_remove("GITHUB_EVENT_PATH")
+            .env_remove("GITHUB_REPOSITORY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(String::from_utf8_lossy(&output.stderr), message);
     }
 }
 
@@ -2555,25 +2746,21 @@ fn test_changed_files_from_file() {
 }
 
 #[test]
-fn test_fail_on_cli_override() {
-    // Use --fail-on to override the config file's fail_on setting.
-    // Config has fail_on = "critical", override with --fail-on info.
+fn the_fail_on_flag_overrides_fail_on_in_the_config_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
 
-    // Config says fail_on = "blocker" -- no findings are BLOCKER, so exit 0
     let config_path = write_temp_config(
         tmp.path(),
         &migrations_dir.to_string_lossy(),
         &output_dir.to_string_lossy(),
         &["text"],
-        "blocker",
+        "none",
     );
 
     let changed = comma_join(&changed_migration_files("all-rules"));
 
-    // Without override, should exit 0 (no BLOCKER findings)
     let output_no_override = run_lint(&[
         "--config",
         &config_path.to_string_lossy(),
@@ -2585,11 +2772,10 @@ fn test_fail_on_cli_override() {
     assert_eq!(
         output_no_override.status.code(),
         Some(0),
-        "With fail_on=blocker and no blocker findings, should exit 0. stderr: {}",
+        "With fail_on=none, should exit 0. stderr: {}",
         String::from_utf8_lossy(&output_no_override.stderr)
     );
 
-    // With --fail-on info override, should exit 1 (there ARE info+ findings)
     let output_override = run_lint(&[
         "--config",
         &config_path.to_string_lossy(),
@@ -3657,7 +3843,7 @@ fn test_grouped_finding_keeps_its_severity_for_fail_on() {
 }
 
 fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String {
-    let output = lint_paired_downs(changed_file_names, "blocker");
+    let output = lint_paired_downs(changed_file_names, "none");
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");

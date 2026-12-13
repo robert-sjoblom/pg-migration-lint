@@ -187,12 +187,13 @@ A rule that needs to know which statements run in the same transaction (locks he
 A removed rule keeps its ID in `REMOVED_RULES` (`src/rules/removed.rs`), one `RemovedRule::new("PGM023", "3.0")` line per rule, and has no `RuleId` variant. A rule ID that a user writes (`--explain`, `rules.disabled`, `rules.enabled`, suppression comments) is parsed by `WrittenRuleId` (`src/rules/written_rule_id.rs`), the only place that folds letter case: it answers with the `RuleId`, the `RemovedRule` or an `UnknownRuleId` that carries the ID as written. `RuleId::from_str` and `RemovedRule::find` match the upper-case form only. A removed rule's ID is accepted and does nothing. A suppression comment that names it is read silently (`parse_suppressions` in `src/suppress.rs`): no warning, the comment's other IDs still apply, so nobody has to edit an applied migration because a rule was removed. `rules.disabled` and `rules.enabled` leave it out and record it in `RulesConfig::removed` (`WrittenRulesConfig` in `src/config.rs`); deserialization prints nothing, and `read_config_file` in `src/main.rs` prints one `RemovedRuleSetting::warning` per list and ID. `--explain` of it exits 2 with `RemovedRule::notice`. To remove a rule, undo the steps of "Adding a New Rule" and add its line to `REMOVED_RULES`.
 
 #### Rule Severities
-Five levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical < Blocker`:
-- **BLOCKER**: Reserved for user severity overrides; no rule defaults to it.
+Four levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical`:
 - **CRITICAL**: Causes downtime or data corruption (e.g., missing `CONCURRENTLY`)
 - **MAJOR**: Performance issues or schema problems (e.g., missing FK index, no primary key)
 - **MINOR**: Potentially unintended behavior
 - **INFO**: Informational findings
+
+`cli.fail_on` and `--fail-on` are read by `FailOn::parse` (`src/config.rs`), which also takes `none` and rejects `blocker` as removed in 3.0.
 
 #### Rules (47 total)
 
