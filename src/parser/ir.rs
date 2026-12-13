@@ -667,8 +667,13 @@ pub struct ColumnDef {
 pub enum GeneratedColumn {
     /// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`.
     Identity,
-    /// `GENERATED ALWAYS AS (expression) [STORED | VIRTUAL]`.
-    Expression,
+    /// `GENERATED ALWAYS AS (expression) STORED`: the value is written to
+    /// every row.
+    StoredExpression,
+    /// `GENERATED ALWAYS AS (expression) VIRTUAL`, or with neither keyword,
+    /// which the PostgreSQL 18 grammar reads as `VIRTUAL`: the value is
+    /// computed when the column is read.
+    VirtualExpression,
 }
 
 #[derive(Debug, Clone, PartialEq)]

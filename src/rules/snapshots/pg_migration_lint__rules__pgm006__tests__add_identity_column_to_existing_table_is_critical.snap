@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm006.rs
+expression: findings
+---
+- rule_id: PGM006
+  severity: Critical
+  message: "Adding identity column 'seq' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. To avoid the rewrite, create a sequence, add the column as a plain integer type without a default, set the default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. That column takes its values from the sequence, as a serial column does; it is not an identity column."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

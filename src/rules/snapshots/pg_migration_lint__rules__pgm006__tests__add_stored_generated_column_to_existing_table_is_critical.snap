@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm006.rs
+expression: findings
+---
+- rule_id: PGM006
+  severity: Critical
+  message: "Adding stored generated column 'total_text' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the expression is computed and stored for every existing row. On PostgreSQL 18 or later, a VIRTUAL generated column is computed when it is read and rewrites nothing. Otherwise add a plain column, backfill the existing rows with batched UPDATEs, and keep it up to date with a trigger or in the application."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1
