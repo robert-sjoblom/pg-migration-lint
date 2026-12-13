@@ -6,7 +6,9 @@ CREATE TABLE customers (
 CREATE TABLE products (
     id bigint PRIMARY KEY,
     name text NOT NULL,
-    product_code text NOT NULL UNIQUE
+    vendor text NOT NULL,
+    product_code text NOT NULL,
+    UNIQUE (vendor, product_code)
 );
 CREATE TABLE events (
     id bigint NOT NULL,

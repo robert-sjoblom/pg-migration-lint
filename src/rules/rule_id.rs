@@ -43,7 +43,8 @@ pub enum RuleId {
     /// Dropping a column from an existing table.
     #[strum(serialize = "PGM009")]
     Pgm009,
-    /// Dropping a column that participates in a unique constraint or unique index.
+    /// Dropping one of several columns of a unique constraint or unique index while
+    /// others remain.
     #[strum(serialize = "PGM010")]
     Pgm010,
     /// Dropping a column that participates in the table's primary key.

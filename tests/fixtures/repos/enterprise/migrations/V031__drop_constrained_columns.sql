@@ -1,13 +1,13 @@
 -- Drop columns that participate in constraints.
--- Triggers PGM010 (unique) and PGM011 (PK); the FK columns only PGM009.
+-- Triggers PGM011 (PK); the single-column UNIQUE and FK columns only PGM009.
 
 -- PGM011: drop PK column from usage_events (composite PK)
 ALTER TABLE usage_events DROP COLUMN kafka_offset;
 
--- PGM010: drop column in UNIQUE constraint on products
+-- PGM009: drop the only column of a UNIQUE constraint on products
 ALTER TABLE products DROP COLUMN name;
 
--- PGM010: drop column in UNIQUE constraint on account_locks
+-- PGM009: drop the only column of a UNIQUE constraint on account_locks
 ALTER TABLE account_locks DROP COLUMN account_id;
 
 -- PGM009: drop FK column from orders (user_id → users.id)

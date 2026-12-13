@@ -406,16 +406,20 @@ ALTER TABLE orders DROP COLUMN legacy_status;
 
 **Severity**: Minor
 
-Detects `ALTER TABLE ... DROP COLUMN` where the dropped column participates in a UNIQUE constraint or unique index. PostgreSQL automatically drops dependent constraints, silently removing uniqueness guarantees.
+Detects `ALTER TABLE ... DROP COLUMN` where the dropped column is one of several columns of a UNIQUE constraint or unique index and other columns of it remain. PostgreSQL drops the whole constraint or index with the column, so the remaining columns silently lose the uniqueness guarantee they were part of.
+
+Dropping the only column of a unique constraint or index is not reported, and neither is one statement that drops every column of it: nothing is left for the guarantee to apply to.
+
+Dropping a column that the constraint or index holds only as an `INCLUDE` column, or that only the `WHERE` clause of a partial unique index references, is not reported either, although PostgreSQL drops the constraint or index with it.
 
 **Example** (bad):
 ```sql
--- Table has UNIQUE(email)
+-- Table has UNIQUE (tenant_id, email)
 ALTER TABLE users DROP COLUMN email;
--- The unique constraint is silently removed.
+-- The unique constraint is silently removed, and tenant_id is left without it.
 ```
 
-**Fix**: Verify that the uniqueness guarantee is no longer needed before dropping the column.
+**Fix**: Verify that the uniqueness guarantee is no longer needed before dropping the column. If the remaining columns should still be unique, add a unique constraint or index on them.
 
 See also [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm011).
 

@@ -1061,14 +1061,6 @@ expression: snapshot
       message: "Dropping column 'subscription_id' from existing table 'subscription_periods'. The DDL is cheap but ensure no application code references this column."
       rule: PGM009
       severity: Info
-    - line: 8
-      message: "Dropping column 'name' from table 'products' silently removes unique constraint 'products_name_key'. Verify that the uniqueness guarantee is no longer needed."
-      rule: PGM010
-      severity: Minor
-    - line: 11
-      message: "Dropping column 'account_id' from table 'account_locks' silently removes unique constraint 'account_locks_account_id_key'. Verify that the uniqueness guarantee is no longer needed."
-      rule: PGM010
-      severity: Minor
     - line: 5
       message: "Dropping column 'kafka_offset' from table 'usage_events' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
       rule: PGM011
