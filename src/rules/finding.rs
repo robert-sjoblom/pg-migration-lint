@@ -26,10 +26,11 @@ pub struct Finding {
     /// Optional key for per-unit deduplication.
     ///
     /// When set, at most one finding per `(rule_id, dedup_key)` is kept
-    /// after suppression filtering. Set by `existing_table_check` (PGM201,
-    /// PGM203) and by PGM302, for a statement with a `WHERE` clause, to
-    /// collapse findings on the same table into one, and by PGM024 to
-    /// collapse findings under the same partitioned parent.
+    /// after suppression filtering: the first at the key's highest
+    /// severity. Set by `existing_table_check` (PGM201, PGM203) and by
+    /// PGM302, for a statement with a `WHERE` clause, to collapse findings
+    /// on the same table into one, and by PGM024 to collapse findings under
+    /// the same partitioned parent.
     #[serde(skip)]
     pub dedup_key: Option<RelationName>,
 }
@@ -112,13 +113,29 @@ impl Finding {
 
 /// Remove duplicate findings that share the same `(rule_id, dedup_key)`.
 ///
-/// Keeps the first occurrence. Findings without a `dedup_key` are always kept.
-/// Call **after** suppression filtering so that a suppressed first-occurrence
-/// does not shadow unsuppressed later occurrences.
+/// Keeps the first occurrence at the highest severity the key has, so a
+/// rule that reports one key at two severities (PGM024) never loses the
+/// higher one to an earlier, lower finding. Findings without a `dedup_key`
+/// are always kept. Call **after** suppression filtering so that a
+/// suppressed first-occurrence does not shadow unsuppressed later
+/// occurrences.
 pub fn dedup_findings(findings: &mut Vec<Finding>) {
+    let mut highest_severity: HashMap<(RuleId, RelationName), Severity> = HashMap::new();
+    for finding in findings.iter() {
+        if let Some(key) = &finding.dedup_key {
+            highest_severity
+                .entry((finding.rule_id, key.clone()))
+                .and_modify(|highest| *highest = (*highest).max(finding.severity))
+                .or_insert(finding.severity);
+        }
+    }
+
     let mut seen: HashSet<(RuleId, RelationName)> = HashSet::new();
     findings.retain(|f| match &f.dedup_key {
-        Some(key) => seen.insert((f.rule_id, key.clone())),
+        Some(key) => {
+            let key = (f.rule_id, key.clone());
+            highest_severity.get(&key) == Some(&f.severity) && seen.insert(key)
+        }
         None => true,
     });
 }
@@ -258,6 +275,68 @@ mod tests {
         dedup_findings(&mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].start_line, 5);
+    }
+
+    fn finding_on(table: &str, severity: Severity, line: usize) -> Finding {
+        Finding::new(
+            RuleId::Pgm024,
+            severity,
+            "test".to_string(),
+            Path::new("test.sql"),
+            &SourceSpan::at(line, line),
+        )
+        .with_dedup_key(rel(table))
+    }
+
+    fn finding_on_measurements(severity: Severity, line: usize) -> Finding {
+        finding_on("public.measurements", severity, line)
+    }
+
+    fn severities_and_lines(findings: &[Finding]) -> Vec<(Severity, usize)> {
+        findings
+            .iter()
+            .map(|finding| (finding.severity, finding.start_line))
+            .collect()
+    }
+
+    #[test]
+    fn dedup_keeps_the_first_finding_at_the_highest_severity_of_its_key() {
+        let mut findings = vec![
+            finding_on_measurements(Severity::Major, 1),
+            finding_on_measurements(Severity::Critical, 4),
+            finding_on_measurements(Severity::Critical, 6),
+            finding_on_measurements(Severity::Major, 9),
+        ];
+        dedup_findings(&mut findings);
+        assert_eq!(severities_and_lines(&findings), [(Severity::Critical, 4)]);
+    }
+
+    #[test]
+    fn dedup_of_a_key_with_mixed_severities_leaves_the_other_keys_and_the_order_alone() {
+        let mut findings = vec![
+            finding_on("public.readings", Severity::Major, 1),
+            finding_on("public.measurements", Severity::Major, 2),
+            make_finding(RuleId::Pgm001, None, 3),
+            finding_on("public.events", Severity::Critical, 4),
+            finding_on("public.readings", Severity::Major, 5),
+            finding_on("public.measurements", Severity::Critical, 6),
+            finding_on("public.events", Severity::Critical, 7),
+            make_finding(RuleId::Pgm302, Some("public.measurements"), 8),
+        ];
+        dedup_findings(&mut findings);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.rule_id, finding.severity, finding.start_line))
+                .collect::<Vec<_>>(),
+            [
+                (RuleId::Pgm024, Severity::Major, 1),
+                (RuleId::Pgm001, RuleId::Pgm001.default_severity(), 3),
+                (RuleId::Pgm024, Severity::Critical, 4),
+                (RuleId::Pgm024, Severity::Critical, 6),
+                (RuleId::Pgm302, RuleId::Pgm302.default_severity(), 8),
+            ]
+        );
     }
 
     fn finding_in(file: &str, rule_id: RuleId, severity: Severity, line: usize) -> Finding {

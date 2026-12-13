@@ -24,7 +24,7 @@ fn test_repartition_reports_one_pgm024_finding_per_parent() {
         assert_eq!(
             finding.severity,
             pg_migration_lint::Severity::Critical,
-            "PGM024 must stay Critical to keep the default fail_on=\"critical\" gate red. Got:\n  {}",
+            "a transaction that locks five parents is Critical, which keeps the default fail_on=\"critical\" gate red. Got:\n  {}",
             common::format_findings(&findings)
         );
     }
@@ -52,20 +52,39 @@ fn several_parents_sentences(finding: &pg_migration_lint::Finding) -> Option<&st
 }
 
 #[test]
-fn test_no_finding_names_several_parents_when_dedup_keeps_only_their_earlier_single_parent_transactions()
- {
+fn test_parents_locked_alone_then_together_keep_the_critical_findings_of_the_shared_transaction() {
     let findings = common::lint_fixture_rules(
         "partition-lock-hazard",
         &["V005__parents_locked_alone_then_together.sql"],
         &["PGM024"],
     );
 
+    let holds_both_parents = "The same transaction takes ACCESS EXCLUSIVE on 2 partitioned \
+         parents ('transaction_references', 'booking_information') and holds each lock until it \
+         ends: each parent stays locked while the transaction waits for the next, and if a lock \
+         times out, the work on every parent rolls back. If these locks are acceptable, change \
+         one parent per transaction, for example one migration per parent.";
     assert_eq!(
         findings
             .iter()
-            .map(|finding| (finding.start_line, several_parents_sentences(finding)))
+            .map(|finding| (
+                finding.start_line,
+                finding.severity,
+                several_parents_sentences(finding)
+            ))
             .collect::<Vec<_>>(),
-        [(1, None), (5, None)]
+        [
+            (
+                9,
+                pg_migration_lint::Severity::Critical,
+                Some(holds_both_parents)
+            ),
+            (
+                11,
+                pg_migration_lint::Severity::Critical,
+                Some(holds_both_parents)
+            )
+        ]
     );
 }
 
