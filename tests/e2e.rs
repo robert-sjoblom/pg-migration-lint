@@ -1730,6 +1730,236 @@ fn validate_config_with_migrations_paths(tmp: &Path, paths_toml: &str) -> Output
     ])
 }
 
+const BRIDGE_JAR_ENV: &str = "PG_MIGRATION_LINT_BRIDGE_JAR";
+
+fn validate_liquibase_config(
+    tmp: &Path,
+    liquibase_section: &str,
+    installed_bridge_jar: Option<&Path>,
+) -> Output {
+    std::fs::write(tmp.join("changelog.xml"), "<databaseChangeLog/>\n").expect("write changelog");
+    let config_path = tmp.join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n{liquibase_section}"
+        ),
+    )
+    .expect("write config");
+    let mut command = Command::new(binary_path());
+    command
+        .args([
+            "--config",
+            &config_path.to_string_lossy(),
+            "--validate-config",
+        ])
+        .env_remove(BRIDGE_JAR_ENV);
+    if let Some(jar) = installed_bridge_jar {
+        command.env(BRIDGE_JAR_ENV, jar);
+    }
+    command
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+fn installed_bridge_jar_in(tmp: &Path) -> PathBuf {
+    let jar = tmp.join("runner-temp").join("liquibase-bridge.jar");
+    std::fs::create_dir_all(tmp.join("runner-temp")).expect("create the JAR's directory");
+    std::fs::write(&jar, "not a real JAR").expect("write the JAR");
+    jar
+}
+
+#[test]
+fn validate_config_finds_the_bridge_jar_the_environment_variable_names() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let jar = installed_bridge_jar_in(tmp.path());
+
+    let output = validate_liquibase_config(
+        tmp.path(),
+        "[liquibase]\nstrategy = \"bridge\"\n",
+        Some(&jar),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    let expected = format!(
+        "  bridge JAR: found ({}; set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)",
+        jar.display()
+    );
+    assert!(
+        stdout.lines().any(|line| line == expected),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_config_reports_a_missing_bridge_jar_the_environment_variable_names() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing_jar = tmp.path().join("runner-temp").join("liquibase-bridge.jar");
+
+    let output = validate_liquibase_config(
+        tmp.path(),
+        "[liquibase]\nstrategy = \"bridge\"\n",
+        Some(&missing_jar),
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: bridge JAR not found: {} (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)",
+        missing_jar.display()
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_config_prefers_the_bridge_jar_path_of_the_config_file_to_the_environment_variable() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let installed_jar = installed_bridge_jar_in(tmp.path());
+    let own_jar = tmp.path().join("own-bridge.jar");
+    std::fs::write(&own_jar, "not a real JAR").expect("write the JAR");
+
+    let output = validate_liquibase_config(
+        tmp.path(),
+        "[liquibase]\nbridge_jar_path = \"own-bridge.jar\"\nstrategy = \"bridge\"\n",
+        Some(&installed_jar),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    let expected = format!(
+        "  bridge JAR: found ({}; set by liquibase.bridge_jar_path)",
+        own_jar.display()
+    );
+    assert!(
+        stdout.lines().any(|line| line == expected),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_config_names_the_default_bridge_jar_path_when_nothing_sets_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output =
+        validate_liquibase_config(tmp.path(), "[liquibase]\nstrategy = \"bridge\"\n", None);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: bridge JAR not found: {} (the default)",
+        tmp.path().join("tools/liquibase-bridge.jar").display()
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn lint_with_the_installed_bridge_jar_and_no_java_on_path_exits_2_and_names_setup_java() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let jar = installed_bridge_jar_in(tmp.path());
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n[liquibase]\nstrategy = \"bridge\"\n",
+    )
+    .expect("write config");
+    let directory_without_java = tmp.path().join("empty-path");
+    std::fs::create_dir(&directory_without_java).expect("create the PATH directory");
+
+    let output = Command::new(binary_path())
+        .args(["--config", &config_path.to_string_lossy()])
+        .env(BRIDGE_JAR_ENV, &jar)
+        .env("PATH", &directory_without_java)
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Failed to execute java: no `java` was found on PATH. The Liquibase bridge JAR \
+             needs a Java runtime: install one, or in GitHub Actions add an \
+             actions/setup-java step before the lint step"
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_that_falls_back_to_update_sql_warns_that_the_installed_bridge_jar_was_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let jar = installed_bridge_jar_in(tmp.path());
+    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n",
+    )
+    .expect("write config");
+    let path_with_liquibase_and_no_java = tmp.path().join("bin");
+    std::fs::create_dir(&path_with_liquibase_and_no_java).expect("create the PATH directory");
+    let liquibase_that_prints_no_sql = path_with_liquibase_and_no_java.join("liquibase");
+    std::fs::write(&liquibase_that_prints_no_sql, "#!/bin/sh\nexit 0\n")
+        .expect("write the liquibase stand-in");
+    std::fs::set_permissions(
+        &liquibase_that_prints_no_sql,
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("make the liquibase stand-in executable");
+
+    let output = Command::new(binary_path())
+        .args(["--config", &config_path.to_string_lossy()])
+        .env(BRIDGE_JAR_ENV, &jar)
+        .env("PATH", &path_with_liquibase_and_no_java)
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let warning_start = format!(
+        "Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, {}, was not used: \
+         Failed to execute java: no `java` was found on PATH.",
+        jar.display()
+    );
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with(&warning_start))
+            .count(),
+        1,
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("The changelogs were loaded with liquibase update-sql instead."),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn explain_config_names_the_environment_variable_as_the_default_of_bridge_jar_path() {
+    let output = run_lint(&["--explain-config", "liquibase"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(stdout.contains(BRIDGE_JAR_ENV), "stdout: {stdout}");
+    assert!(
+        stdout.contains("A bridge_jar_path written here always wins over the variable."),
+        "stdout: {stdout}"
+    );
+}
+
 #[test]
 fn validate_config_passes_when_every_migrations_path_exists() {
     let tmp = tempfile::tempdir().expect("tempdir");

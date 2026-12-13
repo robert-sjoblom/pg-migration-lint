@@ -5,6 +5,7 @@
 use crate::input::TransactionMode;
 use crate::rules::{Finding, Severity, WrittenRuleId};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
 use strum_macros::{IntoStaticStr, VariantArray};
@@ -196,6 +197,33 @@ impl UnknownFailOn {
     }
 }
 
+/// Environment variable that names a bridge JAR installed for the linter.
+/// The GitHub Action sets it with `bridge: true`. It is the default of
+/// `liquibase.bridge_jar_path` when it is set and not empty.
+pub const BRIDGE_JAR_ENV: &str = "PG_MIGRATION_LINT_BRIDGE_JAR";
+
+/// What set `liquibase.bridge_jar_path`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BridgeJarSource {
+    /// Nothing did: the path is the built-in default.
+    #[default]
+    BuiltInDefault,
+    /// The environment variable [`BRIDGE_JAR_ENV`].
+    Environment,
+    /// The `bridge_jar_path` key of the config file.
+    ConfigFile,
+}
+
+impl std::fmt::Display for BridgeJarSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BuiltInDefault => f.write_str("the default"),
+            Self::Environment => write!(f, "set by the environment variable {BRIDGE_JAR_ENV}"),
+            Self::ConfigFile => f.write_str("set by liquibase.bridge_jar_path"),
+        }
+    }
+}
+
 /// Main configuration structure
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -280,6 +308,10 @@ pub struct LiquibaseConfig {
     #[serde(default = "default_bridge_jar_path")]
     pub bridge_jar_path: Option<PathBuf>,
 
+    /// What set `bridge_jar_path`. Not a key of the config file.
+    #[serde(skip)]
+    pub bridge_jar_source: BridgeJarSource,
+
     /// Path to liquibase binary
     #[serde(default = "default_liquibase_binary_path")]
     pub binary_path: Option<PathBuf>,
@@ -301,6 +333,7 @@ impl Default for LiquibaseConfig {
     fn default() -> Self {
         Self {
             bridge_jar_path: default_bridge_jar_path(),
+            bridge_jar_source: BridgeJarSource::default(),
             binary_path: default_liquibase_binary_path(),
             properties_file: None,
             search_paths: Vec::new(),
@@ -745,6 +778,17 @@ fn is_array_of_tables_header(contents: &str, name_offset: usize) -> bool {
         .ends_with("[[")
 }
 
+fn sets_bridge_jar_path(document: &toml::de::DeTable<'_>) -> bool {
+    document.iter().any(|(section, value)| {
+        section.get_ref() == "liquibase"
+            && matches!(
+                value.get_ref(),
+                toml::de::DeValue::Table(keys)
+                    if keys.iter().any(|(key, _)| key.get_ref() == "bridge_jar_path")
+            )
+    })
+}
+
 /// One message for each section or key of the config file `contents` that the
 /// format does not have, in file order, each with its line, its section and
 /// what is valid there. `document` is `contents` parsed.
@@ -857,8 +901,13 @@ const SECTION_LIQUIBASE: &str = "\
 
   bridge_jar_path = \"tools/liquibase-bridge.jar\"
     Path to the liquibase-bridge.jar for structured SQL extraction.
+    Running the JAR needs a java on PATH.
     Type: path (optional)
-    Default: \"tools/liquibase-bridge.jar\"
+    Default: the path in the environment variable
+      PG_MIGRATION_LINT_BRIDGE_JAR when it is set and not empty, used as
+      it is written. The GitHub Action sets it with `bridge: true`, to
+      the JAR it installed. Otherwise \"tools/liquibase-bridge.jar\".
+      A bridge_jar_path written here always wins over the variable.
 
   binary_path = \"liquibase\"
     Path to the liquibase binary for update-sql fallback.
@@ -1001,7 +1050,27 @@ impl Config {
     ///
     /// Returns an error when the file cannot be read, is not valid TOML, has
     /// a section or key the format does not have, or has an invalid value.
+    ///
+    /// When the file does not set `liquibase.bridge_jar_path`, the path in
+    /// the environment variable [`BRIDGE_JAR_ENV`] takes the place of the
+    /// built-in default.
     pub fn from_file(path: &PathBuf) -> Result<Self, ConfigError> {
+        Self::from_file_with_installed_bridge_jar(path, std::env::var_os(BRIDGE_JAR_ENV))
+    }
+
+    /// The configuration of a run without a config file: the defaults, with
+    /// the path in the environment variable [`BRIDGE_JAR_ENV`], when it is
+    /// set, as `liquibase.bridge_jar_path`.
+    pub fn without_file() -> Self {
+        let mut config = Self::default();
+        config.use_installed_bridge_jar(std::env::var_os(BRIDGE_JAR_ENV));
+        config
+    }
+
+    fn from_file_with_installed_bridge_jar(
+        path: &PathBuf,
+        installed_bridge_jar: Option<OsString>,
+    ) -> Result<Self, ConfigError> {
         let contents = std::fs::read_to_string(path)?;
         let mut config = Self::parse(&contents)?;
 
@@ -1013,8 +1082,21 @@ impl Config {
             _ => Path::new("."),
         };
         config.resolve_paths(config_dir);
+        config.use_installed_bridge_jar(installed_bridge_jar);
 
         Ok(config)
+    }
+
+    /// Makes the given value of [`BRIDGE_JAR_ENV`] the bridge JAR path,
+    /// as it is written, unless it is empty or the config file set the path.
+    fn use_installed_bridge_jar(&mut self, installed_bridge_jar: Option<OsString>) {
+        if self.liquibase.bridge_jar_source == BridgeJarSource::ConfigFile {
+            return;
+        }
+        if let Some(path) = installed_bridge_jar.filter(|path| !path.is_empty()) {
+            self.liquibase.bridge_jar_path = Some(PathBuf::from(path));
+            self.liquibase.bridge_jar_source = BridgeJarSource::Environment;
+        }
     }
 
     /// Reads a config file's text and validates it. Paths stay as written.
@@ -1024,8 +1106,11 @@ impl Config {
         if !unknown.is_empty() {
             return Err(ConfigError::UnknownKeys(unknown));
         }
-        let config: Config = toml::from_str(contents)?;
+        let mut config: Config = toml::from_str(contents)?;
         config.validate()?;
+        if sets_bridge_jar_path(document.get_ref()) {
+            config.liquibase.bridge_jar_source = BridgeJarSource::ConfigFile;
+        }
         Ok(config)
     }
 
@@ -1562,6 +1647,7 @@ mod tests {
             },
             liquibase: LiquibaseConfig {
                 bridge_jar_path: default_bridge_jar_path(),
+                bridge_jar_source: BridgeJarSource::default(),
                 binary_path: default_liquibase_binary_path(),
                 properties_file: Some(PathBuf::from("liquibase.properties")),
                 search_paths: vec![PathBuf::from("src/main/resources")],
@@ -2102,6 +2188,124 @@ mod tests {
         let toml =
             "[migrations]\nstrategy = \"liquibase\"\ntransaction_mode = \"one_query_per_file\"";
         assert!(parse_and_validate(toml).is_ok());
+    }
+
+    fn config_file_in(dir: &Path, contents: &str) -> PathBuf {
+        let path = dir.join("pg-migration-lint.toml");
+        std::fs::write(&path, contents).expect("write config");
+        path
+    }
+
+    #[test]
+    fn bridge_jar_path_written_in_the_config_file_wins_over_the_installed_jar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = config_file_in(
+            dir.path(),
+            "[liquibase]\nbridge_jar_path = \"own/bridge.jar\"\n",
+        );
+
+        let config = Config::from_file_with_installed_bridge_jar(
+            &path,
+            Some(OsString::from("/runner/temp/liquibase-bridge.jar")),
+        )
+        .expect("load config");
+
+        assert_eq!(
+            config.liquibase.bridge_jar_path,
+            Some(dir.path().join("own/bridge.jar"))
+        );
+        assert_eq!(
+            config.liquibase.bridge_jar_source,
+            BridgeJarSource::ConfigFile
+        );
+    }
+
+    #[test]
+    fn bridge_jar_path_written_as_the_default_value_still_wins_over_the_installed_jar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = config_file_in(
+            dir.path(),
+            "[liquibase]\nbridge_jar_path = \"tools/liquibase-bridge.jar\"\n",
+        );
+
+        let config = Config::from_file_with_installed_bridge_jar(
+            &path,
+            Some(OsString::from("/runner/temp/liquibase-bridge.jar")),
+        )
+        .expect("load config");
+
+        assert_eq!(
+            config.liquibase.bridge_jar_path,
+            Some(dir.path().join("tools/liquibase-bridge.jar"))
+        );
+        assert_eq!(
+            config.liquibase.bridge_jar_source,
+            BridgeJarSource::ConfigFile
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::no_liquibase_section("[migrations]\nstrategy = \"liquibase\"\n")]
+    #[case::liquibase_section_without_the_key("[liquibase]\nstrategy = \"bridge\"\n")]
+    #[case::empty_file("")]
+    fn config_file_without_bridge_jar_path_uses_the_installed_jar_as_written(
+        #[case] contents: &str,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = config_file_in(dir.path(), contents);
+
+        let config = Config::from_file_with_installed_bridge_jar(
+            &path,
+            Some(OsString::from("runner-temp/liquibase-bridge.jar")),
+        )
+        .expect("load config");
+
+        assert_eq!(
+            config.liquibase.bridge_jar_path,
+            Some(PathBuf::from("runner-temp/liquibase-bridge.jar"))
+        );
+        assert_eq!(
+            config.liquibase.bridge_jar_source,
+            BridgeJarSource::Environment
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::unset(None)]
+    #[case::empty(Some(OsString::new()))]
+    fn config_file_without_bridge_jar_path_keeps_the_default_when_no_jar_is_installed(
+        #[case] installed_bridge_jar: Option<OsString>,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = config_file_in(dir.path(), "[liquibase]\nstrategy = \"bridge\"\n");
+
+        let config = Config::from_file_with_installed_bridge_jar(&path, installed_bridge_jar)
+            .expect("load config");
+
+        assert_eq!(
+            config.liquibase.bridge_jar_path,
+            Some(dir.path().join("tools/liquibase-bridge.jar"))
+        );
+        assert_eq!(
+            config.liquibase.bridge_jar_source,
+            BridgeJarSource::BuiltInDefault
+        );
+    }
+
+    #[test]
+    fn defaults_without_a_config_file_use_the_installed_jar() {
+        let mut config = Config::default();
+
+        config.use_installed_bridge_jar(Some(OsString::from("/runner/temp/liquibase-bridge.jar")));
+
+        assert_eq!(
+            config.liquibase.bridge_jar_path,
+            Some(PathBuf::from("/runner/temp/liquibase-bridge.jar"))
+        );
+        assert_eq!(
+            config.liquibase.bridge_jar_source,
+            BridgeJarSource::Environment
+        );
     }
 
     // --- resolve_paths tests ---

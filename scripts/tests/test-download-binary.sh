@@ -36,8 +36,19 @@
 #      exact release tag: that release or a failure, never a release listing.
 #      A value of any other shape, or a version older than v2.16.0, fails
 #      before any `gh` call and runs nothing.
+#   8. the action's `bridge` input (INSTALL_BRIDGE): `true` installs the
+#      liquibase-bridge.jar of the same release as the binary, verified
+#      against its .sha256, and writes its path to $GITHUB_ENV as
+#      PG_MIGRATION_LINT_BRIDGE_JAR; a JAR that cannot be verified, or a
+#      release older than v3.0.0, fails the run and installs neither the JAR
+#      nor the binary, and neither does a binary that cannot be extracted;
+#      a JAR from a previous run is removed before anything is downloaded;
+#      action code of a major older than 3 fails before any `gh` call;
+#      `false` or no value downloads no JAR, writes nothing to $GITHUB_ENV
+#      and leaves an earlier step's JAR alone; any other value fails before
+#      any `gh` call.
 #
-#   8. the version the script reads from this repository's Cargo.toml is
+#   9. the version the script reads from this repository's Cargo.toml is
 #      the one `cargo metadata` reports, and a manifest with a multi-line
 #      string, or a brace in its package table, where a multi-line inline
 #      table would start, which the script's line-based reader cannot
@@ -97,8 +108,9 @@ assert_not_contains() {
 # `published` (the default: a full release with the binary and its
 # checksum), `draft`, `prerelease`, `no-binary` (published, but no assets
 # uploaded yet), `no-checksum` (the binary is uploaded, its .sha256 not
-# yet, or never, as on releases before v2.16.0) or `checksum-only` (the
-# .sha256 is uploaded, the binary is not).
+# yet, or never, as on releases before v2.16.0), `checksum-only` (the
+# .sha256 is uploaded, the binary is not) or `with-bridge-checksum` (a full
+# release that also has the .sha256 of the bridge JAR, as from v3.0.0 on).
 release_entry() {
   local tag="$1" kind="${2:-published}"
   local draft=false prerelease=false
@@ -109,6 +121,7 @@ release_entry() {
     prerelease) prerelease=true ;;
     no-binary) assets='[]' ;;
     no-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}]' ;;
+    with-bridge-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "liquibase-bridge.jar.sha256"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]' ;;
     checksum-only) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]' ;;
     *) echo "release_entry: unknown kind: $kind" >&2; exit 99 ;;
   esac
@@ -154,7 +167,12 @@ MANIFEST
 # empty without it, as action.yml passes an input that is not set) or
 # SCENARIO_STALE_BINARY (any value: the install directory already holds an
 # executable binary, with the contents `stale-binary-contents`, and a file
-# named `leftover`).
+# named `leftover`) or SCENARIO_BRIDGE (INSTALL_BRIDGE, the action's `bridge`
+# input; empty without it) or SCENARIO_JAR_MODE (GH_STUB_JAR_MODE) or
+# SCENARIO_JAR_SHA256_MODE (GH_STUB_JAR_SHA256_MODE) or SCENARIO_STALE_JAR
+# (any value: the bridge directory already holds a JAR, with the contents
+# `stale-jar-contents`) or SCENARIO_WITHOUT_GITHUB_ENV (any value:
+# GITHUB_ENV is unset).
 #
 # The script runs from a copy in the sandbox that stands in for the action's
 # checkout, so the Cargo.toml it reads its own version from is the
@@ -169,7 +187,9 @@ MANIFEST
 #   SANDBOX        sandbox root for this run
 #   GH_LOG         path to this run's gh-invocation log
 #   INSTALL_DIR    where download-binary.sh should have installed the binary
+#   BRIDGE_JAR     where download-binary.sh should have installed the JAR
 #   GITHUB_PATH_FILE  path standing in for the runner's $GITHUB_PATH
+#   GITHUB_ENV_FILE   path standing in for the runner's $GITHUB_ENV
 #   RUN_EXIT       exit code of download-binary.sh
 run_scenario() {
   local ref="$1" sha256_mode="$2" runner_os="${3-Linux}" runner_arch="${4-X64}" releases_response="${5-}"
@@ -179,7 +199,10 @@ run_scenario() {
   : > "$GH_LOG"
   GITHUB_PATH_FILE="$SANDBOX/github-path"
   : > "$GITHUB_PATH_FILE"
+  GITHUB_ENV_FILE="$SANDBOX/github-env"
+  : > "$GITHUB_ENV_FILE"
   INSTALL_DIR="$SANDBOX/runner-temp/pg-migration-lint-bin"
+  BRIDGE_JAR="$SANDBOX/runner-temp/pg-migration-lint-bridge/liquibase-bridge.jar"
 
   local stub_bin_dir="$SANDBOX/bin"
   mkdir -p "$stub_bin_dir"
@@ -201,6 +224,11 @@ run_scenario() {
     : > "$INSTALL_DIR/leftover"
   fi
 
+  if [[ -n "${SCENARIO_STALE_JAR-}" ]]; then
+    mkdir -p "$(dirname "$BRIDGE_JAR")"
+    printf 'stale-jar-contents' > "$BRIDGE_JAR"
+  fi
+
   local consumer_workspace="$SANDBOX/workspace"
   mkdir -p "$consumer_workspace"
 
@@ -215,11 +243,17 @@ run_scenario() {
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
     BINARY_VERSION="${SCENARIO_VERSION-}" \
+    INSTALL_BRIDGE="${SCENARIO_BRIDGE-}" \
+    GITHUB_ENV="$GITHUB_ENV_FILE" \
     GH_TOKEN="fake-token-for-test" \
     GITHUB_PATH="$GITHUB_PATH_FILE" \
     RUNNER_TEMP="$SANDBOX/runner-temp" \
     env -u RUNNER_OS -u RUNNER_ARCH -u GH_STUB_RELEASES_RESPONSE \
     -u GH_STUB_TARBALL_MODE -u GH_STUB_RELEASE_VIEW_ERROR \
+    -u GH_STUB_JAR_MODE -u GH_STUB_JAR_SHA256_MODE \
+    ${SCENARIO_WITHOUT_GITHUB_ENV:+-u GITHUB_ENV} \
+    ${SCENARIO_JAR_MODE:+"GH_STUB_JAR_MODE=$SCENARIO_JAR_MODE"} \
+    ${SCENARIO_JAR_SHA256_MODE:+"GH_STUB_JAR_SHA256_MODE=$SCENARIO_JAR_SHA256_MODE"} \
     ${runner_os:+"RUNNER_OS=$runner_os"} \
     ${runner_arch:+"RUNNER_ARCH=$runner_arch"} \
     ${releases_response:+"GH_STUB_RELEASES_RESPONSE=$releases_response"} \
@@ -367,6 +401,68 @@ assert_installed_release_named_by_manifest_with_notice() {
     "prints a notice naming the release and saying it is no build of the ref"
   assert_contains "$SANDBOX/stderr.log" "or set the action's 'version' input" \
     "the notice says the version input chooses another release"
+}
+
+assert_no_bridge_jar_handed_over() {
+  if [[ -e "$BRIDGE_JAR" ]]; then
+    fail "leaves no bridge JAR behind (found $BRIDGE_JAR)"
+  else
+    pass "leaves no bridge JAR behind"
+  fi
+
+  if [[ -s "$GITHUB_ENV_FILE" ]]; then
+    fail "writes nothing to \$GITHUB_ENV"
+    sed 's/^/    GITHUB_ENV: /' "$GITHUB_ENV_FILE"
+  else
+    pass "writes nothing to \$GITHUB_ENV"
+  fi
+}
+
+assert_bridge_jar_installed_from() {
+  local expected_tag="$1"
+
+  if [[ "$RUN_EXIT" -eq 0 ]]; then
+    pass "script exits 0"
+  else
+    fail "script exits 0 (got $RUN_EXIT)"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  fi
+
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern liquibase-bridge.jar --dir $(dirname "$BRIDGE_JAR") --clobber" \
+    "downloads the bridge JAR of $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern liquibase-bridge.jar.sha256 --dir $(dirname "$BRIDGE_JAR") --clobber" \
+    "downloads the .sha256 of the bridge JAR of $expected_tag"
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+    "downloads the binary of the same release, $expected_tag"
+
+  if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 4 && "$(grep -c "^gh release download $expected_tag " "$GH_LOG")" -eq 4 ]]; then
+    pass "downloads four assets, all from $expected_tag"
+  else
+    fail "downloads four assets, all from $expected_tag"
+    sed 's/^/    gh log: /' "$GH_LOG"
+  fi
+
+  if [[ -f "$BRIDGE_JAR" && "$(cat "$BRIDGE_JAR")" == "fake-jar-contents" ]]; then
+    pass "the bridge JAR of the release is installed"
+  else
+    fail "the bridge JAR of the release is installed (not found, or other contents, at $BRIDGE_JAR)"
+  fi
+
+  if [[ "$(cat "$GITHUB_ENV_FILE")" == "PG_MIGRATION_LINT_BRIDGE_JAR=$BRIDGE_JAR" ]]; then
+    pass "writes the JAR's path to \$GITHUB_ENV as PG_MIGRATION_LINT_BRIDGE_JAR, and nothing else"
+  else
+    fail "writes the JAR's path to \$GITHUB_ENV as PG_MIGRATION_LINT_BRIDGE_JAR, and nothing else"
+    sed 's/^/    GITHUB_ENV: /' "$GITHUB_ENV_FILE"
+  fi
+
+  if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+    pass "extracted binary exists and is executable"
+  else
+    fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
+  fi
+
+  assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+    "adds the install directory to \$GITHUB_PATH"
 }
 
 # Prints a new directory holding links to the named tools and nothing else,
@@ -1422,6 +1518,302 @@ for missing_tool in sort grep; do
     "names $missing_tool as the missing tool"
   assert_stopped_before_any_gh_call
 done
+
+echo
+echo "Scenario CA: bridge is true; the release (v3.0.0) has the JAR and a matching .sha256"
+SCENARIO_BRIDGE=true SCENARIO_JAR_SHA256_MODE=match run_scenario "v3.0.0" "match"
+
+assert_bridge_jar_installed_from "v3.0.0"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases when the pinned ref is an exact release tag"
+
+echo
+echo "Scenario CB: bridge is true and version is 3.0.2; ACTION_REF is a commit SHA"
+SCENARIO_BRIDGE=true SCENARIO_JAR_SHA256_MODE=match SCENARIO_VERSION=3.0.2 \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_bridge_jar_installed_from "v3.0.2"
+
+echo
+echo "Scenario CC: bridge is true; the release (v3.0.0) has the JAR but no .sha256 for it"
+SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 run_scenario "v3.0.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "release v3.0.0 of test-owner/test-repo has no liquibase-bridge.jar.sha256 asset, so liquibase-bridge.jar cannot be verified. Refusing to install without verification." \
+  "says the JAR cannot be verified"
+assert_contains "$SANDBOX/stderr.log" "the 'bridge' input of the pg-migration-lint action is true" \
+  "says the bridge input asked for the JAR"
+assert_not_contains "$GH_LOG" "--pattern liquibase-bridge.jar" \
+  "does not download the JAR"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CD: bridge is true; the JAR's .sha256 does not match"
+SCENARIO_BRIDGE=true SCENARIO_JAR_SHA256_MODE=mismatch run_scenario "v3.0.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "checksum verification failed for liquibase-bridge.jar (release v3.0.0)" \
+  "says the JAR failed verification"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CE: bridge is true; the JAR's .sha256 holds the hash and name of another file"
+SCENARIO_BRIDGE=true SCENARIO_JAR_SHA256_MODE=names-another-file run_scenario "v3.0.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "checksum verification failed for liquibase-bridge.jar (release v3.0.0)" \
+  "says the JAR failed verification"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+for jar_failure in jar-download-fails checksum-download-fails jar-unlisted; do
+  jar_mode=ok
+  jar_sha256_mode=match
+  case "$jar_failure" in
+    jar-download-fails) jar_mode=download-fails ;;
+    checksum-download-fails) jar_sha256_mode=download-fails ;;
+    jar-unlisted) jar_mode=unlisted ;;
+  esac
+  echo
+  echo "Scenario CF: bridge is true; the JAR cannot be had ($jar_failure) and the bridge directory already holds a JAR"
+  SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 SCENARIO_JAR_MODE="$jar_mode" SCENARIO_JAR_SHA256_MODE="$jar_sha256_mode" \
+    run_scenario "v3.0.0" "match"
+
+  assert_failed_without_installing
+  assert_no_bridge_jar_handed_over
+done
+
+echo
+echo "Scenario CG: bridge is false; the release has the JAR and its .sha256"
+SCENARIO_BRIDGE=false SCENARIO_JAR_SHA256_MODE=match run_scenario "v3.0.0" "match"
+
+if [[ "$RUN_EXIT" -eq 0 ]]; then
+  pass "script exits 0"
+else
+  fail "script exits 0 (got $RUN_EXIT)"
+  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+fi
+assert_not_contains "$GH_LOG" "liquibase-bridge.jar" \
+  "downloads no JAR"
+assert_no_bridge_jar_handed_over
+if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+  pass "extracted binary exists and is executable"
+else
+  fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
+fi
+assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+  "adds the install directory to \$GITHUB_PATH"
+
+echo
+echo "Scenario CH: bridge is not set, GITHUB_ENV is unset and the release has no JAR at all"
+SCENARIO_WITHOUT_GITHUB_ENV=1 SCENARIO_JAR_MODE=unlisted run_scenario "v3.0.0" "match"
+
+if [[ "$RUN_EXIT" -eq 0 && -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+  pass "installs the binary"
+else
+  fail "installs the binary (exit $RUN_EXIT)"
+  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+fi
+assert_not_contains "$GH_LOG" "liquibase-bridge.jar" \
+  "downloads no JAR"
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CI: bridge is true and version is v2.17.0, a release older than the first with a JAR checksum"
+SCENARIO_BRIDGE=true SCENARIO_VERSION=v2.17.0 run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: the 'bridge' input of the pg-migration-lint action is true, but release v2.17.0 (from the action's 'version' input, 'v2.17.0') is older than v3.0.0, the first release with a liquibase-bridge.jar.sha256 asset, so its bridge JAR cannot be verified." \
+  "says releases before v3.0.0 have no JAR checksum"
+assert_contains "$SANDBOX/stderr.log" "Nothing was installed." \
+  "says nothing was installed"
+assert_stopped_before_any_gh_call
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CJ: the same old release (v2.17.0) without bridge"
+SCENARIO_VERSION=v2.17.0 run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+if [[ "$RUN_EXIT" -eq 0 && -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+  pass "installs the binary"
+else
+  fail "installs the binary (exit $RUN_EXIT)"
+  sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+fi
+assert_no_bridge_jar_handed_over
+
+for invalid_bridge in "yes" "TRUE" "1" $'true\n::error::injected'; do
+  echo
+  printf 'Scenario CK: bridge is %q\n' "$invalid_bridge"
+  SCENARIO_BRIDGE="$invalid_bridge" SCENARIO_JAR_SHA256_MODE=match run_scenario "v3.0.0" "match"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'bridge' input of the pg-migration-lint action must be true or false, but it is " \
+    "says what the bridge input accepts"
+  if grep -q '^::' "$SANDBOX/stderr.log"; then
+    fail "no line of the error starts with a workflow command"
+  else
+    pass "no line of the error starts with a workflow command"
+  fi
+  assert_stopped_before_any_gh_call
+  assert_no_bridge_jar_handed_over
+done
+
+echo
+echo "Scenario CL: bridge is true and GITHUB_ENV is unset"
+SCENARIO_BRIDGE=true SCENARIO_WITHOUT_GITHUB_ENV=1 SCENARIO_JAR_SHA256_MODE=match run_scenario "v3.0.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "GITHUB_ENV is required" \
+  "says GITHUB_ENV must be set"
+assert_stopped_before_any_gh_call
+
+echo
+echo "Scenario CM: bridge is true and ACTION_REF is v3; the newest v3 release has its binary and checksum uploaded but not its JAR checksum yet"
+SCENARIO_BRIDGE=true SCENARIO_JAR_SHA256_MODE=match run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0 with-bridge-checksum)" \
+  "$(release_entry v2.17.0)")"
+
+assert_bridge_jar_installed_from "v3.0.0"
+assert_not_contains "$GH_LOG" "gh release download v3.0.2" \
+  "does not install the release whose JAR cannot be verified yet"
+
+echo
+echo "Scenario CN: bridge is not set and ACTION_REF is v3; the same releases exist"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0 with-bridge-checksum)" \
+  "$(release_entry v2.17.0)")"
+
+assert_resolved_major_ref_to "v3.0.2"
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CO: bridge is true and ACTION_REF is the major-version tag v2"
+SCENARIO_BRIDGE=true run_scenario "v2" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0)")"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: the 'bridge' input of the pg-migration-lint action is true, but the action is pinned to the major version tag v2, and every v2.x.y release is older than v3.0.0, the first release with a liquibase-bridge.jar.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed." \
+  "says every v2 release is older than the first with a JAR checksum"
+assert_not_contains "$SANDBOX/stderr.log" "has no published" \
+  "does not blame the releases' assets"
+assert_stopped_before_any_gh_call
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CP: bridge is true and ACTION_REF is v3; no v3 release has a JAR checksum yet"
+SCENARIO_BRIDGE=true run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v2.17.0)" \
+  "$(release_entry v3.0.2)")"
+
+assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v3.x.y release with all of the pg-migration-lint-x86_64-linux.tar.gz, pg-migration-lint-x86_64-linux.tar.gz.sha256, liquibase-bridge.jar and liquibase-bridge.jar.sha256 assets" \
+  "names the four assets a release needs when the bridge is requested"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+for manifest_ref in "main" "0123456789abcdef0123456789abcdef01234567"; do
+  echo
+  echo "Scenario CQ: bridge is true and ACTION_REF is $manifest_ref, whose Cargo.toml names 3.0.0; the release has all four assets and newer releases exist"
+  SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_JAR_SHA256_MODE=match \
+    run_scenario "$manifest_ref" "match" "Linux" "X64" "$(releases_response \
+    "$(release_entry v3.0.2 with-bridge-checksum)" \
+    "$(release_entry v3.0.0 with-bridge-checksum)")"
+
+  assert_bridge_jar_installed_from "v3.0.0"
+  assert_not_contains "$GH_LOG" "gh api" \
+    "does not list releases"
+
+  echo
+  echo "Scenario CW: bridge is true and ACTION_REF is $manifest_ref, whose Cargo.toml names 3.0.0; the release has no JAR"
+  SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_JAR_MODE=unlisted SCENARIO_JAR_SHA256_MODE=match SCENARIO_STALE_JAR=1 \
+    run_scenario "$manifest_ref" "match" "Linux" "X64" "$(releases_response \
+    "$(release_entry v3.0.2 with-bridge-checksum)")"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: release v3.0.0 of test-owner/test-repo has no liquibase-bridge.jar asset." \
+    "says the named release has no JAR"
+  assert_not_contains "$GH_LOG" "gh api" \
+    "does not list releases"
+  assert_not_contains "$GH_LOG" "v3.0.2" \
+    "does not touch another release"
+  assert_failed_without_installing
+  assert_no_bridge_jar_handed_over
+
+  echo
+  echo "Scenario CX: bridge is true and ACTION_REF is $manifest_ref, whose Cargo.toml names 3.0.0; the release has no JAR checksum"
+  SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_STALE_JAR=1 \
+    run_scenario "$manifest_ref" "match" "Linux" "X64" "$(releases_response \
+    "$(release_entry v3.0.2 with-bridge-checksum)")"
+
+  assert_contains "$SANDBOX/stderr.log" "release v3.0.0 of test-owner/test-repo has no liquibase-bridge.jar.sha256 asset, so liquibase-bridge.jar cannot be verified. Refusing to install without verification." \
+    "says the JAR of the named release cannot be verified"
+  assert_not_contains "$GH_LOG" "--pattern liquibase-bridge.jar" \
+    "does not download the JAR"
+  assert_not_contains "$GH_LOG" "v3.0.2" \
+    "does not touch another release"
+  assert_failed_without_installing
+  assert_no_bridge_jar_handed_over
+
+  echo
+  echo "Scenario CY: bridge is true and ACTION_REF is $manifest_ref, whose Cargo.toml names 2.17.0"
+  SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=2.17.0 SCENARIO_JAR_SHA256_MODE=match \
+    run_scenario "$manifest_ref" "match" "Linux" "X64" "$(releases_response \
+    "$(release_entry v3.0.0 with-bridge-checksum)")"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'bridge' input of the pg-migration-lint action is true, but release v2.17.0 (the version in the Cargo.toml of the action at the ref '$manifest_ref') is older than v3.0.0, the first release with a liquibase-bridge.jar.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed." \
+    "says the release the Cargo.toml names is older than the first with a JAR checksum"
+  assert_stopped_before_any_gh_call
+  assert_no_bridge_jar_handed_over
+done
+
+echo
+echo "Scenario CU: bridge is true and ACTION_REF is an exact release tag older than v3.0.0 (v2.17.0); the bridge directory already holds a JAR"
+SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 run_scenario "v2.17.0" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: the 'bridge' input of the pg-migration-lint action is true, but release v2.17.0 is older than v3.0.0, the first release with a liquibase-bridge.jar.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed. Install v3.0.0 or newer, or set 'bridge' to false and give the linter a JAR of your own with liquibase.bridge_jar_path in its config file." \
+  "says the pinned release is older than the first with a JAR checksum, and what to do"
+assert_stopped_before_any_gh_call
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CV: bridge is true, looking the release up fails and the bridge directory already holds a JAR"
+SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 SCENARIO_JAR_SHA256_MODE=match SCENARIO_RELEASE_VIEW_ERROR="HTTP 403: API rate limit exceeded" \
+  run_scenario "v3.0.0" "match"
+
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CR: bridge is true, the tarball cannot be downloaded and the bridge directory already holds a JAR"
+SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 SCENARIO_TARBALL_MODE=download-fails SCENARIO_JAR_SHA256_MODE=match \
+  run_scenario "v3.0.0" "match"
+
+assert_not_contains "$GH_LOG" "--pattern liquibase-bridge.jar" \
+  "does not get as far as the JAR"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CS: bridge is true and the JAR verifies, but the tarball does not hold the binary"
+SCENARIO_BRIDGE=true SCENARIO_TARBALL_MODE=without-binary SCENARIO_JAR_SHA256_MODE=match \
+  run_scenario "v3.0.0" "match"
+
+assert_contains "$GH_LOG" "--pattern liquibase-bridge.jar.sha256" \
+  "had downloaded the JAR and its checksum"
+assert_contains "$SANDBOX/stderr.log" "Nothing was installed." \
+  "says nothing was installed"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario CT: bridge is false and the bridge directory holds the JAR an earlier step installed"
+SCENARIO_BRIDGE=false SCENARIO_STALE_JAR=1 run_scenario "v3.0.0" "match"
+
+if [[ "$RUN_EXIT" -eq 0 && -f "$BRIDGE_JAR" && "$(cat "$BRIDGE_JAR")" == "stale-jar-contents" ]]; then
+  pass "leaves the earlier step's JAR as it is"
+else
+  fail "leaves the earlier step's JAR as it is (exit $RUN_EXIT)"
+fi
 
 echo
 if [[ "$failures" -eq 0 ]]; then

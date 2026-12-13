@@ -90,6 +90,7 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`; see [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
+| `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified against the release's `liquibase-bridge.jar.sha256`, and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](#liquibase-changelogs). |
 
 ### Outputs
 
@@ -97,6 +98,76 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 |---|---|
 | `exit-code` | Exit code of the linter: 0 = clean, 1 = findings at or above the threshold. When the tool itself fails (exit code 2, for example a configuration error) the step fails and this output is empty. |
 | `findings-count` | Total number of findings. Repeated findings grouped into one (see [Repeated findings](#repeated-findings)) count once. |
+
+### Liquibase changelogs
+
+A repository whose migrations are Liquibase XML changelogs sets `bridge: true`. The action then installs the bridge JAR next to the binary, from the same release, so the two always match and the workflow needs no download step and no second version number:
+
+```yaml
+name: PostgreSQL Migration Lint
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: migration-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@v3
+        with:
+          bridge: true
+          fail-on: major
+```
+
+with a config file that names the changelog and no JAR path:
+
+```toml
+[migrations]
+paths = ["db/changelog/migrations.xml"]
+strategy = "liquibase"
+
+[liquibase]
+strategy = "bridge"
+```
+
+`strategy = "bridge"` under `[liquibase]` makes a bridge that cannot run an error. With the default, `"auto"`, the linter falls back to `liquibase update-sql` when the runner has a `liquibase` binary, and the run passes without the bridge, with only a warning in the job log.
+
+How it fits together:
+
+- **The JAR is verified.** The action downloads `liquibase-bridge.jar` and `liquibase-bridge.jar.sha256` from the release it installs the binary from and compares the two. When the release has no checksum for the JAR, the checksum cannot be downloaded or it does not match, the step fails and installs nothing, the binary included. There is no way to install a JAR without the check.
+
+- **The linter finds the JAR through an environment variable.** The action sets `PG_MIGRATION_LINT_BRIDGE_JAR` to the JAR's path for the rest of the job. The linter uses that path when the config file does not set `liquibase.bridge_jar_path`. A `bridge_jar_path` in the config file always wins, so a repository that keeps its own JAR is not affected; remove the key to use the installed one. `pg-migration-lint --validate-config` prints which of the two set the path.
+
+- **Java is yours to provide.** The bridge runs as `java -jar` and needs Java 17 or newer. GitHub-hosted `ubuntu-latest` runners have one on `PATH`. On a self-hosted runner or a container without Java, or on a runner whose default Java is older, such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step:
+
+  ```yaml
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+  ```
+
+  Without Java the linter stops with ``Failed to execute java: no `java` was found on PATH`` and names this fix. With `[liquibase] strategy = "auto"` it first tries the `liquibase` binary and reports both failures when that is missing too. When the binary works, the run goes on with `update-sql` and prints `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` with the bridge's error on stderr.
+
+- **`bridge` needs release v3.0.0 or newer**, the first with a checksum for the JAR and the first whose binary reads the variable. With `version:` set to an older release and `bridge: true` the step fails before it downloads anything. Without `bridge: true` nothing about the JAR is downloaded or checked, whatever the release.
+
+- **`bridge: false` does not undo an earlier `bridge: true`.** When a job uses the action twice, the variable and the JAR that a step with `bridge: true` set up stay in place for the steps after it, also for a later use of the action without `bridge`.
+
+- **`bridge` is off by default** so that repositories with plain SQL migrations download nothing they do not use, and so that a JAR is never skipped silently: when you ask for it and it cannot be verified, the run fails.
 
 ### Comments across pushes
 

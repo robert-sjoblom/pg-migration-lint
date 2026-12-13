@@ -849,6 +849,7 @@ mod tests {
             .join("tests/fixtures/repos/liquibase-search-path");
         let config = pg_migration_lint::config::LiquibaseConfig {
             bridge_jar_path: Some(bridge_jar_path()),
+            bridge_jar_source: pg_migration_lint::config::BridgeJarSource::default(),
             binary_path: Some(liquibase_binary_path()),
             properties_file: None,
             search_paths: vec![
