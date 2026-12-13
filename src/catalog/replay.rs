@@ -481,8 +481,10 @@ pub(crate) fn map_with_state_before<'s, T>(
         .collect()
 }
 
-/// [`map_with_state_before`] for a `visit` that reads the catalog only for
-/// the statements `needs_state` holds for. A unit without such a statement
+/// [`map_with_state_before`] for a `visit` whose result depends on the
+/// catalog only in a unit that has a statement `needs_state` holds for. In
+/// such a unit `visit` gets the catalog just before each statement, whether
+/// or not `needs_state` holds for that one. A unit without such a statement
 /// needs no replay, so `visit` then gets `catalog` itself for every
 /// statement.
 pub(crate) fn map_with_state_before_if_needed<'s, T>(
