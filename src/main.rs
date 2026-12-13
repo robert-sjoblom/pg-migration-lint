@@ -1262,6 +1262,79 @@ mod liquibase_changelog_tests {
         );
     }
 
+    const CHANGELOG_REPLACING_THE_INDEX_OF_A_FOREIGN_KEY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+    <changeSet id="tables" author="dev">
+        <sqlFile path="tables.sql"/>
+    </changeSet>
+    <changeSet id="drop-index" author="dev">
+        <sqlFile path="drop_index.sql"/>
+    </changeSet>
+    <changeSet id="new-index" author="dev">
+        <sqlFile path="new_index.sql"/>
+    </changeSet>
+</databaseChangeLog>
+"#;
+
+    fn bridge_output_dropping_the_index_of_the_foreign_key_on_customer_id_then_indexing(
+        indexed_column: &str,
+    ) -> String {
+        format!(
+            r#"[
+        {{
+            "changeset_id": "tables",
+            "sql": "CREATE TABLE customers (id bigint PRIMARY KEY);\nCREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint REFERENCES customers (id), billed_to bigint);\nCREATE INDEX idx_orders_customer ON orders (customer_id);",
+            "xml_file": "changelog.xml",
+            "xml_line": 3
+        }},
+        {{
+            "changeset_id": "drop-index",
+            "sql": "DROP INDEX idx_orders_customer;",
+            "xml_file": "changelog.xml",
+            "xml_line": 6
+        }},
+        {{
+            "changeset_id": "new-index",
+            "sql": "CREATE INDEX idx_orders_{indexed_column} ON orders ({indexed_column});",
+            "xml_file": "changelog.xml",
+            "xml_line": 9
+        }}
+    ]"#
+        )
+    }
+
+    #[test]
+    fn a_dropped_covering_index_a_later_changeset_of_its_changelog_replaces_is_not_reported() {
+        let findings = lint_changelog(
+            CHANGELOG_REPLACING_THE_INDEX_OF_A_FOREIGN_KEY,
+            &bridge_output_dropping_the_index_of_the_foreign_key_on_customer_id_then_indexing(
+                "customer_id",
+            ),
+        );
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm501),
+            Vec::<usize>::new(),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_dropped_covering_index_no_later_changeset_of_its_changelog_replaces_is_reported() {
+        let findings = lint_changelog(
+            CHANGELOG_REPLACING_THE_INDEX_OF_A_FOREIGN_KEY,
+            &bridge_output_dropping_the_index_of_the_foreign_key_on_customer_id_then_indexing(
+                "billed_to",
+            ),
+        );
+
+        assert_eq!(
+            lines_reported(&findings, RuleId::Pgm501),
+            vec![6],
+            "{findings:?}"
+        );
+    }
+
     const CHANGELOG_WITH_WRAPPED_CHANGESET_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog>
     <!-- pgm-lint:suppress PGM101 -->
