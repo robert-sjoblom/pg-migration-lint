@@ -3,7 +3,12 @@
 //! DO NOT EDIT BY HAND. Regenerate with:
 //!   ./verify/gen-reserved-keywords.sh
 //!
-//! Source: PostgreSQL 18.6
+//! Source: PostgreSQL 19.0
+//!
+//! The newest supported version alone is the source. PostgreSQL 14 to 19 reserve
+//! the same words, except that `system_user` is reserved only from 16, so this
+//! list is also the union over the supported versions
+//! (`verify/tests/other/pgm509_reserved_words.sql` fails when that stops holding).
 
 /// Sorted array of PostgreSQL reserved keywords (catcode 'R' and 'T').
 ///

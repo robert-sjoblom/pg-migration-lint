@@ -1,8 +1,8 @@
 # Every image is pinned to a PostgreSQL minor. Dependabot bumps the tags on
 # each point release; majors are added and removed by hand as the matrix tracks
 # supported PostgreSQL majors. gen-fn-volatility.sh and gen-reserved-keywords.sh
-# generate Rust source from pg18 and record its version in the file header, so
-# a PR that bumps pg18 must also regenerate both files
+# generate Rust source from pg19 and record its version in the file header, so
+# a PR that bumps pg19 must also regenerate both files
 # (.github/workflows/pg-generators.yml enforces it).
 #
 # Health checks probe over TCP. The image's first-boot entrypoint runs a temporary

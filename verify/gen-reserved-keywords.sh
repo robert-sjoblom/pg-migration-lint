@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # gen-reserved-keywords.sh: Generate src/rules/reserved_keywords.rs from pg_get_keywords().
 #
-# Queries a real PostgreSQL instance (PG 18 via docker compose) for all
+# Queries a real PostgreSQL instance (PG 19 via docker compose) for all
 # reserved keywords (catcode 'R' = reserved, 'T' = reserved, can be function
 # or type), and generates a Rust module with a const array and a
 # contains-based lookup.
+#
+# Only the newest supported version is queried. Its list is also the union over
+# PG 14 to 19, which tests/other/pgm509_reserved_words.sql checks on every
+# version: if a version ever reserves a word the newest does not, that test
+# fails and this script has to merge the versions.
 #
 # Usage:
 #   ./verify/gen-reserved-keywords.sh           # Generate src/rules/reserved_keywords.rs
@@ -34,25 +39,25 @@ done
 
 cd "$SCRIPT_DIR"
 
-# Start PG 18 container
-echo "Starting PG 18 container..." >&2
-docker compose up -d pg18 2>/dev/null
+# Start PG 19 container
+echo "Starting PG 19 container..." >&2
+docker compose up -d pg19 2>/dev/null
 
 # Wait for container to be ready
-CONTAINER=$(docker compose ps -q pg18 2>/dev/null)
+CONTAINER=$(docker compose ps -q pg19 2>/dev/null)
 if [ -z "$CONTAINER" ]; then
-    echo "Error: pg18 container not found" >&2
+    echo "Error: pg19 container not found" >&2
     exit 1
 fi
 
-echo -n "Waiting for PG 18..." >&2
+echo -n "Waiting for PG 19..." >&2
 for i in $(seq 1 30); do
     if docker exec "$CONTAINER" pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; then
         break
     fi
     if [ "$i" -eq 30 ]; then
         echo "" >&2
-        echo "Error: PG 18 not ready after 30 seconds" >&2
+        echo "Error: PG 19 not ready after 30 seconds" >&2
         exit 1
     fi
     echo -n "." >&2
@@ -85,7 +90,7 @@ echo "Found ${#KEYWORDS[@]} reserved keywords." >&2
 # Get the PG version for the header comment. Version number only: the full
 # version() string embeds the compiler and platform, which change when the image
 # is rebuilt on a new Alpine base even though pg_get_keywords() does not. --check
-# compares this line too, so bumping the pg18 image tag without regenerating fails.
+# compares this line too, so bumping the pg19 image tag without regenerating fails.
 PG_VERSION=$(docker exec "$CONTAINER" psql -U postgres -t -A -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | head -1)
 
 # Generate Rust file
@@ -99,6 +104,11 @@ generate() {
 HEADER
     echo "//! Source: PostgreSQL $PG_VERSION"
     cat <<'BODY'
+//!
+//! The newest supported version alone is the source. PostgreSQL 14 to 19 reserve
+//! the same words, except that `system_user` is reserved only from 16, so this
+//! list is also the union over the supported versions
+//! (`verify/tests/other/pgm509_reserved_words.sql` fails when that stops holding).
 
 /// Sorted array of PostgreSQL reserved keywords (catcode 'R' and 'T').
 ///
