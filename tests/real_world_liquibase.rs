@@ -138,18 +138,9 @@ mod bridge {
     }
 
     #[test]
-    fn each_small_integer_column_of_a_composite_natural_primary_key_is_reported_as_able_to_run_out_though_no_sequence_fills_it()
-     {
-        assert_eq!(
-            reported("008-create-fee-bands.xml"),
-            [
-                (RuleId::Pgm107, 7),
-                (RuleId::Pgm107, 7),
-                (RuleId::Pgm107, 7),
-                (RuleId::Pgm107, 7),
-                (RuleId::Pgm402, 6),
-            ]
-        );
+    fn a_composite_natural_primary_key_of_small_integer_columns_is_not_reported_as_able_to_run_out()
+    {
+        assert_eq!(reported("008-create-fee-bands.xml"), [(RuleId::Pgm402, 6)]);
     }
 
     #[test]

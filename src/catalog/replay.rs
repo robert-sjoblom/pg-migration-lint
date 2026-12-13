@@ -897,6 +897,7 @@ fn column_def_to_state(col: &ColumnDef) -> ColumnState {
         nullable: col.nullable,
         has_default: col.default_expr.is_some(),
         default_expr: col.default_expr.clone(),
+        is_identity: col.generated == Some(GeneratedColumn::Identity),
     }
 }
 

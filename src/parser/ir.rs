@@ -672,6 +672,14 @@ pub enum DefaultExpr {
     Other(String),
 }
 
+impl DefaultExpr {
+    /// True for a call of `nextval`, the default that feeds a column from a
+    /// sequence. A serial column has it too: the parser writes it out.
+    pub fn is_nextval(&self) -> bool {
+        matches!(self, DefaultExpr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("nextval"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint<N = ResolvedName> {
     PrimaryKey {

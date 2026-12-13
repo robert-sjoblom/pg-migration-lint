@@ -80,24 +80,6 @@ expression: findings
   file: 001-base-tables.xml
   start_line: 1
   end_line: 1
-- rule_id: PGM107
-  severity: Major
-  message: "Primary key column 'id' on 'products' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-  file: 001-base-tables.xml
-  start_line: 1
-  end_line: 1
-- rule_id: PGM107
-  severity: Major
-  message: "Primary key column 'id' on 'price_plans' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-  file: 007-volatile-defaults.xml
-  start_line: 1
-  end_line: 1
-- rule_id: PGM107
-  severity: Major
-  message: "Primary key column 'id' on 'price_plan_products' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-  file: 007-volatile-defaults.xml
-  start_line: 1
-  end_line: 1
 - rule_id: PGM108
   severity: Info
   message: "Column 'display_name' on 'users' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."

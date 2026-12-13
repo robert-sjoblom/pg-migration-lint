@@ -256,14 +256,6 @@ expression: snapshot
       rule: PGM101
       severity: Minor
     - line: 3
-      message: "Primary key column 'id' on 'products' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-      rule: PGM107
-      severity: Major
-    - line: 15
-      message: "Primary key column 'id' on 'bundle_products' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-      rule: PGM107
-      severity: Major
-    - line: 3
       message: "Column 'name' on 'products' uses varchar(1000). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
       rule: PGM108
       severity: Info
@@ -285,10 +277,6 @@ expression: snapshot
       message: "Column 'created' on 'promotions' uses 'timestamp without time zone'. Use 'timestamptz' (timestamp with time zone) instead to store unambiguous points in time."
       rule: PGM101
       severity: Minor
-    - line: 14
-      message: "Primary key column 'id' on 'promotion_products' uses integer. Consider using bigint to avoid exhausting the integer range on high-write tables."
-      rule: PGM107
-      severity: Major
     - line: 4
       message: "Column 'name' on 'promotions' uses varchar(200). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
       rule: PGM108
