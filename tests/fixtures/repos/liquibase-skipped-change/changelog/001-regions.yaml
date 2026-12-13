@@ -1,0 +1,56 @@
+databaseChangeLog:
+  - changeSet:
+      id: create-and-load-regions
+      author: bob
+      changes:
+        - createTable:
+            tableName: regions
+            columns:
+              - column:
+                  name: code
+                  type: varchar(6)
+                  constraints:
+                    primaryKey: true
+              - column:
+                  name: country_code
+                  type: varchar(2)
+              - column:
+                  name: name
+                  type: text
+        - loadData:
+            tableName: regions
+            file: data/regions.csv
+            relativeToChangelogFile: true
+            columns:
+              - column:
+                  name: code
+                  type: STRING
+              - column:
+                  name: country_code
+                  type: STRING
+              - column:
+                  name: name
+                  type: STRING
+        - createIndex:
+            indexName: regions_country_idx
+            tableName: regions
+            columns:
+              - column:
+                  name: country_code
+
+  - changeSet:
+      id: reload-and-index-countries
+      author: bob
+      changes:
+        - loadData:
+            tableName: countries
+            file: data/countries.csv
+            relativeToChangelogFile: true
+        - createIndex:
+            indexName: countries_code_name_idx
+            tableName: countries
+            columns:
+              - column:
+                  name: code
+              - column:
+                  name: name

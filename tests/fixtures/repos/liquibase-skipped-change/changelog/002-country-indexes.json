@@ -1,0 +1,38 @@
+{
+  "databaseChangeLog": [
+    {
+      "changeSet": {
+        "id": "index-load-and-index-countries",
+        "author": "carol",
+        "changes": [
+          {
+            "createIndex": {
+              "indexName": "countries_name_code_idx",
+              "tableName": "countries",
+              "columns": [
+                { "column": { "name": "name" } },
+                { "column": { "name": "code" } }
+              ]
+            }
+          },
+          {
+            "loadData": {
+              "tableName": "countries",
+              "file": "data/countries.csv",
+              "relativeToChangelogFile": true
+            }
+          },
+          {
+            "createIndex": {
+              "indexName": "countries_lower_name_idx",
+              "tableName": "countries",
+              "columns": [
+                { "column": { "name": "lower(name)", "computed": true } }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

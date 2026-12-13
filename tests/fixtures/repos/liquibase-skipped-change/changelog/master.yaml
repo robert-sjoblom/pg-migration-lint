@@ -1,0 +1,9 @@
+databaseChangeLog:
+  - include:
+      file: 000-countries.xml
+  - include:
+      file: 001-regions.yaml
+  - include:
+      file: 002-country-indexes.json
+  - include:
+      file: 003-region-indexes.xml

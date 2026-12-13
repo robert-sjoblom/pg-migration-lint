@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <changeSet id="create-and-load-countries" author="alice">
+        <createTable tableName="countries">
+            <column name="code" type="varchar(2)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="name" type="text"/>
+        </createTable>
+        <loadData tableName="countries" file="data/countries.csv" relativeToChangelogFile="true">
+            <column name="code" type="STRING"/>
+            <column name="name" type="STRING"/>
+        </loadData>
+        <createIndex tableName="countries" indexName="countries_name_idx">
+            <column name="name"/>
+        </createIndex>
+    </changeSet>
+
+    <changeSet id="load-more-countries" author="alice">
+        <loadData tableName="countries" file="data/countries.csv" relativeToChangelogFile="true">
+            <column name="code" type="STRING"/>
+            <column name="name" type="STRING"/>
+        </loadData>
+    </changeSet>
+
+</databaseChangeLog>

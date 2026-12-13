@@ -27,6 +27,8 @@ The bridge takes a Liquibase changelog XML file as input, iterates through all c
 
 A formatted SQL, YAML or JSON changeset the bridge does not find in its file has `xml_line` 1 and every statement on line 1 of `sql`, and the bridge counts it in one warning on stderr. An XML changeset it does not find has `xml_line` 1 and one statement per line.
 
+A change whose SQL the bridge does not have is left out alone, and the other changes of its changeset are emitted on their lines. That is a change whose SQL or rows are in a file, which the bridge does not read (`loadData`, `loadUpdateData`, `sqlFile`, and `createProcedure` and `createView` with `path`), a change for which Liquibase throws (`stop`, for one), and a change the bridge never runs (`executeCommand`, `customChange`, see below). For each the bridge prints one line on stderr, `Warning: Skipped change 'loadData' of changeset '<id>' (<file>): <reason>`, and a last line that counts the changes of the first two kinds, not those it never runs. A change without SQL, such as `output`, gets no line. A changeset left without SQL has no entry.
+
 The Rust side (`src/input/liquibase_bridge.rs`) parses this JSON and feeds the SQL into the standard linting pipeline.
 
 ## Building
