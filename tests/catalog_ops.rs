@@ -265,3 +265,34 @@ fn primary_key_using_a_unique_index_on_an_identity_column_sets_no_not_null() {
     );
     assert_eq!(rule_line_message(&findings), []);
 }
+
+#[test]
+fn unique_on_the_columns_of_a_dropped_table_level_primary_key_is_a_unique_not_null_key() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V012__table_level_and_added_keys.sql"],
+        &["PGM502", "PGM503"],
+    );
+    let reported: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            "PGM503",
+            "Table 'price_points' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
+             Functionally equivalent but PRIMARY KEY is conventional and more explicit."
+        )]
+    );
+}
+
+#[test]
+fn rebuilding_the_index_of_a_table_level_or_added_primary_key_sets_no_not_null() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V013__rebuild_primary_key_indexes.sql"],
+        &["PGM016"],
+    );
+    assert_eq!(rule_line_message(&findings), []);
+}

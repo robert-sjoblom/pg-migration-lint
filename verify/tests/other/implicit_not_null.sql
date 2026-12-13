@@ -8,10 +8,23 @@
 -- @claim: ATTACH PARTITION is rejected (42804) when the child's column is nullable where the parent's identity column is NOT NULL, and accepted once it is NOT NULL
 -- @claim: A UNIQUE serial column rejects NULL (23502), and a UNIQUE index on an identity column backs ADD PRIMARY KEY USING INDEX
 -- @claim: Every column of a PRIMARY KEY is NOT NULL, stays NOT NULL when the key is dropped, and DROP NOT NULL is rejected (42P16) while the key exists
+-- @claim: ADD PRIMARY KEY (a, b) and ADD PRIMARY KEY USING INDEX make every key column NOT NULL; an INCLUDE column of the key stays nullable
+-- @claim: The key swap DROP CONSTRAINT pk, ADD CONSTRAINT pk PRIMARY KEY USING INDEX idx is accepted and leaves the columns NOT NULL
+-- @claim: Once the key is dropped DROP NOT NULL is accepted, in a later statement or after DROP CONSTRAINT in the same one; written before DROP CONSTRAINT in the same statement it is rejected (42P16) with the whole statement
+-- @claim: DROP NOT NULL and ADD PRIMARY KEY on one column in one statement never leave the column nullable; PostgreSQL 18 rejects the statement (42P16) when the column was declared NOT NULL, 14 to 17 and 19 accept it and add the key
+-- @claim: ADD PRIMARY KEY on a partitioned table makes the key columns NOT NULL on every existing partition, at every level, and they stay NOT NULL there when the parent's key is dropped
+-- @claim: A partition created afterwards gets the key columns NOT NULL; ATTACH PARTITION of a table whose key column is nullable is rejected (42804); a detached partition keeps the columns NOT NULL and its own key
+-- @claim: A PRIMARY KEY written in a PARTITION OF child makes the child's columns NOT NULL and not the parent's
+-- @claim: A LIKE copy and an INHERITS child of a table with a primary key get the key columns NOT NULL
 -- @min_version: 14
 
 CREATE FUNCTION is_not_null(rel text, col text) RETURNS bool LANGUAGE sql AS $$
     SELECT attnotnull FROM pg_attribute WHERE attrelid = rel::regclass AND attname = col
+$$;
+
+CREATE FUNCTION not_null_columns(rel text) RETURNS text LANGUAGE sql AS $$
+    SELECT COALESCE(string_agg(attname, ',' ORDER BY attnum), '<none>') FROM pg_attribute
+    WHERE attrelid = rel::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull
 $$;
 
 CREATE FUNCTION identity_kind(rel text, col text) RETURNS text LANGUAGE sql AS $$
@@ -140,3 +153,164 @@ ALTER TABLE inn_add_pk ADD PRIMARY KEY (a);
 SELECT assert_true(is_not_null('inn_add_pk', 'a'), 'ALTER TABLE ADD PRIMARY KEY makes the column NOT NULL');
 ALTER TABLE inn_add_pk DROP CONSTRAINT inn_add_pk_pkey;
 SELECT assert_true(is_not_null('inn_add_pk', 'a'), 'and it stays NOT NULL when that key is dropped');
+
+CREATE TABLE inn_add_composite (a int, b int, v text);
+SELECT assert_eq(not_null_columns('inn_add_composite'), '<none>', 'without a key no column is NOT NULL');
+ALTER TABLE inn_add_composite ADD CONSTRAINT inn_add_composite_pk PRIMARY KEY (a, b);
+SELECT assert_eq(not_null_columns('inn_add_composite'), 'a,b',
+    'ADD PRIMARY KEY (a, b) makes both key columns NOT NULL and no other column');
+
+CREATE TABLE inn_using_index (a int, b int, c int, v text);
+CREATE UNIQUE INDEX inn_using_index_idx ON inn_using_index (a, b) INCLUDE (c);
+SELECT assert_eq(not_null_columns('inn_using_index'), '<none>', 'a unique index makes no column NOT NULL');
+ALTER TABLE inn_using_index ADD CONSTRAINT inn_using_index_pk PRIMARY KEY USING INDEX inn_using_index_idx;
+SELECT assert_eq(constraint_index('inn_using_index', 'inn_using_index_pk'), 'public.inn_using_index_pk',
+    'ADD PRIMARY KEY USING INDEX is accepted');
+SELECT assert_eq(not_null_columns('inn_using_index'), 'a,b',
+    'ADD PRIMARY KEY USING INDEX makes the key columns of the index NOT NULL, and not its INCLUDE column');
+
+CREATE TABLE inn_include (a int, c int, PRIMARY KEY (a) INCLUDE (c));
+SELECT assert_eq(not_null_columns('inn_include'), 'a',
+    'the INCLUDE column of a table-level PRIMARY KEY stays nullable');
+
+SELECT 1 / 0;
+ALTER TABLE inn_using_index ALTER COLUMN b DROP NOT NULL;
+SELECT assert_eq(:'LAST_ERROR_SQLSTATE', '42P16',
+    'DROP NOT NULL on a column of a key added USING INDEX is rejected with 42P16');
+SELECT assert_eq(not_null_columns('inn_using_index'), 'a,b', 'and the column is still NOT NULL');
+
+ALTER TABLE inn_using_index DROP CONSTRAINT inn_using_index_pk;
+SELECT assert_eq(constraint_names('inn_using_index', 'p'), '<none>', 'the key added USING INDEX is dropped');
+SELECT assert_eq(not_null_columns('inn_using_index'), 'a,b',
+    'the columns of a key added USING INDEX stay NOT NULL when the key is dropped');
+ALTER TABLE inn_using_index ALTER COLUMN b DROP NOT NULL;
+SELECT assert_eq(not_null_columns('inn_using_index'), 'a',
+    'DROP NOT NULL is accepted once the key is dropped');
+
+CREATE TABLE inn_swap (a int, b int, v text, PRIMARY KEY (a, b));
+CREATE UNIQUE INDEX inn_swap_new ON inn_swap (a, b);
+SELECT 'inn_swap_new'::regclass::oid AS inn_swap_new_oid \gset
+ALTER TABLE inn_swap DROP CONSTRAINT inn_swap_pkey, ADD CONSTRAINT inn_swap_pkey PRIMARY KEY USING INDEX inn_swap_new;
+SELECT assert_true('inn_swap_pkey'::regclass::oid = :inn_swap_new_oid AND to_regclass('inn_swap_new') IS NULL,
+    'DROP CONSTRAINT pk, ADD CONSTRAINT pk PRIMARY KEY USING INDEX idx puts the key on the new index');
+SELECT assert_eq(not_null_columns('inn_swap'), 'a,b', 'and the key columns are NOT NULL after the swap');
+
+CREATE TABLE inn_drop_both (a int, b int, PRIMARY KEY (a, b));
+SELECT 1 / 0;
+ALTER TABLE inn_drop_both ALTER COLUMN a DROP NOT NULL, DROP CONSTRAINT inn_drop_both_pkey;
+SELECT assert_eq(:'LAST_ERROR_SQLSTATE', '42P16',
+    'DROP NOT NULL written before DROP CONSTRAINT of the key in one statement is rejected with 42P16');
+SELECT assert_eq(constraint_names('inn_drop_both', 'p'), 'inn_drop_both_pkey', 'and the key is still there');
+ALTER TABLE inn_drop_both DROP CONSTRAINT inn_drop_both_pkey, ALTER COLUMN a DROP NOT NULL;
+SELECT assert_eq(constraint_names('inn_drop_both', 'p'), '<none>',
+    'DROP CONSTRAINT of the key, then DROP NOT NULL, in one statement is accepted');
+SELECT assert_eq(not_null_columns('inn_drop_both'), 'b', 'and makes that column nullable');
+
+CREATE FUNCTION is_postgresql_18() RETURNS bool LANGUAGE sql AS $$
+    SELECT current_setting('server_version_num')::int BETWEEN 180000 AND 189999
+$$;
+
+CREATE TABLE inn_drop_then_add (a int NOT NULL, v text);
+ALTER TABLE inn_drop_then_add ALTER COLUMN a DROP NOT NULL, ADD PRIMARY KEY (a);
+SELECT assert_eq(:'SQLSTATE', CASE WHEN is_postgresql_18() THEN '42P16' ELSE '00000' END,
+    'DROP NOT NULL, ADD PRIMARY KEY on one NOT NULL column in one statement is rejected with 42P16 by PostgreSQL 18 and accepted by 14 to 17 and 19');
+SELECT assert_eq(constraint_names('inn_drop_then_add', 'p'),
+    CASE WHEN is_postgresql_18() THEN '<none>' ELSE 'inn_drop_then_add_pkey' END,
+    'which adds the key everywhere but on PostgreSQL 18');
+SELECT assert_eq(not_null_columns('inn_drop_then_add'), 'a',
+    'DROP NOT NULL, ADD PRIMARY KEY on one column in one statement leaves the column NOT NULL');
+CREATE TABLE inn_add_then_drop (a int NOT NULL, v text);
+ALTER TABLE inn_add_then_drop ADD PRIMARY KEY (a), ALTER COLUMN a DROP NOT NULL;
+SELECT assert_eq(:'SQLSTATE', CASE WHEN is_postgresql_18() THEN '42P16' ELSE '00000' END,
+    'ADD PRIMARY KEY, DROP NOT NULL on one NOT NULL column in one statement is rejected with 42P16 by PostgreSQL 18 and accepted by 14 to 17 and 19');
+SELECT assert_eq(constraint_names('inn_add_then_drop', 'p'),
+    CASE WHEN is_postgresql_18() THEN '<none>' ELSE 'inn_add_then_drop_pkey' END,
+    'which adds the key everywhere but on PostgreSQL 18');
+SELECT assert_eq(not_null_columns('inn_add_then_drop'), 'a',
+    'ADD PRIMARY KEY, DROP NOT NULL on one column in one statement leaves the column NOT NULL');
+
+CREATE TABLE inn_swap_drop (a int, v text, PRIMARY KEY (a));
+CREATE UNIQUE INDEX inn_swap_drop_new ON inn_swap_drop (a);
+ALTER TABLE inn_swap_drop
+    DROP CONSTRAINT inn_swap_drop_pkey,
+    ALTER COLUMN a DROP NOT NULL,
+    ADD CONSTRAINT inn_swap_drop_pkey PRIMARY KEY USING INDEX inn_swap_drop_new;
+SELECT assert_true(to_regclass('inn_swap_drop_new') IS NULL,
+    'a key swap with DROP NOT NULL on the key column in the same statement is accepted');
+SELECT assert_eq(not_null_columns('inn_swap_drop'), 'a', 'and the column is NOT NULL after it');
+
+CREATE TABLE inn_pk_parent (a int, v text) PARTITION BY RANGE (a);
+CREATE TABLE inn_pk_child PARTITION OF inn_pk_parent FOR VALUES FROM (0) TO (10);
+CREATE TABLE inn_pk_sub PARTITION OF inn_pk_parent FOR VALUES FROM (10) TO (20) PARTITION BY RANGE (a);
+CREATE TABLE inn_pk_leaf PARTITION OF inn_pk_sub FOR VALUES FROM (10) TO (15);
+SELECT assert_eq(
+    not_null_columns('inn_pk_parent') || ' ' || not_null_columns('inn_pk_child') || ' '
+        || not_null_columns('inn_pk_sub') || ' ' || not_null_columns('inn_pk_leaf'),
+    '<none> <none> <none> <none>',
+    'a partitioned table without a key has no NOT NULL column, nor do its partitions');
+ALTER TABLE inn_pk_parent ADD PRIMARY KEY (a);
+SELECT assert_eq(not_null_columns('inn_pk_parent'), 'a',
+    'ADD PRIMARY KEY on a partitioned table makes the key column NOT NULL on the table');
+SELECT assert_eq(not_null_columns('inn_pk_child'), 'a', 'and on an existing partition');
+SELECT assert_eq(not_null_columns('inn_pk_sub') || ' ' || not_null_columns('inn_pk_leaf'), 'a a',
+    'and on a partitioned partition and its own partition');
+
+CREATE TABLE inn_pk_later PARTITION OF inn_pk_parent FOR VALUES FROM (20) TO (30);
+SELECT assert_eq(not_null_columns('inn_pk_later'), 'a',
+    'a partition created after the key gets the key column NOT NULL');
+
+CREATE TABLE inn_pk_attached (a int, v text);
+SELECT 1 / 0;
+ALTER TABLE inn_pk_parent ATTACH PARTITION inn_pk_attached FOR VALUES FROM (30) TO (40);
+SELECT assert_eq(:'LAST_ERROR_SQLSTATE', '42804',
+    'ATTACH PARTITION of a table whose key column is nullable is rejected with 42804');
+SELECT assert_eq((SELECT count(*) FROM pg_inherits WHERE inhrelid = 'inn_pk_attached'::regclass), 0::bigint,
+    'and the table is not attached');
+ALTER TABLE inn_pk_attached ALTER COLUMN a SET NOT NULL;
+ALTER TABLE inn_pk_parent ATTACH PARTITION inn_pk_attached FOR VALUES FROM (30) TO (40);
+SELECT assert_eq(constraint_names('inn_pk_attached', 'p'), 'inn_pk_attached_pkey',
+    'once the column is NOT NULL the table attaches and gets a primary key of its own');
+
+SELECT 1 / 0;
+ALTER TABLE inn_pk_child ALTER COLUMN a DROP NOT NULL;
+SELECT assert_eq(:'LAST_ERROR_SQLSTATE', '42P16',
+    'DROP NOT NULL on a key column of a partition is rejected with 42P16');
+SELECT assert_eq(not_null_columns('inn_pk_child'), 'a', 'and the column is still NOT NULL there');
+
+ALTER TABLE inn_pk_parent DETACH PARTITION inn_pk_child;
+SELECT assert_eq((SELECT count(*) FROM pg_inherits WHERE inhrelid = 'inn_pk_child'::regclass), 0::bigint,
+    'the partition is detached');
+SELECT assert_eq(not_null_columns('inn_pk_child'), 'a', 'a detached partition keeps the key column NOT NULL');
+SELECT assert_eq(constraint_names('inn_pk_child', 'p'), 'inn_pk_child_pkey', 'and its own primary key');
+
+ALTER TABLE inn_pk_parent DROP CONSTRAINT inn_pk_parent_pkey;
+SELECT assert_eq(
+    constraint_names('inn_pk_parent', 'p') || ' ' || constraint_names('inn_pk_later', 'p') || ' '
+        || constraint_names('inn_pk_leaf', 'p'),
+    '<none> <none> <none>',
+    'DROP CONSTRAINT of the key of a partitioned table drops it on every partition');
+SELECT assert_eq(
+    not_null_columns('inn_pk_parent') || ' ' || not_null_columns('inn_pk_later') || ' '
+        || not_null_columns('inn_pk_sub') || ' ' || not_null_columns('inn_pk_leaf'),
+    'a a a a',
+    'and the columns stay NOT NULL on the table and on every partition');
+
+CREATE TABLE inn_own_parent (a int, v text) PARTITION BY RANGE (a);
+CREATE TABLE inn_own_child PARTITION OF inn_own_parent (PRIMARY KEY (a)) FOR VALUES FROM (0) TO (10);
+SELECT assert_eq(not_null_columns('inn_own_parent') || ' ' || not_null_columns('inn_own_child'), '<none> a',
+    'a PRIMARY KEY written in a PARTITION OF child makes the column NOT NULL on the child only');
+
+CREATE TABLE inn_pk_source (a int, b int, v text, PRIMARY KEY (a, b));
+CREATE TABLE inn_pk_like (LIKE inn_pk_source);
+SELECT assert_eq(not_null_columns('inn_pk_like'), 'a,b', 'LIKE copies primary key columns NOT NULL');
+SELECT assert_eq(constraint_names('inn_pk_like', 'p'), '<none>', 'and does not copy the key itself');
+CREATE TABLE inn_pk_inherits () INHERITS (inn_pk_source);
+SELECT assert_eq(not_null_columns('inn_pk_inherits'), 'a,b', 'an INHERITS child gets primary key columns NOT NULL');
+
+CREATE TABLE inn_dropped_key_unique (a int, b int, PRIMARY KEY (a, b), UNIQUE (b, a));
+ALTER TABLE inn_dropped_key_unique DROP CONSTRAINT inn_dropped_key_unique_pkey;
+SELECT 1 / 0;
+INSERT INTO inn_dropped_key_unique VALUES (NULL, 1);
+SELECT assert_eq(:'LAST_ERROR_SQLSTATE', '23502',
+    'a NULL in a column of a dropped primary key is rejected with 23502');
+SELECT assert_eq((SELECT count(*) FROM inn_dropped_key_unique), 0::bigint, 'and no row is stored');

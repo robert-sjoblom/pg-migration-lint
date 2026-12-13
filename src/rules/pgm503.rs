@@ -130,6 +130,43 @@ mod tests {
     }
 
     #[rstest]
+    #[case::table_level_key(
+        "CREATE TABLE users (tenant int, id int, PRIMARY KEY (tenant, id), UNIQUE (id, tenant));
+         ALTER TABLE users DROP CONSTRAINT users_pkey;"
+    )]
+    #[case::added_key(
+        "CREATE TABLE users (tenant int, id int, UNIQUE (id, tenant));
+         ALTER TABLE users ADD PRIMARY KEY (tenant, id);
+         ALTER TABLE users DROP CONSTRAINT users_pkey;"
+    )]
+    #[case::key_added_using_index(
+        "CREATE TABLE users (tenant int, id int, UNIQUE (id, tenant));
+         CREATE UNIQUE INDEX users_tenant_id_idx ON users (tenant, id);
+         ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY USING INDEX users_tenant_id_idx;
+         ALTER TABLE users DROP CONSTRAINT users_pkey;"
+    )]
+    fn unique_on_the_columns_of_a_dropped_primary_key_is_unique_not_null(#[case] sql: &str) {
+        let before = Catalog::new();
+        let stmts = normalized(parse_sql(sql));
+        let after = replayed(&before, &stmts);
+        lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["users"]);
+
+        let messages: Vec<String> = RuleId::Pgm503
+            .check(&stmts, &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "Table 'users' uses UNIQUE NOT NULL instead of PRIMARY KEY. Functionally \
+                 equivalent but PRIMARY KEY is conventional and more explicit."
+            ]
+        );
+        assert!(RuleId::Pgm502.check(&stmts, &ctx).is_empty());
+    }
+
+    #[rstest]
     #[case::not_null_dropped_from_the_serial_column(
         "CREATE TABLE users (id bigserial UNIQUE, name text);
          ALTER TABLE users ALTER COLUMN id DROP NOT NULL;"

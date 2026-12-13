@@ -442,6 +442,60 @@ mod tests {
         assert_eq!(messages, [] as [&str; 0]);
     }
 
+    #[rstest]
+    #[case::table_level_key("CREATE TABLE pair (a bigint, b bigint, PRIMARY KEY (a, b));")]
+    #[case::added_key(
+        "CREATE TABLE pair (a bigint, b bigint);
+         ALTER TABLE pair ADD CONSTRAINT pair_pkey PRIMARY KEY (a, b);"
+    )]
+    #[case::key_added_using_index(
+        "CREATE TABLE pair (a bigint, b bigint);
+         CREATE UNIQUE INDEX pair_a_b_idx ON pair (a, b);
+         ALTER TABLE pair ADD CONSTRAINT pair_pkey PRIMARY KEY USING INDEX pair_a_b_idx;"
+    )]
+    fn test_swapping_the_primary_key_onto_a_new_index_is_not_reported(#[case] history: &str) {
+        let findings = findings_for_change(
+            history,
+            "CREATE UNIQUE INDEX CONCURRENTLY pair_pkey_new ON pair (a, b);
+             ALTER TABLE pair DROP CONSTRAINT pair_pkey,
+                 ADD CONSTRAINT pair_pkey PRIMARY KEY USING INDEX pair_pkey_new;",
+            false,
+        );
+
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_add_pk_using_index_on_the_columns_of_a_dropped_primary_key_is_not_reported() {
+        let messages = messages_for_change(
+            "CREATE TABLE pair (a bigint, b bigint, PRIMARY KEY (a, b));
+             ALTER TABLE pair DROP CONSTRAINT pair_pkey;
+             CREATE UNIQUE INDEX pair_b_a_idx ON pair (b, a);",
+            "ALTER TABLE pair ADD CONSTRAINT pair_pkey PRIMARY KEY USING INDEX pair_b_a_idx;",
+        );
+        assert_eq!(messages, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn test_add_pk_using_index_after_drop_not_null_on_a_dropped_keys_column_fires() {
+        let messages = messages_for_change(
+            "CREATE TABLE pair (a bigint, b bigint, PRIMARY KEY (a, b));
+             ALTER TABLE pair DROP CONSTRAINT pair_pkey;
+             ALTER TABLE pair ALTER COLUMN b DROP NOT NULL;
+             CREATE UNIQUE INDEX pair_a_b_idx ON pair (a, b);",
+            "ALTER TABLE pair ADD CONSTRAINT pair_pkey PRIMARY KEY USING INDEX pair_a_b_idx;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "ADD PRIMARY KEY USING INDEX 'pair_a_b_idx' on table 'pair': \
+                 column(s) [b] are nullable. PostgreSQL will implicitly SET NOT NULL under \
+                 ACCESS EXCLUSIVE lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
+                 constraint first."
+            ]
+        );
+    }
+
     #[test]
     fn test_add_pk_using_index_on_a_serial_column_after_drop_not_null_fires() {
         let messages = messages_for_change(
