@@ -13,7 +13,7 @@ use std::{
     str::FromStr,
 };
 
-use crate::rules::{RemovedRule, RuleId};
+use crate::rules::{RuleId, WrittenRuleId};
 
 /// Parsed suppression directives from a single file.
 #[derive(Debug, Default)]
@@ -249,12 +249,14 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
                 Directive::File(rules_str) => {
                     for rule_id in rules_str.split(',') {
                         let rule_id = rule_id.trim();
-                        if let Ok(rule_id) = RuleId::from_str(rule_id) {
-                            suppressions.file_level.insert(rule_id);
-                        } else if RemovedRule::find(rule_id).is_none() {
-                            eprintln!(
+                        match WrittenRuleId::from_str(rule_id) {
+                            Ok(WrittenRuleId::Existing(rule_id)) => {
+                                suppressions.file_level.insert(rule_id);
+                            }
+                            Ok(WrittenRuleId::Removed(_)) => {}
+                            Err(_) => eprintln!(
                                 "Warning: unknown rule '{rule_id}' in suppress-file comment, ignoring"
-                            );
+                            ),
                         }
                     }
                 }
@@ -277,12 +279,14 @@ pub fn parse_suppressions(source: &str) -> Suppressions {
 
                             for rule_id in rules_str.split(',') {
                                 let rule_id = rule_id.trim();
-                                if let Ok(rule_id) = RuleId::from_str(rule_id) {
-                                    rule_set.insert(rule_id);
-                                } else if RemovedRule::find(rule_id).is_none() {
-                                    eprintln!(
+                                match WrittenRuleId::from_str(rule_id) {
+                                    Ok(WrittenRuleId::Existing(rule_id)) => {
+                                        rule_set.insert(rule_id);
+                                    }
+                                    Ok(WrittenRuleId::Removed(_)) => {}
+                                    Err(_) => eprintln!(
                                         "Warning: unknown rule '{rule_id}' in suppression comment, ignoring"
-                                    );
+                                    ),
                                 }
                             }
                             break;
@@ -319,6 +323,34 @@ mod tests {
 
         assert!(suppressions.is_suppressed(RuleId::Pgm502, 2));
         assert!(!suppressions.is_suppressed(RuleId::Pgm502, 3));
+    }
+
+    #[test]
+    fn lower_case_rule_ids_suppress_like_upper_case_ones() {
+        let source = "-- pgm-lint:suppress-file pgm001\n-- pgm-lint:suppress pgm501\nCREATE INDEX idx_foo ON foo(id);\n";
+
+        let suppressions = parse_suppressions(source);
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm501, 3));
+    }
+
+    #[test]
+    fn lower_case_rule_ids_in_xml_comments_suppress_like_upper_case_ones() {
+        let source = "<!-- pgm-lint:suppress-file pgm001 -->\n<!-- pgm-lint:suppress Pgm501 -->\n<changeSet id=\"1\" author=\"a\">\n";
+
+        let suppressions = parse_suppressions(source);
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm501, 3));
+        assert!(!suppressions.is_suppressed(RuleId::Pgm501, 4));
+    }
+
+    #[test]
+    fn a_lower_case_removed_rule_leaves_the_other_rules_of_the_comment_suppressed() {
+        let source = "-- pgm-lint:suppress-file pgm023,pgm001\n-- pgm-lint:suppress pgm023,pgm501\nCREATE INDEX idx_foo ON foo(id);\n";
+
+        let suppressions = parse_suppressions(source);
+        assert!(suppressions.is_suppressed(RuleId::Pgm001, 3));
+        assert!(suppressions.is_suppressed(RuleId::Pgm501, 3));
     }
 
     #[test]

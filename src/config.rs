@@ -3,6 +3,7 @@
 //! Reads pg-migration-lint.toml configuration files.
 
 use crate::input::TransactionMode;
+use crate::rules::WrittenRuleId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
@@ -351,24 +352,6 @@ struct WrittenRulesConfig {
     disabled: Vec<WrittenRuleId>,
     #[serde(default)]
     enabled: Vec<WrittenRuleId>,
-}
-
-enum WrittenRuleId {
-    Existing(crate::rules::RuleId),
-    Removed(&'static crate::rules::RemovedRule),
-}
-
-impl<'de> Deserialize<'de> for WrittenRuleId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id: String = Deserialize::deserialize(deserializer)?;
-        match crate::rules::RemovedRule::find(&id) {
-            Some(removed) => Ok(Self::Removed(removed)),
-            None => id
-                .parse()
-                .map(Self::Existing)
-                .map_err(serde::de::Error::custom),
-        }
-    }
 }
 
 impl From<WrittenRulesConfig> for RulesConfig {
@@ -858,6 +841,7 @@ const SECTION_RULES: &str = "\
   disabled = []
     Rule IDs to disable globally. Findings from disabled rules are not emitted.
     Example: [\"PGM006\", \"PGM101\"]
+    Rule IDs are read in any letter case, here and in enabled.
     The ID of a removed rule is ignored, here and in enabled, with one
     warning on stderr per list that names it.
     Type: list of strings
@@ -1667,6 +1651,43 @@ mod tests {
         assert!(
             err.to_string().contains("PGM401"),
             "Expected error naming the conflicting rule, got: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn rule_ids_in_the_rules_lists_are_read_in_any_letter_case() {
+        let config =
+            parse_and_validate("[rules]\nenabled = [\"pgm401\"]\ndisabled = [\"Pgm501\"]").unwrap();
+        assert_eq!(config.rules.enabled, vec![crate::rules::RuleId::Pgm401]);
+        assert_eq!(config.rules.disabled, vec![crate::rules::RuleId::Pgm501]);
+    }
+
+    #[test]
+    fn a_rule_listed_twice_in_different_letter_case_in_one_list_is_disabled() {
+        let config = parse_and_validate("[rules]\ndisabled = [\"PGM501\", \"pgm501\"]").unwrap();
+
+        assert!(!config.rules.is_enabled(crate::rules::RuleId::Pgm501));
+    }
+
+    #[test]
+    fn an_unknown_rule_id_is_a_config_error_that_names_it_as_written() {
+        let err = parse_and_validate("[rules]\ndisabled = [\"PGM001\", \"pgm999\"]").unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "TOML parse error at line 2, column 12\n  |\n2 | disabled = [\"PGM001\", \"pgm999\"]\n  |            ^^^^^^^^^^^^^^^^^^^^\nunknown rule ID 'pgm999'\n"
+        );
+    }
+
+    #[test]
+    fn the_same_rule_in_enabled_and_disabled_is_rejected_across_letter_case() {
+        let toml = "[rules]\nenabled = [\"pgm401\"]\ndisabled = [\"PGM401\"]";
+        let err = parse_and_validate(toml).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("PGM401 appear in both rules.enabled and rules.disabled"),
+            "Expected the enabled/disabled overlap error, got: {}",
             err
         );
     }

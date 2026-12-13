@@ -11,6 +11,10 @@ use crate::{
 ///
 /// A flat enum covering all rule families. Match statements are exhaustive:
 /// adding a new variant forces updates everywhere a rule ID is dispatched on.
+///
+/// `FromStr` reads the canonical upper-case form only, the one `Display` and
+/// `as_str` give. An ID that a user wrote is read through
+/// [`WrittenRuleId`](crate::rules::WrittenRuleId), which ignores letter case.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter, EnumString, IntoStaticStr,
 )]
@@ -233,13 +237,6 @@ impl std::fmt::Display for RuleId {
 impl Serialize for RuleId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RuleId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s: String = serde::Deserialize::deserialize(deserializer)?;
-        s.parse().map_err(serde::de::Error::custom)
     }
 }
 
