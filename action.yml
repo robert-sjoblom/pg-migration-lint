@@ -42,11 +42,13 @@ inputs:
       Release of pg-migration-lint whose binary to run, for example `v2.16.2`
       or `2.16.2`. The action installs exactly that release and fails when it
       does not exist or is older than v2.16.0, the first release the action
-      can run. Optional; without it the release follows the ref the
-      action is pinned to (`@v2`: the newest v2.x.y release, `@v2.16.2`: that
-      release, a branch or a commit SHA: the newest release of the action's
-      own major version at that ref, never of another major).
-      Set it when you pin the action to a commit SHA.
+      can run. Optional; without it the ref the action is pinned to chooses
+      the release. `@v2` follows the newest v2.x.y release. `@v2.16.2`
+      installs exactly that release. A commit SHA or a branch installs
+      exactly the release that `[package]` `version` in the `Cargo.toml` at
+      that commit names, and no newer one: for the commit of a release tag
+      that is the tag's own release, for a branch the last release made from
+      it.
     required: false
     default: ''
 
