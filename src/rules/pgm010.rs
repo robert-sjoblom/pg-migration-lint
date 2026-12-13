@@ -1,7 +1,7 @@
 #![doc = include_str!("docs/pgm010.md")]
 
 use crate::catalog::types::ConstraintState;
-use crate::parser::ir::{IrNode, Located};
+use crate::parser::ir::{AlterTableAction, IndexColumn, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
 
 pub(super) const DESCRIPTION: &str = "DROP COLUMN silently removes unique constraint";
@@ -19,63 +19,92 @@ pub(super) fn check(
         statements,
         ctx,
         |name, at, table, stmt, ctx| {
-            let mut findings = Vec::new();
-            // Backing indexes the index loop below must skip. A backing index
-            // has its constraint's name. A PK's is PGM011's to report. A
-            // UNIQUE constraint's is reported by the constraint loop:
-            // PostgreSQL drops a constraint and its backing index as one
-            // atomic action, so the index loop must not report the same
-            // removal again.
-            let mut backing_index_names: Vec<&str> = table
-                .constraints
+            let dropped_by_statement: Vec<&str> = at
+                .actions
                 .iter()
-                .filter(|c| matches!(c, ConstraintState::PrimaryKey { .. }))
-                .map(ConstraintState::name)
+                .filter_map(|action| match action {
+                    AlterTableAction::DropColumn { name } => Some(name.as_str()),
+                    _ => None,
+                })
                 .collect();
+            let remaining_of = |columns: &[&str]| -> Vec<String> {
+                let mut remaining: Vec<String> = Vec::new();
+                for column in columns {
+                    if !dropped_by_statement.contains(column)
+                        && !remaining.iter().any(|seen| seen == column)
+                    {
+                        remaining.push((*column).to_string());
+                    }
+                }
+                remaining
+            };
+            let finding = |kind: &str, removed: &str, key: &[&str], remaining: &[String]| {
+                rule.make_finding(
+                    format!(
+                        "Dropping column '{name}' from table '{table}' silently removes \
+                         unique {kind} '{removed}' on ({key}). The remaining column(s) \
+                         [{remaining}] lose that uniqueness guarantee. Add a unique \
+                         constraint or index on them if it is still needed.",
+                        table = at.name.display_name(),
+                        key = key.join(", "),
+                        remaining = remaining.join(", "),
+                    ),
+                    ctx.file,
+                    &stmt.span,
+                )
+            };
 
-            // Check UNIQUE constraints that include this column.
+            let mut findings = Vec::new();
             for constraint in table.constraints_involving_column(name) {
                 if let ConstraintState::Unique {
                     name: constraint_name,
-                    ..
+                    columns,
                 } = constraint
                 {
-                    findings.push(rule.make_finding(
-                        format!(
-                            "Dropping column '{col}' from table '{table}' silently \
-                             removes unique constraint '{constraint_name}'. Verify \
-                             that the uniqueness guarantee is no longer needed.",
-                            col = name,
-                            table = at.name.display_name(),
-                        ),
-                        ctx.file,
-                        &stmt.span,
-                    ));
-                    backing_index_names.push(constraint_name);
+                    let key: Vec<&str> = columns.iter().map(String::as_str).collect();
+                    let remaining = remaining_of(&key);
+                    if !remaining.is_empty() {
+                        findings.push(finding("constraint", constraint_name, &key, &remaining));
+                    }
                 }
             }
 
-            // Check unique indexes that include this column.
+            // PostgreSQL drops a constraint and its backing index, which has the
+            // constraint's name, as one object: a UNIQUE constraint's is judged above
+            // and a PRIMARY KEY's is PGM011's to report.
             for idx in table.indexes_involving_column(name) {
-                if idx.unique && !backing_index_names.contains(&idx.name.as_str()) {
-                    findings.push(rule.make_finding(
-                        format!(
-                            "Dropping column '{col}' from table '{table}' silently \
-                             removes unique constraint '{constraint}'. Verify that \
-                             the uniqueness guarantee is no longer needed.",
-                            col = name,
-                            table = at.name.display_name(),
-                            constraint = idx.name,
-                        ),
-                        ctx.file,
-                        &stmt.span,
-                    ));
+                if !idx.unique || table.constraint_backed_by(&idx.name).is_some() {
+                    continue;
+                }
+                let key: Vec<&str> = idx.entries.iter().map(index_key_text).collect();
+                let referenced: Vec<&str> = idx.entries.iter().flat_map(key_columns).collect();
+                let remaining = remaining_of(&referenced);
+                if !remaining.is_empty() {
+                    findings.push(finding("index", &idx.name, &key, &remaining));
                 }
             }
 
             findings
         },
     )
+}
+
+/// An index key as written: the column name, or the expression's SQL text.
+fn index_key_text(entry: &IndexColumn) -> &str {
+    match entry {
+        IndexColumn::Column(column) => column,
+        IndexColumn::Expression { text, .. } => text,
+    }
+}
+
+/// The columns an index key reads: the column itself, or those its expression references.
+fn key_columns(entry: &IndexColumn) -> Vec<&str> {
+    match entry {
+        IndexColumn::Column(column) => vec![column.as_str()],
+        IndexColumn::Expression {
+            referenced_columns, ..
+        } => referenced_columns.iter().map(String::as_str).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -97,8 +126,9 @@ mod tests {
             .table("users", |t| {
                 t.column("id", "integer", false)
                     .column("email", "text", false)
+                    .column("tenant", "bigint", false)
                     .pk(&["id"])
-                    .unique("uq_users_email", &["email"]);
+                    .unique("uq_users_tenant_email", &["tenant", "email"]);
             })
             .build();
         let after = before.clone();
@@ -122,8 +152,9 @@ mod tests {
             .table("products", |t| {
                 t.column("id", "integer", false)
                     .column("code", "text", false)
+                    .column("vendor", "text", false)
                     .pk(&["id"])
-                    .index("idx_products_code_unique", &["code"], true);
+                    .index("idx_products_vendor_code_unique", &["vendor", "code"], true);
             })
             .build();
         let after = before.clone();
@@ -187,8 +218,6 @@ mod tests {
 
     #[test]
     fn test_drop_pk_column_does_not_fire_pgm010() {
-        // PK columns are handled by PGM011, not PGM010.
-        // PGM010 checks UNIQUE constraints and unique indexes, not PKs.
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "integer", false).pk(&["id"]);
@@ -206,7 +235,6 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm010.check(&stmts, &ctx);
-        // PK constraints are ConstraintState::PrimaryKey, not Unique, so PGM013 ignores them.
         assert!(findings.is_empty());
     }
 
@@ -216,8 +244,9 @@ mod tests {
             .table("users", |t| {
                 t.column("id", "integer", false)
                     .column("email", "text", false)
+                    .column("tenant", "bigint", false)
                     .pk(&["id"])
-                    .unique("uq_users_email", &["email"]);
+                    .unique("uq_users_tenant_email", &["tenant", "email"]);
             })
             .build();
         let after = before.clone();
@@ -264,11 +293,6 @@ mod tests {
 
     #[test]
     fn test_drop_column_with_plain_unique_constraint_fires_once() {
-        // A UNIQUE constraint added without USING INDEX has a synthetic
-        // backing index in the catalog (see catalog::replay). PostgreSQL
-        // drops the constraint and its backing index as one atomic action,
-        // so PGM010 must report one finding, not one per (constraint, index)
-        // pair — otherwise every plain UNIQUE constraint drop double-counts.
         use crate::catalog::replay::apply;
         use crate::input::MigrationUnit;
         use std::path::PathBuf;
@@ -277,6 +301,7 @@ mod tests {
             .table("users", |t| {
                 t.column("id", "integer", false)
                     .column("email", "text", false)
+                    .column("tenant", "bigint", false)
                     .pk(&["id"]);
             })
             .build();
@@ -288,8 +313,8 @@ mod tests {
                     only: false,
                     name: QualifiedName::unqualified("users").resolve("public"),
                     actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
-                        name: Some("uq_users_email".to_string()),
-                        columns: vec!["email".to_string()],
+                        name: Some("uq_users_tenant_email".to_string()),
+                        columns: vec!["tenant".to_string(), "email".to_string()],
                         include_columns: vec![],
                         using_index: None,
                     })],
@@ -329,23 +354,20 @@ mod tests {
 
     #[test]
     fn test_drop_unique_column_created_via_using_index_fires() {
-        // UNIQUE constraint was created via ADD UNIQUE USING INDEX — replay resolves
-        // the index columns into the constraint so DROP COLUMN detects it.
         use crate::catalog::replay::apply;
         use crate::input::MigrationUnit;
         use std::path::PathBuf;
 
-        // Step 1: build a table with an index (no unique constraint yet).
         let mut catalog = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "bigint", false)
                     .column("email", "text", false)
+                    .column("tenant", "bigint", false)
                     .pk(&["id"])
-                    .index("idx_orders_email", &["email"], true);
+                    .index("idx_orders_tenant_email", &["tenant", "email"], true);
             })
             .build();
 
-        // Step 2: replay ADD UNIQUE USING INDEX to get resolved columns.
         let unit = MigrationUnit {
             id: "add_unique".to_string(),
             statements: vec![Located {
@@ -353,9 +375,9 @@ mod tests {
                     only: false,
                     name: QualifiedName::unqualified("orders").resolve("public"),
                     actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
-                        name: Some("uq_orders_email".to_string()),
-                        columns: vec![], // empty with USING INDEX
-                        using_index: Some("idx_orders_email".to_string()),
+                        name: Some("uq_orders_tenant_email".to_string()),
+                        columns: vec![],
+                        using_index: Some("idx_orders_tenant_email".to_string()),
                         include_columns: vec![],
                     })],
                 }),
@@ -385,8 +407,6 @@ mod tests {
         }))];
 
         let findings = RuleId::Pgm010.check(&stmts, &ctx);
-        // Fires once: the constraint and its USING INDEX-attached backing
-        // index are the same PostgreSQL object, not two independent ones.
         assert_eq!(
             findings.len(),
             1,
@@ -396,7 +416,6 @@ mod tests {
 
     #[test]
     fn test_drop_multi_column_unique_partial_drop_fires() {
-        // Multi-column unique constraint, drop only one column still fires
         let before = CatalogBuilder::new()
             .table("products", |t| {
                 t.column("id", "integer", false)
@@ -423,15 +442,11 @@ mod tests {
 
     #[test]
     fn test_drop_column_after_unique_already_dropped_no_finding() {
-        // UNIQUE constraint was explicitly removed via DROP CONSTRAINT in an
-        // earlier migration. catalog_before reflects no UNIQUE, so DROP COLUMN
-        // should NOT warn about silently removing it.
         let before = CatalogBuilder::new()
             .table("users", |t| {
                 t.column("id", "integer", false)
                     .column("email", "text", false)
                     .pk(&["id"]);
-                // No UNIQUE constraint — it was dropped by a prior migration
             })
             .build();
         let after = before.clone();
@@ -499,7 +514,9 @@ mod tests {
 
     #[test]
     fn test_drop_unnamed_unique_column_of_schema_qualified_table_reported_once() {
-        let before = catalog_from_sql("CREATE TABLE analytics.users (id int, email text UNIQUE);");
+        let before = catalog_from_sql(
+            "CREATE TABLE analytics.users (id int, tenant int, email text, UNIQUE (tenant, email));",
+        );
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
@@ -511,7 +528,9 @@ mod tests {
 
     #[test]
     fn test_drop_unnamed_unique_column_names_the_generated_constraint() {
-        let before = catalog_from_sql("CREATE TABLE users (id int, email text UNIQUE);");
+        let before = catalog_from_sql(
+            "CREATE TABLE users (id int, tenant int, email text, UNIQUE (tenant, email));",
+        );
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
@@ -522,8 +541,7 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "Dropping column 'email' from table 'users' silently removes unique constraint \
-              'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_tenant_email_key' on (tenant, email). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
     }
@@ -601,7 +619,7 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "Dropping column 'tenant' from table 'users' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+                "Dropping column 'tenant' from table 'users' silently removes unique constraint 'users_email_key' on (email, tenant). The remaining column(s) [email] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
     }
@@ -611,12 +629,12 @@ mod tests {
         let messages = messages_for_change(
             RuleId::Pgm010,
             USERS_WITH_UNIQUE_EMAIL,
-            "ALTER TABLE users ADD COLUMN phone text; ALTER TABLE users ADD CONSTRAINT users_phone_key UNIQUE (phone); ALTER TABLE users DROP COLUMN phone;",
+            "ALTER TABLE users ADD COLUMN phone text; ALTER TABLE users ADD CONSTRAINT users_phone_key UNIQUE (id, phone); ALTER TABLE users DROP COLUMN phone;",
         );
         assert_eq!(
             messages,
             [
-                "Dropping column 'phone' from table 'users' silently removes unique constraint 'users_phone_key'. Verify that the uniqueness guarantee is no longer needed."
+                "Dropping column 'phone' from table 'users' silently removes unique constraint 'users_phone_key' on (id, phone). The remaining column(s) [id] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
     }
@@ -631,22 +649,174 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "Dropping column 'email' from table 'accounts' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+                "Dropping column 'email' from table 'accounts' silently removes unique constraint 'users_email_key' on (email, tenant). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
     }
 
     #[test]
-    fn unique_constraint_spanning_two_columns_dropped_in_one_alter_table_is_reported_once() {
+    fn single_column_unique_constraint_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text UNIQUE);",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn single_column_unique_index_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text); CREATE UNIQUE INDEX users_email_idx ON users (email);",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_index_on_an_expression_of_one_column_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text); CREATE UNIQUE INDEX users_email_idx ON users (lower(email));",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_index_with_only_include_columns_remaining_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, name text); CREATE UNIQUE INDEX users_email_idx ON users (email) INCLUDE (name);",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_index_with_an_expression_key_names_the_columns_that_remain() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, tenant bigint); CREATE UNIQUE INDEX users_tenant_email_idx ON users (tenant, lower(email));",
+            "ALTER TABLE users DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'tenant' from table 'users' silently removes unique index 'users_tenant_email_idx' on (tenant, lower(email)). The remaining column(s) [email] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_constraint_with_every_column_dropped_in_one_alter_table_is_not_reported() {
         let messages = messages_for_change(
             RuleId::Pgm010,
             USERS_WITH_UNIQUE_EMAIL,
             "DROP INDEX users_tenant_idx; ALTER TABLE users DROP COLUMN email, DROP COLUMN tenant;",
         );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn unique_constraint_with_two_of_three_columns_dropped_in_one_alter_table_is_reported_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, tenant bigint, region text, CONSTRAINT users_key UNIQUE (region, tenant, email));",
+            "ALTER TABLE users DROP COLUMN email, DROP COLUMN tenant;",
+        );
         assert_eq!(
             messages,
             [
-                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_email_key'. Verify that the uniqueness guarantee is no longer needed."
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_key' on (region, tenant, email). The remaining column(s) [region] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn columns_dropped_by_separate_statements_are_reported_at_the_first() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "DROP INDEX users_tenant_idx; ALTER TABLE users DROP COLUMN email; ALTER TABLE users DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_email_key' on (email, tenant). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn column_in_two_unique_constraints_gives_two_findings() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, tenant bigint, region text, CONSTRAINT users_tenant_email_key UNIQUE (tenant, email), CONSTRAINT users_region_email_key UNIQUE (region, email));",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_tenant_email_key' on (tenant, email). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed.",
+                "Dropping column 'email' from table 'users' silently removes unique constraint 'users_region_email_key' on (region, email). The remaining column(s) [region] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_constraint_and_independent_unique_index_on_the_dropped_column_are_both_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            USERS_WITH_UNIQUE_EMAIL,
+            "ALTER TABLE users DROP COLUMN tenant;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'tenant' from table 'users' silently removes unique constraint 'users_email_key' on (email, tenant). The remaining column(s) [email] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed.",
+                "Dropping column 'tenant' from table 'users' silently removes unique index 'users_tenant_idx' on (tenant, id). The remaining column(s) [id] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn remaining_column_that_is_a_plain_key_and_inside_an_expression_key_is_listed_once() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, region text); CREATE UNIQUE INDEX users_region_email_idx ON users (region, lower(region || email));",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique index 'users_region_email_idx' on (region, lower(region || email)). The remaining column(s) [region] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_index_on_a_column_and_an_expression_of_the_same_column_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text); CREATE UNIQUE INDEX users_email_idx ON users (email, lower(email));",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn multi_column_partial_unique_index_with_a_key_column_dropped_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm010,
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text, tenant bigint, deleted_at timestamptz); CREATE UNIQUE INDEX users_tenant_email_idx ON users (tenant, email) WHERE deleted_at IS NULL;",
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "Dropping column 'email' from table 'users' silently removes unique index 'users_tenant_email_idx' on (tenant, email). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
     }

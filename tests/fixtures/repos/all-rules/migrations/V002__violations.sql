@@ -23,7 +23,7 @@ ALTER TABLE products ADD COLUMN sku text NOT NULL;
 -- PGM009: DROP COLUMN on existing table
 ALTER TABLE products DROP COLUMN name;
 
--- PGM010: DROP COLUMN silently removes unique constraint (product_code has inline UNIQUE from V001)
+-- PGM010: DROP COLUMN silently removes unique constraint (UNIQUE (vendor, product_code) from V001; vendor remains)
 ALTER TABLE products DROP COLUMN product_code;
 
 -- PGM011: DROP COLUMN silently removes primary key (account_id is the PK from V001)

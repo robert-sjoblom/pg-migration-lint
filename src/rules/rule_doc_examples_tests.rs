@@ -237,7 +237,7 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
     schema(RuleId::Pgm009, SHOP),
     schema(
         RuleId::Pgm010,
-        "CREATE TABLE users (id bigint PRIMARY KEY, email text UNIQUE);",
+        "CREATE TABLE users (id bigint PRIMARY KEY, tenant_id bigint, email text, UNIQUE (tenant_id, email));",
     ),
     schema(RuleId::Pgm011, SHOP),
     schema(RuleId::Pgm013, SHOP),

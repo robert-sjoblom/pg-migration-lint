@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM010
   severity: Minor
-  message: "Dropping column 'a' from table 'subscriptions' silently removes unique constraint 'uq_subscriptions_a_b'. Verify that the uniqueness guarantee is no longer needed."
+  message: "Dropping column 'a' from table 'subscriptions' silently removes unique constraint 'uq_subscriptions_a_b' on (a, b). The remaining column(s) [b] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

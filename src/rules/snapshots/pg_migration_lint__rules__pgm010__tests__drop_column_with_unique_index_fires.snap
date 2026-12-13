@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM010
   severity: Minor
-  message: "Dropping column 'code' from table 'products' silently removes unique constraint 'idx_products_code_unique'. Verify that the uniqueness guarantee is no longer needed."
+  message: "Dropping column 'code' from table 'products' silently removes unique index 'idx_products_vendor_code_unique' on (vendor, code). The remaining column(s) [vendor] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
   file: migrations/002.sql
   start_line: 1
   end_line: 1
