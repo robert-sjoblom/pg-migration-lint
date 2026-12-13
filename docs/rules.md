@@ -1441,7 +1441,7 @@ Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg
 
 **Severity**: Info
 
-Detects tables that have no primary key but have at least one UNIQUE constraint where all constituent columns are NOT NULL. This is functionally equivalent to a PK but less conventional.
+Detects `CREATE TABLE` (non-temporary) that results in a table without a primary key but with at least one UNIQUE constraint, or unique index that is not partial and has no expressions, where all constituent columns are NOT NULL, after the entire file is processed. This is functionally equivalent to a PK but less conventional.
 
 **Example** (flagged):
 ```sql
@@ -1461,7 +1461,7 @@ CREATE TABLE users (
 
 A partition is not reported when its partitioned parent has a primary key once the file is processed: the partition gets that key from its parent. This holds for a table created with `PARTITION OF` and for one that the file creates, attaches with `ATTACH PARTITION` and leaves attached. A table created with `PARTITION OF` is not reported either when no table has its parent's name once the file is processed: the parent is one that no migration creates, or one that the file renames or drops afterwards. The linter cannot then see whether the parent has a key. A partition whose parent has no primary key of its own is reported like any other table, also when that parent is itself a partition of a table with a key. So is a table that the file creates and then attaches to a parent that no migration creates, as the linter does not record that attach.
 
-When PGM503 fires, [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502) does not fire for the same table.
+Temporary tables are excluded. When PGM503 fires, [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502) does not fire for the same table.
 
 ---
 
