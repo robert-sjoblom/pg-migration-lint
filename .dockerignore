@@ -4,6 +4,7 @@
 
 # Rust build artifacts (will be rebuilt inside the container)
 target/
+verify/lock-tests/target/
 
 # Bridge Maven build artifacts (rebuilt in stage 1)
 bridge/target/
@@ -28,11 +29,13 @@ tmp/
 # Claude / AI context (not needed for builds)
 .claude/
 
-# Documentation not needed for test builds. `*.md` only matches the root
-# directory; the negations spell out the .md files the build does need.
-*.md
-!tests/fixtures/README.md
-!src/rules/docs/
+# Local files that are not part of the repository
+/repos/
+**/TODO.md
+**/.envrc
+**/mutants.out*/
+**/*.snap.new
+.superpowers/
 
 # OS files
 .DS_Store
