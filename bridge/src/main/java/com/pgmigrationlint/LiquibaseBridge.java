@@ -10,7 +10,9 @@ import liquibase.database.DatabaseFactory;
 import liquibase.database.OfflineConnection;
 import liquibase.parser.ChangeLogParser;
 import liquibase.parser.ChangeLogParserFactory;
+import liquibase.resource.CompositeResourceAccessor;
 import liquibase.resource.DirectoryResourceAccessor;
+import liquibase.resource.Resource;
 import liquibase.resource.ResourceAccessor;
 import liquibase.sql.Sql;
 import liquibase.sqlgenerator.SqlGeneratorFactory;
@@ -18,7 +20,9 @@ import liquibase.statement.SqlStatement;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,51 +33,144 @@ import java.util.Map;
  * Minimal CLI that embeds Liquibase and produces JSON output mapping changesets
  * to their SQL statements with line numbers.
  *
- * Usage: java -jar liquibase-bridge.jar --changelog <path>
+ * Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...
+ *
+ * Without --search-path the directory of the changelog is the only resource
+ * root, so includes resolve relative to it. With one or more --search-path
+ * directories those are the resource roots, as the classpath is when
+ * Liquibase runs inside an application: the changelog is opened by its path
+ * relative to the first root that contains it, and includes resolve relative
+ * to the roots. Each entry's xml_file is the path Liquibase reports, which is
+ * relative to a root, and its search_path is the --search-path directory the
+ * file was found in, as it was given, or null when none has it (a
+ * logicalFilePath). Without --search-path the output has no search_path.
+ *
+ * Exits 2 on an argument it does not know or that lacks its value, so that a
+ * caller passing an option of a later release is told, not ignored.
  *
  * Output: JSON array to stdout matching the format expected by pg-migration-lint's
  * BridgeChangeset struct.
  */
 public class LiquibaseBridge {
 
+    /**
+     * Start of the stderr line a failed run prints when it was given search
+     * paths. The caller reads it as proof that this bridge knows them.
+     */
+    static final String SEARCH_PATHS_LINE_START = "Search paths: ";
+
+    static final String USAGE =
+        "Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...";
+
     public static void main(String[] args) {
-        String changelogPath = null;
+        // Only the JSON may reach stdout. Liquibase writes messages of its own
+        // to System.out (in duplicateFileMode WARN, for one), so everything
+        // else that prints there goes to stderr from here on.
+        PrintStream jsonOutput = System.out;
+        System.setOut(System.err);
 
-        for (int i = 0; i < args.length; i++) {
-            if ("--changelog".equals(args[i]) && i + 1 < args.length) {
-                changelogPath = args[i + 1];
-                i++;
-            }
-        }
-
-        if (changelogPath == null) {
-            System.err.println("Usage: java -jar liquibase-bridge.jar --changelog <path>");
+        Arguments arguments;
+        try {
+            arguments = Arguments.parse(args);
+        } catch (IllegalArgumentException e) {
+            System.err.println("Error: " + e.getMessage());
+            System.err.println(USAGE);
             System.exit(2);
+            return;
         }
 
         try {
-            List<ChangesetEntry> entries = processChangelog(changelogPath);
-            Gson gson = new GsonBuilder().setPrettyPrinting().create();
-            System.out.println(gson.toJson(entries));
-        } catch (Exception e) {
+            List<ChangesetEntry> entries =
+                processChangelog(arguments.changelogPath, arguments.searchPaths);
+            jsonOutput.println(toJson(entries, !arguments.searchPaths.isEmpty()));
+        } catch (Throwable e) {
+            // An Error (no memory, a missing class) is reported like an
+            // exception, so that every failure of a run with search paths
+            // names them.
+            if (!arguments.searchPaths.isEmpty()) {
+                System.err.println(SEARCH_PATHS_LINE_START
+                    + String.join(", ", arguments.searchPaths));
+            }
             System.err.println("Error processing changelog: " + e.getMessage());
             e.printStackTrace(System.err);
             System.exit(1);
         }
     }
 
+    static class Arguments {
+        final String changelogPath;
+        final List<String> searchPaths;
+
+        private Arguments(String changelogPath, List<String> searchPaths) {
+            this.changelogPath = changelogPath;
+            this.searchPaths = searchPaths;
+        }
+
+        static Arguments parse(String[] args) {
+            String changelogPath = null;
+            List<String> searchPaths = new ArrayList<>();
+
+            for (int i = 0; i < args.length; i += 2) {
+                String option = args[i];
+                if (!"--changelog".equals(option) && !"--search-path".equals(option)) {
+                    throw new IllegalArgumentException("unknown argument '" + option + "'");
+                }
+                if (i + 1 >= args.length) {
+                    throw new IllegalArgumentException(option + " needs a value");
+                }
+                if ("--changelog".equals(option)) {
+                    changelogPath = args[i + 1];
+                } else {
+                    searchPaths.add(args[i + 1]);
+                }
+            }
+
+            if (changelogPath == null) {
+                throw new IllegalArgumentException("--changelog is required");
+            }
+            return new Arguments(changelogPath, searchPaths);
+        }
+    }
+
+    /**
+     * With search paths, an entry whose file no search path has is written
+     * with "search_path": null, which tells it from the output of a bridge
+     * that does not know search paths and writes no such key.
+     */
+    static String toJson(List<ChangesetEntry> entries, boolean withSearchPaths) {
+        GsonBuilder builder = new GsonBuilder().setPrettyPrinting();
+        if (withSearchPaths) {
+            builder.serializeNulls();
+        }
+        return builder.create().toJson(entries);
+    }
+
     static List<ChangesetEntry> processChangelog(String changelogPath) throws Exception {
+        return processChangelog(changelogPath, List.of());
+    }
+
+    static List<ChangesetEntry> processChangelog(String changelogPath, List<String> searchPaths)
+            throws Exception {
         File changelogFile = new File(changelogPath).getAbsoluteFile();
         if (!changelogFile.exists()) {
             throw new IllegalArgumentException("Changelog file not found: " + changelogFile);
         }
 
-        // Use the directory containing the changelog as the resource root,
-        // so that relative <include> paths resolve correctly.
-        Path resourceRoot = changelogFile.getParentFile().toPath();
-        String relativeChangelog = resourceRoot.relativize(changelogFile.toPath()).toString();
+        List<Path> resourceRoots;
+        String relativeChangelog;
+        if (searchPaths.isEmpty()) {
+            // Use the directory containing the changelog as the resource root,
+            // so that relative <include> paths resolve correctly.
+            Path changelogDirectory = changelogFile.getParentFile().toPath();
+            resourceRoots = List.of(changelogDirectory);
+            relativeChangelog = changelogDirectory.relativize(changelogFile.toPath()).toString();
+        } else {
+            resourceRoots = realDirectories(searchPaths);
+            relativeChangelog = pathRelativeToFirstRootContaining(
+                    changelogFile.toPath().toRealPath(), resourceRoots, searchPaths);
+        }
 
-        ResourceAccessor resourceAccessor = new DirectoryResourceAccessor(resourceRoot);
+        ResourceAccessor resourceAccessor = resourceAccessorOver(resourceRoots);
 
         // Use an offline PostgreSQL connection so Liquibase can generate SQL
         // without requiring an actual database.
@@ -133,6 +230,16 @@ public class LiquibaseBridge {
                     entry.xml_file = changelogPath;
                 }
 
+                if (searchPaths.isEmpty()) {
+                    entry.fileOnDisk = resolvedOrNull(resourceRoots.get(0), entry.xml_file);
+                } else {
+                    int root = indexOfRootHolding(entry.xml_file, resourceAccessor, resourceRoots);
+                    if (root >= 0) {
+                        entry.search_path = searchPaths.get(root);
+                        entry.fileOnDisk = resourceRoots.get(root).resolve(entry.xml_file);
+                    }
+                }
+
                 // Liquibase does not expose the XML line number directly in all versions,
                 // so we default to 1 if unavailable. The Rust side handles this gracefully.
                 entry.xml_line = 1;
@@ -153,9 +260,79 @@ public class LiquibaseBridge {
                 + " changeset(s) skipped due to SQL generation errors");
         }
 
-        resolveXmlLineNumbers(entries, resourceRoot);
+        resolveXmlLineNumbers(entries);
 
         return entries;
+    }
+
+    private static List<Path> realDirectories(List<String> searchPaths) throws IOException {
+        List<Path> directories = new ArrayList<>();
+        for (String searchPath : searchPaths) {
+            Path directory = Path.of(searchPath);
+            if (!Files.isDirectory(directory)) {
+                throw new IllegalArgumentException(
+                        "Search path is not a directory: " + directory.toAbsolutePath());
+            }
+            directories.add(directory.toRealPath());
+        }
+        return directories;
+    }
+
+    /**
+     * Liquibase resource paths use forward slashes on every platform.
+     */
+    private static String pathRelativeToFirstRootContaining(
+            Path changelog, List<Path> resourceRoots, List<String> searchPaths) {
+        for (Path root : resourceRoots) {
+            if (changelog.startsWith(root)) {
+                return root.relativize(changelog).toString().replace(File.separatorChar, '/');
+            }
+        }
+        throw new IllegalArgumentException("Changelog file " + changelog
+                + " is not under any search path: " + String.join(", ", searchPaths));
+    }
+
+    private static Path resolvedOrNull(Path root, String file) {
+        try {
+            return root.resolve(file);
+        } catch (InvalidPathException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The root Liquibase's own lookup finds the file in, so the answer is the
+     * file Liquibase read, or -1 when the lookup finds nothing.
+     */
+    private static int indexOfRootHolding(
+            String file, ResourceAccessor resourceAccessor, List<Path> resourceRoots) {
+        try {
+            List<Resource> found = resourceAccessor.getAll(file);
+            if (found == null || found.isEmpty()) {
+                return -1;
+            }
+            Path onDisk = Path.of(found.get(0).getUri()).normalize();
+            for (int i = 0; i < resourceRoots.size(); i++) {
+                if (resourceRoots.get(i).resolve(file).normalize().equals(onDisk)) {
+                    return i;
+                }
+            }
+            return -1;
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private static ResourceAccessor resourceAccessorOver(List<Path> resourceRoots)
+            throws IOException {
+        if (resourceRoots.size() == 1) {
+            return new DirectoryResourceAccessor(resourceRoots.get(0));
+        }
+        List<ResourceAccessor> accessors = new ArrayList<>();
+        for (Path root : resourceRoots) {
+            accessors.add(new DirectoryResourceAccessor(root));
+        }
+        return new CompositeResourceAccessor(accessors);
     }
 
     /**
@@ -163,7 +340,7 @@ public class LiquibaseBridge {
      * for changeset ID attributes. Falls back to line 1 if the file cannot be read
      * or the changeset ID is not found.
      */
-    static void resolveXmlLineNumbers(List<ChangesetEntry> entries, Path resourceRoot) {
+    static void resolveXmlLineNumbers(List<ChangesetEntry> entries) {
         // Group entries by xml_file to avoid re-reading the same file
         Map<String, List<ChangesetEntry>> byFile = new HashMap<>();
         for (ChangesetEntry entry : entries) {
@@ -171,7 +348,10 @@ public class LiquibaseBridge {
         }
 
         for (Map.Entry<String, List<ChangesetEntry>> group : byFile.entrySet()) {
-            Path filePath = resourceRoot.resolve(group.getKey());
+            Path filePath = group.getValue().get(0).fileOnDisk;
+            if (filePath == null) {
+                continue;
+            }
             List<String> lines;
             try {
                 lines = Files.readAllLines(filePath);
@@ -201,6 +381,8 @@ public class LiquibaseBridge {
         String author;
         String sql;
         String xml_file;
+        String search_path;
+        transient Path fileOnDisk;
         int xml_line;
         boolean run_in_transaction;
     }

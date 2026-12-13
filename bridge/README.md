@@ -71,6 +71,14 @@ You can also invoke it directly for testing:
 java -jar tools/liquibase-bridge.jar --changelog db/changelog/changelog-master.xml
 ```
 
+Includes resolve relative to the changelog's directory. When they are written relative to a resource root (the Spring Boot layout), pass each root with `--search-path`; `xml_file` is then relative to a root, and `search_path` names the root the file was found in (`null` when none has it). An argument the bridge does not know, or one without its value, is an error (exit 2):
+
+```bash
+java -jar tools/liquibase-bridge.jar \
+  --changelog src/main/resources/db/changelog/db.changelog-master.yaml \
+  --search-path src/main/resources
+```
+
 ## How it works
 
 1. Initializes Liquibase with an **offline PostgreSQL connection** (no actual database required).

@@ -32,8 +32,12 @@ mod paths;
 use pg_migration_lint::config::{
     FailOn, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
 };
+use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
+use pg_migration_lint::input::liquibase_search_paths::{
+    locate_changelog, unusable_by_update_sql, unusable_search_path,
+};
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
@@ -484,8 +488,11 @@ fn lint_history_counting_files(
         let comparable = comparable_changed_file(changed_file);
         if !matched_changed_files.contains(&comparable)
             && unmatched_changed_files.insert(comparable)
-            && let Some(warning) =
-                changed_files::unmatched_changed_file_warning(changed_file, &config.migrations)
+            && let Some(warning) = changed_files::unmatched_changed_file_warning(
+                changed_file,
+                &config.migrations,
+                &config.liquibase.search_paths,
+            )
         {
             eprintln!("{warning}");
         }
@@ -754,6 +761,9 @@ fn print_config_validation(config: &Config) -> Result<bool> {
             println!("  migrations path: found ({})", path.display());
         }
     }
+    if needs_changelog_files {
+        check_liquibase_search_paths(config, &mut errors);
+    }
 
     if config.migrations.strategy == "liquibase" {
         check_liquibase_tools(&config.liquibase, &mut errors);
@@ -777,6 +787,55 @@ fn print_config_validation(config: &Config) -> Result<bool> {
         "configuration validation failed with {} error(s)",
         errors.len()
     );
+}
+
+/// Prints whether each `liquibase.search_paths` entry is a directory, and
+/// adds to `errors` each one that is not and each changelog file of
+/// `migrations.paths` that none of them contains. An entry with a comma in
+/// its path is an error under `strategy = "update-sql"`, where the run fails
+/// on it, and a printed note under `"auto"`, where the run fails on it only
+/// when the bridge does not load the changelog.
+fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
+    let search_paths = &config.liquibase.search_paths;
+    if search_paths.is_empty() {
+        return;
+    }
+
+    let mut every_root_is_usable = true;
+    for root in search_paths {
+        if let Some(message) = unusable_by_update_sql(root) {
+            match config.liquibase.strategy.as_str() {
+                "update-sql" => errors.push(message),
+                "auto" => println!(
+                    "  liquibase search path: usable by the bridge only, a comma separates \
+                     search paths for update-sql ({})",
+                    root.display()
+                ),
+                _ => {}
+            }
+        }
+        match unusable_search_path(root) {
+            None => println!("  liquibase search path: found ({})", root.display()),
+            Some(message) => {
+                println!("  liquibase search path: NOT usable ({})", root.display());
+                errors.push(message);
+                every_root_is_usable = false;
+            }
+        }
+    }
+    if !every_root_is_usable {
+        return;
+    }
+
+    for changelog in config.migrations.paths.iter().filter(|path| path.is_file()) {
+        if let Err(LoadError::Config { message }) = locate_changelog(changelog, search_paths) {
+            println!(
+                "  migrations path: NOT under a liquibase search path ({})",
+                changelog.display()
+            );
+            errors.push(message);
+        }
+    }
 }
 
 /// Prints whether the bridge JAR, the Liquibase binary and the properties

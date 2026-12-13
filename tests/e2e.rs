@@ -9,9 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use strum::VariantArray;
 
-/// Locate the compiled binary built by `cargo test`.
+/// Locate the compiled binary built by `cargo test`. A nextest archive run
+/// on another machine names it at run time; the path compiled in is the
+/// build machine's.
 fn binary_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint"))
+    std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
 }
 
 /// Root of the test fixtures directory.
@@ -1836,6 +1840,147 @@ fn validate_config_checks_the_changelog_path_of_the_liquibase_strategy() {
         stderr.contains("Error: migrations path not found: "),
         "stderr: {stderr}"
     );
+}
+
+fn validate_liquibase_config_with_search_paths(tmp: &Path, search_paths_toml: &str) -> Output {
+    let resources = tmp.join("src/main/resources/db/changelog");
+    std::fs::create_dir_all(&resources).expect("create resources");
+    std::fs::write(resources.join("master.yaml"), "databaseChangeLog: []\n")
+        .expect("write changelog");
+    let config_path = tmp.join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"src/main/resources/db/changelog/master.yaml\"]\n\
+             strategy = \"liquibase\"\n[liquibase]\nsearch_paths = {search_paths_toml}\n"
+        ),
+    )
+    .expect("write config");
+    run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--validate-config",
+    ])
+}
+
+#[test]
+fn validate_config_passes_when_a_liquibase_search_path_contains_the_changelog() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output =
+        validate_liquibase_config_with_search_paths(tmp.path(), r#"["src/main/resources"]"#);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("liquibase search path: found ("),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_config_exits_2_and_names_a_missing_liquibase_search_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output =
+        validate_liquibase_config_with_search_paths(tmp.path(), r#"["src/main/resorces"]"#);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: liquibase.search_paths entry not found: {}",
+        tmp.path().join("src/main/resorces").display()
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_config_exits_2_when_no_liquibase_search_path_contains_the_changelog() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("src/test/resources")).expect("create root");
+
+    let output =
+        validate_liquibase_config_with_search_paths(tmp.path(), r#"["src/test/resources"]"#);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("is not under any liquibase.search_paths entry"),
+        "stderr: {stderr}"
+    );
+}
+
+fn validate_config_with_a_comma_in_the_search_path(liquibase_strategy: &str) -> Output {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("resources,shared");
+    std::fs::create_dir_all(&root).expect("create root");
+    std::fs::write(root.join("master.yaml"), "databaseChangeLog: []\n").expect("write changelog");
+    let config_path = tmp.path().join("pg-migration-lint.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[migrations]\npaths = [\"resources,shared/master.yaml\"]\nstrategy = \"liquibase\"\n\
+             [liquibase]\nsearch_paths = [\"resources,shared\"]\n\
+             strategy = \"{liquibase_strategy}\"\nbinary_path = \"pg-migration-lint.toml\"\n\
+             bridge_jar_path = \"pg-migration-lint.toml\"\n"
+        ),
+    )
+    .expect("write config");
+    run_lint(&[
+        "--config",
+        &config_path.to_string_lossy(),
+        "--validate-config",
+    ])
+}
+
+#[test]
+fn validate_config_exits_2_for_a_search_path_with_a_comma_under_update_sql() {
+    let output = validate_config_with_a_comma_in_the_search_path("update-sql");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Error: liquibase.search_paths entry contains a comma, which liquibase update-sql \
+             reads as a separator between search paths: "
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_config_passes_with_a_note_for_a_search_path_with_a_comma_under_auto() {
+    let output = validate_config_with_a_comma_in_the_search_path("auto");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("liquibase search path: usable by the bridge only"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_config_passes_for_a_search_path_with_a_comma_under_bridge() {
+    let output = validate_config_with_a_comma_in_the_search_path("bridge");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(!stdout.contains("comma"), "stdout: {stdout}");
+}
+
+#[test]
+fn liquibase_search_paths_that_is_not_an_array_is_a_config_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = validate_liquibase_config_with_search_paths(tmp.path(), r#""src/main/resources""#);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("search_paths"), "stderr: {stderr}");
 }
 
 #[test]

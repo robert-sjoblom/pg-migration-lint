@@ -678,4 +678,366 @@ mod tests {
 
         assert_units_hold_only_forward_sql(raw_units);
     }
+
+    const SEARCH_PATH_FIXTURE_FILES: [&str; 5] = [
+        "shared-changelogs/db/migration/002b-create-payments.sql",
+        "src/main/resources/db/changelog/db.changelog-master.yaml",
+        "src/main/resources/db/changelog/001-create-accounts.sql",
+        "src/main/resources/db/migration/002-create-invoices.sql",
+        "src/main/resources/db/migration/003-index-invoices-account.sql",
+    ];
+
+    fn copy_of_search_path_fixture_with_config(liquibase_section: &str) -> tempfile::TempDir {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repos/liquibase-search-path");
+        let repo = tempfile::tempdir().expect("tempdir");
+        for file in SEARCH_PATH_FIXTURE_FILES {
+            let target = repo.path().join(file);
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("create dirs");
+            std::fs::copy(fixture.join(file), target).expect("copy fixture file");
+        }
+        std::fs::write(
+            repo.path().join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\n\
+                 paths = [\"src/main/resources/db/changelog/db.changelog-master.yaml\"]\n\
+                 strategy = \"liquibase\"\n\
+                 [liquibase]\n{liquibase_section}"
+            ),
+        )
+        .expect("write config");
+        repo
+    }
+
+    fn bridge_with_search_path() -> String {
+        format!(
+            "strategy = \"bridge\"\nbridge_jar_path = {:?}\nsearch_paths = [\"src/main/resources\"]\n",
+            bridge_jar_path()
+        )
+    }
+
+    fn updatesql_with_search_path() -> String {
+        format!(
+            "strategy = \"update-sql\"\nbinary_path = {:?}\nsearch_paths = [\"src/main/resources\"]\n",
+            liquibase_binary_path()
+        )
+    }
+
+    /// The linter binary. A nextest archive run on another machine names it
+    /// at run time; the path compiled in is the build machine's.
+    fn lint_binary() -> std::path::PathBuf {
+        std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
+    }
+
+    fn run_lint_in(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new(lint_binary())
+            .args(args)
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(repo)
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    /// The rule and file of each finding of a text report, whose headings
+    /// read `SEVERITY RULE path:line`.
+    fn reported_rules_and_files(output: &std::process::Output) -> Vec<(String, String)> {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .map(|heading| {
+                let mut parts = heading.splitn(3, ' ');
+                let rule = parts.nth(1).expect("rule");
+                let location = parts.next().expect("location");
+                let (path, _line) = location.rsplit_once(':').expect("path:line");
+                (rule.to_string(), path.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_bridge_search_path_changed_file_under_the_resource_root_is_the_only_file_linted() {
+        let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
+        let changed = "src/main/resources/db/changelog/001-create-accounts.sql";
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [("PGM101".to_string(), changed.to_string())]
+        );
+    }
+
+    #[test]
+    fn test_bridge_search_path_file_of_an_include_all_is_reported_by_its_path_on_disk() {
+        let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
+        let changed = "src/main/resources/db/migration/003-index-invoices-account.sql";
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [("PGM001".to_string(), changed.to_string())]
+        );
+    }
+
+    #[test]
+    fn test_bridge_search_path_every_file_is_reported_by_its_path_on_disk() {
+        let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
+
+        let output = run_lint_in(repo.path(), &[]);
+
+        let files: HashSet<String> = reported_rules_and_files(&output)
+            .into_iter()
+            .map(|(_rule, file)| file)
+            .collect();
+        assert!(
+            !files.is_empty()
+                && files
+                    .iter()
+                    .all(|file| SEARCH_PATH_FIXTURE_FILES.contains(&file.as_str())),
+            "{files:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_without_search_paths_cannot_load_includes_relative_to_the_resource_root() {
+        let repo = copy_of_search_path_fixture_with_config(&format!(
+            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+            bridge_jar_path()
+        ));
+
+        let output = run_lint_in(repo.path(), &[]);
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Bridge JAR exited with status"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_updatesql_search_path_changed_file_under_the_resource_root_is_the_only_file_linted() {
+        let repo = copy_of_search_path_fixture_with_config(&updatesql_with_search_path());
+        let changed = "src/main/resources/db/changelog/001-create-accounts.sql";
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [("PGM101".to_string(), changed.to_string())]
+        );
+    }
+
+    #[test]
+    fn test_updatesql_search_path_file_of_an_include_all_is_reported_by_its_path_on_disk() {
+        let repo = copy_of_search_path_fixture_with_config(&updatesql_with_search_path());
+        let changed = "src/main/resources/db/migration/003-index-invoices-account.sql";
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [("PGM001".to_string(), changed.to_string())]
+        );
+    }
+
+    fn files_loaded_from_two_search_paths(strategy: &str) -> Vec<PathBuf> {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repos/liquibase-search-path");
+        let config = pg_migration_lint::config::LiquibaseConfig {
+            bridge_jar_path: Some(bridge_jar_path()),
+            binary_path: Some(liquibase_binary_path()),
+            properties_file: None,
+            search_paths: vec![
+                fixture.join("src/main/resources"),
+                fixture.join("shared-changelogs"),
+            ],
+            strategy: strategy.to_string(),
+        };
+        let master = fixture.join("src/main/resources/db/changelog/db.changelog-master.yaml");
+
+        pg_migration_lint::input::liquibase_bridge::load_liquibase(&config, &[master])
+            .expect("Failed to load the fixture from two search paths")
+            .into_iter()
+            .map(|unit| {
+                unit.source_file
+                    .strip_prefix(&fixture)
+                    .expect("a file of the fixture")
+                    .to_path_buf()
+            })
+            .collect()
+    }
+
+    const INCLUDE_ALL_MERGED_OVER_TWO_SEARCH_PATHS: [&str; 4] = [
+        "src/main/resources/db/changelog/001-create-accounts.sql",
+        "src/main/resources/db/migration/002-create-invoices.sql",
+        "shared-changelogs/db/migration/002b-create-payments.sql",
+        "src/main/resources/db/migration/003-index-invoices-account.sql",
+    ];
+
+    #[test]
+    fn test_bridge_include_all_over_two_search_paths_is_merged_and_each_file_is_under_its_own() {
+        assert_eq!(
+            files_loaded_from_two_search_paths("bridge"),
+            INCLUDE_ALL_MERGED_OVER_TWO_SEARCH_PATHS.map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn test_updatesql_include_all_over_two_search_paths_is_merged_and_each_file_is_under_its_own() {
+        assert_eq!(
+            files_loaded_from_two_search_paths("update-sql"),
+            INCLUDE_ALL_MERGED_OVER_TWO_SEARCH_PATHS.map(PathBuf::from)
+        );
+    }
+
+    fn lint_with_one_file_in_both_search_paths(strategy_and_tool: &str) -> std::process::Output {
+        let repo = copy_of_search_path_fixture_with_config(&format!(
+            "{strategy_and_tool}search_paths = [\"src/main/resources\", \"shared-changelogs\"]\n"
+        ));
+        let duplicate = repo
+            .path()
+            .join("shared-changelogs/db/changelog/001-create-accounts.sql");
+        std::fs::create_dir_all(duplicate.parent().expect("parent")).expect("create dirs");
+        std::fs::copy(
+            repo.path()
+                .join("src/main/resources/db/changelog/001-create-accounts.sql"),
+            duplicate,
+        )
+        .expect("copy duplicate");
+
+        run_lint_in(repo.path(), &[])
+    }
+
+    const TWO_SEARCH_PATHS: &str =
+        "search_paths = [\"src/main/resources\", \"shared-changelogs\"]\n";
+
+    #[test]
+    fn test_bridge_changed_file_in_the_second_search_path_is_the_only_file_linted() {
+        let repo = copy_of_search_path_fixture_with_config(&format!(
+            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}",
+            bridge_jar_path()
+        ));
+        let changed = "shared-changelogs/db/migration/002b-create-payments.sql";
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [("PGM101".to_string(), changed.to_string())]
+        );
+    }
+
+    fn lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(
+        strategy_and_tool: &str,
+    ) -> std::process::Output {
+        let repo = copy_of_search_path_fixture_with_config(&format!(
+            "{strategy_and_tool}{TWO_SEARCH_PATHS}"
+        ));
+        let duplicate = repo
+            .path()
+            .join("shared-changelogs/db/changelog/001-create-accounts.sql");
+        std::fs::create_dir_all(duplicate.parent().expect("parent")).expect("create dirs");
+        std::fs::write(
+            duplicate,
+            "--liquibase formatted sql\n\n--changeset dev:001-create-accounts\n\
+             CREATE TABLE accounts (id bigint PRIMARY KEY);\n",
+        )
+        .expect("write duplicate");
+
+        std::process::Command::new(lint_binary())
+            .args(["--changed-files", ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH])
+            .args(["--format", "text", "--fail-on", "none"])
+            .env("LIQUIBASE_DUPLICATE_FILE_MODE", "WARN")
+            .current_dir(repo.path())
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    const ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH: &str =
+        "src/main/resources/db/changelog/001-create-accounts.sql";
+
+    #[test]
+    fn test_bridge_duplicate_file_mode_warn_lints_the_file_of_the_first_search_path() {
+        let output = lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(&format!(
+            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+            bridge_jar_path()
+        ));
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [(
+                "PGM101".to_string(),
+                ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH.to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_updatesql_duplicate_file_mode_warn_lints_the_file_of_the_first_search_path() {
+        let output = lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(&format!(
+            "strategy = \"update-sql\"\nbinary_path = {:?}\n",
+            liquibase_binary_path()
+        ));
+
+        assert_eq!(
+            reported_rules_and_files(&output),
+            [(
+                "PGM101".to_string(),
+                ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH.to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_bridge_file_found_in_two_search_paths_is_refused() {
+        let output = lint_with_one_file_in_both_search_paths(&format!(
+            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+            bridge_jar_path()
+        ));
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("001-create-accounts.sql"),
+            "{output:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("older than this release"),
+            "a bridge that read the search paths is not suspected of being an older JAR: {output:?}"
+        );
+    }
+
+    #[test]
+    fn test_updatesql_file_found_in_two_search_paths_is_refused() {
+        let output = lint_with_one_file_in_both_search_paths(&format!(
+            "strategy = \"update-sql\"\nbinary_path = {:?}\n",
+            liquibase_binary_path()
+        ));
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("001-create-accounts.sql"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_jar_rejects_an_argument_it_does_not_know() {
+        let output = std::process::Command::new("java")
+            .arg("-jar")
+            .arg(bridge_jar_path())
+            .args(["--changelog", "master.xml", "--resource-root", "src"])
+            .output()
+            .expect("failed to execute java");
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("Error: unknown argument '--resource-root'"),
+            "{output:?}"
+        );
+    }
 }

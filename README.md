@@ -208,7 +208,7 @@ Default config file: `pg-migration-lint.toml` in the working directory. Override
 
 If no config file is found at the default path, the tool uses built-in defaults and prints a warning.
 
-Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `output.dir`, and a `liquibase.binary_path` that contains a directory) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
+Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `liquibase.search_paths`, `output.dir`, and a `liquibase.binary_path` that contains a directory) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
 
 A section or key the tool does not know, such as `disable` for `disabled`, is an error: the tool exits 2 and names the config file, the key, its line, its section and the keys that section accepts. A key written in the wrong section gets a pointer to the section that has it.
 
@@ -289,6 +289,17 @@ binary_path = "/usr/local/bin/liquibase"
 # Path to a liquibase properties file (passed as --defaults-file to the CLI).
 # Default: none
 # properties_file = "liquibase.properties"
+
+# Resource roots of the changelogs, for includes written relative to the
+# classpath (the Spring Boot layout): a master at
+# src/main/resources/db/changelog/master.yaml that includes
+# "db/changelog/001.sql". Each migrations.paths entry must be under one of
+# them, and includes resolve against all of them. Findings and --changed-files
+# keep using the paths of the files on disk. Leave it out when includes are
+# relative to the master changelog's directory. With "update-sql" a root
+# with a comma in its path is a config error.
+# Default: [] (the directory of each master changelog)
+# search_paths = ["src/main/resources"]
 
 # Liquibase processing strategy.
 #   "auto" - tries bridge -> update-sql in order
@@ -464,8 +475,10 @@ With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liqui
 - `[liquibase] strategy = "bridge"` and the JAR is missing
 - `[liquibase] strategy = "update-sql"` and the binary cannot be found
 - a configured `properties_file` is missing, whatever the `[liquibase]` strategy
+- a `search_paths` entry is missing or is not a directory, or a changelog file of `migrations.paths` is under none of them (an empty entry, `""`, is rejected when the config is read)
+- `[liquibase] strategy = "update-sql"` and a `search_paths` entry has a comma in its path (under `"auto"` this is only reported)
 
-With the default `[liquibase] strategy = "auto"`, a missing JAR or binary is only reported, and the exit code is 0 even when both are missing. It does not check that `migrations.paths` exist.
+With the default `[liquibase] strategy = "auto"`, a missing JAR or binary is only reported, and the exit code is 0 even when both are missing.
 
 `github-review` is the subcommand behind the [GitHub Action](#github-action). It reads the pull request from the GitHub Actions environment, or from its own options:
 

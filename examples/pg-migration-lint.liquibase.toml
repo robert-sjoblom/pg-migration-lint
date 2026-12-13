@@ -31,6 +31,11 @@ binary_path = "liquibase"
 # Uncomment if you use a liquibase.properties file:
 # properties_file = "liquibase.properties"
 
+# Uncomment when changelog includes are written relative to the classpath
+# (the Spring Boot layout), and point `paths` above at the real master, e.g.
+# "src/main/resources/db/changelog/db.changelog-master.yaml":
+# search_paths = ["src/main/resources"]
+
 [output]
 # Write a SARIF report for GitHub Code Scanning. Without this key the
 # findings are printed as text and no report file is written.

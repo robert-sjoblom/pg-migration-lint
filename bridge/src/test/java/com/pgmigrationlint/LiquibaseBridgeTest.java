@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.net.URISyntaxException;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
@@ -215,5 +216,171 @@ class LiquibaseBridgeTest {
         // skip-2 is skipped, but skip-1 and skip-3 should have correct lines
         assertEquals(7, lineById.get("skip-1"), "skip-1 starts at line 7");
         assertEquals(22, lineById.get("skip-3"), "skip-3 starts at line 22");
+    }
+
+    private static Path springBootLayoutResourceRoot() {
+        // Maven CWD is bridge/, so parent is the project root
+        return Paths.get("").toAbsolutePath().getParent()
+            .resolve("tests/fixtures/repos/liquibase-search-path/src/main/resources");
+    }
+
+    private static String springBootLayoutMaster() {
+        return springBootLayoutResourceRoot()
+            .resolve("db/changelog/db.changelog-master.yaml").toString();
+    }
+
+    @Test
+    void includesRelativeToTheSearchPathResolveAndAreReportedRelativeToIt() throws Exception {
+        List<LiquibaseBridge.ChangesetEntry> entries = LiquibaseBridge.processChangelog(
+            springBootLayoutMaster(), List.of(springBootLayoutResourceRoot().toString()));
+
+        Map<String, String> fileById = entries.stream()
+            .collect(Collectors.toMap(e -> e.changeset_id, e -> e.xml_file));
+
+        assertEquals(Map.of(
+            "001-create-accounts", "db/changelog/001-create-accounts.sql",
+            "002-create-invoices", "db/migration/002-create-invoices.sql",
+            "003-index-invoices-account", "db/migration/003-index-invoices-account.sql"
+        ), fileById);
+    }
+
+    @Test
+    void changelogIsFoundUnderTheSecondOfTwoSearchPaths() throws Exception {
+        String rootWithoutTheChangelog = Paths.get(fixturePath("include-directive.xml"))
+            .getParent().toString();
+
+        List<LiquibaseBridge.ChangesetEntry> entries = LiquibaseBridge.processChangelog(
+            springBootLayoutMaster(),
+            List.of(rootWithoutTheChangelog, springBootLayoutResourceRoot().toString()));
+
+        assertEquals(3, entries.size());
+    }
+
+    @Test
+    void includesRelativeToTheResourceRootFailWithoutASearchPath() {
+        assertThrows(Exception.class, () ->
+            LiquibaseBridge.processChangelog(springBootLayoutMaster()));
+    }
+
+    @Test
+    void changelogOutsideEverySearchPathThrowsNamingTheSearchPaths() throws Exception {
+        String searchPath = springBootLayoutResourceRoot().toString();
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () ->
+            LiquibaseBridge.processChangelog(
+                fixturePath("basic-create-table.xml"), List.of(searchPath)));
+
+        assertTrue(thrown.getMessage().contains("is not under any search path: " + searchPath),
+            thrown.getMessage());
+    }
+
+    @Test
+    void searchPathThatIsNotADirectoryThrows() {
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () ->
+            LiquibaseBridge.processChangelog(
+                springBootLayoutMaster(), List.of("/nonexistent/resources")));
+
+        assertTrue(thrown.getMessage().contains("Search path is not a directory"),
+            thrown.getMessage());
+    }
+
+    @Test
+    void eachEntryNamesTheSearchPathItsFileWasFoundInAsGiven() throws Exception {
+        String rootWithoutChangelogs = Paths.get(fixturePath("include-directive.xml"))
+            .getParent().toString();
+        String resourceRoot = springBootLayoutResourceRoot().toString();
+
+        List<LiquibaseBridge.ChangesetEntry> entries = LiquibaseBridge.processChangelog(
+            springBootLayoutMaster(), List.of(rootWithoutChangelogs, resourceRoot));
+
+        assertEquals(3, entries.size());
+        for (LiquibaseBridge.ChangesetEntry entry : entries) {
+            assertEquals(resourceRoot, entry.search_path, entry.xml_file);
+        }
+    }
+
+    @Test
+    void outputWithoutSearchPathsHasNoSearchPathKey() throws Exception {
+        List<LiquibaseBridge.ChangesetEntry> entries =
+            LiquibaseBridge.processChangelog(fixturePath("basic-create-table.xml"));
+
+        assertFalse(LiquibaseBridge.toJson(entries, false).contains("search_path"));
+    }
+
+    @Test
+    void entryWhoseFileNoSearchPathHasIsWrittenWithANullSearchPath() {
+        LiquibaseBridge.ChangesetEntry entry = new LiquibaseBridge.ChangesetEntry();
+        entry.changeset_id = "1";
+        entry.xml_file = "logical/name.xml";
+
+        String json = LiquibaseBridge.toJson(List.of(entry), true);
+
+        assertTrue(json.contains("\"search_path\": null"), json);
+    }
+
+    @Test
+    void unknownArgumentIsRejected() {
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () ->
+            LiquibaseBridge.Arguments.parse(
+                new String[] {"--changelog", "master.xml", "--resource-root", "src"}));
+
+        assertEquals("unknown argument '--resource-root'", thrown.getMessage());
+    }
+
+    @Test
+    void optionWithoutItsValueIsRejected() {
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () ->
+            LiquibaseBridge.Arguments.parse(
+                new String[] {"--changelog", "master.xml", "--search-path"}));
+
+        assertEquals("--search-path needs a value", thrown.getMessage());
+    }
+
+    @Test
+    void missingChangelogArgumentIsRejected() {
+        assertThrows(IllegalArgumentException.class, () ->
+            LiquibaseBridge.Arguments.parse(new String[] {"--search-path", "src"}));
+    }
+
+    @Test
+    void changelogAndEverySearchPathAreParsedInOrder() {
+        LiquibaseBridge.Arguments arguments = LiquibaseBridge.Arguments.parse(new String[] {
+            "--search-path", "first", "--changelog", "master.xml", "--search-path", "second"});
+
+        assertEquals("master.xml", arguments.changelogPath);
+        assertEquals(List.of("first", "second"), arguments.searchPaths);
+    }
+
+    @Test
+    void entriesFromTwoSearchPathsEachNameTheirOwn() throws Exception {
+        String mainRoot = springBootLayoutResourceRoot().toString();
+        String sharedRoot = springBootLayoutResourceRoot()
+            .resolve("../../../shared-changelogs").normalize().toString();
+
+        List<LiquibaseBridge.ChangesetEntry> entries = LiquibaseBridge.processChangelog(
+            springBootLayoutMaster(), List.of(mainRoot, sharedRoot));
+
+        Map<String, String> searchPathById = entries.stream()
+            .collect(Collectors.toMap(e -> e.changeset_id, e -> e.search_path));
+
+        assertEquals(Map.of(
+            "001-create-accounts", mainRoot,
+            "002-create-invoices", mainRoot,
+            "002b-create-payments", sharedRoot,
+            "003-index-invoices-account", mainRoot
+        ), searchPathById);
+    }
+
+    @Test
+    void changesetRecordedUnderALogicalFilePathHasNoSearchPath() throws Exception {
+        String changelog = fixturePath("logical-file-path.xml");
+        String searchPath = Paths.get(changelog).getParent().toString();
+
+        List<LiquibaseBridge.ChangesetEntry> entries =
+            LiquibaseBridge.processChangelog(changelog, List.of(searchPath));
+
+        assertEquals(1, entries.size());
+        assertEquals("logical/name.xml", entries.get(0).xml_file);
+        assertNull(entries.get(0).search_path);
     }
 }
