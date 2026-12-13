@@ -22,9 +22,9 @@ CREATE TABLE legacy_ids (
     label text
 );
 
--- PGM107: integer primary key
+-- PGM107: integer primary key fed by a sequence
 CREATE TABLE small_ids (
-    id integer PRIMARY KEY,
+    id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name text NOT NULL
 );
 

@@ -601,6 +601,10 @@ pub struct ColumnState {
     pub nullable: bool,
     pub has_default: bool,
     pub default_expr: Option<DefaultExpr>, // Reuses the IR type
+    /// True for a column declared `GENERATED { ALWAYS | BY DEFAULT } AS
+    /// IDENTITY` when it was created. `ALTER COLUMN ... ADD GENERATED ... AS
+    /// IDENTITY` and `DROP IDENTITY` are not modelled and leave it as it was.
+    pub is_identity: bool,
 }
 
 #[derive(Debug, Clone)]

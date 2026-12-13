@@ -43,7 +43,7 @@ The linter has not seen 'orders' created in the migration history: it assumes th
 The linter knows nothing of such a table's columns, indexes or constraints, which shows in three ways:
 
 - Rules that report a statement unless the schema shows it is safe report it: PGM005 and PGM013 cannot see a validated `CHECK`, PGM007 cannot see the old column type, and PGM501 cannot see a covering index.
-- Rules that report what the schema shows a statement breaks have nothing to report: PGM002, PGM010, PGM011, PGM508, and `USING INDEX` in PGM016, PGM017 and PGM107.
+- Rules that report what the schema shows a statement breaks have nothing to report: PGM002, PGM010, PGM011, PGM508, `USING INDEX` in PGM016 and PGM017, and PGM107 for a key column the statement does not add itself.
 - A table created where the linter cannot see it, in a `DO` block or by a function the migration calls, looks the same as one created before the history starts.
 
 When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
@@ -1003,11 +1003,12 @@ CREATE TABLE events (id bigint PRIMARY KEY, payload jsonb NOT NULL);
 
 **Severity**: Major
 
-Detects primary key columns that use `integer` (`int4`) or `smallint` (`int2`) instead of `bigint` (`int8`). High-write tables routinely exhaust the ~2.1 billion (`integer`) or ~32 000 (`smallint`) limit. Migrating to `bigint` later requires an ACCESS EXCLUSIVE lock and full table rewrite.
+Detects a single-column primary key of type `integer` (`int4`) or `smallint` (`int2`) that PostgreSQL fills from a sequence: a `serial` or `smallserial` column, an identity column (`GENERATED ... AS IDENTITY`), or a column whose default is `nextval(...)`. The sequence only counts up, so a table with many inserts reaches the ~2.1 billion (`integer`) or ~32 000 (`smallint`) limit, and every insert fails from then on. Migrating to `bigint` at that point requires an ACCESS EXCLUSIVE lock and a full table rewrite.
 
 **Example** (flagged):
 ```sql
-CREATE TABLE orders (id integer PRIMARY KEY);
+CREATE TABLE orders (id serial PRIMARY KEY);
+CREATE TABLE invoices (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
 ```
 
 **Fix**:
@@ -1017,7 +1018,11 @@ CREATE TABLE orders (
 );
 ```
 
-`ALTER TABLE ... ADD PRIMARY KEY` reads the column types as they stand just before the statement, so a column added or retyped earlier in the same migration counts with its new type. With `USING INDEX`, the key columns are the index's; the columns of an index that belongs to another table in the table's schema are read as the table's own, although PostgreSQL rejects the statement.
+An integer key that no sequence feeds is not reported, because its values come from somewhere else and it cannot run out by itself: a tenant id, a hand-numbered lookup table (`id integer PRIMARY KEY`), a key that is also a foreign key.
+
+`ALTER TABLE ... ADD PRIMARY KEY` reads the column as it stands just before the statement, so a column added, retyped or given a default earlier in the same migration counts as that leaves it. A column the statement itself adds (`ADD COLUMN id serial PRIMARY KEY`, or `ADD COLUMN id serial, ADD PRIMARY KEY (id)`), retypes or gives a default counts as the statement leaves it, wherever in the statement the key is written. With `USING INDEX`, the key column is the index's; the column of an index that belongs to another table in the table's schema is read as the table's own, although PostgreSQL rejects the statement.
+
+Not reported, although the key can run out: a primary key of several columns with an `integer` or `smallint` member that a sequence fills (the shape a partitioned table forces, as its key must include the partition key), a column made an identity column with `ALTER COLUMN ... ADD GENERATED ... AS IDENTITY`, a `nextval(...)` default set after the primary key was added, and a default that wraps `nextval(...)` in another expression.
 
 ---
 

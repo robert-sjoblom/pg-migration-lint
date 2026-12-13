@@ -323,6 +323,7 @@ impl TableBuilder {
             nullable,
             has_default: false,
             default_expr: None,
+            is_identity: false,
         });
         self
     }
@@ -341,6 +342,7 @@ impl TableBuilder {
             nullable,
             has_default: true,
             default_expr: Some(default),
+            is_identity: false,
         });
         self
     }
