@@ -1,5 +1,6 @@
--- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) VIRTUAL succeeds on a table with rows when expr is not NULL for any row, and does not rewrite the table (PGM008)
+-- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) VIRTUAL succeeds on a table with rows when expr is not NULL for any row, and does not rewrite the table (PGM006, PGM008)
 -- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) VIRTUAL fails (23502) when expr is NULL for a row
+-- @claim: CREATE INDEX on a virtual generated column fails (0A000)
 -- @min_version: 18
 
 SELECT rewrite_trap_setup();
@@ -26,6 +27,12 @@ EXCEPTION WHEN not_null_violation THEN
     PERFORM assert_true(true, 'A NOT NULL virtual generated column whose expression is NULL for a row fails with 23502');
 END;
 $$;
+
+CREATE INDEX test_acv_virtual_col ON test_acv (virtual_col);
+SELECT assert_eq(
+    :'LAST_ERROR_SQLSTATE', '0A000',
+    'CREATE INDEX on a virtual generated column fails with 0A000'
+);
 
 SELECT rewrite_trap_teardown();
 DROP TABLE test_acv;

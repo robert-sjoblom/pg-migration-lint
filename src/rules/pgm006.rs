@@ -1,12 +1,15 @@
 #![doc = include_str!("docs/pgm006.md")]
 
 use crate::names::ResolvedName;
-use crate::parser::ir::{AlterTableAction, ColumnDef, DefaultExpr, IrNode, Located, SourceSpan};
+use crate::parser::ir::{
+    AlterTableAction, ColumnDef, DefaultExpr, GeneratedColumn, IrNode, Located, SourceSpan,
+};
 use crate::rules::fn_volatility::{self, FnVolatility};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 use std::path::Path;
 
-pub(super) const DESCRIPTION: &str = "Volatile default on column";
+pub(super) const DESCRIPTION: &str =
+    "Volatile default, identity or stored generated column on existing table";
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm006.md");
 
@@ -26,8 +29,7 @@ pub(super) fn check(
     let mut findings = Vec::new();
 
     for stmt in statements {
-        // Only check ALTER TABLE … ADD COLUMN and ALTER COLUMN SET DEFAULT.
-        // CREATE TABLE is intentionally skipped — no existing rows means no rewrite.
+        // CREATE TABLE is intentionally skipped: no existing rows means no rewrite.
         if let IrNode::AlterTable(at) = &stmt.node {
             // Skip tables created in this changeset — no existing rows to rewrite.
             let table_key = at.name.relation();
@@ -63,7 +65,8 @@ pub(super) fn check(
     findings
 }
 
-/// Check a single column definition for a volatile default.
+/// Check an added column for a value PostgreSQL writes to every existing
+/// row: a volatile default, an identity column or a stored generated column.
 fn check_column(
     col: &ColumnDef,
     table_name: &ResolvedName,
@@ -71,6 +74,46 @@ fn check_column(
     file: &Path,
     span: &SourceSpan,
 ) -> Option<Finding> {
+    match col.generated {
+        Some(GeneratedColumn::Identity) => {
+            return Some(rule.make_finding(
+                format!(
+                    "Adding identity column '{col}' to '{table}' rewrites the whole table \
+                     under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until \
+                     it finishes: a sequence value is written to every existing row. To avoid \
+                     the rewrite, create a sequence, add the column as a plain integer type \
+                     without a default, set the default to nextval() with \
+                     ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
+                     rows), then backfill the existing rows with batched UPDATEs. That column \
+                     takes its values from the sequence, as a serial column does; it is not \
+                     an identity column.",
+                    col = col.name,
+                    table = table_name.display_name(),
+                ),
+                file,
+                span,
+            ));
+        }
+        Some(GeneratedColumn::StoredExpression) => {
+            return Some(rule.make_finding(
+                format!(
+                    "Adding stored generated column '{col}' to '{table}' rewrites the whole \
+                     table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes \
+                     until it finishes: the expression is computed and stored for every \
+                     existing row. On PostgreSQL 18 or later, a VIRTUAL generated column is \
+                     computed when it is read and rewrites nothing. Otherwise add a plain \
+                     column, backfill the existing rows with batched UPDATEs, and keep it up \
+                     to date with a trigger or in the application.",
+                    col = col.name,
+                    table = table_name.display_name(),
+                ),
+                file,
+                span,
+            ));
+        }
+        Some(GeneratedColumn::VirtualExpression) | None => {}
+    }
+
     let func_name = match &col.default_expr {
         Some(DefaultExpr::FunctionCall { name, .. }) => name,
         Some(DefaultExpr::Literal(_)) | Some(DefaultExpr::Other(_)) | None => return None,
@@ -199,7 +242,7 @@ mod tests {
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{findings_for_change, lint_ctx, located};
+    use crate::rules::test_helpers::{findings_for_change, lint_ctx, located, messages_for_change};
     use rstest::rstest;
 
     fn col_with_default(name: &str, default: DefaultExpr) -> ColumnDef {
@@ -669,6 +712,169 @@ mod tests {
         assert!(
             findings.is_empty(),
             "SET DEFAULT on table created in same changeset should not fire"
+        );
+    }
+
+    const ORDERS_IN_THE_HISTORY: &str = "CREATE TABLE orders (id bigint PRIMARY KEY, total int);";
+
+    #[test]
+    fn test_add_identity_column_to_existing_table_is_critical() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY;",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn test_add_stored_generated_column_to_existing_table_is_critical() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN total_text text GENERATED ALWAYS AS (total::text) STORED;",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::always(
+        "seq bigint GENERATED ALWAYS AS IDENTITY",
+        "Adding identity column 'seq'"
+    )]
+    #[case::by_default(
+        "seq bigint GENERATED BY DEFAULT AS IDENTITY",
+        "Adding identity column 'seq'"
+    )]
+    #[case::not_null(
+        "seq bigint NOT NULL GENERATED ALWAYS AS IDENTITY",
+        "Adding identity column 'seq'"
+    )]
+    #[case::stored_not_null(
+        "doubled int NOT NULL GENERATED ALWAYS AS (total * 2) STORED",
+        "Adding stored generated column 'doubled'"
+    )]
+    fn test_add_column_that_postgres_fills_in_for_every_row_is_critical(
+        #[case] column: &str,
+        #[case] message_start: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN {column};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(message_start),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::virtual_keyword("ADD COLUMN doubled int GENERATED ALWAYS AS (total * 2) VIRTUAL")]
+    #[case::no_storage_keyword("ADD COLUMN doubled int GENERATED ALWAYS AS (total * 2)")]
+    #[case::existing_column_made_identity("ALTER COLUMN total ADD GENERATED ALWAYS AS IDENTITY")]
+    fn test_generated_clause_that_rewrites_nothing_no_finding(#[case] action: &str) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders {action};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::identity_added_later(
+        "CREATE TABLE events (id bigint); \
+         ALTER TABLE events ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY;"
+    )]
+    #[case::stored_added_later(
+        "CREATE TABLE events (id bigint); \
+         ALTER TABLE events ADD COLUMN doubled bigint GENERATED ALWAYS AS (id * 2) STORED;"
+    )]
+    #[case::in_create_table(
+        "CREATE TABLE events (\
+             id bigint GENERATED ALWAYS AS IDENTITY, \
+             doubled bigint GENERATED ALWAYS AS (id * 2) STORED);"
+    )]
+    fn test_identity_or_stored_generated_column_on_new_table_no_finding(#[case] change: &str) {
+        let findings = findings_for_change(RuleId::Pgm006, ORDERS_IN_THE_HISTORY, change);
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_several_add_columns_in_one_alter_table_get_one_finding_per_rewriting_column() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders \
+                 ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY, \
+                 ADD COLUMN note text, \
+                 ADD COLUMN doubled int GENERATED ALWAYS AS (total * 2) STORED, \
+                 ADD COLUMN tripled int GENERATED ALWAYS AS (total * 3) VIRTUAL;",
+        );
+
+        assert_eq!(messages.len(), 2, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("Adding identity column 'seq' to 'orders'"),
+            "got {}",
+            messages[0]
+        );
+        assert!(
+            messages[1].starts_with("Adding stored generated column 'doubled' to 'orders'"),
+            "got {}",
+            messages[1]
+        );
+    }
+
+    #[rstest]
+    #[case::identity(
+        "seq bigint GENERATED ALWAYS AS IDENTITY",
+        "Adding identity column 'seq' to 'audit.events'"
+    )]
+    #[case::stored(
+        "doubled bigint GENERATED ALWAYS AS (id * 2) STORED",
+        "Adding stored generated column 'doubled' to 'audit.events'"
+    )]
+    fn test_schema_qualified_existing_table_is_named_with_its_schema(
+        #[case] column: &str,
+        #[case] message_start: &str,
+    ) {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            "CREATE SCHEMA audit; CREATE TABLE audit.events (id bigint PRIMARY KEY);",
+            &format!("ALTER TABLE audit.events ADD COLUMN {column};"),
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(message_start)
+                && !messages[0].contains("The linter has not seen"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_add_identity_column_to_unseen_table_gets_the_unseen_table_note() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE legacy ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY;",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("Adding identity column 'seq' to 'legacy'")
+                && messages[0].ends_with(
+                    "The linter has not seen 'legacy' created in the migration history: \
+                     it assumes the table exists and knows nothing else about it."
+                ),
+            "got {}",
+            messages[0]
         );
     }
 }

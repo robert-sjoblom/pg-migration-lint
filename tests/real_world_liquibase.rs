@@ -90,8 +90,15 @@ mod bridge {
     }
 
     #[test]
-    fn a_not_null_identity_column_added_to_an_existing_table_gets_no_finding() {
-        assert_eq!(reported("002-add-scans-ordinal.xml"), []);
+    fn a_not_null_identity_column_added_to_an_existing_table_is_reported_for_its_table_rewrite_only()
+     {
+        let file_name = "002-add-scans-ordinal.xml";
+
+        assert_eq!(reported(file_name), [(RuleId::Pgm006, 6)]);
+        assert_one_contains(
+            &messages_of(RuleId::Pgm006, file_name),
+            "Adding identity column 'ordinal' to 'scans' rewrites the whole table",
+        );
     }
 
     #[test]

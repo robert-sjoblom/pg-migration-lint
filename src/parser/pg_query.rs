@@ -693,7 +693,11 @@ fn convert_column_def(
                 generated = Some(GeneratedColumn::Identity);
             }
             pg_query::protobuf::ConstrType::ConstrGenerated => {
-                generated = Some(GeneratedColumn::Expression);
+                generated = Some(if con.generated_kind == "s" {
+                    GeneratedColumn::StoredExpression
+                } else {
+                    GeneratedColumn::VirtualExpression
+                });
             }
             pg_query::protobuf::ConstrType::ConstrPrimary => {
                 is_inline_pk = true;

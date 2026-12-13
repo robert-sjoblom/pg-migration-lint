@@ -2653,11 +2653,15 @@ fn test_parse_alter_column_set_default_null() {
 )]
 #[case::stored_expression(
     "v int GENERATED ALWAYS AS (id + 1) STORED",
-    Some(GeneratedColumn::Expression)
+    Some(GeneratedColumn::StoredExpression)
 )]
 #[case::virtual_expression(
     "v int NOT NULL GENERATED ALWAYS AS (id + 1) VIRTUAL",
-    Some(GeneratedColumn::Expression)
+    Some(GeneratedColumn::VirtualExpression)
+)]
+#[case::expression_without_a_storage_keyword(
+    "v int GENERATED ALWAYS AS (id + 1)",
+    Some(GeneratedColumn::VirtualExpression)
 )]
 fn generated_clause_of_a_column_is_recorded(
     #[case] column: &str,

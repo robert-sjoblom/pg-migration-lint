@@ -1,8 +1,8 @@
 -- @claim: ADD COLUMN ... NOT NULL GENERATED ... AS IDENTITY succeeds on a table with rows: every row gets a value (PGM008)
--- @claim: ADD COLUMN ... GENERATED ... AS IDENTITY rewrites the table, with or without NOT NULL
--- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) STORED succeeds on a table with rows when expr is not NULL for any row, and rewrites the table
+-- @claim: ADD COLUMN ... GENERATED ... AS IDENTITY rewrites the table, with or without NOT NULL (PGM006)
+-- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) STORED succeeds on a table with rows when expr is not NULL for any row, and rewrites the table (PGM006)
 -- @claim: ADD COLUMN ... NOT NULL GENERATED ALWAYS AS (expr) STORED fails (23502) when expr is NULL for a row
--- @claim: ADD COLUMN serial succeeds on a table with rows and rewrites the table
+-- @claim: ADD COLUMN serial succeeds on a table with rows and rewrites the table (PGM006)
 -- @min_version: 14
 
 SELECT rewrite_trap_setup();
