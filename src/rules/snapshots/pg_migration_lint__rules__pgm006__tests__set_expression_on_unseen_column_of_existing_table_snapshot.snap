@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm006.rs
+expression: findings
+---
+- rule_id: PGM006
+  severity: Critical
+  message: "SET EXPRESSION on column 'missing' of 'orders', unless it is a virtual generated column, rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the new expression is computed and stored for every existing row. To avoid the rewrite, add a plain column, backfill the existing rows with batched UPDATEs, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place. The linter has not seen 'missing' created, so it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): SET EXPRESSION on a virtual generated column rewrites nothing."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

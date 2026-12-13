@@ -1,0 +1,10 @@
+---
+source: src/rules/pgm006.rs
+expression: findings
+---
+- rule_id: PGM006
+  severity: Critical
+  message: "SET EXPRESSION with ONLY on stored generated column 'doubled' of partitioned table 'events', which has an index that involves the column, leaves that index unreadable on every existing partition. With a btree index, reads and writes on such a partition then fail, plain SELECTs included, until the partition's index is rebuilt with REINDEX. No data is lost. This is a PostgreSQL defect, measured on PostgreSQL 17 to 19. With ONLY the statement changes the expression of the parent alone and rewrites nothing: existing partitions keep the old expression. Drop the index, or the constraint it belongs to, first, or change the expression without ONLY, which rewrites every partition under an ACCESS EXCLUSIVE lock."
+  file: migrations/002.sql
+  start_line: 1
+  end_line: 1

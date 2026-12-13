@@ -324,6 +324,7 @@ fn apply_column_change(table: &mut TableState, action: &AlterTableAction) {
             }
         }
         AlterTableAction::DropColumn { .. }
+        | AlterTableAction::SetExpression { .. }
         | AlterTableAction::DropConstraint { .. }
         | AlterTableAction::AddConstraint { .. }
         | AlterTableAction::ValidateConstraint { .. }
@@ -789,16 +790,20 @@ fn apply_rename_column(
         }
     }
 
-    // Update indexes that reference the old column name.
-    // Both plain column entries and expression referenced_columns are updated.
-    // Expression *text* is left as-is (it becomes stale after rename, but nothing
-    // in the codebase matches on expression text content).
+    // Update indexes that reference the old column name: plain column
+    // entries, the referenced_columns of expression entries, INCLUDE columns
+    // and the WHERE clause, which `IndexState::depends_on_column` reads.
+    // The *text* of an expression entry is left as-is: it becomes stale
+    // after a rename, and nothing matches on it.
     for idx in &mut table.indexes {
         rename_in_index_columns(&mut idx.entries, old_name, new_name);
         for included in &mut idx.include_columns {
             if included == old_name {
                 *included = new_name.to_string();
             }
+        }
+        if let Some(predicate) = &mut idx.where_clause {
+            *predicate = rename_column_in_predicate(predicate, old_name, new_name);
         }
     }
 
@@ -916,6 +921,7 @@ fn column_def_to_state(col: &ColumnDef) -> ColumnState {
         has_default: col.default_expr.is_some(),
         default_expr: col.default_expr.clone(),
         is_identity: col.generated == Some(GeneratedColumn::Identity),
+        is_virtual_generated: col.generated == Some(GeneratedColumn::VirtualExpression),
     }
 }
 

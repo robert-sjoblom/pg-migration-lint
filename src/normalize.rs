@@ -403,6 +403,9 @@ fn resolve_alter_table_action(
         AlterTableAction::DropDefault { column_name } => {
             AlterTableAction::DropDefault { column_name }
         }
+        AlterTableAction::SetExpression { column_name } => {
+            AlterTableAction::SetExpression { column_name }
+        }
         AlterTableAction::DropConstraint { constraint_name } => {
             AlterTableAction::DropConstraint { constraint_name }
         }

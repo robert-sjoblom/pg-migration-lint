@@ -690,3 +690,32 @@ fn test_key_options_align_with_keys_by_position_when_only_a_later_key_has_one() 
         ]
     );
 }
+
+fn deparsed_index_predicate(predicate: &str) -> String {
+    let nodes = parse_sql(&format!("CREATE INDEX i ON t (a) WHERE {predicate};"));
+    match nodes.into_iter().next().map(|located| located.node) {
+        Some(IrNode::CreateIndex(create_index)) => {
+            create_index.where_clause.expect("a WHERE clause")
+        }
+        other => panic!("Expected CreateIndex, got: {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::escape_string(r"a = E'it\'s b'", "a = 'it''s b'")]
+#[case::escape_string_with_a_backslash(r"a = E'x\\'", r"a = E'x\\'")]
+#[case::plain_string_with_a_backslash_and_a_quote(r"a = 'x\''b'", r"a = E'x\\''b'")]
+#[case::dollar_quoted("a = $$it's b$$", "a = 'it''s b'")]
+#[case::tagged_dollar_quoted("a = $tag$b 'c' $$ d$tag$", "a = 'b ''c'' $$ d'")]
+#[case::bit_string("b = B'0001'", "b = b'0001'")]
+#[case::hex_string("x = X'1F'", "x = x'1F'")]
+#[case::unicode_escape_string(r"a = U&'d\0061t\+000061'", "a = 'data'")]
+#[case::national_string("a = N'n'", "a = char 'n'")]
+#[case::doubled_quote("a = 'it''s b'", "a = 'it''s b'")]
+#[case::quoted_identifier("\"My Col\" > 0 AND \"b\" > 0", "\"My Col\" > 0 AND b > 0")]
+fn test_index_predicate_is_deparsed_with_quotes_doubled_and_no_dollar_quoting(
+    #[case] predicate: &str,
+    #[case] deparsed: &str,
+) {
+    assert_eq!(deparsed_index_predicate(predicate), deparsed);
+}

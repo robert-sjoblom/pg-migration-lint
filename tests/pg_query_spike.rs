@@ -2238,6 +2238,52 @@ fn spike_alter_table_generated_column_shapes() {
     ));
 }
 
+/// `ALTER COLUMN ... SET EXPRESSION AS (expr)` is the subcommand
+/// `AT_SetExpression`: the column in `name`, the new expression in `def` as a
+/// plain expression node. Nothing says whether the column is stored or
+/// virtual. `DROP EXPRESSION` is `AT_DropExpression` with no `def`, and
+/// `IF EXISTS` sets `missing_ok`.
+#[test]
+fn spike_alter_column_set_and_drop_expression_shapes() {
+    use pg_query::NodeEnum;
+    use pg_query::protobuf::AlterTableType;
+
+    let set_expression =
+        &alter_table_cmds("ALTER TABLE t ALTER COLUMN g SET EXPRESSION AS (a * 3);")[0];
+    assert_eq!(set_expression.subtype(), AlterTableType::AtSetExpression);
+    assert_eq!(set_expression.name, "g");
+    assert!(matches!(
+        set_expression.def.as_ref().and_then(|d| d.node.as_ref()),
+        Some(NodeEnum::AExpr(_))
+    ));
+
+    let without_column_keyword =
+        &alter_table_cmds("ALTER TABLE t ALTER g SET EXPRESSION AS (a * 3);")[0];
+    assert_eq!(
+        without_column_keyword.subtype(),
+        AlterTableType::AtSetExpression
+    );
+    assert_eq!(without_column_keyword.name, "g");
+
+    for (sql, missing_ok) in [
+        ("ALTER TABLE t ALTER COLUMN g DROP EXPRESSION;", false),
+        (
+            "ALTER TABLE t ALTER COLUMN g DROP EXPRESSION IF EXISTS;",
+            true,
+        ),
+    ] {
+        let drop_expression = &alter_table_cmds(sql)[0];
+        assert_eq!(
+            drop_expression.subtype(),
+            AlterTableType::AtDropExpression,
+            "{sql}"
+        );
+        assert_eq!(drop_expression.name, "g", "{sql}");
+        assert!(drop_expression.def.is_none(), "{sql}");
+        assert_eq!(drop_expression.missing_ok, missing_ok, "{sql}");
+    }
+}
+
 fn first_statement(sql: &str) -> pg_query::NodeEnum {
     let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
     result.protobuf.stmts[0]

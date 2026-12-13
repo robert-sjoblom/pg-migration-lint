@@ -1085,6 +1085,11 @@ fn convert_alter_table_cmd(
                 }],
             }
         }
+        pg_query::protobuf::AlterTableType::AtSetExpression => {
+            vec![AlterTableAction::SetExpression {
+                column_name: cmd.name.clone(),
+            }]
+        }
         pg_query::protobuf::AlterTableType::AtAttachPartition => {
             let child = cmd
                 .def
