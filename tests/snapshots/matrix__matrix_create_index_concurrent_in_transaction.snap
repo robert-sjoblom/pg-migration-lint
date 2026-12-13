@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM003
   severity: Critical
-  message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: once the migration tool runs the file outside a transaction, tell the linter with run_in_transaction = false in the config (all files) or -- pgm-lint:suppress-file PGM003 (this file)."
+  message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: when the migration tool opens no transaction around the file, tell the linter with transaction_mode in the config (all files): \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true. Or acknowledge this file with -- pgm-lint:suppress-file PGM003."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

@@ -248,13 +248,13 @@ mod tests {
         .map(|control| located(IrNode::TransactionControl(control)))
         .collect();
 
-        for run_in_transaction in [true, false] {
-            lint_ctx!(ctx, &catalog, &catalog, "migrations/002.sql", txn: run_in_transaction);
+        for in_tool_transaction in [true, false] {
+            lint_ctx!(ctx, &catalog, &catalog, "migrations/002.sql", txn: in_tool_transaction);
             for rule in RuleId::iter() {
                 let findings = rule.check(&statements, &ctx);
                 assert!(
                     findings.is_empty(),
-                    "{rule} with run_in_transaction = {run_in_transaction}: {findings:?}"
+                    "{rule} with txn: {in_tool_transaction}: {findings:?}"
                 );
             }
         }

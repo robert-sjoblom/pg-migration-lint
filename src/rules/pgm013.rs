@@ -227,21 +227,21 @@ mod tests {
             CHECK (status IS NOT NULL) NOT VALID;
         ALTER TABLE audit.orders VALIDATE CONSTRAINT orders_status_nn;";
 
-    fn findings_for_change(history: &str, change: &str, run_in_transaction: bool) -> Vec<Finding> {
+    fn findings_for_change(history: &str, change: &str, in_tool_transaction: bool) -> Vec<Finding> {
         let before = catalog_from_sql(history);
         let after = catalog_from_sql(&format!("{history}\n{change}"));
-        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: run_in_transaction);
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: in_tool_transaction);
         RuleId::Pgm013.check(&normalized(parse_sql(change)), &ctx)
     }
 
     #[rstest]
     fn test_set_not_null_after_check_validated_earlier_in_the_unit_no_finding(
-        #[values(true, false)] run_in_transaction: bool,
+        #[values(true, false)] in_tool_transaction: bool,
     ) {
         let change =
             format!("{ADD_STATUS_CHECK_NOT_VALID}\n{VALIDATE_STATUS_CHECK}\n{SET_STATUS_NOT_NULL}");
 
-        let findings = findings_for_change(ORDERS, &change, run_in_transaction);
+        let findings = findings_for_change(ORDERS, &change, in_tool_transaction);
 
         assert!(findings.is_empty(), "got {findings:?}");
     }

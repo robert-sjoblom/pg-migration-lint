@@ -308,7 +308,7 @@ mod tests {
         // NOTE: The update-sql path produces 2 extra PGM003 findings compared to
         // the bridge snapshot. This is because update-sql cannot detect
         // `runInTransaction="false"` from the XML -- it always assumes
-        // `run_in_transaction: true`. As a result, CONCURRENTLY-in-transaction
+        // a changeset runs in a transaction. As a result, CONCURRENTLY-in-transaction
         // warnings (PGM003) fire for changesets 009 and 010 that the bridge
         // correctly suppresses (since it knows those changesets run outside a
         // transaction).

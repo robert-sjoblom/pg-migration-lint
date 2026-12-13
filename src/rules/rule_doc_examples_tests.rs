@@ -14,9 +14,11 @@
 //!   migration. The last one is the changed migration; the ones before it
 //!   are history, which the fixes that follow run against too.
 //! - A migration whose label, or whose first comment line, says
-//!   `outside a transaction` is linted with `run_in_transaction = false`.
-//!   Under the default it has to be reported by PGM003, or the remark is
-//!   stale.
+//!   `outside a transaction` is linted as one statement at a time, and so
+//!   is one whose label names `transaction_mode = "one_statement_at_a_time"`.
+//!   One whose label names only `transaction_mode = "one_query_per_file"` is
+//!   linted as one query. In a transaction of the migration tool it has to
+//!   be reported by PGM003, or the remark is stale.
 //!
 //! The rules are the default set plus the documented rule, which matters
 //! for the opt-in ones. [`SCHEMAS_BEFORE`] holds the schema the docs do not
@@ -35,7 +37,8 @@ use crate::rules::{Finding, Rule, RuleId, Severity};
 use crate::suppress::parse_suppressions;
 
 const OUTSIDE_A_TRANSACTION: &str = "outside a transaction";
-const WITHOUT_RUN_IN_TRANSACTION: &str = "`run_in_transaction = false`";
+const ONE_STATEMENT_AT_A_TIME: &str = "`transaction_mode = \"one_statement_at_a_time\"`";
+const ONE_QUERY_PER_FILE: &str = "`transaction_mode = \"one_query_per_file\"`";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExampleKind {
@@ -68,11 +71,18 @@ impl DocExample<'_> {
         self.label.lines().next().unwrap_or_default()
     }
 
-    fn runs_outside_a_transaction(&self, block: &str) -> bool {
+    fn documented_transaction_mode(&self, block: &str) -> TransactionMode {
         let first_line = block.lines().next().unwrap_or_default();
-        self.label.contains(OUTSIDE_A_TRANSACTION)
-            || self.label.contains(WITHOUT_RUN_IN_TRANSACTION)
+        if self.label.contains(OUTSIDE_A_TRANSACTION)
+            || self.label.contains(ONE_STATEMENT_AT_A_TIME)
             || (first_line.starts_with("--") && first_line.contains(OUTSIDE_A_TRANSACTION))
+        {
+            TransactionMode::OneStatementAtATime
+        } else if self.label.contains(ONE_QUERY_PER_FILE) {
+            TransactionMode::OneQueryPerFile
+        } else {
+            TransactionMode::OneTransactionPerFile
+        }
     }
 }
 
@@ -531,19 +541,21 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             }
         }
 
-        let outside_a_transaction: Vec<bool> = migrations
+        let documented_modes: Vec<TransactionMode> = migrations
             .iter()
-            .map(|migration| example.runs_outside_a_transaction(migration))
+            .map(|migration| example.documented_transaction_mode(migration))
             .collect();
         let lint = |as_documented: bool| -> Vec<Vec<Finding>> {
             let changes: Vec<ChangedMigration<'_>> = migrations
                 .iter()
-                .zip(&outside_a_transaction)
-                .map(|(sql, outside)| ChangedMigration {
+                .zip(&documented_modes)
+                .map(|(sql, documented)| ChangedMigration {
                     sql,
-                    transaction_mode: TransactionMode::from_run_in_transaction(
-                        !(as_documented && *outside),
-                    ),
+                    transaction_mode: if as_documented {
+                        *documented
+                    } else {
+                        TransactionMode::OneTransactionPerFile
+                    },
                 })
                 .collect();
             findings_per_changed_migration(&rules, &history, &changes)
@@ -627,19 +639,21 @@ fn check_doc(rule: RuleId, rule_doc: &str, tables: &Tables<'_>) -> DocCheck {
             ));
         }
 
-        if outside_a_transaction.contains(&true) {
+        let runs_outside_a_tool_transaction =
+            |mode: &TransactionMode| *mode != TransactionMode::OneTransactionPerFile;
+        if documented_modes.iter().any(runs_outside_a_tool_transaction) {
             let in_a_transaction = lint(false);
-            for ((migration, outside), findings) in migrations
+            for ((migration, documented), findings) in migrations
                 .iter()
-                .zip(&outside_a_transaction)
+                .zip(&documented_modes)
                 .zip(&in_a_transaction)
             {
                 let reported = findings
                     .iter()
                     .any(|finding| finding.rule_id == RuleId::Pgm003);
-                if *outside && !reported {
+                if runs_outside_a_tool_transaction(documented) && !reported {
                     check.problems.push(format!(
-                        "{title}: said to run `{OUTSIDE_A_TRANSACTION}`, but PGM003 accepts it inside one:\n{migration}"
+                        "{title}: said to run with no transaction opened by the runner, but PGM003 accepts it inside one:\n{migration}"
                     ));
                 }
             }

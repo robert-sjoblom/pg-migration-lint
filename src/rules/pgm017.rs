@@ -623,10 +623,10 @@ mod tests {
 
     const ORDERS: &str = "CREATE TABLE orders (id bigint NOT NULL, email text NOT NULL);";
 
-    fn findings_for_change(history: &str, change: &str, run_in_transaction: bool) -> Vec<Finding> {
+    fn findings_for_change(history: &str, change: &str, in_tool_transaction: bool) -> Vec<Finding> {
         let before = catalog_from_sql(history);
         let after = catalog_from_sql(&format!("{history}\n{change}"));
-        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: run_in_transaction);
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql", txn: in_tool_transaction);
         RuleId::Pgm017.check(&normalized(parse_sql(change)), &ctx)
     }
 
@@ -637,7 +637,7 @@ mod tests {
         "CREATE UNIQUE INDEX CONCURRENTLY ON orders (email);"
     )]
     fn test_add_unique_using_an_index_created_earlier_in_the_unit_no_finding(
-        #[case] run_in_transaction: bool,
+        #[case] in_tool_transaction: bool,
         #[case] create_index: &str,
     ) {
         let change = format!(
@@ -648,7 +648,7 @@ mod tests {
         after.assert_index_unregistered("orders_email_idx");
         after.assert_index_owner("uq_email", "orders");
 
-        let findings = findings_for_change(ORDERS, &change, run_in_transaction);
+        let findings = findings_for_change(ORDERS, &change, in_tool_transaction);
         assert!(findings.is_empty(), "got {findings:?}");
     }
 

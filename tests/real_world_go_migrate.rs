@@ -19,10 +19,12 @@ fn migrations_dir() -> PathBuf {
         .join("tests/fixtures/repos/go-migrate-real-world/migrations")
 }
 
-fn lint_only(file_name: &str, run_in_transaction: bool) -> Vec<Finding> {
-    let history = SqlLoader::new(TransactionMode::from_run_in_transaction(run_in_transaction))
-        .load(&[migrations_dir()])
-        .expect("Failed to load go-migrate-real-world fixture");
+fn lint_only(file_name: &str, in_tool_transaction: bool) -> Vec<Finding> {
+    let history = SqlLoader::new(TransactionMode::from_run_in_transaction(
+        in_tool_transaction,
+    ))
+    .load(&[migrations_dir()])
+    .expect("Failed to load go-migrate-real-world fixture");
     let units = normalize::resolve_units(history.units, "public");
     let changed_file = migrations_dir().join(file_name);
     let every_rule: Vec<RuleId> = RuleId::lint_rules().collect();
@@ -70,8 +72,8 @@ fn the_one_finding_of(rule: RuleId, file_name: &str) -> Finding {
     of_the_rule.remove(0)
 }
 
-fn pgm024_several_parents_sentences(file_name: &str, run_in_transaction: bool) -> Vec<String> {
-    lint_only(file_name, run_in_transaction)
+fn pgm024_several_parents_sentences(file_name: &str, in_tool_transaction: bool) -> Vec<String> {
+    lint_only(file_name, in_tool_transaction)
         .into_iter()
         .filter(|finding| finding.rule_id == RuleId::Pgm024)
         .map(|finding| {

@@ -29,9 +29,9 @@ mod github;
 mod paths;
 
 use pg_migration_lint::config::{MIGRATION_STRATEGIES, OutputFormat, unknown_value_message};
+use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase;
 use pg_migration_lint::input::sql::SqlLoader;
-use pg_migration_lint::input::{MigrationHistory, TransactionMode};
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
 use pg_migration_lint::rules::{RemovedRule, Rule, RuleId};
@@ -682,10 +682,7 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
-            let transaction_mode = TransactionMode::from_run_in_transaction(
-                config.migrations.run_in_transaction.unwrap_or(true),
-            );
-            let loader = SqlLoader::new(transaction_mode);
+            let loader = SqlLoader::new(config.migrations.plain_sql_transaction_mode()?);
             let history = loader
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;
@@ -879,7 +876,7 @@ mod load_migrations_tests {
 #[cfg(test)]
 mod repeated_findings_tests {
     use super::*;
-    use pg_migration_lint::input::MigrationUnit;
+    use pg_migration_lint::input::{MigrationUnit, TransactionMode};
     use pg_migration_lint::parser::{
         ColumnDef, CreateTable, DeleteFrom, QualifiedName, SourceSpan, TablePersistence, TypeName,
         UpdateTable,
@@ -1166,7 +1163,7 @@ mod strip_prefix_hunk_routing_tests {
     use super::*;
     use crate::github::files::LineRange;
     use crate::github::filter;
-    use pg_migration_lint::input::MigrationUnit;
+    use pg_migration_lint::input::{MigrationUnit, TransactionMode};
     use pg_migration_lint::parser::{
         ColumnDef, CreateTable, QualifiedName, TablePersistence, TypeName,
     };

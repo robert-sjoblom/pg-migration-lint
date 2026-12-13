@@ -234,21 +234,28 @@ strategy = "filename_lexicographic"
 # Default: "public"
 default_schema = "public"
 
-# Whether plain SQL files run inside a transaction by default. PGM003
-# (CONCURRENTLY inside a transaction) and PGM024 (which names the
-# partitioned parents one transaction locks) read it, along with the
-# file's own BEGIN, COMMIT and ROLLBACK. With true, a COMMIT in the file
-# ends the transaction, and the statements after it run in a new one.
-#   golang-migrate, default mode: leave it true. golang-migrate sends the
-#     whole file as one query, and PostgreSQL runs a query of several
-#     statements as one transaction.
-#   golang-migrate with x-multi-statement=true: set it to false. The
-#     statements are sent one at a time, each in a transaction of its own
+# How the migration runner sends a plain SQL file to PostgreSQL, which
+# decides the transaction each statement runs in. PGM003 (CONCURRENTLY
+# inside a transaction) and PGM024 (which names the partitioned parents one
+# transaction locks) read it, along with the file's own BEGIN, COMMIT and
+# ROLLBACK.
+#   "one_query_per_file" - the runner opens no transaction and sends the
+#     whole file as one query. golang-migrate does this unless
+#     x-multi-statement is on. PostgreSQL runs a file of one statement
+#     outside a transaction block, and a file of several statements inside
+#     one, whatever BEGIN it holds. A COMMIT in the file ends that
+#     transaction, and the statements after it run in a new one.
+#   "one_statement_at_a_time" - the runner opens no transaction and sends
+#     each statement on its own. golang-migrate does this with
+#     x-multi-statement=true. Each statement is a transaction of its own
 #     unless the file opens one with BEGIN.
-#   Other runners: leave it true if the runner runs each file in a
-#     transaction; set it to false if it runs each statement on its own.
-# Default: true
-run_in_transaction = true
+#   "one_transaction_per_file" - the runner opens a transaction and runs
+#     the file in it. A COMMIT in the file ends the transaction, and the
+#     statements after it run in a new one. golang-migrate never does this.
+# Any other value is a config error (exit 2). The "liquibase" strategy
+# ignores the key: each changeset carries its own runInTransaction.
+# Default: "one_transaction_per_file"
+transaction_mode = "one_transaction_per_file"
 
 [liquibase]
 # Path to liquibase-bridge.jar.
@@ -325,7 +332,11 @@ enabled = []
 fail_on = "critical"
 ```
 
-In golang-migrate's default mode, a file that holds a single statement runs outside a transaction block, which is why golang-migrate's documentation says to give `CREATE INDEX CONCURRENTLY` a file of its own when multi-statement mode is off. PGM003 still reports such a file under `run_in_transaction = true`; suppress it there with `-- pgm-lint:suppress-file PGM003`. A `COMMIT` before the statement in a file of several statements does not get it out of a transaction: PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction, and PGM003 reports it.
+golang-migrate never opens a transaction around a file. Unless `x-multi-statement` is on, it sends the file as one query: PostgreSQL runs a file that holds a single statement outside a transaction block, and a file of several statements inside one. That is why golang-migrate's documentation says to give `CREATE INDEX CONCURRENTLY` a file of its own when multi-statement mode is off. `transaction_mode = "one_query_per_file"` models it: PGM003 reports a `CONCURRENTLY` statement only in a file that holds another statement. A `COMMIT` before the statement does not get it out of a transaction, as PostgreSQL runs the statements after the `COMMIT` as a new implicit transaction, and PGM003 reports it. With `x-multi-statement=true`, write `transaction_mode = "one_statement_at_a_time"`.
+
+The default is `"one_transaction_per_file"`, under which PGM003 reports a `CONCURRENTLY` statement in every plain SQL file, a file of one statement included. A golang-migrate repository therefore sets the key.
+
+`run_in_transaction` was removed in 3.0. A configuration that still has it is a config error (exit 2) that says what to write in its place: `transaction_mode = "one_statement_at_a_time"` for `false`, and for `true` either `transaction_mode = "one_transaction_per_file"`, when the runner really wraps each file in a transaction, or one of the two golang-migrate values. Under `strategy = "liquibase"`, which never read the key, and in a configuration that already sets `transaction_mode`, the message says to delete the line.
 
 ## Suppression
 

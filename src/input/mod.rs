@@ -5,6 +5,8 @@
 use crate::names::ResolvedName;
 use crate::parser::ir::{IrNode, Located, QualifiedName};
 use std::path::PathBuf;
+use strum::VariantArray;
+use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 pub mod liquibase_bridge;
@@ -23,7 +25,12 @@ pub fn without_byte_order_mark(source: &str) -> &str {
 ///
 /// `TransactionWindows` (`src/rules/transaction_window.rs`) turns a unit's
 /// mode into the transactions its statements share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The variants are the only list of the values `[migrations]
+/// transaction_mode` accepts: each is written there by its
+/// [`config_value`](Self::config_value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum TransactionMode {
     /// The runner opens no transaction and sends the whole file as one
     /// simple-protocol query, as golang-migrate does by default.
@@ -36,8 +43,6 @@ pub enum TransactionMode {
     /// (`verify/lock-tests/tests/migration_file_transaction_modes.rs`;
     /// `verify/lock-tests/tests/pgm003_concurrently_after_commit.rs` has the
     /// `COMMIT` that ends a transaction with work in it).
-    ///
-    /// No loader produces this mode yet.
     OneQueryPerFile,
 
     /// The runner opens no transaction and sends each statement as a query of
@@ -62,9 +67,36 @@ pub enum TransactionMode {
 }
 
 impl TransactionMode {
-    /// The mode a `run_in_transaction` boolean stands for, as the
-    /// `[migrations] run_in_transaction` config key and the Liquibase bridge's
-    /// per-changeset field carry it: `true` is
+    /// The mode plain SQL files get when the config has no `[migrations]
+    /// transaction_mode`.
+    pub const DEFAULT_FOR_PLAIN_SQL: Self = Self::OneTransactionPerFile;
+
+    /// The mode as `[migrations] transaction_mode` writes it, such as
+    /// `one_query_per_file`.
+    pub fn config_value(self) -> &'static str {
+        self.into()
+    }
+
+    /// The mode `[migrations] transaction_mode = "<value>"` names, or `None`
+    /// when `value` is none of the [`config_values`](Self::config_values).
+    pub fn from_config_value(value: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|mode| mode.config_value() == value)
+    }
+
+    /// Every value `[migrations] transaction_mode` accepts.
+    pub fn config_values() -> Vec<&'static str> {
+        Self::VARIANTS
+            .iter()
+            .map(|mode| mode.config_value())
+            .collect()
+    }
+
+    /// The mode a `run_in_transaction` boolean stands for, as the Liquibase
+    /// bridge reports it per changeset and as tests write the two modes 2.x
+    /// had: `true` is
     /// [`OneTransactionPerFile`](Self::OneTransactionPerFile), `false` is
     /// [`OneStatementAtATime`](Self::OneStatementAtATime).
     pub fn from_run_in_transaction(run_in_transaction: bool) -> Self {
@@ -98,7 +130,7 @@ pub struct MigrationUnit<N = ResolvedName> {
 
     /// How this unit's statements reach PostgreSQL.
     /// Liquibase: derived from the changeset's runInTransaction attribute.
-    /// Plain SQL files: `[migrations] run_in_transaction`, true when absent.
+    /// Plain SQL files: `[migrations] transaction_mode`.
     pub transaction_mode: TransactionMode,
 }
 

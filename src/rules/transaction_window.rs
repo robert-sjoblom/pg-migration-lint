@@ -322,11 +322,11 @@ mod tests {
 
     fn window_shapes(
         sql: &str,
-        run_in_transaction: bool,
+        in_tool_transaction: bool,
     ) -> Vec<(Range<usize>, TransactionWindowKind)> {
         window_shapes_in_mode(
             sql,
-            TransactionMode::from_run_in_transaction(run_in_transaction),
+            TransactionMode::from_run_in_transaction(in_tool_transaction),
         )
     }
 
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn without_run_in_transaction_each_statement_is_its_own_autocommit_window() {
+    fn under_one_statement_at_a_time_each_statement_is_its_own_autocommit_window() {
         let sql = "CREATE TABLE a (id int);
                    CREATE TABLE b (id int);
                    DROP TABLE c;";
@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn run_in_transaction_puts_the_whole_unit_in_one_window() {
+    fn one_transaction_per_file_puts_the_whole_unit_in_one_window() {
         let sql = "CREATE TABLE a (id int);
                    DROP TABLE b, c;
                    DROP TABLE d;";
@@ -501,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn begin_and_commit_wrapping_the_unit_under_run_in_transaction_are_one_window() {
+    fn begin_and_commit_wrapping_the_unit_under_one_transaction_per_file_are_one_window() {
         let sql = "BEGIN;
                    DROP TABLE a;
                    DROP TABLE b;
@@ -513,7 +513,7 @@ mod tests {
     #[rstest]
     #[case::commit("COMMIT;")]
     #[case::rollback("ROLLBACK;")]
-    fn end_under_run_in_transaction_starts_a_new_tool_transaction_to_the_end_of_the_unit(
+    fn end_under_one_transaction_per_file_starts_a_new_tool_transaction_to_the_end_of_the_unit(
         #[case] end: &str,
     ) {
         let sql = format!(
@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn each_end_under_run_in_transaction_starts_the_next_tool_transaction() {
+    fn each_end_under_one_transaction_per_file_starts_the_next_tool_transaction() {
         let sql = "DROP TABLE a;
                    COMMIT;
                    DROP TABLE b;
@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn end_as_the_last_statement_under_run_in_transaction_opens_no_window() {
+    fn end_as_the_last_statement_under_one_transaction_per_file_opens_no_window() {
         let sql = "DROP TABLE a;
                    DROP TABLE b;
                    COMMIT;";
@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_ends_under_run_in_transaction_each_end_a_tool_transaction() {
+    fn consecutive_ends_under_one_transaction_per_file_each_end_a_tool_transaction() {
         let sql = "DROP TABLE a;
                    COMMIT;
                    COMMIT;";
@@ -572,7 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn begin_after_an_end_under_run_in_transaction_does_nothing_in_the_new_tool_transaction() {
+    fn begin_after_an_end_under_one_transaction_per_file_does_nothing_in_the_new_tool_transaction()
+    {
         let sql = "DROP TABLE a;
                    COMMIT;
                    DROP TABLE b;
@@ -587,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn begin_block_right_after_an_end_under_run_in_transaction_is_a_tool_transaction() {
+    fn begin_block_right_after_an_end_under_one_transaction_per_file_is_a_tool_transaction() {
         let sql = "DROP TABLE a;
                    COMMIT;
                    BEGIN;
@@ -625,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_and_chain_under_run_in_transaction_continues_in_a_new_tool_transaction() {
+    fn commit_and_chain_under_one_transaction_per_file_continues_in_a_new_tool_transaction() {
         let sql = "DROP TABLE a;
                    COMMIT AND CHAIN;
                    CREATE INDEX CONCURRENTLY idx_b ON b (id);";

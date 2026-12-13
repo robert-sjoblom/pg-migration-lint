@@ -106,7 +106,7 @@ impl SqlLoader {
 impl Default for SqlLoader {
     fn default() -> Self {
         Self {
-            transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_mode: TransactionMode::DEFAULT_FOR_PLAIN_SQL,
         }
     }
 }
