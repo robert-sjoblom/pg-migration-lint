@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm004.md")]
 
-use crate::parser::ir::{AlterTableAction, IrNode, Located};
+use crate::parser::ir::{AlterTableAction, DetachPartitionMode, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
 pub(super) const DESCRIPTION: &str = "DETACH PARTITION on existing table without CONCURRENTLY";
@@ -20,7 +20,8 @@ pub(super) fn check(
         TableScope::ExcludeCreatedInChange,
         |at, action, stmt, ctx| {
             if let AlterTableAction::DetachPartition {
-                concurrent: false, ..
+                mode: DetachPartitionMode::Plain,
+                ..
             } = action
             {
                 vec![rule.make_finding(
@@ -47,17 +48,18 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::parser::ir::*;
+    use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, normalized};
 
     /// Helper to build an ALTER TABLE ... DETACH PARTITION statement.
-    fn detach_stmt(parent: &str, child: &str, concurrent: bool) -> Located<IrNode> {
+    fn detach_stmt(parent: &str, child: &str, mode: DetachPartitionMode) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
             only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified(child),
-                concurrent,
+                mode,
             }],
         }))
     }
@@ -78,7 +80,11 @@ mod tests {
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
-        let stmts = vec![detach_stmt("measurements", "measurements_2023", false)];
+        let stmts = vec![detach_stmt(
+            "measurements",
+            "measurements_2023",
+            DetachPartitionMode::Plain,
+        )];
 
         let findings = rule_id().check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
@@ -96,10 +102,34 @@ mod tests {
         let after = before.clone();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
-        let stmts = vec![detach_stmt("measurements", "measurements_2023", true)];
+        let stmts = vec![detach_stmt(
+            "measurements",
+            "measurements_2023",
+            DetachPartitionMode::Concurrently,
+        )];
 
         let findings = rule_id().check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn finalize_of_an_interrupted_concurrent_detach_is_not_reported() {
+        let before = CatalogBuilder::new()
+            .table("measurements", |t| {
+                t.column("id", "bigint", false)
+                    .column("ts", "timestamptz", false)
+                    .partitioned_by(PartitionStrategy::Range, &["ts"]);
+            })
+            .build();
+        let after = before.clone();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+
+        let stmts = normalized(parse_sql(
+            "ALTER TABLE measurements DETACH PARTITION measurements_2023 FINALIZE;",
+        ));
+
+        let findings = rule_id().check(&stmts, &ctx);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[test]
@@ -114,7 +144,11 @@ mod tests {
             .build();
         lint_ctx!(ctx, &before, &after, "migrations/001.sql", created: ["measurements"]);
 
-        let stmts = vec![detach_stmt("measurements", "measurements_2023", false)];
+        let stmts = vec![detach_stmt(
+            "measurements",
+            "measurements_2023",
+            DetachPartitionMode::Plain,
+        )];
 
         let findings = rule_id().check(&stmts, &ctx);
         assert!(findings.is_empty());
@@ -126,7 +160,11 @@ mod tests {
         let after = Catalog::new();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
-        let stmts = vec![detach_stmt("measurements", "measurements_2023", false)];
+        let stmts = vec![detach_stmt(
+            "measurements",
+            "measurements_2023",
+            DetachPartitionMode::Plain,
+        )];
 
         let findings = rule_id().check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);

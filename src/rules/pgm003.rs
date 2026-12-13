@@ -1,6 +1,8 @@
 #![doc = include_str!("docs/pgm003.md")]
 
-use crate::parser::ir::{AlterTableAction, IrNode, Located, TransactionControl};
+use crate::parser::ir::{
+    AlterTableAction, DetachPartitionMode, IrNode, Located, TransactionControl,
+};
 use crate::rules::{
     Finding, LintContext, Rule, Severity, TransactionWindow, TransactionWindowKind,
 };
@@ -39,7 +41,7 @@ fn runs_concurrently(node: &IrNode) -> bool {
             matches!(
                 action,
                 AlterTableAction::DetachPartition {
-                    concurrent: true,
+                    mode: DetachPartitionMode::Concurrently,
                     ..
                 }
             )
@@ -187,6 +189,18 @@ mod tests {
 
         let findings = findings_for_change(&change, false);
         assert_eq!(finding_lines(&findings), [2], "{findings:?}");
+    }
+
+    #[rstest]
+    fn detach_partition_finalize_in_a_transaction_block_is_not_reported(
+        #[values(true, false)] in_tool_transaction: bool,
+    ) {
+        let change = "BEGIN;
+                      ALTER TABLE orders DETACH PARTITION orders_2024 FINALIZE;
+                      COMMIT;";
+
+        let findings = findings_for_change(change, in_tool_transaction);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[rstest]
@@ -376,6 +390,16 @@ mod tests {
         assert!(findings.is_empty(), "{findings:?}");
     }
 
+    #[test]
+    fn detach_partition_finalize_in_a_file_of_several_statements_sent_as_one_query_is_not_reported()
+    {
+        let findings = findings_for_change_sent_as_one_query(
+            "SET lock_timeout = '5s';
+             ALTER TABLE orders DETACH PARTITION orders_2024 FINALIZE;",
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
     #[rstest]
     #[case::after_a_set(
         "SET lock_timeout = '5s';
@@ -505,7 +529,7 @@ mod tests {
             name: QualifiedName::unqualified("measurements"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("measurements_2023"),
-                concurrent: true,
+                mode: DetachPartitionMode::Concurrently,
             }],
         }))];
 
@@ -524,7 +548,7 @@ mod tests {
             name: QualifiedName::unqualified("measurements"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("measurements_2023"),
-                concurrent: false,
+                mode: DetachPartitionMode::Plain,
             }],
         }))];
 

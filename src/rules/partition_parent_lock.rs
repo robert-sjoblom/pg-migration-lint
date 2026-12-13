@@ -44,9 +44,9 @@ pub(super) struct ParentLocks<'s> {
     /// Children the unit detaches. A unit can only detach a child before
     /// dropping it (a `DETACH` after the `DROP` fails), so the child is no
     /// partition when it is dropped and the drop locks no parent. Detaching
-    /// it `CONCURRENTLY` first is the safe pattern PGM004 recommends; a plain
-    /// `DETACH` takes ACCESS EXCLUSIVE on the parent itself, which PGM004
-    /// reports.
+    /// it `CONCURRENTLY` first is the safe pattern PGM004 recommends, and
+    /// `FINALIZE` completes such a detach; a plain `DETACH` takes ACCESS
+    /// EXCLUSIVE on the parent itself, which PGM004 reports.
     detached_in_unit: HashSet<&'s RelationName>,
     /// Tables the unit drops by name, in any of its transactions and at any
     /// position. A partitioned table among them takes its partitions with it.

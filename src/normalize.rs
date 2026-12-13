@@ -412,12 +412,10 @@ fn resolve_alter_table_action(
         AlterTableAction::AttachPartition { child } => AlterTableAction::AttachPartition {
             child: session.table(child),
         },
-        AlterTableAction::DetachPartition { child, concurrent } => {
-            AlterTableAction::DetachPartition {
-                child: session.table(child),
-                concurrent,
-            }
-        }
+        AlterTableAction::DetachPartition { child, mode } => AlterTableAction::DetachPartition {
+            child: session.table(child),
+            mode,
+        },
         AlterTableAction::DisableTrigger { scope } => AlterTableAction::DisableTrigger { scope },
         AlterTableAction::Other { description } => AlterTableAction::Other { description },
     }
@@ -1060,7 +1058,7 @@ mod tests {
             name: QualifiedName::unqualified("parent"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("child"),
-                concurrent: false,
+                mode: DetachPartitionMode::Plain,
             }],
         }) else {
             panic!("expected AlterTable");

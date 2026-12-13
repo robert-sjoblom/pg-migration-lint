@@ -276,6 +276,24 @@ pub enum TriggerDisableScope {
     User,
 }
 
+/// The form of an `ALTER TABLE ... DETACH PARTITION`. Every form ends with
+/// the child a standalone table; they differ in the lock on the parent and in
+/// whether a transaction block may hold them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetachPartitionMode {
+    /// `DETACH PARTITION child`: ACCESS EXCLUSIVE on the parent.
+    Plain,
+    /// `DETACH PARTITION child CONCURRENTLY`: SHARE UPDATE EXCLUSIVE on the
+    /// parent, and PostgreSQL rejects it inside a transaction block.
+    Concurrently,
+    /// `DETACH PARTITION child FINALIZE`: completes an interrupted
+    /// `DETACH ... CONCURRENTLY`. SHARE UPDATE EXCLUSIVE on the parent and
+    /// ACCESS EXCLUSIVE on the child, and it waits for older snapshots before
+    /// it returns (measured by hand on PostgreSQL 14.24, 16.15 and 18.6). A
+    /// transaction block may hold it.
+    Finalize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTable<N = ResolvedName> {
     pub name: N,
@@ -385,10 +403,10 @@ pub enum AlterTableAction<N = ResolvedName> {
     AttachPartition {
         child: N,
     },
-    /// `ALTER TABLE parent DETACH PARTITION child [CONCURRENTLY]`
+    /// `ALTER TABLE parent DETACH PARTITION child [CONCURRENTLY | FINALIZE]`
     DetachPartition {
         child: N,
-        concurrent: bool,
+        mode: DetachPartitionMode,
     },
     /// `ALTER TABLE ... DISABLE TRIGGER [name | ALL | USER]`
     DisableTrigger {
@@ -410,10 +428,7 @@ impl<N> AlterTableAction<N> {
                 origin: _,
             } => constraint.referenced_table(),
             AlterTableAction::AttachPartition { child }
-            | AlterTableAction::DetachPartition {
-                child,
-                concurrent: _,
-            } => Some(child),
+            | AlterTableAction::DetachPartition { child, mode: _ } => Some(child),
             AlterTableAction::AddColumn(_)
             | AlterTableAction::DropColumn { .. }
             | AlterTableAction::AlterColumnType { .. }

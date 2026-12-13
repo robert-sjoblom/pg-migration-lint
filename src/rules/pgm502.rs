@@ -422,6 +422,16 @@ mod tests {
              FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
          ALTER TABLE events DETACH PARTITION events_2026;"
     )]
+    #[case::created_as_partition_and_detached_with_finalize(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026 FINALIZE;"
+    )]
+    #[case::created_as_partition_and_detached_concurrently(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026 CONCURRENTLY;"
+    )]
     fn partition_of_a_keyless_parent_detached_in_the_same_file_is_reported(#[case] sql: &str) {
         assert_eq!(
             messages_for(&keyless_partitioned_events(), sql),
@@ -450,6 +460,11 @@ mod tests {
         "CREATE TABLE events_2026 PARTITION OF events
              FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
          ALTER TABLE events DETACH PARTITION events_2026;"
+    )]
+    #[case::partition_of_then_detached_with_finalize_keeps_its_copy_of_the_key(
+        "CREATE TABLE events_2026 PARTITION OF events
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+         ALTER TABLE events DETACH PARTITION events_2026 FINALIZE;"
     )]
     fn partition_of_a_parent_with_a_primary_key_is_not_reported(#[case] sql: &str) {
         assert_eq!(
@@ -491,6 +506,12 @@ mod tests {
          ALTER TABLE events ATTACH PARTITION events_2027
              FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
          ALTER TABLE events DETACH PARTITION events_2027;"
+    )]
+    #[case::detached_again_with_finalize(
+        "CREATE TABLE events_2027 (at timestamptz NOT NULL);
+         ALTER TABLE events ATTACH PARTITION events_2027
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
+         ALTER TABLE events DETACH PARTITION events_2027 FINALIZE;"
     )]
     #[case::another_table_is_attached(
         "CREATE TABLE events_2027 (at timestamptz NOT NULL);
