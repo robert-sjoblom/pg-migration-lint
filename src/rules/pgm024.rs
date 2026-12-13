@@ -11,7 +11,9 @@ pub(super) const DESCRIPTION: &str =
 
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm024.md");
 
-pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
+pub(super) const DEFAULT_SEVERITY: Severity = Severity::Major;
+
+const SEVERAL_PARENTS_SEVERITY: Severity = Severity::Critical;
 
 pub(super) fn check(
     rule: impl Rule,
@@ -36,12 +38,17 @@ pub(super) fn check(
             reported
                 .into_iter()
                 .map(|(stmt, parent, message)| {
-                    let message = match &held_together {
-                        Some(held_together) => format!("{message} {held_together}"),
-                        None => message,
+                    let finding = match &held_together {
+                        Some(held_together) => Finding::new(
+                            rule.id(),
+                            SEVERAL_PARENTS_SEVERITY,
+                            format!("{message} {held_together}"),
+                            ctx.file,
+                            &stmt.span,
+                        ),
+                        None => rule.make_finding(message, ctx.file, &stmt.span),
                     };
-                    rule.make_finding(message, ctx.file, &stmt.span)
-                        .with_dedup_key(parent.key)
+                    finding.with_dedup_key(parent.key)
                 })
                 .collect::<Vec<_>>()
         })
@@ -449,6 +456,118 @@ mod tests {
          lock times out, the work on every parent rolls back. If these locks are acceptable, \
          change one parent per transaction, for example one migration per parent.";
 
+    fn lines_and_severities(findings: &[Finding]) -> Vec<(usize, Severity)> {
+        findings
+            .iter()
+            .map(|finding| (finding.start_line, finding.severity))
+            .collect()
+    }
+
+    #[test]
+    fn every_finding_of_a_transaction_locking_two_parents_is_critical() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE readings_2023;\n\
+             DROP TABLE measurements_2024;",
+            true,
+        );
+
+        assert_eq!(
+            lines_and_severities(&findings),
+            [
+                (1, Severity::Critical),
+                (2, Severity::Critical),
+                (3, Severity::Critical)
+            ]
+        );
+    }
+
+    #[test]
+    fn every_finding_of_a_transaction_locking_one_parent_is_major() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE measurements_2024;\n\
+             CREATE TABLE measurements_2025 PARTITION OF measurements\n\
+                 FOR VALUES FROM (20) TO (30);",
+            true,
+        );
+
+        assert_eq!(
+            lines_and_severities(&findings),
+            [
+                (1, Severity::Major),
+                (2, Severity::Major),
+                (3, Severity::Major)
+            ]
+        );
+    }
+
+    #[test]
+    fn two_parents_locked_in_separate_transactions_are_each_major() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE readings_2023;",
+            false,
+        );
+
+        assert_eq!(
+            lines_and_severities(&findings),
+            [(1, Severity::Major), (2, Severity::Major)]
+        );
+    }
+
+    #[test]
+    fn only_the_transaction_that_locks_two_parents_is_critical() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             COMMIT;\n\
+             DROP TABLE measurements_2024;\n\
+             DROP TABLE readings_2023;",
+            true,
+        );
+
+        assert_eq!(
+            lines_and_severities(&findings),
+            [
+                (1, Severity::Major),
+                (3, Severity::Critical),
+                (4, Severity::Critical)
+            ]
+        );
+    }
+
+    #[rstest]
+    fn one_drop_table_of_partitions_of_two_parents_is_critical(
+        #[values(true, false)] run_in_transaction: bool,
+    ) {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023, readings_2023;",
+            run_in_transaction,
+        );
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.dedup_key.clone(), finding.severity))
+                .collect::<Vec<_>>(),
+            [
+                (Some(rel("measurements")), Severity::Critical),
+                (Some(rel("readings")), Severity::Critical)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_parent_locked_only_by_a_plain_detach_leaves_the_other_parent_major() {
+        let findings = findings_for(
+            "DROP TABLE measurements_2023;\n\
+             ALTER TABLE readings DETACH PARTITION readings_2023;",
+            true,
+        );
+
+        assert_eq!(lines_and_severities(&findings), [(1, Severity::Major)]);
+    }
+
     #[test]
     fn each_finding_of_a_begin_block_locking_two_parents_names_both() {
         let findings = findings_for(
@@ -528,6 +647,19 @@ mod tests {
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS),
                 Some(HOLDS_MEASUREMENTS_THEN_READINGS)
             ]
+        );
+    }
+
+    #[test]
+    fn two_parents_locked_by_separate_statements_of_one_query_are_each_critical() {
+        let findings = findings_for_sql_sent_as_one_query(
+            "DROP TABLE measurements_2023;\n\
+             DROP TABLE readings_2023;",
+        );
+
+        assert_eq!(
+            lines_and_severities(&findings),
+            [(1, Severity::Critical), (2, Severity::Critical)]
         );
     }
 

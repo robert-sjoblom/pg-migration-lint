@@ -126,7 +126,8 @@ pub trait Rule: Send + Sync {
     /// `ctx` provides catalog state and changed-file context.
     ///
     /// Returns findings, typically with severity from `default_severity()`.
-    /// Some rules (e.g. PGM006, PGM007) may use per-finding severity.
+    /// Some rules (PGM006, PGM007, PGM020, PGM024, PGM302) use per-finding
+    /// severity.
     /// The caller handles suppression filtering.
     fn check(&self, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>;
 

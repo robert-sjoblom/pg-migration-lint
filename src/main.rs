@@ -1032,6 +1032,73 @@ mod repeated_findings_tests {
 }
 
 #[cfg(test)]
+mod suppression_before_dedup_tests {
+    use super::*;
+
+    const PARTITIONED_PARENTS_SQL: &str = "\
+CREATE TABLE measurements (id bigint NOT NULL) PARTITION BY RANGE (id);
+CREATE TABLE readings (id bigint NOT NULL) PARTITION BY RANGE (id);
+";
+
+    const MEASUREMENTS_LOCKED_ALONE_THEN_WITH_READINGS_SQL: &str = "\
+CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM (0) TO (10);
+COMMIT;
+BEGIN;
+CREATE TABLE measurements_2026 PARTITION OF measurements FOR VALUES FROM (10) TO (20);
+CREATE TABLE readings_2025 PARTITION OF readings FOR VALUES FROM (0) TO (10);
+COMMIT;
+";
+
+    const SHARED_TRANSACTION_LOCK_ON_MEASUREMENTS_SUPPRESSED_SQL: &str = "\
+CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM (0) TO (10);
+COMMIT;
+BEGIN;
+-- pgm-lint:suppress PGM024
+CREATE TABLE measurements_2026 PARTITION OF measurements FOR VALUES FROM (10) TO (20);
+CREATE TABLE readings_2025 PARTITION OF readings FOR VALUES FROM (0) TO (10);
+COMMIT;
+";
+
+    fn partition_parent_lock_findings(changed_migration_sql: &str) -> Vec<(usize, Severity)> {
+        let migrations = tempfile::tempdir().expect("tempdir");
+        let changed_file = migrations.path().join("V002__add_partitions.sql");
+        std::fs::write(
+            migrations.path().join("V001__init.sql"),
+            PARTITIONED_PARENTS_SQL,
+        )
+        .expect("baseline migration should be writable");
+        std::fs::write(&changed_file, changed_migration_sql)
+            .expect("changed migration should be writable");
+
+        let mut config = Config::default();
+        config.migrations.paths = vec![migrations.path().to_path_buf()];
+        let history = load_migrations(&config).expect("migrations should load");
+
+        lint_history(history, &config, Some(&[changed_file]))
+            .iter()
+            .filter(|finding| finding.rule_id == RuleId::Pgm024)
+            .map(|finding| (finding.start_line, finding.severity))
+            .collect()
+    }
+
+    #[test]
+    fn each_parent_is_reported_at_critical_in_the_transaction_that_locks_both() {
+        assert_eq!(
+            partition_parent_lock_findings(MEASUREMENTS_LOCKED_ALONE_THEN_WITH_READINGS_SQL),
+            [(4, Severity::Critical), (5, Severity::Critical)]
+        );
+    }
+
+    #[test]
+    fn suppressing_a_parents_critical_statement_reports_its_earlier_major_finding() {
+        assert_eq!(
+            partition_parent_lock_findings(SHARED_TRANSACTION_LOCK_ON_MEASUREMENTS_SUPPRESSED_SQL),
+            [(1, Severity::Major), (6, Severity::Critical)]
+        );
+    }
+}
+
+#[cfg(test)]
 mod liquibase_suppression_tests {
     use super::*;
     use pg_migration_lint::input::liquibase_bridge::{parse_bridge_json, resolve_source_paths};
