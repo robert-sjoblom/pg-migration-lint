@@ -482,7 +482,7 @@ OPTIONS:
   -h, --help                       Print help
 ```
 
-When `--changed-files` is omitted, all migration files are linted.
+When `--changed-files` is omitted, all migration files are linted. A changed file that matches no migration is not linted; when it is a `.sql` file under `migrations.paths` (and not a down migration), or with Liquibase a changelog with changesets under the master changelog's directory, a `Warning: changed file '...'` line on stderr says so. Other files, such as a README or source code, get no warning, and the exit code is not affected.
 
 Without `--format` and without `[output] formats` in the config file, the findings are printed on stdout as text and no report file is written. `--format sarif`, or `"sarif"` in `[output] formats`, writes `findings.sarif` to `[output] dir` and prints `pg-migration-lint: wrote <path>` on stderr. The counts (`linted N of M migration file(s)`, `N finding(s)`) and all warnings go to stderr, so stdout holds nothing but the findings.
 

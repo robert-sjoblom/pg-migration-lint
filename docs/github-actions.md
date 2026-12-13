@@ -90,6 +90,10 @@ The `version` input exists from v2.17.0 on. Action code from an older release, t
 
 Down migrations are files whose name ends in `.down.sql`, in any letter case. They are ignored, so a pull request that changes only down files gets no findings: the action posts no comments and removes the comments an earlier run left on the pull request. Every other `.sql` file is linted as a forward migration, including one named like `V012__scale_down.sql`: if your down migrations are named `X_down.sql`, rename them to `X.down.sql` or keep them outside `migrations.paths`.
 
+### Changed files that are not linted
+
+The action passes every changed file of the pull request to the linter, which lints the ones that are loaded migrations. A changed file that is not one and looks like a migration gets a `Warning: changed file '...'` line in the job log: a `.sql` file under `migrations.paths` that was not loaded, or with Liquibase a changelog with changesets, under the master changelog's directory, that no changeset was loaded from. Other files get no warning. Only `.sql` files directly in a migrations directory are loaded, so `.sql` files kept in a subdirectory of one (seeds, test data) get the warning when a pull request changes them. A migration that the pull request deletes gets it too, as it is still among the changed files; it needs no linting. The warning is not an annotation and does not change the exit code.
+
 ### Pull requests from forks
 
 A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.

@@ -16,6 +16,7 @@ use clap::Parser;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+mod changed_files;
 /// The `github-review` subcommand, behind the default-on `github-review`
 /// Cargo feature. Gating it here (rather than compiling it unconditionally)
 /// is what lets a library consumer of the `pg_migration_lint` lib target
@@ -338,6 +339,8 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
 ///
 /// A down migration file has no unit in `history`, as the loader leaves it
 /// out, so one named in `changed_files` matches nothing and is not linted.
+/// A changed file that matches no unit and plausibly is a migration gets a
+/// warning on stderr ([`changed_files::unmatched_changed_file_warning`]).
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
@@ -376,15 +379,15 @@ fn lint_history_counting_files(
     // `Path`'s `Eq`/`ends_with` (both used below) treat that leading `./`
     // as a real, significant component and silently refuse to match an
     // otherwise-identical path -- see `paths::without_curdir_components`.
+    let comparable_changed_file = |p: &PathBuf| {
+        paths::without_curdir_components(&std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+    };
     let changed_files_set: HashSet<PathBuf> = changed_files
         .unwrap_or(&[])
         .iter()
-        .map(|p| {
-            paths::without_curdir_components(
-                &std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()),
-            )
-        })
+        .map(comparable_changed_file)
         .collect();
+    let mut matched_changed_files: HashSet<&PathBuf> = HashSet::new();
 
     let lint_all = changed_files.is_none();
     let working_dir = std::env::current_dir().ok();
@@ -417,14 +420,20 @@ fn lint_history_counting_files(
                     .unwrap_or_else(|_| unit.source_file.clone()),
             );
             let raw = paths::without_curdir_components(&unit.source_file);
-            changed_files_set.contains(&canonical)
-                || changed_files_set.contains(&raw)
-                || changed_files_set.iter().any(|cf| {
-                    // Only allow suffix matching when the shorter path includes a directory
-                    // component, to prevent bare filenames from matching across directories.
-                    (cf.ends_with(&raw) && raw.components().count() > 1)
+            let matching_changed_files: Vec<&PathBuf> = changed_files_set
+                .iter()
+                .filter(|cf| {
+                    **cf == canonical
+                        || **cf == raw
+                        // Only allow suffix matching when the shorter path includes a directory
+                        // component, to prevent bare filenames from matching across directories.
+                        || (cf.ends_with(&raw) && raw.components().count() > 1)
                         || (raw.ends_with(cf) && cf.components().count() > 1)
                 })
+                .collect();
+            let is_changed = !matching_changed_files.is_empty();
+            matched_changed_files.extend(matching_changed_files);
+            is_changed
         };
 
         if is_changed {
@@ -467,6 +476,18 @@ fn lint_history_counting_files(
                 eprintln!("{warning}");
             }
             pipeline.replay(unit);
+        }
+    }
+
+    let mut unmatched_changed_files: HashSet<PathBuf> = HashSet::new();
+    for changed_file in changed_files.unwrap_or(&[]) {
+        let comparable = comparable_changed_file(changed_file);
+        if !matched_changed_files.contains(&comparable)
+            && unmatched_changed_files.insert(comparable)
+            && let Some(warning) =
+                changed_files::unmatched_changed_file_warning(changed_file, &config.migrations)
+        {
+            eprintln!("{warning}");
         }
     }
 
