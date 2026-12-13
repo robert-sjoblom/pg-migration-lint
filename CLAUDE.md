@@ -72,6 +72,8 @@ The IR is generic over its relation-name type `N`, and so are `CreateTable`, `Al
 
 `TransactionControl` is `Begin` (`BEGIN`, `START TRANSACTION`), `Commit` (`COMMIT`, `END`) or `Rollback` (`ROLLBACK`, `ABORT`). `... AND CHAIN` becomes two nodes, the end then `Begin`. Savepoints, `ROLLBACK TO` and two-phase commit stay `Ignored`. Replay treats it as a no-op.
 
+`AlterTable { name, only, actions }` keeps `ALTER TABLE ONLY` in `only`. PGM016 and PGM017 read it: on a partitioned table, `ONLY` without `USING INDEX` is the first step of the per-partition path and is not reported.
+
 `CreateTable` uses a `TablePersistence` enum (`Permanent`, `Unlogged`, `Temporary`) instead of a boolean `temporary` field.
 
 Supporting types:

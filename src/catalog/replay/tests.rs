@@ -156,6 +156,7 @@ fn test_create_alter_add_index() {
             .with_columns(vec![col("id", "integer", false)])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::AddColumn(col("name", "text", true))],
         }
@@ -255,6 +256,7 @@ fn test_column_type_change() {
             .with_columns(vec![col("x", "integer", false)])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "x".to_string(),
@@ -288,6 +290,7 @@ fn test_drop_column_removes_indexes() {
             ])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "b".to_string(),
@@ -477,6 +480,7 @@ fn test_alter_nonexistent_table_silently_skips() {
 
     let unit = make_unit(vec![
         AlterTable {
+            only: false,
             name: qname("nonexistent"),
             actions: vec![AlterTableAction::AddColumn(col("x", "integer", false))],
         }
@@ -587,6 +591,7 @@ fn test_transaction_control_is_noop_so_rollback_undoes_nothing() {
         IrNode::TransactionControl(TransactionControl::Rollback),
         IrNode::TransactionControl(TransactionControl::Begin),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::AddColumn(col("name", "text", true))],
         }
@@ -666,6 +671,7 @@ fn test_add_constraint_via_alter_table() {
             ])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![
                 AlterTableAction::add_constraint(TableConstraint::PrimaryKey {
@@ -726,6 +732,7 @@ fn test_multiple_units_build_catalog_incrementally() {
     // Unit 2: Add column
     let unit2 = make_unit(vec![
         AlterTable {
+            only: false,
             name: qname("users"),
             actions: vec![AlterTableAction::AddColumn(col("name", "text", true))],
         }
@@ -759,6 +766,7 @@ fn test_alter_other_action_is_noop() {
             .with_columns(vec![col("id", "integer", false)])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::Other {
                 description: "SET TABLESPACE fast_ssd".to_string(),
@@ -898,6 +906,7 @@ fn test_drop_column_removes_associated_constraint(
     // Drop the column.
     let unit = make_unit(vec![
         AlterTable {
+            only: false,
             name: qname(table_key),
             actions: vec![AlterTableAction::DropColumn {
                 name: column_to_drop.to_string(),
@@ -948,6 +957,7 @@ fn test_drop_column_preserves_unrelated_constraints() {
             ])
             .into(),
         AlterTable {
+            only: false,
             name: qname("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "customer_id".to_string(),
@@ -997,6 +1007,7 @@ fn test_drop_column_preserves_check_constraint() {
             }])
             .into(),
         AlterTable {
+            only: false,
             name: qname("t"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "extra".to_string(),
@@ -1028,6 +1039,7 @@ fn test_apply_set_not_null() {
 
     let unit = make_unit(vec![
         AlterTable {
+            only: false,
             name: QualifiedName::qualified("public", "orders"),
             actions: vec![AlterTableAction::SetNotNull {
                 column_name: "status".to_string(),
@@ -1285,6 +1297,7 @@ fn test_add_pk_using_index_resolves_columns_from_index() {
         .build();
 
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::qualified("public", "orders"),
         actions: vec![AlterTableAction::add_constraint(
             TableConstraint::PrimaryKey {
@@ -1326,6 +1339,7 @@ fn test_add_unique_using_index_resolves_columns_from_index() {
         .build();
 
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::qualified("public", "orders"),
         actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
             name: Some("uq_orders_email".to_string()),
@@ -1364,6 +1378,7 @@ fn test_add_unique_constraint_creates_named_backing_index() {
             .with_columns(vec![col("email", "text", false)])
             .into(),
         AlterTable {
+            only: false,
             name: qname("users"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                 name: Some("uq_users_email".to_string()),
@@ -1402,6 +1417,7 @@ fn test_add_unique_constraint_unnamed_uses_default_index_name() {
             ])
             .into(),
         AlterTable {
+            only: false,
             name: qname("orders"),
             actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                 name: None,
@@ -1436,6 +1452,7 @@ fn test_add_unique_using_index_does_not_create_second_index() {
         .build();
 
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
             name: Some("uq_orders_email".to_string()),
@@ -1483,6 +1500,7 @@ fn test_drop_unique_constraint_added_without_using_index_removes_backing_index()
     );
 
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("users"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "uq_users_email".to_string(),
@@ -1529,6 +1547,7 @@ fn test_drop_unique_using_index_removes_backing_index() {
 
     // Add UNIQUE constraint referencing the existing index.
     let add_unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::qualified("public", "orders"),
         actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
             name: Some("uq_orders_email".to_string()),
@@ -1557,6 +1576,7 @@ fn test_drop_unique_using_index_removes_backing_index() {
 
     // Drop the constraint — the backing index should also be removed.
     let drop_unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::qualified("public", "orders"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "uq_orders_email".to_string(),
@@ -1712,6 +1732,7 @@ fn test_add_pk_using_index_missing_index_stays_empty() {
         .build();
 
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::qualified("public", "orders"),
         actions: vec![AlterTableAction::add_constraint(
             TableConstraint::PrimaryKey {
@@ -1855,6 +1876,7 @@ fn test_drop_column_removes_expression_index_referencing_column() {
             }])
             .into(),
         AlterTable {
+            only: false,
             name: qname("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -1933,6 +1955,7 @@ fn test_drop_plain_column_from_mixed_index_removes_index() {
             ])
             .into(),
         AlterTable {
+            only: false,
             name: qname("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "tenant_id".to_string(),
@@ -2187,6 +2210,7 @@ fn test_partition_attach_detach(#[case] is_attach: bool, #[case] child_exists: b
 
     let unit = make_unit(vec![
         AlterTable {
+            only: false,
             name: qname("parent"),
             actions: vec![action],
         }
@@ -2740,6 +2764,7 @@ fn test_drop_not_null() {
 
     // DROP NOT NULL on status.
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::DropNotNull {
             column_name: "status".to_string(),
@@ -2806,6 +2831,7 @@ fn test_drop_not_null_nonexistent_column() {
 
     // DROP NOT NULL on a column that doesn't exist — should be a no-op.
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::DropNotNull {
             column_name: "ghost".to_string(),
@@ -2938,6 +2964,7 @@ fn test_drop_constraint_by_type(#[case] setup: (Catalog, &'static str, &'static 
 
     // Drop the constraint.
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname(table_key),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: constraint_name.to_string(),
@@ -2985,6 +3012,7 @@ fn test_drop_custom_named_pk_constraint() {
     assert!(catalog.table("orders").has_primary_key);
 
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "pk_orders".to_string(),
@@ -3012,6 +3040,7 @@ fn test_drop_nonexistent_constraint() {
 
     // Drop a constraint that doesn't exist — should be a no-op, no panic.
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "ghost_constraint".to_string(),
@@ -3062,6 +3091,7 @@ fn test_drop_constraint_preserves_others() {
 
     // Drop only the CHECK constraint.
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("orders"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "chk_positive".to_string(),
@@ -3184,6 +3214,7 @@ fn test_validate_constraint(#[case] setup: (Catalog, &'static str, &'static str,
     let (mut catalog, table_key, validate_name, expected_not_valid) = setup;
 
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname(table_key),
         actions: vec![AlterTableAction::ValidateConstraint {
             constraint_name: validate_name.to_string(),
@@ -3236,6 +3267,7 @@ fn test_drop_unique_constraint_removes_backing_index() {
     apply(&mut catalog, &unit2);
 
     let unit3 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("users"),
         actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
             name: Some("uq_email".to_string()),
@@ -3261,6 +3293,7 @@ fn test_drop_unique_constraint_removes_backing_index() {
 
     // DROP CONSTRAINT should remove both the constraint and backing index.
     let unit4 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("users"),
         actions: vec![AlterTableAction::DropConstraint {
             constraint_name: "uq_email".to_string(),
@@ -3304,6 +3337,7 @@ fn test_set_default_on_column() {
 
     // SET DEFAULT 0
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("t"),
         actions: vec![AlterTableAction::SetDefault {
             column_name: "val".to_string(),
@@ -3345,6 +3379,7 @@ fn test_drop_default_on_column() {
 
     // DROP DEFAULT
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("t"),
         actions: vec![AlterTableAction::DropDefault {
             column_name: "val".to_string(),
@@ -3420,6 +3455,7 @@ fn test_set_or_drop_default_on_nonexistent_target_is_noop(
 
     // Apply action targeting nonexistent column or table.
     let unit = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname(table_name),
         actions: vec![action],
     })]);
@@ -3460,6 +3496,7 @@ fn test_set_default_overwrites_existing_default() {
 
     // SET DEFAULT 'new' — overwrites existing default.
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("t"),
         actions: vec![AlterTableAction::SetDefault {
             column_name: "val".to_string(),
@@ -3490,6 +3527,7 @@ fn test_set_default_function_call_preserved() {
 
     // SET DEFAULT gen_random_uuid()
     let unit2 = make_unit(vec![IrNode::AlterTable(AlterTable {
+        only: false,
         name: qname("t"),
         actions: vec![AlterTableAction::SetDefault {
             column_name: "token".to_string(),

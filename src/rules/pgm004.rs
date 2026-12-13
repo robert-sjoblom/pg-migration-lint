@@ -53,6 +53,7 @@ mod tests {
     /// Helper to build an ALTER TABLE ... DETACH PARTITION statement.
     fn detach_stmt(parent: &str, child: &str, concurrent: bool) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified(child),

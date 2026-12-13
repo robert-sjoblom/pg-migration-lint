@@ -189,8 +189,13 @@ impl<'a> SessionNames<'a> {
                 partition_by,
                 partition_of: partition_of.map(|parent| self.table(parent)),
             }),
-            IrNode::AlterTable(AlterTable { name, actions }) => IrNode::AlterTable(AlterTable {
+            IrNode::AlterTable(AlterTable {
+                name,
+                only,
+                actions,
+            }) => IrNode::AlterTable(AlterTable {
                 name: self.table(name),
+                only,
                 actions: actions
                     .into_iter()
                     .map(|action| resolve_alter_table_action(action, self))
@@ -933,6 +938,7 @@ mod tests {
     #[test]
     fn alter_table_name_is_resolved() {
         let IrNode::AlterTable(at) = resolved(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::AddColumn(ColumnDef::test("col", "text"))],
         }) else {
@@ -945,6 +951,7 @@ mod tests {
     #[test]
     fn alter_table_add_foreign_key_ref_table_is_resolved() {
         let IrNode::AlterTable(at) = resolved(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::add_constraint(foreign_key_to(
                 QualifiedName::unqualified("customers"),
@@ -968,6 +975,7 @@ mod tests {
     #[test]
     fn alter_table_constraint_origin_survives_resolution() {
         let IrNode::AlterTable(at) = resolved(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![
                 AlterTableAction::AddColumn(ColumnDef::test("customer_id", "int")),
@@ -999,6 +1007,7 @@ mod tests {
     #[test]
     fn alter_table_attach_partition_child_is_resolved() {
         let IrNode::AlterTable(at) = resolved(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("parent"),
             actions: vec![AlterTableAction::AttachPartition {
                 child: QualifiedName::unqualified("child"),
@@ -1017,6 +1026,7 @@ mod tests {
     #[test]
     fn alter_table_detach_partition_child_is_resolved() {
         let IrNode::AlterTable(at) = resolved(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("parent"),
             actions: vec![AlterTableAction::DetachPartition {
                 child: QualifiedName::unqualified("child"),

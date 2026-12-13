@@ -68,6 +68,7 @@ fn test_matrix_add_column_not_null_with_volatile_default() {
 
     // Use gen_random_uuid() which is truly volatile (not now() which is STABLE)
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::AddColumn(ColumnDef {
             name: "token".to_string(),
@@ -100,6 +101,7 @@ fn test_matrix_add_column_not_null_without_default() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::AddColumn(ColumnDef {
             name: "status".to_string(),
@@ -318,6 +320,7 @@ fn test_matrix_add_fk_without_not_valid_no_index() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::add_constraint(
             TableConstraint::ForeignKey {
@@ -363,6 +366,7 @@ fn test_matrix_add_fk_not_valid_no_index() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::add_constraint(
             TableConstraint::ForeignKey {
@@ -394,6 +398,7 @@ fn test_matrix_add_check_without_not_valid() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::add_constraint(TableConstraint::Check {
             name: Some("orders_status_check".to_string()),
@@ -422,6 +427,7 @@ fn test_matrix_set_not_null_on_existing() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::SetNotNull {
             column_name: "status".to_string(),
@@ -512,6 +518,7 @@ fn test_matrix_add_pk_fires_pgm016_not_pgm017() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![AlterTableAction::add_constraint(
             TableConstraint::PrimaryKey {
@@ -541,6 +548,7 @@ fn test_matrix_add_pk_and_add_unique_both_fire() {
     let ctx = make_ctx(&before, &after, &file, &created);
 
     let stmts = vec![located(IrNode::AlterTable(AlterTable {
+        only: false,
         name: QualifiedName::unqualified("orders").resolve("public"),
         actions: vec![
             AlterTableAction::add_constraint(TableConstraint::PrimaryKey {

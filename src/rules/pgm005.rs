@@ -98,6 +98,7 @@ mod tests {
     /// Helper to build an ALTER TABLE ... ATTACH PARTITION statement.
     fn attach_stmt(parent: &str, child: &str) -> Located<IrNode> {
         located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified(parent),
             actions: vec![AlterTableAction::AttachPartition {
                 child: QualifiedName::unqualified(child),

@@ -77,6 +77,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("events"),
             actions: vec![AlterTableAction::AddColumn(ColumnDef::test(
                 "updated_at",
@@ -95,6 +96,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/003.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("events"),
             actions: vec![AlterTableAction::AlterColumnType {
                 column_name: "created_at".to_string(),

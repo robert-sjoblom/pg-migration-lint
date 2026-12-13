@@ -104,6 +104,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -128,6 +129,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("products"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "code".to_string(),
@@ -153,6 +155,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "name".to_string(),
@@ -170,6 +173,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("nonexistent"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "col".to_string(),
@@ -193,6 +197,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "id".to_string(),
@@ -218,6 +223,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql", created: ["users"]);
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -244,6 +250,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("subscriptions"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "a".to_string(),
@@ -277,6 +284,7 @@ mod tests {
             id: "add_unique".to_string(),
             statements: vec![Located {
                 node: IrNode::AlterTable(AlterTable {
+                    only: false,
                     name: QualifiedName::unqualified("users").resolve("public"),
                     actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                         name: Some("uq_users_email".to_string()),
@@ -303,6 +311,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -340,6 +349,7 @@ mod tests {
             id: "add_unique".to_string(),
             statements: vec![Located {
                 node: IrNode::AlterTable(AlterTable {
+                    only: false,
                     name: QualifiedName::unqualified("orders").resolve("public"),
                     actions: vec![AlterTableAction::add_constraint(TableConstraint::Unique {
                         name: Some("uq_orders_email".to_string()),
@@ -366,6 +376,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("orders"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -398,6 +409,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("products"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "code".to_string(),
@@ -425,6 +437,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/003.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "email".to_string(),
@@ -452,6 +465,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
+            only: false,
             name: QualifiedName::unqualified("users"),
             actions: vec![AlterTableAction::DropColumn {
                 name: "id".to_string(),
