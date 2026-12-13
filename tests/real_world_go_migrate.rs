@@ -410,22 +410,14 @@ fn add_column_backfill_and_tighten_in_one_file_reports_the_scan_the_check_the_un
 }
 
 #[test]
-fn an_index_on_the_primary_key_columns_with_the_last_one_descending_is_reported_as_an_exact_duplicate_though_its_sort_order_differs()
+fn an_index_on_the_primary_key_columns_with_the_last_one_descending_is_not_a_duplicate_of_the_primary_key()
  {
-    let file_name = "000028_create_reading_stats.up.sql";
-
     assert_eq!(
-        reported(file_name),
+        reported("000028_create_reading_stats.up.sql"),
         [
             (RuleId::Pgm402, 3),
             (RuleId::Pgm402, 7),
             (RuleId::Pgm402, 14),
-            (RuleId::Pgm508, 14),
         ]
-    );
-    let duplicate = the_one_finding_of(RuleId::Pgm508, file_name).message;
-    assert!(
-        duplicate.contains("is an exact duplicate of index 'reading_stats_pkey'"),
-        "Got: {duplicate}"
     );
 }
