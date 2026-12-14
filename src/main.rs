@@ -366,6 +366,19 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
     }
 }
 
+/// The stderr warning for a catalog whose kept names no longer match its
+/// tables ([`LintPipeline::name_index_drift`]): a fault of the linter that
+/// no migration should be able to cause, said aloud so that it is never
+/// carried silently into the findings.
+fn name_index_drift_warning(drift: &str) -> String {
+    let first_line = drift.lines().next().unwrap_or_default();
+    format!(
+        "Warning: internal error: {first_line}. Names the linter generated for unnamed \
+         constraints and indexes may be wrong in this run. Please report this as a bug in \
+         pg-migration-lint."
+    )
+}
+
 /// Drives the single-pass replay+lint loop over `history`'s units: resolves
 /// their names against the default schema, replays every unit into the
 /// catalog, lints only units in `changed_files` (or every unit when
@@ -522,6 +535,9 @@ fn lint_history_counting_files(
             }
             pipeline.replay(unit);
         }
+    }
+    if let Some(drift) = pipeline.name_index_drift() {
+        stderr_line!("{}", name_index_drift_warning(&drift));
     }
 
     let mut unmatched_changed_files: Vec<UnmatchedChangedFile> = Vec::new();
@@ -969,6 +985,21 @@ fn check_bridge_jar(lb: &pg_migration_lint::config::LiquibaseConfig, errors: &mu
                  loader. {HOW_TO_GET_THE_BRIDGE_JAR}"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod name_index_drift_warning_tests {
+    use super::*;
+
+    #[test]
+    fn the_warning_gives_the_first_line_of_the_drift_and_asks_for_a_bug_report() {
+        assert_eq!(
+            name_index_drift_warning("the name index differs from the tables\nkept:\n{}"),
+            "Warning: internal error: the name index differs from the tables. Names the linter \
+             generated for unnamed constraints and indexes may be wrong in this run. Please \
+             report this as a bug in pg-migration-lint."
+        );
     }
 }
 

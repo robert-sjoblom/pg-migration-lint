@@ -421,11 +421,11 @@ mod tests {
         // Override the column type with modifiers via a custom approach.
         // Since the builder doesn't support modifiers, we build directly.
         let mut before_with_mods = before.clone();
-        if let Some(table) = before_with_mods.get_table_mut(&rel("users"))
-            && let Some(col) = table.get_column_mut("name")
-        {
-            col.type_name = TypeName::with_modifiers("varchar", vec![50]);
-        }
+        before_with_mods.update_table(&rel("users"), |table| {
+            if let Some(col) = table.get_column_mut("name") {
+                col.type_name = TypeName::with_modifiers("varchar", vec![50]);
+            }
+        });
 
         let after = before_with_mods.clone();
         lint_ctx!(ctx, &before_with_mods, &after, "migrations/002.sql");

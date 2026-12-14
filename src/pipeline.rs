@@ -75,6 +75,28 @@ impl LintPipeline {
     pub fn replay(&mut self, unit: &MigrationUnit) {
         self.catalog_before_next_unit = None;
         replay::apply(&mut self.catalog, unit);
+        self.debug_assert_names_of_a_small_catalog_match_its_tables();
+    }
+
+    /// What is wrong with the names the catalog keeps beside its tables, or
+    /// `None` when nothing is, which is always
+    /// (`Catalog::name_index_drift`). It costs the size of the catalog, so
+    /// a driver asks once, when it has given the pipeline the whole
+    /// history, and reports an answer as a fault of the linter: generated
+    /// names in the findings may then be wrong.
+    pub fn name_index_drift(&self) -> Option<String> {
+        self.catalog.name_index_drift()
+    }
+
+    /// Debug builds check the catalog's names after every unit while the
+    /// catalog is small enough for the check to cost nothing next to the
+    /// unit. Tests check after every statement, and every build checks once
+    /// at the end ([`name_index_drift`](LintPipeline::name_index_drift)).
+    fn debug_assert_names_of_a_small_catalog_match_its_tables(&self) {
+        const TABLES_OF_A_SMALL_CATALOG: usize = 256;
+        if self.catalog.table_count() <= TABLES_OF_A_SMALL_CATALOG {
+            self.catalog.debug_assert_name_index_matches_tables();
+        }
     }
 
     /// Lint a changed unit. Returns raw findings (before suppression).
@@ -154,6 +176,7 @@ impl LintPipeline {
         replay::end_session(&mut self.catalog);
         replay::apply_without_warnings(&mut catalog_before, unit);
         self.catalog_before_next_unit = Some(catalog_before);
+        self.debug_assert_names_of_a_small_catalog_match_its_tables();
 
         findings
     }
@@ -329,6 +352,24 @@ mod tests {
         let mut pipeline = LintPipeline::new();
         pipeline.replay(&unit("V001__create_users.sql", CREATE_USERS));
         pipeline
+    }
+
+    #[test]
+    fn a_replayed_history_has_no_name_index_drift() {
+        assert_eq!(pipeline_with_users_replayed().name_index_drift(), None);
+    }
+
+    #[test]
+    fn the_pipeline_reports_a_name_index_that_differs_from_its_tables() {
+        let mut pipeline = pipeline_with_users_replayed();
+
+        pipeline.catalog.drift_the_name_index();
+
+        let drift = pipeline.name_index_drift().unwrap_or_default();
+        assert_eq!(
+            drift.lines().next(),
+            Some("the name index differs from the tables")
+        );
     }
 
     fn pipeline_with_users_linted() -> LintPipeline {

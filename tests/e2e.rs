@@ -5462,6 +5462,43 @@ fn run_lint_in(root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn a_name_an_index_had_only_within_one_alter_table_is_free_again_in_the_next_migration() {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__key_created_and_renamed_then_dropped.sql"),
+        "CREATE TABLE t (a int, z int);\n\
+         CREATE TABLE u (a int, b int);\n\
+         CREATE TABLE u_pkey (a int);\n\
+         ALTER TABLE t ADD CONSTRAINT u_pkey1 UNIQUE (z), \
+         ADD CONSTRAINT y UNIQUE USING INDEX u_pkey1;\n\
+         DROP TABLE t;\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("V002__primary_key_and_its_duplicate.sql"),
+        "ALTER TABLE u ADD PRIMARY KEY (a);\nCREATE INDEX probe ON u (a);\n",
+    )
+    .expect("write migration");
+
+    let output = run_lint_in(project.path(), &["--fail-on", "none"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let duplicates: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("duplicate of index"))
+        .collect();
+    assert_eq!(
+        duplicates,
+        ["  Index 'probe' on 'u' (a) is an exact duplicate of index 'u_pkey1'."]
+    );
+    assert!(!stderr.contains("internal error"), "stderr: {stderr}");
+}
+
+#[test]
 fn default_config_lookup_reports_paths_without_a_leading_dot_slash() {
     let tmp = tempfile::tempdir().expect("tempdir");
     write_repo_with_an_awkwardly_named_migration(tmp.path(), "");

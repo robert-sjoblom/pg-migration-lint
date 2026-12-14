@@ -400,7 +400,7 @@ fn validate_unnamed_foreign_key_by_its_generated_name() {
     let orders = table(&catalog, "public.orders");
     assert!(
         matches!(
-            orders.constraints.as_slice(),
+            &orders.constraints[..],
             [ConstraintState::ForeignKey {
                 not_valid: false,
                 ..

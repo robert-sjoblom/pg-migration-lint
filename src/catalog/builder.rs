@@ -23,7 +23,7 @@
 
 use crate::catalog::generated_names::GeneratedName;
 use crate::catalog::types::{
-    Catalog, ColumnState, ConstraintState, IndexState, PartitionByInfo, TableState,
+    Catalog, ColumnState, ConstraintState, Constraints, IndexState, PartitionByInfo, TableState,
 };
 use crate::names::RelationName;
 use crate::parser::ir::IndexColumn;
@@ -112,6 +112,10 @@ pub fn rel_in(schema: &str, name: &str) -> RelationName {
 /// [`CatalogBuilder`]: `"t"` is `public.t` and `"audit.t"` is `audit.t` (see
 /// [`test_relation`]). An index is in its table's schema, so an index of
 /// `audit.t` is written `"audit.idx"`.
+///
+/// Every method first panics if the catalog's name index has drifted from
+/// its tables ([`Catalog::name_index_drift`]), so each test that inspects a
+/// catalog checks the index too.
 #[cfg(test)]
 pub(crate) trait CatalogAssertions {
     /// The table `name`; panics listing the catalog's tables if it is absent.
@@ -171,6 +175,7 @@ fn catalog_table_names(catalog: &Catalog) -> String {
 impl CatalogAssertions for Catalog {
     #[track_caller]
     fn table(&self, name: &str) -> &TableState {
+        self.debug_assert_name_index_matches_tables();
         let relation = test_relation(name);
         match self.get_table(&relation) {
             Some(table) => table,
@@ -189,6 +194,7 @@ impl CatalogAssertions for Catalog {
 
     #[track_caller]
     fn assert_no_table(&self, name: &str) {
+        self.debug_assert_name_index_matches_tables();
         let relation = test_relation(name);
         assert!(
             !self.has_table(&relation),
@@ -200,6 +206,7 @@ impl CatalogAssertions for Catalog {
 
     #[track_caller]
     fn assert_partition_children(&self, parent: &str, expected: &[&str]) {
+        self.debug_assert_name_index_matches_tables();
         let parent = test_relation(parent);
         let mut actual = self.get_partition_children(&parent);
         actual.sort();
@@ -217,6 +224,7 @@ impl CatalogAssertions for Catalog {
 
     #[track_caller]
     fn assert_index_owner(&self, index: &str, table: &str) {
+        self.debug_assert_name_index_matches_tables();
         let index = test_relation(index);
         let expected = test_relation(table);
         match self.table_for_index(&index) {
@@ -237,6 +245,7 @@ impl CatalogAssertions for Catalog {
 
     #[track_caller]
     fn assert_index_unregistered(&self, index: &str) {
+        self.debug_assert_name_index_matches_tables();
         let index = test_relation(index);
         if let Some(owner) = self.table_for_index(&index) {
             panic!(
@@ -249,6 +258,8 @@ impl CatalogAssertions for Catalog {
 
     #[track_caller]
     fn assert_same_state_as(&self, expected: &Catalog) {
+        self.debug_assert_name_index_matches_tables();
+        expected.debug_assert_name_index_matches_tables();
         let actual = sorted_state_description(self);
         let expected = sorted_state_description(expected);
         assert!(
@@ -306,7 +317,7 @@ impl TableBuilder {
                 display_name: name.to_string(),
                 columns: vec![],
                 indexes: vec![],
-                constraints: vec![],
+                constraints: Constraints::default(),
                 has_primary_key: false,
                 is_partitioned: false,
                 partition_by: None,

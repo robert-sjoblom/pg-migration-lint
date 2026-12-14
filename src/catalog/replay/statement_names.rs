@@ -20,7 +20,8 @@
 
 use std::collections::HashSet;
 
-use crate::catalog::generated_names::{GeneratedName, TakenNames};
+use crate::catalog::generated_names::{GeneratedName, TakenNames, first_number_free_of_both};
+use crate::catalog::name_index::SchemaNameIndex;
 use crate::parser::ir::{AlterTableAction, ConstraintOrigin, TableConstraint};
 
 /// When a CREATE TABLE creates a constraint, earliest first.
@@ -179,9 +180,12 @@ fn name_in_creation_order<'a, R: Ord + Copy>(
 }
 
 /// The names a statement has used so far, on top of what its schema holds.
+/// `names` indexes them as the catalog indexes a schema's, and `relations`
+/// answers whether one name is a relation's, which the index leaves to the
+/// catalog.
 struct StatementNames<S> {
     schema: S,
-    constraints: HashSet<String>,
+    names: SchemaNameIndex,
     relations: HashSet<String>,
 }
 
@@ -189,11 +193,18 @@ impl<S: TakenNames> StatementNames<S> {
     /// Nothing used yet but `table` itself, which a CREATE TABLE adds to the
     /// schema before any of its constraints.
     fn new(schema: S, table: &str) -> Self {
-        Self {
+        let mut names = Self {
             schema,
-            constraints: HashSet::new(),
-            relations: HashSet::from([table.to_string()]),
-        }
+            names: SchemaNameIndex::default(),
+            relations: HashSet::new(),
+        };
+        names.use_relation_name(table);
+        names
+    }
+
+    fn use_relation_name(&mut self, name: &str) {
+        self.relations.insert(name.to_string());
+        self.names.set_relation(name, true);
     }
 
     /// Name `constraint` and record the name as used: as a constraint, and
@@ -241,25 +252,114 @@ impl<S: TakenNames> StatementNames<S> {
                 ..
             } => GeneratedName::exclude(table, elements, include_columns).choose(self),
         };
-        if matches!(
+        let index_backed = matches!(
             constraint,
             TableConstraint::PrimaryKey { .. }
                 | TableConstraint::Unique { .. }
                 | TableConstraint::Exclude { .. }
-        ) {
-            self.relations.insert(name.clone());
+        );
+        if index_backed {
+            self.use_relation_name(&name);
         }
-        self.constraints.insert(name.clone());
+        self.names.add_constraint(&name, index_backed);
         name
     }
 }
 
 impl<S: TakenNames> TakenNames for StatementNames<S> {
     fn constraint_taken(&self, name: &str) -> bool {
-        self.constraints.contains(name) || self.schema.constraint_taken(name)
+        self.names.has_constraint(name) || self.schema.constraint_taken(name)
     }
 
     fn relation_taken(&self, name: &str) -> bool {
         self.relations.contains(name) || self.schema.relation_taken(name)
+    }
+
+    fn first_number_no_constraint_has(&self, stem: &str, from: u32) -> u32 {
+        first_number_free_of_both(
+            from,
+            |from| self.schema.first_number_no_constraint_has(stem, from),
+            |from| self.names.first_number_no_constraint_has(stem, from),
+        )
+    }
+
+    fn first_number_no_relation_has(&self, stem: &str, from: u32) -> u32 {
+        first_number_free_of_both(
+            from,
+            |from| self.schema.first_number_no_relation_has(stem, from),
+            |from| self.names.first_number_no_relation_has(stem, from),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::names::ResolvedName;
+
+    struct EmptySchema;
+
+    impl TakenNames for EmptySchema {
+        fn constraint_taken(&self, _name: &str) -> bool {
+            false
+        }
+
+        fn relation_taken(&self, _name: &str) -> bool {
+            false
+        }
+
+        fn first_number_no_constraint_has(&self, _stem: &str, from: u32) -> u32 {
+            from
+        }
+
+        fn first_number_no_relation_has(&self, _stem: &str, from: u32) -> u32 {
+            from
+        }
+    }
+
+    fn unnamed_unique_on_a() -> TableConstraint<ResolvedName> {
+        TableConstraint::Unique {
+            name: None,
+            columns: vec!["a".to_string()],
+            include_columns: vec![],
+            using_index: None,
+        }
+    }
+
+    #[test]
+    fn the_keys_a_statement_has_named_take_their_numbers_as_constraints_and_as_relations() {
+        let mut names = StatementNames::new(EmptySchema, "t");
+
+        let chosen = [
+            names.name("t", &unnamed_unique_on_a()),
+            names.name("t", &unnamed_unique_on_a()),
+            names.name("t", &unnamed_unique_on_a()),
+        ];
+
+        assert_eq!(chosen, ["t_a_key", "t_a_key1", "t_a_key2"]);
+        assert_eq!(names.first_number_no_constraint_has("t_a_key", 1), 3);
+        assert_eq!(names.first_number_no_relation_has("t_a_key", 1), 3);
+        assert!(names.relation_taken("t_a_key2"));
+    }
+
+    #[test]
+    fn the_table_and_the_keys_of_a_statement_are_relations_it_has_taken() {
+        let mut names = StatementNames::new(EmptySchema, "t");
+
+        let key = names.name("t", &unnamed_unique_on_a());
+
+        assert!(names.relation_taken("t"));
+        assert!(!names.constraint_taken("t"));
+        assert!(names.relation_taken(&key));
+        assert!(names.constraint_taken(&key));
+        assert!(!names.relation_taken("t_a_key1"));
+    }
+
+    #[test]
+    fn the_table_a_statement_is_about_takes_its_number_as_a_relation_only() {
+        let names = StatementNames::new(EmptySchema, "t1");
+
+        assert_eq!(names.first_number_no_relation_has("t", 1), 2);
+        assert_eq!(names.first_number_no_constraint_has("t", 1), 1);
     }
 }
