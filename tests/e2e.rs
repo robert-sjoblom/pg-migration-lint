@@ -4531,6 +4531,78 @@ fn test_grouped_finding_keeps_its_severity_for_fail_on() {
     );
 }
 
+#[test]
+fn index_duplicating_many_others_shows_their_total_in_the_grouped_text_and_sarif_finding() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__orders.sql"),
+        format!(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, email text);\n{}",
+            "CREATE INDEX ON orders (email);\n".repeat(300)
+        ),
+    )
+    .expect("write history");
+    let changed = migrations.join("V002__index_orders_email.sql");
+    std::fs::write(
+        &changed,
+        "CREATE INDEX CONCURRENTLY idx_orders_email ON orders (email);\n",
+    )
+    .expect("write changed migration");
+    let config = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text", "sarif"],
+        "none",
+    );
+
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--changed-files",
+            &changed.to_string_lossy(),
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let total_of_overlapping_indexes = "Index 'idx_orders_email' on 'orders' (email) duplicates, \
+         is redundant with or makes redundant 300 other indexes on the table. Only the first 10 \
+         are named, in findings of their own.";
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pgm508_text: Vec<&str> = stdout
+        .lines()
+        .skip_while(|line| !line.starts_with("MINOR PGM508 "))
+        .skip(1)
+        .take(2)
+        .collect();
+    assert_eq!(
+        pgm508_text,
+        [
+            format!("  {total_of_overlapping_indexes}").as_str(),
+            "  Also 10 more findings at this line.",
+        ],
+        "stdout: {stdout}"
+    );
+
+    let sarif = read_json_report(tmp.path(), "findings.sarif");
+    let pgm508_results: Vec<&serde_json::Value> = sarif["runs"][0]["results"]
+        .as_array()
+        .expect("results array")
+        .iter()
+        .filter(|result| result["ruleId"] == "PGM508")
+        .collect();
+    assert_eq!(pgm508_results.len(), 1, "{pgm508_results:#?}");
+    assert_eq!(
+        pgm508_results[0]["message"]["text"],
+        format!("{total_of_overlapping_indexes} Also 10 more findings at this line.")
+    );
+}
+
 fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String {
     let output = lint_paired_downs(changed_file_names, "none");
 

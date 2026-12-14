@@ -12,6 +12,21 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm508.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Minor;
 
+/// How many of the indexes that one new index overlaps get a finding of their
+/// own once there are too many to name them all: a table with `n` overlapping
+/// indexes then yields findings in proportion to `n`, not `n * n`.
+const MAX_LISTED_OVERLAPS_PER_INDEX: usize = 10;
+
+/// The most overlaps of one new index that are all named. One more than
+/// [`MAX_LISTED_OVERLAPS_PER_INDEX`], because a summary finding in place of a
+/// single name would save nothing.
+const MAX_OVERLAPS_ALL_LISTED: usize = MAX_LISTED_OVERLAPS_PER_INDEX + 1;
+
+/// The most columns of one list a message writes. PostgreSQL allows an index
+/// 32 columns, so every index it can create is written in full, and an index
+/// it rejects does not put its whole column list into each message.
+const MAX_COLUMNS_WRITTEN: usize = 32;
+
 pub(super) fn check(
     rule: impl Rule,
     statements: &[Located<IrNode>],
@@ -45,94 +60,151 @@ pub(super) fn check(
             continue;
         }
 
-        let new_cols: Vec<&str> = new_idx.column_names().collect();
+        let index_name = index_name.as_str();
+        let mut overlaps = table
+            .indexes
+            .iter()
+            .filter(|other_idx| other_idx.name != new_idx.name)
+            .filter_map(|other_idx| Some((Overlap::between(new_idx, other_idx)?, other_idx)));
 
-        for other_idx in &table.indexes {
-            if other_idx.name == new_idx.name {
-                continue;
-            }
+        let first_overlaps: Vec<_> = overlaps.by_ref().take(MAX_OVERLAPS_ALL_LISTED).collect();
+        let further_overlaps = overlaps.count();
 
-            // Skip if other index has expressions or is partial
-            if other_idx.has_expressions() || other_idx.is_partial() {
-                continue;
-            }
+        let listed = if further_overlaps == 0 {
+            first_overlaps.len()
+        } else {
+            findings.push(rule.make_finding(
+                format!(
+                    "Index '{}' on '{}' ({}) duplicates, is redundant with or makes redundant \
+                     {} other indexes on the table. Only the first {} are named, in findings \
+                     of their own.",
+                    index_name,
+                    table.display_name,
+                    key_columns(new_idx),
+                    first_overlaps.len() + further_overlaps,
+                    MAX_LISTED_OVERLAPS_PER_INDEX,
+                ),
+                ctx.file,
+                &stmt.span,
+            ));
+            MAX_LISTED_OVERLAPS_PER_INDEX
+        };
 
-            // Skip if different access methods
-            if new_idx.access_method != other_idx.access_method {
-                continue;
-            }
-
-            let other_cols: Vec<&str> = other_idx.column_names().collect();
-
-            if new_cols == other_cols {
-                if !same_key_options(new_idx, other_idx, new_cols.len()) {
-                    continue;
-                }
-                let message = if same_include_columns(new_idx, other_idx) {
-                    format!(
-                        "Index '{}' on '{}' ({}) is an exact duplicate of index '{}'.",
-                        index_name,
-                        table.display_name,
-                        new_cols.join(", "),
-                        other_idx.name,
-                    )
-                } else if is_covered_by(new_idx, other_idx) {
-                    format!(
-                        "Index '{}' on '{}' {} is redundant — \
-                         index '{}' {} covers the same columns.",
-                        index_name,
-                        table.display_name,
-                        columns_with_include(new_idx),
-                        other_idx.name,
-                        columns_with_include(other_idx),
-                    )
-                } else if is_covered_by(other_idx, new_idx) {
-                    format!(
-                        "Index '{}' on '{}' {} makes existing index '{}' {} redundant — \
-                         the new index covers the same columns.",
-                        index_name,
-                        table.display_name,
-                        columns_with_include(new_idx),
-                        other_idx.name,
-                        columns_with_include(other_idx),
-                    )
-                } else {
-                    continue;
-                };
-                findings.push(rule.make_finding(message, ctx.file, &stmt.span));
-            } else if is_prefix(&new_cols, &other_cols) && is_covered_by(new_idx, other_idx) {
-                findings.push(rule.make_finding(
-                    format!(
-                        "Index '{}' on '{}' ({}) is redundant — \
-                         index '{}' ({}) covers the same prefix.",
-                        index_name,
-                        table.display_name,
-                        new_cols.join(", "),
-                        other_idx.name,
-                        other_cols.join(", "),
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            } else if is_prefix(&other_cols, &new_cols) && is_covered_by(other_idx, new_idx) {
-                findings.push(rule.make_finding(
-                    format!(
-                        "Index '{}' on '{}' ({}) makes existing index '{}' ({}) redundant — \
-                         the new index covers the same prefix.",
-                        index_name,
-                        table.display_name,
-                        new_cols.join(", "),
-                        other_idx.name,
-                        other_cols.join(", "),
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            }
+        for (overlap, other_idx) in first_overlaps.into_iter().take(listed) {
+            findings.push(rule.make_finding(
+                overlap.message(index_name, &table.display_name, new_idx, other_idx),
+                ctx.file,
+                &stmt.span,
+            ));
         }
     }
 
     findings
+}
+
+/// How a new index and another index of its table make one of them redundant.
+enum Overlap {
+    ExactDuplicate,
+    NewIsCoveredOnTheSameKeys,
+    NewCoversOtherOnTheSameKeys,
+    NewIsPrefixOfOther,
+    OtherIsPrefixOfNew,
+}
+
+impl Overlap {
+    /// The overlap of `new_idx` with `other_idx`, or `None` when both serve
+    /// queries the other does not. `new_idx` is neither partial nor an
+    /// expression index.
+    fn between(new_idx: &IndexState, other_idx: &IndexState) -> Option<Self> {
+        if other_idx.has_expressions()
+            || other_idx.is_partial()
+            || new_idx.access_method != other_idx.access_method
+        {
+            return None;
+        }
+
+        let new_key_count = new_idx.entries.len();
+        let other_key_count = other_idx.entries.len();
+        let shared_keys_match = new_idx
+            .column_names()
+            .zip(other_idx.column_names())
+            .all(|(new_col, other_col)| new_col == other_col);
+        if !shared_keys_match {
+            return None;
+        }
+
+        if new_key_count == other_key_count {
+            if !same_key_options(new_idx, other_idx, new_key_count) {
+                None
+            } else if same_include_columns(new_idx, other_idx) {
+                Some(Self::ExactDuplicate)
+            } else if is_covered_by(new_idx, other_idx) {
+                Some(Self::NewIsCoveredOnTheSameKeys)
+            } else if is_covered_by(other_idx, new_idx) {
+                Some(Self::NewCoversOtherOnTheSameKeys)
+            } else {
+                None
+            }
+        } else if new_key_count < other_key_count {
+            is_covered_by(new_idx, other_idx).then_some(Self::NewIsPrefixOfOther)
+        } else {
+            is_covered_by(other_idx, new_idx).then_some(Self::OtherIsPrefixOfNew)
+        }
+    }
+
+    fn message(
+        &self,
+        index_name: &str,
+        table: &str,
+        new_idx: &IndexState,
+        other_idx: &IndexState,
+    ) -> String {
+        match self {
+            Self::ExactDuplicate => format!(
+                "Index '{}' on '{}' ({}) is an exact duplicate of index '{}'.",
+                index_name,
+                table,
+                key_columns(new_idx),
+                other_idx.name,
+            ),
+            Self::NewIsCoveredOnTheSameKeys => format!(
+                "Index '{}' on '{}' {} is redundant — \
+                 index '{}' {} covers the same columns.",
+                index_name,
+                table,
+                columns_with_include(new_idx),
+                other_idx.name,
+                columns_with_include(other_idx),
+            ),
+            Self::NewCoversOtherOnTheSameKeys => format!(
+                "Index '{}' on '{}' {} makes existing index '{}' {} redundant — \
+                 the new index covers the same columns.",
+                index_name,
+                table,
+                columns_with_include(new_idx),
+                other_idx.name,
+                columns_with_include(other_idx),
+            ),
+            Self::NewIsPrefixOfOther => format!(
+                "Index '{}' on '{}' ({}) is redundant — \
+                 index '{}' ({}) covers the same prefix.",
+                index_name,
+                table,
+                key_columns(new_idx),
+                other_idx.name,
+                key_columns(other_idx),
+            ),
+            Self::OtherIsPrefixOfNew => format!(
+                "Index '{}' on '{}' ({}) makes existing index '{}' ({}) redundant — \
+                 the new index covers the same prefix.",
+                index_name,
+                table,
+                key_columns(new_idx),
+                other_idx.name,
+                key_columns(other_idx),
+            ),
+        }
+    }
 }
 
 /// True when `shorter`, whose key columns are `longer`'s or a prefix of them,
@@ -164,20 +236,37 @@ fn same_include_columns(a: &IndexState, b: &IndexState) -> bool {
     includes_all_of(a, b) && includes_all_of(b, a)
 }
 
+/// The key columns of `index` as a message writes them.
+fn key_columns(index: &IndexState) -> String {
+    column_list(index.column_names())
+}
+
 /// The key columns of `index` in parentheses, followed by its `INCLUDE`
 /// clause when it has one.
 fn columns_with_include(index: &IndexState) -> String {
-    let keys = index.column_names().collect::<Vec<_>>().join(", ");
+    let keys = key_columns(index);
     if index.include_columns.is_empty() {
         format!("({keys})")
     } else {
-        format!("({keys}) INCLUDE ({})", index.include_columns.join(", "))
+        let included = column_list(index.include_columns.iter().map(String::as_str));
+        format!("({keys}) INCLUDE ({included})")
     }
 }
 
-/// Returns true if `shorter` is a non-empty strict prefix of `longer`.
-fn is_prefix(shorter: &[&str], longer: &[&str]) -> bool {
-    shorter.len() < longer.len() && shorter.iter().zip(longer.iter()).all(|(a, b)| a == b)
+/// `columns` separated by commas: the first [`MAX_COLUMNS_WRITTEN`] of them,
+/// then `and {n} more` for the rest.
+fn column_list<'c>(columns: impl Iterator<Item = &'c str>) -> String {
+    let mut columns = columns;
+    let mut written = columns
+        .by_ref()
+        .take(MAX_COLUMNS_WRITTEN)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let left_out = columns.count();
+    if left_out > 0 {
+        written.push_str(&format!(", and {left_out} more"));
+    }
+    written
 }
 
 #[cfg(test)]
@@ -924,6 +1013,300 @@ mod tests {
         assert_eq!(
             messages,
             ["Index 'second_idx' on 'orders' (email) is an exact duplicate of index 'first_idx'."]
+        );
+    }
+
+    fn duplicate_indexes_on_a(count: usize) -> String {
+        "CREATE INDEX ON orders (a);\n".repeat(count)
+    }
+
+    fn messages_for_new_index_duplicating(existing_duplicates: usize) -> Vec<String> {
+        messages_for_change(
+            &format!(
+                "CREATE TABLE orders (a int, b int); {}",
+                duplicate_indexes_on_a(existing_duplicates)
+            ),
+            "CREATE INDEX new_idx ON orders (a);",
+        )
+    }
+
+    fn is_summary(message: &str) -> bool {
+        message.contains("other indexes on the table")
+    }
+
+    #[rstest::rstest]
+    #[case::one_below_the_limit(MAX_LISTED_OVERLAPS_PER_INDEX - 1)]
+    #[case::the_limit(MAX_LISTED_OVERLAPS_PER_INDEX)]
+    #[case::one_above_the_limit(MAX_LISTED_OVERLAPS_PER_INDEX + 1)]
+    fn index_overlapping_at_most_one_more_than_the_limit_names_each_of_them(
+        #[case] existing_duplicates: usize,
+    ) {
+        let messages = messages_for_new_index_duplicating(existing_duplicates);
+
+        assert_eq!(messages.len(), existing_duplicates, "{messages:#?}");
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.contains("is an exact duplicate of index")),
+            "{messages:#?}"
+        );
+        assert_eq!(
+            messages[existing_duplicates - 1],
+            format!(
+                "Index 'new_idx' on 'orders' (a) is an exact duplicate of index 'orders_a_idx{}'.",
+                existing_duplicates - 1
+            )
+        );
+    }
+
+    #[test]
+    fn index_overlapping_two_more_than_the_limit_gets_the_total_first_and_then_the_limit_of_names()
+    {
+        let messages = messages_for_new_index_duplicating(MAX_LISTED_OVERLAPS_PER_INDEX + 2);
+
+        assert_eq!(
+            messages[..3],
+            [
+                "Index 'new_idx' on 'orders' (a) duplicates, is redundant with or makes redundant \
+                 12 other indexes on the table. Only the first 10 are named, in findings of \
+                 their own.",
+                "Index 'new_idx' on 'orders' (a) is an exact duplicate of index 'orders_a_idx'.",
+                "Index 'new_idx' on 'orders' (a) is an exact duplicate of index 'orders_a_idx1'.",
+            ]
+        );
+        assert_eq!(messages.len(), 1 + MAX_LISTED_OVERLAPS_PER_INDEX);
+        assert_eq!(
+            messages[MAX_LISTED_OVERLAPS_PER_INDEX],
+            "Index 'new_idx' on 'orders' (a) is an exact duplicate of index 'orders_a_idx9'."
+        );
+    }
+
+    #[test]
+    fn index_duplicating_many_others_names_a_bounded_number_and_gives_the_total() {
+        let messages = messages_for_new_index_duplicating(300);
+
+        assert_eq!(messages.len(), 1 + MAX_LISTED_OVERLAPS_PER_INDEX);
+        assert_eq!(
+            messages[0],
+            "Index 'new_idx' on 'orders' (a) duplicates, is redundant with or makes redundant \
+             300 other indexes on the table. Only the first 10 are named, in findings of their \
+             own."
+        );
+        assert_eq!(messages.iter().filter(|m| is_summary(m)).count(), 1);
+    }
+
+    #[test]
+    fn many_duplicate_indexes_in_one_change_get_a_bounded_number_of_findings_each() {
+        let index_count = 300;
+        let messages = messages_for_change(
+            "CREATE TABLE orders (a int);",
+            &duplicate_indexes_on_a(index_count),
+        );
+        assert_eq!(
+            messages.len(),
+            index_count * (1 + MAX_LISTED_OVERLAPS_PER_INDEX)
+        );
+    }
+
+    fn table_wide_with_int_columns(columns: &[String]) -> String {
+        format!(
+            "CREATE TABLE wide ({});",
+            columns
+                .iter()
+                .map(|column| format!("{column} int"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+
+    #[test]
+    fn many_indexes_each_a_prefix_of_the_next_get_a_bounded_number_of_findings_each() {
+        let column_count = 32;
+        let columns: Vec<String> = (1..=column_count).map(|n| format!("c{n}")).collect();
+        let change: String = (1..=column_count)
+            .map(|key_count| {
+                format!(
+                    "CREATE INDEX prefix_{key_count} ON wide ({});\n",
+                    columns[..key_count].join(", ")
+                )
+            })
+            .collect();
+
+        let messages = messages_for_change(&table_wide_with_int_columns(&columns), &change);
+
+        assert_eq!(
+            messages.len(),
+            column_count * (1 + MAX_LISTED_OVERLAPS_PER_INDEX)
+        );
+        assert_eq!(
+            messages[0],
+            "Index 'prefix_1' on 'wide' (c1) duplicates, is redundant with or makes redundant \
+             31 other indexes on the table. Only the first 10 are named, in findings of their \
+             own."
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("makes existing index 'prefix_1' (c1) redundant")),
+            "{messages:#?}"
+        );
+    }
+
+    #[test]
+    fn summary_of_an_index_with_include_columns_writes_its_key_columns_only() {
+        let messages = messages_for_change(
+            &format!(
+                "CREATE TABLE orders (a int, b int); {}",
+                duplicate_indexes_on_a(MAX_LISTED_OVERLAPS_PER_INDEX + 2)
+            ),
+            "CREATE INDEX new_idx ON orders (a) INCLUDE (b);",
+        );
+        assert_eq!(
+            messages[0],
+            "Index 'new_idx' on 'orders' (a) duplicates, is redundant with or makes redundant \
+             12 other indexes on the table. Only the first 10 are named, in findings of their \
+             own."
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::same_length("(a, b)", "(a, c)")]
+    #[case::other_is_longer("(a, b)", "(a, c, d)")]
+    #[case::new_is_longer("(a, c, d)", "(a, b)")]
+    fn indexes_that_share_only_their_first_key_column_are_silent(
+        #[case] existing: &str,
+        #[case] new: &str,
+    ) {
+        let messages = messages_for_change(
+            &format!(
+                "CREATE TABLE orders (a int, b int, c int, d int);
+                 CREATE INDEX existing_idx ON orders {existing};"
+            ),
+            &format!("CREATE INDEX new_idx ON orders {new};"),
+        );
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    fn numbered_columns(count: usize) -> Vec<String> {
+        (1..=count).map(|n| format!("c{n}")).collect()
+    }
+
+    #[test]
+    fn index_of_as_many_columns_as_postgres_allows_is_written_in_full() {
+        let columns = numbered_columns(MAX_COLUMNS_WRITTEN);
+        let all_columns = columns.join(", ");
+        let messages = messages_for_change(
+            &format!(
+                "{} CREATE INDEX wide_idx ON wide ({all_columns});",
+                table_wide_with_int_columns(&columns)
+            ),
+            "CREATE INDEX narrow_idx ON wide (c1);",
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Index 'narrow_idx' on 'wide' (c1) is redundant — \
+                 index 'wide_idx' ({all_columns}) covers the same prefix."
+            )]
+        );
+    }
+
+    #[test]
+    fn column_list_of_a_wider_other_index_is_cut_after_the_columns_postgres_allows() {
+        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 968);
+        let messages = messages_for_change(
+            &format!(
+                "{} CREATE INDEX wide_idx ON wide ({});",
+                table_wide_with_int_columns(&columns),
+                columns.join(", ")
+            ),
+            "CREATE INDEX narrow_idx ON wide (c1);",
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Index 'narrow_idx' on 'wide' (c1) is redundant — \
+                 index 'wide_idx' ({}, and 968 more) covers the same prefix.",
+                columns[..MAX_COLUMNS_WRITTEN].join(", ")
+            )]
+        );
+    }
+
+    #[test]
+    fn column_list_of_a_wider_new_index_is_cut_in_every_message_that_writes_it() {
+        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 1);
+        let all_columns = columns.join(", ");
+        let written = format!("{}, and 1 more", columns[..MAX_COLUMNS_WRITTEN].join(", "));
+        let messages = messages_for_change(
+            &format!(
+                "{} CREATE INDEX narrow_idx ON wide (c1);
+                 CREATE INDEX twin_idx ON wide ({all_columns});",
+                table_wide_with_int_columns(&columns)
+            ),
+            &format!("CREATE INDEX wide_idx ON wide ({all_columns});"),
+        );
+        assert_eq!(
+            messages,
+            [
+                format!(
+                    "Index 'wide_idx' on 'wide' ({written}) makes existing index 'narrow_idx' \
+                     (c1) redundant — the new index covers the same prefix."
+                ),
+                format!(
+                    "Index 'wide_idx' on 'wide' ({written}) is an exact duplicate of index \
+                     'twin_idx'."
+                ),
+            ]
+        );
+    }
+
+    const THIRTY_TWO_COLUMNS: &str = "c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, \
+         c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32";
+
+    #[test]
+    fn thirty_two_columns_are_written_in_full_and_the_thirty_third_is_counted() {
+        let table = table_wide_with_int_columns(&numbered_columns(33));
+        let messages = messages_for_change(
+            &format!(
+                "{table}
+                 CREATE INDEX idx_32 ON wide ({THIRTY_TWO_COLUMNS});
+                 CREATE INDEX idx_33 ON wide ({THIRTY_TWO_COLUMNS}, c33);"
+            ),
+            "CREATE INDEX narrow_idx ON wide (c1);",
+        );
+        assert_eq!(
+            messages,
+            [
+                format!(
+                    "Index 'narrow_idx' on 'wide' (c1) is redundant — \
+                     index 'idx_32' ({THIRTY_TWO_COLUMNS}) covers the same prefix."
+                ),
+                format!(
+                    "Index 'narrow_idx' on 'wide' (c1) is redundant — \
+                     index 'idx_33' ({THIRTY_TWO_COLUMNS}, and 1 more) covers the same prefix."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn include_list_wider_than_postgres_allows_is_cut_too() {
+        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 3);
+        let messages = messages_for_change(
+            &format!(
+                "{} CREATE INDEX covering_idx ON wide (c1) INCLUDE ({});",
+                table_wide_with_int_columns(&columns),
+                columns[1..].join(", ")
+            ),
+            "CREATE INDEX plain_idx ON wide (c1);",
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Index 'plain_idx' on 'wide' (c1) is redundant — index 'covering_idx' (c1) \
+                 INCLUDE ({}, and 2 more) covers the same columns.",
+                columns[1..=MAX_COLUMNS_WRITTEN].join(", ")
+            )]
         );
     }
 }

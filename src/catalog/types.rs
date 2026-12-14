@@ -441,7 +441,7 @@ impl TableState {
     /// only some of the FK columns (Index Scan with a Filter on the others,
     /// or Bitmap Heap Scan with a Recheck), though an index on all of them
     /// performs better. Column order and position are not looked at here --
-    /// contrast with PGM508's `is_prefix`, which does care about order.
+    /// contrast with PGM508's `Overlap::between`, which does care about order.
     ///
     /// Accepted false negative: an index holding the FK columns only after
     /// another column, such as a bridge table's `PRIMARY KEY (x_id, y_id)`
