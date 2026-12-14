@@ -337,6 +337,11 @@ pub struct LiquibaseConfig {
     /// The Liquibase loader: [`LIQUIBASE_STRATEGY`], the only one there is.
     #[serde(default = "default_liquibase_strategy")]
     pub strategy: String,
+
+    /// How many seconds one run of the bridge may take before the linter
+    /// stops it: [`TIMEOUT_SECONDS_RANGE`].
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
 }
 
 impl Default for LiquibaseConfig {
@@ -348,6 +353,7 @@ impl Default for LiquibaseConfig {
             search_paths: Vec::new(),
             pass_env: Vec::new(),
             strategy: default_liquibase_strategy(),
+            timeout_seconds: default_timeout_seconds(),
         }
     }
 }
@@ -617,6 +623,10 @@ fn default_liquibase_strategy() -> String {
     LIQUIBASE_STRATEGY.to_string()
 }
 
+fn default_timeout_seconds() -> u64 {
+    DEFAULT_TIMEOUT_SECONDS
+}
+
 fn default_formats() -> Vec<String> {
     vec![OutputFormat::Text.name().to_string()]
 }
@@ -643,6 +653,28 @@ pub const LIQUIBASE_STRATEGY: &str = "bridge";
 /// The values `[liquibase] strategy` had in 2.x for the loaders that started
 /// the Liquibase CLI.
 const LIQUIBASE_STRATEGIES_REMOVED_IN_3_0: [&str; 2] = ["auto", "update-sql"];
+
+/// The default of `[liquibase] timeout_seconds`.
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
+
+/// The values `[liquibase] timeout_seconds` accepts: from a second to a day.
+pub const TIMEOUT_SECONDS_RANGE: std::ops::RangeInclusive<u64> = 1..=86_400;
+
+/// What is wrong with `seconds` as `[liquibase] timeout_seconds`, or `None`
+/// when it is in [`TIMEOUT_SECONDS_RANGE`]. The key has no value that
+/// stands for "no timeout".
+pub fn invalid_timeout_seconds(seconds: u64) -> Option<String> {
+    if TIMEOUT_SECONDS_RANGE.contains(&seconds) {
+        return None;
+    }
+    Some(format!(
+        "liquibase.timeout_seconds = {seconds} is not a timeout. Write the number of seconds \
+         one run of the bridge may take, from {} to {} (a day). There is no value for \
+         \"no timeout\"; the default is {DEFAULT_TIMEOUT_SECONDS}",
+        TIMEOUT_SECONDS_RANGE.start(),
+        TIMEOUT_SECONDS_RANGE.end()
+    ))
+}
 
 /// What the bridge JAR needs and where to get it, for a reader whose setup
 /// has none.
@@ -701,7 +733,13 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
     },
     ConfigSection {
         name: "liquibase",
-        keys: &["bridge_jar_path", "search_paths", "pass_env", "strategy"],
+        keys: &[
+            "bridge_jar_path",
+            "search_paths",
+            "pass_env",
+            "strategy",
+            "timeout_seconds",
+        ],
         reference: SECTION_LIQUIBASE,
     },
     ConfigSection {
@@ -1112,6 +1150,23 @@ const SECTION_LIQUIBASE: &str = "\
     Type: string
     Values: \"bridge\"
     Default: \"bridge\"
+
+  timeout_seconds = 300
+    How many seconds one run of the bridge may take: the java that
+    reads one migrations.paths entry, and the one that is asked for
+    its protocol first. A run that takes longer is stopped and the
+    lint fails (exit 2), so a changelog that makes Liquibase hang or
+    loop holds the bridge no longer than this. Raise it when the
+    changelogs really take longer to read. There is no value for
+    \"no timeout\": 0, a negative number and more than 86400 (a day)
+    are config errors.
+    The output of a run is bounded too, by limits that are not
+    settings: a bridge that prints more than 128 MiB on stdout is
+    stopped and the lint fails, and of more than 1 MiB on stderr only
+    the whole lines of the first and of the last half are kept, around
+    a line that says how much was left out.
+    Type: integer (seconds)
+    Default: 300
 ";
 
 const SECTION_OUTPUT: &str = "\
@@ -1425,6 +1480,9 @@ impl Config {
         if let Some(message) =
             crate::input::child_environment::invalid_pass_env(&self.liquibase.pass_env)
         {
+            return Err(ConfigError::Validation(message));
+        }
+        if let Some(message) = invalid_timeout_seconds(self.liquibase.timeout_seconds) {
             return Err(ConfigError::Validation(message));
         }
 
@@ -1880,6 +1938,7 @@ mod tests {
                 search_paths: vec![PathBuf::from("src/main/resources")],
                 pass_env: vec!["DEPLOY_REGION".to_string()],
                 strategy: default_liquibase_strategy(),
+                timeout_seconds: default_timeout_seconds(),
             },
             output: OutputConfig {
                 formats: default_formats(),
@@ -1929,6 +1988,7 @@ mod tests {
             search_paths = [\"src/main/resources\"]\n\
             pass_env = [\"DEPLOY_REGION\"]\n\
             strategy = \"bridge\"\n\
+            timeout_seconds = 600\n\
             [output]\n\
             formats = [\"text\"]\n\
             dir = \"out\"\n\
@@ -2023,6 +2083,51 @@ mod tests {
             "Invalid configuration: unknown output format 'junit' in output.formats. \
              Valid values: sarif, text"
         );
+    }
+
+    #[rstest::rstest]
+    #[case::a_second(1)]
+    #[case::ten_minutes(600)]
+    #[case::a_day(86_400)]
+    fn timeout_seconds_from_a_second_to_a_day_is_read(#[case] seconds: u64) {
+        let config =
+            parse_and_validate(&format!("[liquibase]\ntimeout_seconds = {seconds}")).unwrap();
+
+        assert_eq!(config.liquibase.timeout_seconds, seconds);
+    }
+
+    #[rstest::rstest]
+    #[case::zero(0)]
+    #[case::a_second_more_than_a_day(86_401)]
+    #[case::the_largest_toml_integer(i64::MAX)]
+    fn timeout_seconds_outside_a_second_to_a_day_is_rejected(#[case] seconds: i64) {
+        let error =
+            parse_and_validate(&format!("[liquibase]\ntimeout_seconds = {seconds}")).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: liquibase.timeout_seconds = {seconds} is not a timeout. \
+                 Write the number of seconds one run of the bridge may take, from 1 to 86400 \
+                 (a day). There is no value for \"no timeout\"; the default is 300"
+            )
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::negative("-1")]
+    #[case::fraction("0.5")]
+    #[case::text("\"5m\"")]
+    #[case::switch("false")]
+    fn timeout_seconds_that_is_no_count_of_seconds_is_rejected_where_it_is_written(
+        #[case] written: &str,
+    ) {
+        let error =
+            parse_and_validate(&format!("[liquibase]\ntimeout_seconds = {written}")).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+        let message = format!("{:#}", anyhow::Error::new(error));
+        assert!(message.contains("timeout_seconds"), "{message}");
     }
 
     #[test]
@@ -2961,6 +3066,10 @@ mod tests {
             "liquibase.pass_env"
         );
         assert_eq!(config.liquibase.strategy, "bridge", "liquibase.strategy");
+        assert_eq!(
+            config.liquibase.timeout_seconds, 300,
+            "liquibase.timeout_seconds"
+        );
 
         // output
         assert_eq!(

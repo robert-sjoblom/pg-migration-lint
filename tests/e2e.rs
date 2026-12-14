@@ -4983,6 +4983,69 @@ fn project_whose_java_is(stand_in: &str) -> tempfile::TempDir {
 }
 
 #[cfg(unix)]
+fn project_whose_java_sleeps_20_seconds_with_timeout_seconds(seconds: u64) -> tempfile::TempDir {
+    let project = project_whose_java_is("bridge-sleeps-on-its-protocol.sh");
+    let config = project.path().join("pg-migration-lint.toml");
+    let written = std::fs::read_to_string(&config).expect("read config");
+    std::fs::write(&config, format!("{written}timeout_seconds = {seconds}\n"))
+        .expect("write config");
+    project
+}
+
+#[cfg(unix)]
+const LONG_BEFORE_THE_STAND_IN_FOR_JAVA_ENDS_BY_ITSELF: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+#[cfg(unix)]
+#[test]
+fn lint_whose_java_hangs_exits_2_after_timeout_seconds_and_names_the_setting() {
+    let project = project_whose_java_sleeps_20_seconds_with_timeout_seconds(1);
+    let started = std::time::Instant::now();
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
+
+    assert!(
+        started.elapsed() < LONG_BEFORE_THE_STAND_IN_FOR_JAVA_ENDS_BY_ITSELF,
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.ends_with(
+            "Error: Failed to load Liquibase migrations: Liquibase bridge failed: The bridge was \
+             asked for its protocol (--bridge-protocol) and had not answered within its timeout \
+             (liquibase.timeout_seconds = 1), so it was stopped. It reads no changelog for that, \
+             so the `java` on PATH hangs or is very slow to start. Raise the setting (default \
+             300) if it really takes that long.\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_with_a_timeout_of_0_seconds_exits_2_before_java_is_started() {
+    let project = project_whose_java_sleeps_20_seconds_with_timeout_seconds(0);
+    let started = std::time::Instant::now();
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
+
+    assert!(started.elapsed() < LONG_BEFORE_THE_STAND_IN_FOR_JAVA_ENDS_BY_ITSELF);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "liquibase.timeout_seconds = 0 is not a timeout. Write the number of seconds one \
+             run of the bridge may take, from 1 to 86400 (a day). There is no value for \"no \
+             timeout\"; the default is 300"
+        ),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
 #[rstest::rstest]
 #[case::that_ends_with_a_stack_overflow_after_logging_what_it_filled_in(
     "older-bridge-overflows-its-stack.sh"
