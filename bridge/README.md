@@ -156,7 +156,7 @@ The JAR is a fat JAR: it contains the bridge's own classes and the libraries `po
 | `javax.xml.bind:jaxb-api` (pulled in by Liquibase) | CDDL 1.1 or GPL 2 with the Classpath Exception |
 | `com.google.code.gson:gson`, and its `com.google.errorprone:error_prone_annotations` | Apache License 2.0 |
 
-Liquibase is held to the 4.x line. 4.33.0 is its last release under the Apache License 2.0: from 5.0 on Liquibase is under the Functional Source License (FSL-1.1-ALv2), and the JAR does not contain it. `.github/dependabot.yml` ignores Liquibase 5 and later for that reason. The licences are the ones the libraries state: in their POMs, or for the Apache Commons libraries and `jaxb-api` in the POM they inherit from and the `META-INF/LICENSE.txt` inside their JARs; `mvn dependency:tree -Dscope=runtime` lists the versions.
+Liquibase is held to the 4.x line. 4.33.0 is its last release under the Apache License 2.0: from 5.0 on Liquibase is under the Functional Source License (FSL-1.1-ALv2), and the JAR does not contain it. `.github/dependabot.yml` ignores Liquibase 5 and later for that reason. The licences are the ones the libraries state: in their POMs, or for the Apache Commons libraries and `jaxb-api` in the POM they inherit from and the `META-INF/LICENSE.txt` inside their JARs; `mvn org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime` lists the versions.
 
 A library that only Liquibase pulls in is held to a later version in the `dependencyManagement` of `pom.xml` when the version Liquibase asks for has a published advisory. That is `commons-lang3` (3.17.0 has CVE-2025-48924).
 
