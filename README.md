@@ -140,7 +140,7 @@ Nine details matter here:
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
 | `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified like the binary (against the checksums committed with the action when they are for that release, against the release's `liquibase-bridge.jar.sha256` otherwise), and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/github-actions#liquibase-changelogs). |
 
-For Liquibase XML changelogs, set `bridge: true` (action code and release v3.0.0 or newer). The action installs the bridge JAR of the same release as the binary, verified against its checksum, and the linter uses it when the config file sets no `liquibase.bridge_jar_path`: no download step, no path. The bridge needs a `java` of version 17 or newer on `PATH`; GitHub-hosted `ubuntu-latest` runners have one, on other runners add `actions/setup-java` before the action. Set `strategy = "bridge"` under `[liquibase]` so that a bridge that cannot run fails the run; with the default `"auto"` the linter falls back to `liquibase update-sql` when the runner has that binary, with only a warning.
+For Liquibase XML changelogs, set `bridge: true` (action code and release v3.0.0 or newer). The action installs the bridge JAR of the same release as the binary, verified against its checksum, and the linter uses it when the config file sets no `liquibase.bridge_jar_path`: no download step, no path. The bridge needs a `java` of version 17 or newer on `PATH`; GitHub-hosted `ubuntu-latest` runners have one, on other runners add `actions/setup-java` before the action. The bridge is the only Liquibase loader, so a bridge that cannot run fails the run (exit 2): there is nothing to set for that.
 
 ```yaml
       - name: Lint changed migrations
@@ -214,7 +214,7 @@ Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never r
 ## Integrations
 
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) -- Workflow YAML for linting changed migrations on PRs with SARIF upload
-- [Liquibase XML](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR and `update-sql` configuration
+- [Liquibase XML](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR configuration
 
 ## Configuration Reference
 
@@ -222,7 +222,7 @@ Default config file: `pg-migration-lint.toml` in the working directory. Override
 
 If no config file is found at the default path, the tool uses built-in defaults and prints a warning.
 
-Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.properties_file`, `liquibase.search_paths`, `output.dir`, and a `liquibase.binary_path` that contains a directory) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
+Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.search_paths` and `output.dir`) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
 
 A section or key the tool does not know, such as `disable` for `disabled`, is an error: the tool exits 2 and names the config file, the key, its line, its section and the keys that section accepts. A key written in the wrong section gets a pointer to the section that has it.
 
@@ -234,6 +234,8 @@ line 9: unknown section [bogus]. Valid sections: [migrations], [liquibase], [out
 ```
 
 `migrations.include` and `migrations.exclude` were removed in 3.0. They never had any effect, so a configuration that still has one is an error (exit 2) that names the key and its line and tells you to delete it. A working exclusion is tracked in [#527](https://github.com/robert-sjoblom/pg-migration-lint/issues/527).
+
+The `update-sql` and `auto` Liquibase strategies were removed in 3.0: the bridge JAR is the only Liquibase loader, and the linter no longer starts the `liquibase` binary. `[liquibase] strategy = "update-sql"` and `strategy = "auto"` are config errors (exit 2), and so are the keys only `update-sql` read, `liquibase.binary_path` and `liquibase.properties_file`. Each message names the line and says what to do: delete the line (or write `strategy = "bridge"`), and make sure the runner has Java 17 or newer and the `liquibase-bridge.jar` of the release, which `bridge: true` on the GitHub Action installs. With `bridge: true`, also delete a `bridge_jar_path` line: it wins over the JAR the action installs. `--validate-config` now exits 2 for a Liquibase project without the bridge JAR. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#upgrading-from-update-sql-or-auto).
 
 Every error in the config file starts with `Failed to load configuration from` and the path of the file, also when the file is the default `pg-migration-lint.toml`.
 
@@ -292,19 +294,13 @@ default_schema = "public"
 transaction_mode = "one_query_per_file"
 
 [liquibase]
-# Path to liquibase-bridge.jar. Running it needs a java on PATH.
+# Path to liquibase-bridge.jar, which reads the changelogs and is the only
+# Liquibase loader. Running it needs a java of version 17 or newer on PATH.
 # Default: the path in the environment variable PG_MIGRATION_LINT_BRIDGE_JAR
 # when it is set and not empty (the GitHub Action sets it with `bridge: true`),
-# otherwise "tools/liquibase-bridge.jar". A path written here always wins.
+# otherwise "tools/liquibase-bridge.jar". A path written here always wins,
+# so with `bridge: true` on the GitHub Action delete this line.
 bridge_jar_path = "tools/liquibase-bridge.jar"
-
-# Path to the liquibase binary (used by the "update-sql" secondary strategy).
-# Default: "liquibase"
-binary_path = "/usr/local/bin/liquibase"
-
-# Path to a liquibase properties file (passed as --defaults-file to the CLI).
-# Default: none
-# properties_file = "liquibase.properties"
 
 # Resource roots of the changelogs, for includes written relative to the
 # classpath (the Spring Boot layout): a master at
@@ -312,28 +308,25 @@ binary_path = "/usr/local/bin/liquibase"
 # "db/changelog/001.sql". Each migrations.paths entry must be under one of
 # them, and includes resolve against all of them. Findings and --changed-files
 # keep using the paths of the files on disk. Leave it out when includes are
-# relative to the master changelog's directory. With "update-sql" a root
-# with a comma in its path is a config error.
+# relative to the master changelog's directory.
 # Default: [] (the directory of each master changelog)
 # search_paths = ["src/main/resources"]
 
-# Environment variables a changelog may read as ${NAME}. java and the
-# liquibase binary are started with the variables a JVM needs (PATH,
-# JAVA_HOME, ...) and the ones listed here, and with no other variable of
-# the linter's environment. The bridge fills only the listed ones into
-# ${...}, and no Java system property; the liquibase binary fills in every
-# variable it is started with. Exact names only; a pattern is a config
-# error. See docs/liquibase.md, "Environment variables in changelogs".
+# Environment variables a changelog may read as ${NAME}. The java of the
+# bridge is started with the variables a JVM needs (PATH, JAVA_HOME, ...)
+# and the ones listed here, and with no other variable of the linter's
+# environment. The bridge fills only the listed ones into ${...}, and no
+# Java system property. Exact names only; a pattern is a config error.
+# See docs/liquibase.md, "Environment variables in changelogs".
 # Default: [] (no environment variable is filled into ${NAME})
 # pass_env = ["DEPLOY_REGION"]
 
-# Liquibase processing strategy.
-#   "auto" - tries bridge -> update-sql in order
-#   "bridge" - bridge JAR only
-#   "update-sql" - liquibase update-sql only
-# Any other value is a config error (exit 2), whatever [migrations] strategy is.
-# Default: "auto"
-strategy = "auto"
+# The Liquibase loader. The bridge JAR is the only one, so the key has one
+# value and can be left out. Any other value is a config error (exit 2),
+# whatever [migrations] strategy is. ("auto" and "update-sql" were removed
+# in 3.0.)
+# Default: "bridge"
+strategy = "bridge"
 
 [output]
 # Output formats to produce. One or more of: "sarif", "text", in any letter case.
@@ -456,7 +449,7 @@ The same directives work inside XML comments:
 <!-- pgm-lint:suppress-file PGM001,PGM501 -->
 ```
 
-In an XML changelog, `pgm-lint:suppress` covers the whole changeset: put the comment directly above the `<changeSet>` line, or anywhere inside the changeset, and it suppresses the listed rules for every statement the changeset generates. It cannot pick one statement of a changeset, because findings are numbered by the generated SQL, not by XML lines. The `<changeSet` tag may be wrapped over several lines. This needs the bridge JAR, which reports where each changeset starts. It finds a changeset by the text `id="..."` with double quotes and no spaces around `=`: a changeset written `id='...'` or `id = "..."` is not found, and `pgm-lint:suppress` does nothing for it. For such a changeset, and with the `update-sql` strategy, use `pgm-lint:suppress-file`.
+In an XML changelog, `pgm-lint:suppress` covers the whole changeset: put the comment directly above the `<changeSet>` line, or anywhere inside the changeset, and it suppresses the listed rules for every statement the changeset generates. It cannot pick one statement of a changeset, because findings are numbered by the generated SQL, not by XML lines. The `<changeSet` tag may be wrapped over several lines. This needs the bridge JAR, which reports where each changeset starts. It finds a changeset by the text `id="..."` with double quotes and no spaces around `=`: a changeset written `id='...'` or `id = "..."` is not found, and `pgm-lint:suppress` does nothing for it. For such a changeset, use `pgm-lint:suppress-file`.
 
 Only single-line XML comments are recognized. Multi-line `<!-- ... -->` comments spanning multiple lines are not parsed for directives. Other comments, single-line or multi-line, may stand between a directive and the `<changeSet>` line.
 
@@ -499,7 +492,7 @@ databaseChangeLog:
 
 A directive reaches over blank lines and comment lines (`--` lines and, in YAML, `#` lines; not a line that holds a `/* ... */` comment, which is itself the line covered) to the next line, so one left at the end of a changeset (above its `--rollback` lines, or a dangling `#` comment before the next `- changeSet:`) covers the next changeset. To cover one statement of a YAML `sql` block that holds several, write a `-- pgm-lint:suppress` comment above the statement, inside the block. A JSON changelog has no comments and cannot hold a directive.
 
-`pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. An older JAR is refused before it reads a changelog. With the `update-sql` strategy the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing: use `pgm-lint:suppress-file`. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
+`pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. An older JAR is refused before it reads a changelog. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
 
 ### SQL files that a Liquibase changeset runs
 
@@ -527,8 +520,8 @@ OPTIONS:
   --list-rules [filter]            List rules with severity and enabled-by-
                                    default status, and exit. Omit filter to
                                    list all; valid filters: enabled, disabled
-  --validate-config                Load the configuration, check the
-                                   Liquibase tools it names, and exit
+  --validate-config                Load the configuration, check that the
+                                   Liquibase bridge JAR is there, and exit
   -V, --version                    Print version and exit
   -h, --help                       Print help
 
@@ -541,15 +534,10 @@ COMMANDS:
 
 `--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse or is invalid (for example an unknown `strategy`). Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
 
-With `strategy = "liquibase"` it also reports whether the bridge JAR, the `liquibase` binary and a configured `properties_file` can be found. The bridge JAR line names the path and what set it: `set by liquibase.bridge_jar_path`, `set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR`, or `the default`. It exits 2 when:
+With `strategy = "liquibase"` it also reports whether the bridge JAR is at its path. The line names the path and what set it: `set by liquibase.bridge_jar_path`, `set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR`, or `the default`. It starts no program: neither `java` nor a `liquibase` binary. It exits 2 when:
 
-- `[liquibase] strategy = "bridge"` and the JAR is missing
-- `[liquibase] strategy = "update-sql"` and the binary cannot be found
-- a configured `properties_file` is missing, whatever the `[liquibase]` strategy
+- the bridge JAR is missing (through 2.x this passed under the default `auto` strategy). When `liquibase.bridge_jar_path` set the path, the error says to delete that line with `bridge: true` on the GitHub Action, as the line wins over the JAR the action installs
 - a `search_paths` entry is missing or is not a directory, or a changelog file of `migrations.paths` is under none of them (an empty entry, `""`, is rejected when the config is read)
-- `[liquibase] strategy = "update-sql"` and a `search_paths` entry has a comma in its path (under `"auto"` this is only reported)
-
-With the default `[liquibase] strategy = "auto"`, a missing JAR or binary is only reported, and the exit code is 0 even when both are missing.
 
 `github-review` is the subcommand behind the [GitHub Action](#github-action). It reads the pull request from the GitHub Actions environment, or from its own options:
 

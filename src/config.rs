@@ -318,12 +318,10 @@ pub struct LiquibaseConfig {
     #[serde(skip)]
     pub bridge_jar_source: BridgeJarSource,
 
-    /// Path to liquibase binary
-    #[serde(default = "default_liquibase_binary_path")]
-    pub binary_path: Option<PathBuf>,
-
-    /// Path to liquibase properties file (passed as --defaults-file to liquibase CLI)
-    pub properties_file: Option<PathBuf>,
+    /// The path in [`BRIDGE_JAR_ENV`] when `bridge_jar_path` of the config
+    /// file wins over it. Not a key of the config file.
+    #[serde(skip)]
+    pub overridden_installed_bridge_jar: Option<PathBuf>,
 
     /// Resource roots that changelog includes are relative to, such as
     /// `src/main/resources`. Empty: the directory of each master changelog.
@@ -336,7 +334,7 @@ pub struct LiquibaseConfig {
     #[serde(default)]
     pub pass_env: Vec<String>,
 
-    /// Strategy: "auto", "bridge", "update-sql"
+    /// The Liquibase loader: [`LIQUIBASE_STRATEGY`], the only one there is.
     #[serde(default = "default_liquibase_strategy")]
     pub strategy: String,
 }
@@ -346,11 +344,52 @@ impl Default for LiquibaseConfig {
         Self {
             bridge_jar_path: default_bridge_jar_path(),
             bridge_jar_source: BridgeJarSource::default(),
-            binary_path: default_liquibase_binary_path(),
-            properties_file: None,
+            overridden_installed_bridge_jar: None,
             search_paths: Vec::new(),
             pass_env: Vec::new(),
             strategy: default_liquibase_strategy(),
+        }
+    }
+}
+
+impl LiquibaseConfig {
+    /// What the writer of a `bridge_jar_path` line does when the JAR at that
+    /// path cannot be used: the line wins over the JAR the GitHub Action
+    /// installs, so with the Action it has to go. `None` when no line of the
+    /// config file set the path.
+    pub fn advice_for_a_bridge_jar_path_line(&self) -> Option<String> {
+        if self.bridge_jar_source != BridgeJarSource::ConfigFile {
+            return None;
+        }
+        let overridden = self
+            .overridden_installed_bridge_jar
+            .as_ref()
+            .filter(|installed| installed.is_file())
+            .map(|installed| {
+                format!(
+                    " The environment variable {BRIDGE_JAR_ENV} names {}, which exists, and the \
+                     bridge_jar_path line overrides it.",
+                    installed.display()
+                )
+            })
+            .unwrap_or_default();
+        Some(format!(
+            "liquibase.bridge_jar_path in the configuration file sets this path, and it wins \
+             over the JAR that `bridge: true` on the GitHub Action installs: with `bridge: true`, \
+             delete the bridge_jar_path line.{overridden}"
+        ))
+    }
+
+    /// What to do about a bridge JAR that is not at its path, by what set
+    /// the path.
+    pub fn how_to_get_the_bridge_jar(&self) -> String {
+        match self.advice_for_a_bridge_jar_path_line() {
+            Some(advice) => format!(
+                "{advice} Without the Action, put the liquibase-bridge.jar of this release, \
+                 from the assets of the release on GitHub, at that path. The bridge needs a \
+                 `java` of version 17 or newer on PATH."
+            ),
+            None => HOW_TO_GET_THE_BRIDGE_JAR.to_string(),
         }
     }
 }
@@ -574,12 +613,8 @@ fn default_bridge_jar_path() -> Option<PathBuf> {
     Some(PathBuf::from("tools/liquibase-bridge.jar"))
 }
 
-fn default_liquibase_binary_path() -> Option<PathBuf> {
-    Some(PathBuf::from("liquibase"))
-}
-
 fn default_liquibase_strategy() -> String {
-    "auto".to_string()
+    LIQUIBASE_STRATEGY.to_string()
 }
 
 fn default_formats() -> Vec<String> {
@@ -601,8 +636,42 @@ fn default_fail_on() -> String {
 /// The values `[migrations] strategy` accepts.
 pub const MIGRATION_STRATEGIES: [&str; 2] = ["filename_lexicographic", "liquibase"];
 
-/// The values `[liquibase] strategy` accepts.
-pub const LIQUIBASE_STRATEGIES: [&str; 3] = ["auto", "bridge", "update-sql"];
+/// The one value `[liquibase] strategy` accepts: the bridge JAR is the only
+/// Liquibase loader.
+pub const LIQUIBASE_STRATEGY: &str = "bridge";
+
+/// The values `[liquibase] strategy` had in 2.x for the loaders that started
+/// the Liquibase CLI.
+const LIQUIBASE_STRATEGIES_REMOVED_IN_3_0: [&str; 2] = ["auto", "update-sql"];
+
+/// What the bridge JAR needs and where to get it, for a reader whose setup
+/// has none.
+pub const HOW_TO_GET_THE_BRIDGE_JAR: &str = "The bridge needs a `java` of version 17 or newer on \
+     PATH and the liquibase-bridge.jar of this release: set `bridge: true` on the GitHub Action, \
+     which installs it, or download it from the assets of the release on GitHub and set \
+     liquibase.bridge_jar_path to it.";
+
+/// What is wrong with `value` as `[liquibase] strategy`, or `None` when it
+/// is [`LIQUIBASE_STRATEGY`]. A value 2.x had gets what to do in its place.
+/// How to get the bridge JAR is not part of it: [`unknown_keys`] adds that
+/// once for a config file of a Liquibase project.
+pub fn invalid_liquibase_strategy(value: &str) -> Option<String> {
+    if value == LIQUIBASE_STRATEGY {
+        None
+    } else if LIQUIBASE_STRATEGIES_REMOVED_IN_3_0.contains(&value) {
+        Some(format!(
+            "liquibase.strategy = \"{value}\" was removed in 3.0: the bridge JAR is the only \
+             Liquibase loader, and `liquibase update-sql` is no longer run. Delete the line, or \
+             write strategy = \"{LIQUIBASE_STRATEGY}\""
+        ))
+    } else {
+        Some(unknown_value_message(
+            "liquibase.strategy",
+            value,
+            &[LIQUIBASE_STRATEGY],
+        ))
+    }
+}
 
 /// The message for a `key` whose `value` is none of the `valid` ones.
 pub fn unknown_value_message(key: &str, value: &str, valid: &[&str]) -> String {
@@ -632,14 +701,7 @@ const CONFIG_SECTIONS: &[ConfigSection] = &[
     },
     ConfigSection {
         name: "liquibase",
-        keys: &[
-            "bridge_jar_path",
-            "binary_path",
-            "properties_file",
-            "search_paths",
-            "pass_env",
-            "strategy",
-        ],
+        keys: &["bridge_jar_path", "search_paths", "pass_env", "strategy"],
         reference: SECTION_LIQUIBASE,
     },
     ConfigSection {
@@ -686,6 +748,16 @@ const KEYS_REMOVED_IN_3_0: &[RemovedKey] = &[
         key: "run_in_transaction",
         advice: advice_for_run_in_transaction,
     },
+    RemovedKey {
+        section: "liquibase",
+        key: "binary_path",
+        advice: advice_for_binary_path,
+    },
+    RemovedKey {
+        section: "liquibase",
+        key: "properties_file",
+        advice: advice_for_properties_file,
+    },
 ];
 
 fn advice_for_a_key_that_never_had_an_effect(
@@ -693,6 +765,24 @@ fn advice_for_a_key_that_never_had_an_effect(
     _section: &toml::de::DeTable<'_>,
 ) -> String {
     "It never had any effect; delete it from the configuration file".to_string()
+}
+
+fn advice_for_binary_path(
+    _written: &toml::de::DeValue<'_>,
+    _section: &toml::de::DeTable<'_>,
+) -> String {
+    "It named the Liquibase CLI for `liquibase update-sql`, which is no longer run: the bridge \
+     JAR is the only Liquibase loader. Delete this line"
+        .to_string()
+}
+
+fn advice_for_properties_file(
+    _written: &toml::de::DeValue<'_>,
+    _section: &toml::de::DeTable<'_>,
+) -> String {
+    "Only `liquibase update-sql` read it, as --defaults-file, and that loader is no longer run. \
+     The bridge JAR, the only Liquibase loader, never read it; delete this line"
+        .to_string()
 }
 
 /// What to do about a `run_in_transaction` line that has the value `written`
@@ -767,6 +857,50 @@ fn message_for_key_not_in_section(
     )
 }
 
+/// What to tell the writer of `[liquibase] strategy` when the value `written`
+/// is not the one there is, so that it is reported with its line and in the
+/// same run as the removed keys beside it. `None` for the valid value, for
+/// any other key, and for a value that is no string, which serde rejects.
+fn message_for_liquibase_strategy(
+    section: &ConfigSection,
+    key: &str,
+    written: &toml::de::DeValue<'_>,
+) -> Option<String> {
+    if section.name != "liquibase" || key != "strategy" {
+        return None;
+    }
+    invalid_liquibase_strategy(written.as_str()?)
+}
+
+/// Whether `[section] key = written` is a line of the removed loader whose
+/// writer now needs the bridge JAR: a strategy 2.x had, or `binary_path`.
+fn is_left_from_the_removed_loader(
+    section: &ConfigSection,
+    key: &str,
+    written: &toml::de::DeValue<'_>,
+) -> bool {
+    section.name == "liquibase"
+        && (key == "binary_path"
+            || key == "strategy"
+                && written
+                    .as_str()
+                    .is_some_and(|value| LIQUIBASE_STRATEGIES_REMOVED_IN_3_0.contains(&value)))
+}
+
+fn is_a_liquibase_project(document: &toml::de::DeTable<'_>) -> bool {
+    document.iter().any(|(section, value)| {
+        section.get_ref() == "migrations"
+            && matches!(
+                value.get_ref(),
+                toml::de::DeValue::Table(keys)
+                    if keys.iter().any(|(key, written)| {
+                        key.get_ref() == "strategy"
+                            && written.get_ref().as_str() == Some("liquibase")
+                    })
+            )
+    })
+}
+
 fn section_names() -> impl Iterator<Item = &'static str> {
     CONFIG_SECTIONS.iter().map(|section| section.name)
 }
@@ -814,6 +948,7 @@ fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String>
             .join(", ")
     };
     let mut unknown: Vec<(usize, String)> = Vec::new();
+    let mut last_line_of_the_removed_loader: Option<usize> = None;
     for (section, value) in document {
         let name = section.get_ref();
         let offset = section.span().start;
@@ -841,22 +976,39 @@ fn unknown_keys(contents: &str, document: &toml::de::DeTable<'_>) -> Vec<String>
         let toml::de::DeValue::Table(keys) = value.get_ref() else {
             continue;
         };
-        for (key, written) in keys
-            .iter()
-            .filter(|(key, _)| !known.keys.contains(&key.get_ref().as_ref()))
-        {
-            unknown.push((
-                key.span().start,
-                message_for_key_not_in_section(known, key.get_ref(), written.get_ref(), keys),
-            ));
+        for (key, written) in keys {
+            let message = if known.keys.contains(&key.get_ref().as_ref()) {
+                message_for_liquibase_strategy(known, key.get_ref(), written.get_ref())
+            } else {
+                Some(message_for_key_not_in_section(
+                    known,
+                    key.get_ref(),
+                    written.get_ref(),
+                    keys,
+                ))
+            };
+            if let Some(message) = message {
+                let offset = key.span().start;
+                if is_left_from_the_removed_loader(known, key.get_ref(), written.get_ref()) {
+                    last_line_of_the_removed_loader =
+                        last_line_of_the_removed_loader.max(Some(offset));
+                }
+                unknown.push((offset, message));
+            }
         }
     }
+    let says_how_to_get_the_bridge_jar =
+        last_line_of_the_removed_loader.filter(|_| is_a_liquibase_project(document));
     unknown.sort_by_key(|(offset, _)| *offset);
     unknown
         .into_iter()
         .map(|(offset, message)| {
             let line = contents[..offset].matches('\n').count() + 1;
-            format!("line {line}: {message}")
+            if says_how_to_get_the_bridge_jar == Some(offset) {
+                format!("line {line}: {message}. {HOW_TO_GET_THE_BRIDGE_JAR}")
+            } else {
+                format!("line {line}: {message}")
+            }
         })
         .collect()
 }
@@ -914,24 +1066,15 @@ const SECTION_LIQUIBASE: &str = "\
 [liquibase]
 
   bridge_jar_path = \"tools/liquibase-bridge.jar\"
-    Path to the liquibase-bridge.jar for structured SQL extraction.
-    Running the JAR needs a java on PATH.
+    Path to the liquibase-bridge.jar, which reads the changelogs and is
+    the only Liquibase loader. Running the JAR needs a java of version
+    17 or newer on PATH.
     Type: path (optional)
     Default: the path in the environment variable
       PG_MIGRATION_LINT_BRIDGE_JAR when it is set and not empty, used as
       it is written. The GitHub Action sets it with `bridge: true`, to
       the JAR it installed. Otherwise \"tools/liquibase-bridge.jar\".
       A bridge_jar_path written here always wins over the variable.
-
-  binary_path = \"liquibase\"
-    Path to the liquibase binary for update-sql fallback.
-    Type: path (optional)
-    Default: \"liquibase\"
-
-  properties_file
-    Path to liquibase properties file (passed as --defaults-file).
-    Type: path (optional)
-    Default: none
 
   search_paths = [\"src/main/resources\"]
     Resource roots of the changelogs, for includes written relative to
@@ -940,36 +1083,35 @@ const SECTION_LIQUIBASE: &str = "\
     \"db/changelog/001.sql\". Each migrations.paths entry must be under one
     of them; it is opened by its path relative to that root, and its
     includes resolve against all of them. Findings and --changed-files
-    keep using the paths of the files on disk. Both sub-strategies take
-    it (update-sql as --search-path, where a root with a comma in its
-    path is a config error). An empty entry is a config error.
+    keep using the paths of the files on disk. An empty entry is a
+    config error.
     Leave it out when includes are relative to the master changelog's
     directory.
     Type: array of paths (directories)
     Default: [] (the directory of each master changelog)
 
   pass_env = [\"DEPLOY_REGION\"]
-    Environment variables a changelog may read as ${NAME}. The programs
-    the linter starts for Liquibase (java for the bridge JAR, the
-    liquibase binary) get only the variables a JVM needs to run (PATH,
-    JAVA_HOME, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS, LANG,
-    LANGUAGE, LC_*, TZ, TMPDIR, TEMP, TMP, HOME) and the ones listed
-    here. No LIQUIBASE_* variable is passed unless it is listed. The
-    bridge fills into ${...} only the listed variables, after the
-    changelog's own properties, and no Java system property. The
-    liquibase binary fills in every variable it gets and every Java
+    Environment variables a changelog may read as ${NAME}. The java
+    the linter starts for the bridge JAR gets only the variables a JVM
+    needs to run (PATH, JAVA_HOME, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+    _JAVA_OPTIONS, LANG, LANGUAGE, LC_*, TZ, TMPDIR, TEMP, TMP, HOME)
+    and the ones listed here. No LIQUIBASE_* variable is passed unless
+    it is listed. The bridge fills into ${...} only the listed
+    variables, after the changelog's own properties, and no Java
     system property. An entry is the exact name of one variable
     (letters, digits and '_'); a pattern is a config error, and so
     are two entries that differ only in letter case.
     Type: array of strings
     Default: [] (no environment variable is filled into ${NAME})
 
-  strategy = \"auto\"
-    Liquibase sub-strategy: which method to use for SQL extraction.
-    Any other value is a config error, whatever [migrations] strategy is.
+  strategy = \"bridge\"
+    The Liquibase loader. The bridge JAR is the only one, so the key
+    has one value and can be left out. Any other value is a config
+    error, whatever [migrations] strategy is; \"auto\" and
+    \"update-sql\", which 2.x had, are rejected with what to do instead.
     Type: string
-    Values: \"auto\", \"bridge\", \"update-sql\"
-    Default: \"auto\" (tries bridge -> update-sql)
+    Values: \"bridge\"
+    Default: \"bridge\"
 ";
 
 const SECTION_OUTPUT: &str = "\
@@ -1187,10 +1329,12 @@ impl Config {
     /// Makes the given value of [`BRIDGE_JAR_ENV`] the bridge JAR path,
     /// as it is written, unless it is empty or the config file set the path.
     fn use_installed_bridge_jar(&mut self, installed_bridge_jar: Option<OsString>) {
+        let installed = installed_bridge_jar.filter(|path| !path.is_empty());
         if self.liquibase.bridge_jar_source == BridgeJarSource::ConfigFile {
+            self.liquibase.overridden_installed_bridge_jar = installed.map(PathBuf::from);
             return;
         }
-        if let Some(path) = installed_bridge_jar.filter(|path| !path.is_empty()) {
+        if let Some(path) = installed {
             self.liquibase.bridge_jar_path = Some(PathBuf::from(path));
             self.liquibase.bridge_jar_source = BridgeJarSource::Environment;
         }
@@ -1230,22 +1374,6 @@ impl Config {
             *p = config_dir.join(&*p);
         }
 
-        // liquibase.binary_path — skip if it looks like a bare command name
-        // (no path separators), since those are resolved via $PATH.
-        if let Some(ref mut p) = self.liquibase.binary_path
-            && p.is_relative()
-            && p.components().count() > 1
-        {
-            *p = config_dir.join(&*p);
-        }
-
-        // liquibase.properties_file
-        if let Some(ref mut p) = self.liquibase.properties_file
-            && p.is_relative()
-        {
-            *p = config_dir.join(&*p);
-        }
-
         for p in &mut self.liquibase.search_paths {
             if p.is_relative() {
                 *p = config_dir.join(&*p);
@@ -1278,11 +1406,9 @@ impl Config {
             &self.migrations.strategy,
             &MIGRATION_STRATEGIES,
         )?;
-        Self::require_one_of(
-            "liquibase.strategy",
-            &self.liquibase.strategy,
-            &LIQUIBASE_STRATEGIES,
-        )?;
+        if let Some(message) = invalid_liquibase_strategy(&self.liquibase.strategy) {
+            return Err(ConfigError::Validation(message));
+        }
         self.migrations.plain_sql_transaction_mode()?;
         if self
             .liquibase
@@ -1750,8 +1876,7 @@ mod tests {
             liquibase: LiquibaseConfig {
                 bridge_jar_path: default_bridge_jar_path(),
                 bridge_jar_source: BridgeJarSource::default(),
-                binary_path: default_liquibase_binary_path(),
-                properties_file: Some(PathBuf::from("liquibase.properties")),
+                overridden_installed_bridge_jar: None,
                 search_paths: vec![PathBuf::from("src/main/resources")],
                 pass_env: vec!["DEPLOY_REGION".to_string()],
                 strategy: default_liquibase_strategy(),
@@ -1801,8 +1926,6 @@ mod tests {
             transaction_mode = \"one_statement_at_a_time\"\n\
             [liquibase]\n\
             bridge_jar_path = \"bridge.jar\"\n\
-            binary_path = \"liquibase\"\n\
-            properties_file = \"liquibase.properties\"\n\
             search_paths = [\"src/main/resources\"]\n\
             pass_env = [\"DEPLOY_REGION\"]\n\
             strategy = \"bridge\"\n\
@@ -1976,12 +2099,158 @@ mod tests {
     }
 
     #[test]
-    fn unknown_liquibase_strategy_is_rejected_with_the_valid_values() {
+    fn unknown_liquibase_strategy_is_rejected_with_the_one_valid_value() {
         let error = parse_and_validate("[liquibase]\nstrategy = \"brige\"").unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Invalid configuration: unknown liquibase.strategy 'brige'. \
-             Valid values: auto, bridge, update-sql"
+            "Invalid configuration: line 2: unknown liquibase.strategy 'brige'. Valid values: \
+             bridge"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::other_letter_case("AUTO")]
+    #[case::empty("")]
+    #[case::underscore("update_sql")]
+    fn liquibase_strategy_that_only_resembles_a_removed_one_is_an_unknown_value_with_its_line(
+        #[case] strategy: &str,
+    ) {
+        assert_eq!(
+            only_unknown_key_message(&format!(
+                "[migrations]\nstrategy = \"liquibase\"\n[liquibase]\nstrategy = \"{strategy}\"\n"
+            )),
+            format!("line 4: unknown liquibase.strategy '{strategy}'. Valid values: bridge")
+        );
+    }
+
+    const LIQUIBASE_PROJECT: &str = "[migrations]\nstrategy = \"liquibase\"\n";
+
+    #[rstest::rstest]
+    fn liquibase_strategy_of_a_removed_loader_is_rejected_with_what_to_do_instead(
+        #[values("auto", "update-sql")] strategy: &str,
+    ) {
+        let error = parse_and_validate(&format!(
+            "{LIQUIBASE_PROJECT}[liquibase]\nstrategy = \"{strategy}\"\n"
+        ))
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid configuration: line 4: liquibase.strategy = \"{strategy}\" was removed in 3.0: \
+                 the bridge JAR is the only Liquibase loader, and `liquibase update-sql` is no \
+                 longer run. Delete the line, or write strategy = \"bridge\". The bridge needs a \
+                 `java` of version 17 or newer on PATH and the liquibase-bridge.jar of this \
+                 release: set `bridge: true` on the GitHub Action, which installs it, or \
+                 download it from the assets of the release on GitHub and set \
+                 liquibase.bridge_jar_path to it."
+            )
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::written("[liquibase]\nstrategy = \"bridge\"\n")]
+    #[case::left_out("[liquibase]\n")]
+    fn the_bridge_is_the_liquibase_strategy_written_or_not(#[case] toml_str: &str) {
+        let config = parse_and_validate(toml_str).unwrap();
+
+        assert_eq!(config.liquibase.strategy, "bridge");
+    }
+
+    #[test]
+    fn binary_path_is_rejected_as_naming_a_loader_that_is_no_longer_run() {
+        assert_eq!(
+            only_unknown_key_message(&format!(
+                "{LIQUIBASE_PROJECT}[liquibase]\nbinary_path = \"/usr/local/bin/liquibase\"\n"
+            )),
+            "line 4: liquibase.binary_path was removed in 3.0. It named the Liquibase CLI for \
+             `liquibase update-sql`, which is no longer run: the bridge JAR is the only Liquibase \
+             loader. Delete this line. The bridge needs a `java` of version 17 or newer on PATH \
+             and the liquibase-bridge.jar of this release: set `bridge: true` on the GitHub \
+             Action, which installs it, or download it from the assets of the release on GitHub \
+             and set liquibase.bridge_jar_path to it."
+        );
+    }
+
+    #[test]
+    fn properties_file_is_rejected_as_read_only_by_a_loader_that_is_no_longer_run() {
+        assert_eq!(
+            only_unknown_key_message("[liquibase]\nproperties_file = \"liquibase.properties\"\n"),
+            "line 2: liquibase.properties_file was removed in 3.0. Only `liquibase update-sql` \
+             read it, as --defaults-file, and that loader is no longer run. The bridge JAR, the \
+             only Liquibase loader, never read it; delete this line"
+        );
+    }
+
+    #[test]
+    fn how_to_get_the_bridge_jar_is_said_once_for_a_removed_strategy_and_binary_path() {
+        let messages = unknown_key_messages(&format!(
+            "{LIQUIBASE_PROJECT}[liquibase]\nstrategy = \"auto\"\nbinary_path = \"liquibase\"\n\
+             properties_file = \"liquibase.properties\"\n"
+        ));
+
+        let says_how: Vec<bool> = messages
+            .iter()
+            .map(|message| message.contains(HOW_TO_GET_THE_BRIDGE_JAR))
+            .collect();
+        assert_eq!(says_how, [false, true, false], "{messages:?}");
+        assert_eq!(
+            messages[0],
+            "line 4: liquibase.strategy = \"auto\" was removed in 3.0: the bridge JAR is the \
+             only Liquibase loader, and `liquibase update-sql` is no longer run. Delete the line, \
+             or write strategy = \"bridge\""
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::plain_sql_strategy("[migrations]\nstrategy = \"filename_lexicographic\"\n")]
+    #[case::no_migrations_section("")]
+    fn lines_of_the_removed_loader_in_a_plain_sql_project_get_no_advice_about_the_bridge_jar(
+        #[case] migrations: &str,
+    ) {
+        let messages = unknown_key_messages(&format!(
+            "{migrations}[liquibase]\nstrategy = \"auto\"\nbinary_path = \"liquibase\"\n"
+        ));
+
+        let about: Vec<&str> = messages
+            .iter()
+            .map(|message| message.split_once(": ").map_or("", |(_, rest)| rest))
+            .collect();
+        assert_eq!(
+            about,
+            [
+                "liquibase.strategy = \"auto\" was removed in 3.0: the bridge JAR is the only \
+                 Liquibase loader, and `liquibase update-sql` is no longer run. Delete the \
+                 line, or write strategy = \"bridge\"",
+                "liquibase.binary_path was removed in 3.0. It named the Liquibase CLI for \
+                 `liquibase update-sql`, which is no longer run: the bridge JAR is the only \
+                 Liquibase loader. Delete this line",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_removed_strategy_and_the_removed_keys_beside_it_are_reported_in_the_same_run() {
+        let messages = unknown_key_messages(
+            "[liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"liquibase\"\n\
+             properties_file = \"liquibase.properties\"\n",
+        );
+
+        let starts: Vec<&str> = messages
+            .iter()
+            .map(|message| {
+                message
+                    .split_once(" was removed in 3.0")
+                    .map_or("", |(start, _)| start)
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "line 2: liquibase.strategy = \"update-sql\"",
+                "line 3: liquibase.binary_path",
+                "line 4: liquibase.properties_file",
+            ]
         );
     }
 
@@ -2364,6 +2633,28 @@ mod tests {
             config.liquibase.bridge_jar_source,
             BridgeJarSource::ConfigFile
         );
+        assert_eq!(
+            config.liquibase.overridden_installed_bridge_jar,
+            Some(PathBuf::from("/runner/temp/liquibase-bridge.jar"))
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::unset(None)]
+    #[case::empty(Some(OsString::new()))]
+    fn bridge_jar_path_written_in_the_config_file_overrides_no_jar_when_none_is_installed(
+        #[case] installed_bridge_jar: Option<OsString>,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = config_file_in(
+            dir.path(),
+            "[liquibase]\nbridge_jar_path = \"own/bridge.jar\"\n",
+        );
+
+        let config = Config::from_file_with_installed_bridge_jar(&path, installed_bridge_jar)
+            .expect("load config");
+
+        assert_eq!(config.liquibase.overridden_installed_bridge_jar, None);
     }
 
     #[test]
@@ -2461,7 +2752,6 @@ mod tests {
         let mut config = Config::default();
         config.migrations.paths = vec![PathBuf::from("db/migrations")];
         config.liquibase.bridge_jar_path = Some(PathBuf::from("tools/bridge.jar"));
-        config.liquibase.properties_file = Some(PathBuf::from("liquibase.properties"));
         config.liquibase.search_paths = vec![
             PathBuf::from("src/main/resources"),
             PathBuf::from("/abs/resources"),
@@ -2487,10 +2777,6 @@ mod tests {
             Some(PathBuf::from("/project/impl/tools/bridge.jar"))
         );
         assert_eq!(
-            config.liquibase.properties_file,
-            Some(PathBuf::from("/project/impl/liquibase.properties"))
-        );
-        assert_eq!(
             config.output.dir,
             PathBuf::from("/project/impl/build/reports")
         );
@@ -2514,34 +2800,6 @@ mod tests {
             Some(PathBuf::from("/abs/tools/bridge.jar"))
         );
         assert_eq!(config.output.dir, PathBuf::from("/abs/build/reports"));
-    }
-
-    #[test]
-    fn test_resolve_paths_bare_binary_name_unchanged() {
-        let mut config = Config::default();
-        // A bare command name like "liquibase" should not be prefixed
-        config.liquibase.binary_path = Some(PathBuf::from("liquibase"));
-
-        config.resolve_paths(Path::new("/project"));
-
-        assert_eq!(
-            config.liquibase.binary_path,
-            Some(PathBuf::from("liquibase"))
-        );
-    }
-
-    #[test]
-    fn test_resolve_paths_relative_binary_path_resolved() {
-        let mut config = Config::default();
-        // A relative path with directory components should be resolved
-        config.liquibase.binary_path = Some(PathBuf::from("bin/liquibase"));
-
-        config.resolve_paths(Path::new("/project"));
-
-        assert_eq!(
-            config.liquibase.binary_path,
-            Some(PathBuf::from("/project/bin/liquibase"))
-        );
     }
 
     #[test]
@@ -2693,15 +2951,6 @@ mod tests {
             "liquibase.bridge_jar_path"
         );
         assert_eq!(
-            config.liquibase.binary_path,
-            Some(PathBuf::from("liquibase")),
-            "liquibase.binary_path"
-        );
-        assert_eq!(
-            config.liquibase.properties_file, None,
-            "liquibase.properties_file"
-        );
-        assert_eq!(
             config.liquibase.search_paths,
             Vec::<PathBuf>::new(),
             "liquibase.search_paths"
@@ -2711,7 +2960,7 @@ mod tests {
             Vec::<String>::new(),
             "liquibase.pass_env"
         );
-        assert_eq!(config.liquibase.strategy, "auto", "liquibase.strategy");
+        assert_eq!(config.liquibase.strategy, "bridge", "liquibase.strategy");
 
         // output
         assert_eq!(

@@ -1,5 +1,5 @@
-//! The environment of the programs the linter starts for Liquibase
-//! changelogs: `java` for the bridge JAR, and the `liquibase` binary.
+//! The environment of the program the linter starts for Liquibase
+//! changelogs: `java` for the bridge JAR.
 //!
 //! Liquibase fills environment variables into `${...}` in a changelog, so a
 //! child that inherited the linter's environment would let a changelog write

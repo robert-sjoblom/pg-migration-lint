@@ -69,7 +69,6 @@ RUN rustup component add clippy && \
     clang \
     pkg-config \
     libssl-dev \
-    wget \
     # JRE needed at test time so the bridge loader can shell out to `java`
     default-jre-headless \
     && rm -rf /var/lib/apt/lists/*
@@ -86,20 +85,6 @@ RUN mkdir -p src && \
     echo 'pub fn _stub() {}' > src/lib.rs && \
     echo 'fn main() {}' > src/main.rs && \
     cargo fetch
-
-# -- Liquibase CLI for the update-sql E2E tests --
-# In the version the bridge bundles: bridge/pom.xml is the one place that
-# names it. After the dependency layer, so that a change to the POM does not
-# fetch the crates again.
-COPY bridge/pom.xml bridge/pom.xml
-RUN LIQUIBASE_VERSION="$(sed -n 's:.*<liquibase.version>\(.*\)</liquibase.version>.*:\1:p' bridge/pom.xml)" && \
-    test -n "$LIQUIBASE_VERSION" && \
-    wget -q -O /tmp/liquibase.tar.gz \
-    "https://github.com/liquibase/liquibase/releases/download/v${LIQUIBASE_VERSION}/liquibase-${LIQUIBASE_VERSION}.tar.gz" && \
-    mkdir -p /opt/liquibase && \
-    tar -xzf /tmp/liquibase.tar.gz -C /opt/liquibase && \
-    ln -s /opt/liquibase/liquibase /usr/local/bin/liquibase && \
-    rm /tmp/liquibase.tar.gz
 
 # -- Layer 2: Copy the whole project --
 # Tests read files from all over the repository: `include_str!` of the README,
@@ -120,5 +105,4 @@ RUN cargo build --tests --features bridge-tests 2>&1
 # -- Layer 5: Run all tests and clippy --
 # Snapshots are already committed in the repo and copied with the project
 # above, so we run in verify mode (no INSTA_UPDATE).
-ENV PG_LINT_LIQUIBASE_PATH=/usr/local/bin/liquibase
 CMD ["sh", "-c", "cargo test --features bridge-tests && cargo clippy -- -D warnings"]

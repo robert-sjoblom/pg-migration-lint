@@ -294,7 +294,74 @@ fn unknown_liquibase_strategy_exits_2_when_the_migrations_strategy_is_not_liquib
     assert_strategy_config_exits_2(
         "strategy = \"filename_lexicographic\"\n[liquibase]\nstrategy = \"brige\"\n",
         extra_args,
-        "unknown liquibase.strategy 'brige'. Valid values: auto, bridge, update-sql",
+        "line 5: unknown liquibase.strategy 'brige'. Valid values: bridge",
+    );
+}
+
+const HOW_TO_GET_THE_BRIDGE_JAR: &str = "The bridge needs a `java` of version 17 or newer on PATH \
+     and the liquibase-bridge.jar of this release: set `bridge: true` on the GitHub Action, which \
+     installs it, or download it from the assets of the release on GitHub and set \
+     liquibase.bridge_jar_path to it.";
+
+#[rstest::rstest]
+fn liquibase_strategy_of_a_removed_loader_exits_2_and_says_what_to_do_instead(
+    #[values("auto", "update-sql")] removed_strategy: &str,
+    #[values(&[], &["--validate-config"], &["--list-rules"])] extra_args: &[&str],
+) {
+    assert_strategy_config_exits_2(
+        &format!("strategy = \"liquibase\"\n[liquibase]\nstrategy = \"{removed_strategy}\"\n"),
+        extra_args,
+        &format!(
+            "Invalid configuration: line 5: liquibase.strategy = \"{removed_strategy}\" was \
+             removed in 3.0: the bridge JAR is the only Liquibase loader, and `liquibase \
+             update-sql` is no longer run. Delete the line, or write strategy = \"bridge\". \
+             {HOW_TO_GET_THE_BRIDGE_JAR}"
+        ),
+    );
+}
+
+#[rstest::rstest]
+fn liquibase_strategy_of_a_removed_loader_in_a_plain_sql_project_exits_2_without_bridge_advice(
+    #[values("auto", "update-sql")] removed_strategy: &str,
+    #[values(&[], &["--validate-config"], &["--list-rules"])] extra_args: &[&str],
+) {
+    assert_strategy_config_exits_2(
+        &format!(
+            "strategy = \"filename_lexicographic\"\n[liquibase]\nstrategy = \"{removed_strategy}\"\n"
+        ),
+        extra_args,
+        &format!(
+            "Invalid configuration: line 5: liquibase.strategy = \"{removed_strategy}\" was \
+             removed in 3.0: the bridge JAR is the only Liquibase loader, and `liquibase \
+             update-sql` is no longer run. Delete the line, or write strategy = \"bridge\"\n"
+        ),
+    );
+}
+
+#[rstest::rstest]
+fn liquibase_binary_path_exits_2_as_a_removed_key(
+    #[values(&[], &["--validate-config"], &["--list-rules"])] extra_args: &[&str],
+) {
+    assert_strategy_config_exits_2(
+        "strategy = \"liquibase\"\n[liquibase]\nbinary_path = \"/usr/local/bin/liquibase\"\n",
+        extra_args,
+        &format!(
+            "Invalid configuration: line 5: liquibase.binary_path was removed in 3.0. It \
+             named the Liquibase CLI for `liquibase update-sql`, which is no longer run: the \
+             bridge JAR is the only Liquibase loader. Delete this line. \
+             {HOW_TO_GET_THE_BRIDGE_JAR}"
+        ),
+    );
+}
+
+#[test]
+fn liquibase_properties_file_exits_2_as_a_removed_key() {
+    assert_strategy_config_exits_2(
+        "strategy = \"liquibase\"\n[liquibase]\nproperties_file = \"liquibase.properties\"\n",
+        &[],
+        "Invalid configuration: line 5: liquibase.properties_file was removed in 3.0. Only \
+         `liquibase update-sql` read it, as --defaults-file, and that loader is no longer run. \
+         The bridge JAR, the only Liquibase loader, never read it; delete this line",
     );
 }
 
@@ -1899,6 +1966,20 @@ fn validate_liquibase_config(
     liquibase_section: &str,
     installed_bridge_jar: Option<&Path>,
 ) -> Output {
+    run_with_liquibase_config(
+        tmp,
+        liquibase_section,
+        installed_bridge_jar,
+        &["--validate-config"],
+    )
+}
+
+fn run_with_liquibase_config(
+    tmp: &Path,
+    liquibase_section: &str,
+    installed_bridge_jar: Option<&Path>,
+    args: &[&str],
+) -> Output {
     std::fs::write(tmp.join("changelog.xml"), "<databaseChangeLog/>\n").expect("write changelog");
     let config_path = tmp.join("pg-migration-lint.toml");
     std::fs::write(
@@ -1910,11 +1991,9 @@ fn validate_liquibase_config(
     .expect("write config");
     let mut command = Command::new(binary_path());
     command
-        .args([
-            "--config",
-            &config_path.to_string_lossy(),
-            "--validate-config",
-        ])
+        .arg("--config")
+        .arg(&config_path)
+        .args(args)
         .env_remove(BRIDGE_JAR_ENV);
     if let Some(jar) = installed_bridge_jar {
         command.env(BRIDGE_JAR_ENV, jar);
@@ -1968,7 +2047,8 @@ fn validate_config_reports_a_missing_bridge_jar_the_environment_variable_names()
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     let expected = format!(
-        "Error: bridge JAR not found: {} (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)",
+        "Error: bridge JAR not found: {} (set by the environment variable \
+         PG_MIGRATION_LINT_BRIDGE_JAR). {HOW_TO_GET_THE_BRIDGE_JAR}",
         missing_jar.display()
     );
     assert!(
@@ -2002,6 +2082,68 @@ fn validate_config_prefers_the_bridge_jar_path_of_the_config_file_to_the_environ
     );
 }
 
+const BRIDGE_JAR_PATH_OF_THE_2_X_EXAMPLE: &str =
+    "[liquibase]\nbridge_jar_path = \"tools/liquibase-bridge.jar\"\n";
+
+fn advice_for_a_bridge_jar_path_line_that_overrides(installed_jar: &Path) -> String {
+    format!(
+        "liquibase.bridge_jar_path in the configuration file sets this path, and it wins over \
+         the JAR that `bridge: true` on the GitHub Action installs: with `bridge: true`, delete \
+         the bridge_jar_path line. The environment variable PG_MIGRATION_LINT_BRIDGE_JAR names \
+         {}, which exists, and the bridge_jar_path line overrides it. Without the Action, put \
+         the liquibase-bridge.jar of this release, from the assets of the release on GitHub, at \
+         that path. The bridge needs a `java` of version 17 or newer on PATH.",
+        installed_jar.display()
+    )
+}
+
+#[test]
+fn validate_config_says_to_delete_a_bridge_jar_path_line_that_hides_the_installed_jar() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let installed_jar = installed_bridge_jar_in(tmp.path());
+
+    let output = validate_liquibase_config(
+        tmp.path(),
+        BRIDGE_JAR_PATH_OF_THE_2_X_EXAMPLE,
+        Some(&installed_jar),
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: bridge JAR not found: {} (set by liquibase.bridge_jar_path). {}",
+        tmp.path().join("tools/liquibase-bridge.jar").display(),
+        advice_for_a_bridge_jar_path_line_that_overrides(&installed_jar)
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn lint_says_to_delete_a_bridge_jar_path_line_that_hides_the_installed_jar() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let installed_jar = installed_bridge_jar_in(tmp.path());
+
+    let output = run_with_liquibase_config(
+        tmp.path(),
+        BRIDGE_JAR_PATH_OF_THE_2_X_EXAMPLE,
+        Some(&installed_jar),
+        &["--changed-files", "changelog.xml"],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    let expected = format!(
+        "Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR not \
+         found at: {} (set by liquibase.bridge_jar_path)\n{}\n",
+        tmp.path().join("tools/liquibase-bridge.jar").display(),
+        advice_for_a_bridge_jar_path_line_that_overrides(&installed_jar)
+    );
+    assert!(stderr.ends_with(&expected), "stderr: {stderr}");
+}
+
 #[test]
 fn validate_config_names_the_default_bridge_jar_path_when_nothing_sets_it() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -2012,7 +2154,7 @@ fn validate_config_names_the_default_bridge_jar_path_when_nothing_sets_it() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     let expected = format!(
-        "Error: bridge JAR not found: {} (the default)",
+        "Error: bridge JAR not found: {} (the default). {HOW_TO_GET_THE_BRIDGE_JAR}",
         tmp.path().join("tools/liquibase-bridge.jar").display()
     );
     assert!(
@@ -2051,60 +2193,6 @@ fn lint_with_the_installed_bridge_jar_and_no_java_on_path_exits_2_and_names_setu
              needs a Java runtime: install one, or in GitHub Actions add an \
              actions/setup-java step before the lint step"
         ),
-        "stderr: {stderr}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn auto_that_falls_back_to_update_sql_warns_that_the_installed_bridge_jar_was_not_used() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let jar = installed_bridge_jar_in(tmp.path());
-    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
-        .expect("write changelog");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
-    std::fs::write(
-        &config_path,
-        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n",
-    )
-    .expect("write config");
-    let path_with_liquibase_and_no_java = tmp.path().join("bin");
-    std::fs::create_dir(&path_with_liquibase_and_no_java).expect("create the PATH directory");
-    let liquibase_that_prints_no_sql = path_with_liquibase_and_no_java.join("liquibase");
-    std::fs::write(&liquibase_that_prints_no_sql, "#!/bin/sh\nexit 0\n")
-        .expect("write the liquibase stand-in");
-    std::fs::set_permissions(
-        &liquibase_that_prints_no_sql,
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .expect("make the liquibase stand-in executable");
-
-    let output = Command::new(binary_path())
-        .args(["--config", &config_path.to_string_lossy()])
-        .env(BRIDGE_JAR_ENV, &jar)
-        .env("PATH", &path_with_liquibase_and_no_java)
-        .output()
-        .expect("failed to execute pg-migration-lint binary");
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    let warning_start = format!(
-        "Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, {}, was not used: \
-         Failed to execute java: no `java` was found on PATH.",
-        jar.display()
-    );
-    assert_eq!(
-        stderr
-            .lines()
-            .filter(|line| line.starts_with(&warning_start))
-            .count(),
-        1,
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("The changelogs were loaded with liquibase update-sql instead."),
         "stderr: {stderr}"
     );
 }
@@ -2183,7 +2271,13 @@ fn validate_config_passes_when_no_migrations_paths_are_configured() {
     assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
 }
 
+fn write_a_file_at_the_default_bridge_jar_path(tmp: &Path) {
+    std::fs::create_dir_all(tmp.join("tools")).expect("create the JAR's directory");
+    std::fs::write(tmp.join("tools/liquibase-bridge.jar"), "not a real JAR").expect("write JAR");
+}
+
 fn validate_liquibase_config_with_changelog_path(tmp: &Path) -> Output {
+    write_a_file_at_the_default_bridge_jar_path(tmp);
     let config_path = tmp.join("pg-migration-lint.toml");
     std::fs::write(
         &config_path,
@@ -2209,10 +2303,6 @@ fn validate_config_passes_when_the_liquibase_changelog_is_a_file() {
     assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
     assert!(
         stdout.contains("migrations path: found ("),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("liquibase sub-strategy: auto"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
@@ -2259,6 +2349,7 @@ fn validate_config_checks_the_changelog_path_of_the_liquibase_strategy() {
 }
 
 fn validate_liquibase_config_with_search_paths(tmp: &Path, search_paths_toml: &str) -> Output {
+    write_a_file_at_the_default_bridge_jar_path(tmp);
     let resources = tmp.join("src/main/resources/db/changelog");
     std::fs::create_dir_all(&resources).expect("create resources");
     std::fs::write(resources.join("master.yaml"), "databaseChangeLog: []\n")
@@ -2329,7 +2420,7 @@ fn validate_config_exits_2_when_no_liquibase_search_path_contains_the_changelog(
     );
 }
 
-fn validate_config_with_a_comma_in_the_search_path(liquibase_strategy: &str) -> Output {
+fn validate_config_with_a_comma_in_the_search_path() -> Output {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().join("resources,shared");
     std::fs::create_dir_all(&root).expect("create root");
@@ -2337,12 +2428,9 @@ fn validate_config_with_a_comma_in_the_search_path(liquibase_strategy: &str) -> 
     let config_path = tmp.path().join("pg-migration-lint.toml");
     std::fs::write(
         &config_path,
-        format!(
-            "[migrations]\npaths = [\"resources,shared/master.yaml\"]\nstrategy = \"liquibase\"\n\
-             [liquibase]\nsearch_paths = [\"resources,shared\"]\n\
-             strategy = \"{liquibase_strategy}\"\nbinary_path = \"pg-migration-lint.toml\"\n\
-             bridge_jar_path = \"pg-migration-lint.toml\"\n"
-        ),
+        "[migrations]\npaths = [\"resources,shared/master.yaml\"]\nstrategy = \"liquibase\"\n\
+         [liquibase]\nsearch_paths = [\"resources,shared\"]\n\
+         bridge_jar_path = \"pg-migration-lint.toml\"\n",
     )
     .expect("write config");
     run_lint(&[
@@ -2353,35 +2441,8 @@ fn validate_config_with_a_comma_in_the_search_path(liquibase_strategy: &str) -> 
 }
 
 #[test]
-fn validate_config_exits_2_for_a_search_path_with_a_comma_under_update_sql() {
-    let output = validate_config_with_a_comma_in_the_search_path("update-sql");
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(
-        stderr.contains(
-            "Error: liquibase.search_paths entry contains a comma, which liquibase update-sql \
-             reads as a separator between search paths: "
-        ),
-        "stderr: {stderr}"
-    );
-}
-
-#[test]
-fn validate_config_passes_with_a_note_for_a_search_path_with_a_comma_under_auto() {
-    let output = validate_config_with_a_comma_in_the_search_path("auto");
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
-    assert!(
-        stdout.contains("liquibase search path: usable by the bridge only"),
-        "stdout: {stdout}"
-    );
-}
-
-#[test]
-fn validate_config_passes_for_a_search_path_with_a_comma_under_bridge() {
-    let output = validate_config_with_a_comma_in_the_search_path("bridge");
+fn validate_config_passes_for_a_search_path_with_a_comma() {
+    let output = validate_config_with_a_comma_in_the_search_path();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
@@ -3528,36 +3589,6 @@ fn suppression_and_replay_warnings_start_with_warning_prefix() {
             .unwrap_or_else(|| panic!("no warning about {expected}. stderr: {stderr}"));
         assert!(line.starts_with("Warning: "), "stderr: {stderr}");
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn liquibase_duplicate_changeset_hint_starts_with_warning_prefix() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let changelog = tmp.path().join("changelog.xml");
-    std::fs::write(&changelog, "<databaseChangeLog/>\n").expect("write changelog");
-    let fake_liquibase = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/fake-liquibase/rejects-duplicate-changesets.sh");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "[migrations]\npaths = [\"{}\"]\nstrategy = \"liquibase\"\n\n\
-             [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"{}\"\n",
-            changelog.display(),
-            fake_liquibase.display()
-        ),
-    )
-    .expect("write config");
-
-    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let hint = stderr
-        .lines()
-        .find(|line| line.contains("known limitation of update-sql"))
-        .unwrap_or_else(|| panic!("no duplicate changeset hint. stderr: {stderr}"));
-    assert!(hint.starts_with("Warning: "), "stderr: {stderr}");
 }
 
 #[test]
@@ -4717,89 +4748,87 @@ fn migration_starting_with_a_byte_order_mark_is_replayed_for_later_migrations() 
     );
 }
 
-/// Lint a changelog through the `update-sql` strategy, with a script in
-/// place of the `liquibase` binary that prints `update_sql_output`.
+/// One entry of a bridge's output: a changeset of `file`, which is named
+/// relative to the directory of the master changelog.
 #[cfg(unix)]
-fn lint_update_sql_output(update_sql_output: &str) -> Output {
-    let tmp = update_sql_project(update_sql_output);
-
-    run_lint(&[
-        "--config",
-        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
-    ])
+fn bridge_changeset(id: &str, file: &str, line: usize, sql: &str) -> serde_json::Value {
+    serde_json::json!({
+        "changeset_id": id,
+        "sql": sql,
+        "xml_file": file,
+        "xml_line": line,
+        "run_in_transaction": true,
+    })
 }
 
-/// A project whose `changelog.xml` holds no changeset and whose `liquibase`
-/// binary is a script that prints `update_sql_output`.
+/// A project whose `changelog.xml` holds no changeset and whose `java`, in
+/// `bin/`, stands in for the bridge: it answers the protocol probe and
+/// prints `changesets` for the changelog.
 #[cfg(unix)]
-fn update_sql_project(update_sql_output: &str) -> tempfile::TempDir {
+fn project_whose_bridge_prints(changesets: &[serde_json::Value]) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
         .expect("write changelog");
-    std::fs::write(tmp.path().join("update.sql"), update_sql_output).expect("write output");
-    let liquibase = tmp.path().join("liquibase");
+    std::fs::write(tmp.path().join("liquibase-bridge.jar"), "").expect("write JAR");
     std::fs::write(
-        &liquibase,
-        "#!/bin/sh\ncat \"$(dirname \"$0\")/update.sql\"\n",
+        tmp.path().join("changesets.json"),
+        serde_json::Value::from(changesets.to_vec()).to_string(),
     )
-    .expect("write liquibase script");
-    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
-        .expect("make liquibase script executable");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
-    std::fs::write(
-        &config_path,
-        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
-         [liquibase]\nstrategy = \"update-sql\"\nbinary_path = \"./liquibase\"\n",
-    )
-    .expect("write config");
-    tmp
-}
-
-/// A project whose `liquibase` binary, found on `PATH`, writes the names of
-/// the environment variables it was started with to `started-with` beside
-/// the config file, one file per way it was started.
-#[cfg(unix)]
-fn project_whose_liquibase_records_its_environment(pass_env: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
-        .expect("write changelog");
+    .expect("write bridge output");
     std::fs::create_dir(tmp.path().join("bin")).expect("create the PATH directory");
-    std::fs::create_dir(tmp.path().join("started-with")).expect("create the record directory");
-    let liquibase = tmp.path().join("bin/liquibase");
+    let java = tmp.path().join("bin/java");
     std::fs::write(
-        &liquibase,
+        &java,
         "#!/bin/sh\n\
-         case \"$*\" in *--version*) record=version ;; *) record=update-sql ;; esac\n\
-         env | sed 's/=.*//' > \"$(dirname \"$0\")/../started-with/$record\"\n",
+         case \"$*\" in\n\
+         *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;;\n\
+         *) cat \"$(dirname \"$0\")/../changesets.json\" ;;\n\
+         esac\n",
     )
-    .expect("write liquibase script");
-    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
-        .expect("make liquibase script executable");
+    .expect("write java script");
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+        .expect("make java script executable");
     std::fs::write(
         tmp.path().join("pg-migration-lint.toml"),
-        format!(
-            "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
-             [liquibase]\nstrategy = \"update-sql\"\n{pass_env}"
-        ),
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+         [liquibase]\nbridge_jar_path = \"liquibase-bridge.jar\"\n",
     )
     .expect("write config");
     tmp
+}
+
+/// `PATH` with the `bin/` of `project` before everything else.
+#[cfg(unix)]
+fn path_with_the_programs_of(project: &Path) -> std::ffi::OsString {
+    std::env::join_paths(
+        std::iter::once(project.join("bin")).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )),
+    )
+    .expect("join PATH")
+}
+
+/// Lint `project` with its config file and its `bin/` first on `PATH`.
+#[cfg(unix)]
+fn lint_project_with_its_programs(project: &Path, args: &[&str]) -> Output {
+    Command::new(binary_path())
+        .arg("--config")
+        .arg(project.join("pg-migration-lint.toml"))
+        .args(args)
+        .env("PATH", path_with_the_programs_of(project))
+        .env_remove(BRIDGE_JAR_ENV)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
 }
 
 #[cfg(unix)]
 fn run_with_a_token_and_a_region_in_the_environment(project: &Path, args: &[&str]) -> Output {
-    let path = std::env::join_paths(std::iter::once(project.join("bin")).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .expect("join PATH");
     Command::new(binary_path())
         .args(args)
         .current_dir(project)
-        .env("PATH", path)
+        .env("PATH", path_with_the_programs_of(project))
         .env("PGML_TEST_DEPLOY_TOKEN", "value-of-the-deploy-token")
         .env("LIQUIBASE_COMMAND_PASSWORD", "value-of-the-password")
         .env("PGML_TEST_REGION", "north")
@@ -4808,38 +4837,12 @@ fn run_with_a_token_and_a_region_in_the_environment(project: &Path, args: &[&str
 }
 
 #[cfg(unix)]
-fn variables_liquibase_was_started_with(project: &Path, record: &str) -> Vec<String> {
+fn variables_java_was_started_with(project: &Path, record: &str) -> Vec<String> {
     std::fs::read_to_string(project.join("started-with").join(record))
         .unwrap_or_else(|error| panic!("no program was started for {record}: {error}"))
         .lines()
         .map(str::to_string)
         .collect()
-}
-
-#[cfg(unix)]
-#[rstest::rstest]
-#[case::update_sql(&[], "update-sql")]
-#[case::version_probe_of_validate_config(&["--validate-config"], "version")]
-fn liquibase_binary_is_started_without_the_variables_pass_env_does_not_list(
-    #[case] args: &[&str],
-    #[case] record: &str,
-) {
-    let project =
-        project_whose_liquibase_records_its_environment("pass_env = [\"PGML_TEST_REGION\"]\n");
-
-    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), args);
-
-    let variables = variables_liquibase_was_started_with(project.path(), record);
-    assert!(
-        !variables.contains(&"PGML_TEST_DEPLOY_TOKEN".to_string())
-            && !variables.contains(&"LIQUIBASE_COMMAND_PASSWORD".to_string()),
-        "{variables:?} {output:?}"
-    );
-    assert!(
-        variables.contains(&"PGML_TEST_REGION".to_string())
-            && variables.contains(&"PATH".to_string()),
-        "{variables:?} {output:?}"
-    );
 }
 
 #[cfg(unix)]
@@ -4886,7 +4889,7 @@ fn java_of_the_bridge_is_started_without_the_variables_pass_env_does_not_list(
 
     let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
 
-    let variables = variables_liquibase_was_started_with(project.path(), record);
+    let variables = variables_java_was_started_with(project.path(), record);
     assert!(
         !variables.contains(&"PGML_TEST_DEPLOY_TOKEN".to_string())
             && !variables.contains(&"LIQUIBASE_COMMAND_PASSWORD".to_string()),
@@ -4897,6 +4900,64 @@ fn java_of_the_bridge_is_started_without_the_variables_pass_env_does_not_list(
             && variables.contains(&"PATH".to_string()),
         "{variables:?} {output:?}"
     );
+}
+
+/// Puts a `liquibase` in the `bin/` of `project` that leaves
+/// `liquibase-was-started` in the project when it is started.
+#[cfg(unix)]
+fn add_a_liquibase_that_records_its_start(project: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let liquibase = project.join("bin/liquibase");
+    std::fs::write(
+        &liquibase,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/../liquibase-was-started\"\n",
+    )
+    .expect("write liquibase script");
+    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
+        .expect("make liquibase script executable");
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_of_a_liquibase_project_does_not_start_the_liquibase_on_path() {
+    let project = project_whose_java_records_its_environment("");
+    add_a_liquibase_that_records_its_start(project.path());
+
+    let output = run_with_a_token_and_a_region_in_the_environment(project.path(), &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        project.path().join("started-with/changelog").exists(),
+        "the bridge was not given the changelog: {output:?}"
+    );
+    assert!(
+        !project.path().join("liquibase-was-started").exists(),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_config_of_a_liquibase_project_starts_neither_liquibase_nor_java() {
+    let project = project_whose_java_records_its_environment("");
+    add_a_liquibase_that_records_its_start(project.path());
+
+    let output =
+        run_with_a_token_and_a_region_in_the_environment(project.path(), &["--validate-config"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(stdout.contains("Validation passed."), "stdout: {stdout}");
+    assert!(!stdout.contains("liquibase binary"), "stdout: {stdout}");
+    assert!(
+        !project.path().join("liquibase-was-started").exists(),
+        "{output:?}"
+    );
+    let programs_started: Vec<_> = std::fs::read_dir(project.path().join("started-with"))
+        .expect("read the record directory")
+        .collect();
+    assert!(programs_started.is_empty(), "{programs_started:?}");
 }
 
 #[cfg(unix)]
@@ -4963,21 +5024,34 @@ fn older_bridge_jar_is_given_no_changelog_and_nothing_it_would_print_is_shown(
 #[cfg(unix)]
 #[test]
 fn every_changeset_of_a_changed_changelog_file_is_linted() {
-    let tmp = update_sql_project(
-        "-- Changeset changelog.xml::customers::dev\n\
-         CREATE TABLE customers (id bigint PRIMARY KEY);\n\
-         -- Changeset changelog.xml::orders::dev\n\
-         CREATE TABLE orders (id bigint);\n\
-         -- Changeset changelog.xml::invoices::dev\n\
-         CREATE TABLE invoices (id bigint);\n",
-    );
-
-    let output = run_lint(&[
-        "--config",
-        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
-        "--changed-files",
-        &tmp.path().join("changelog.xml").to_string_lossy(),
+    let tmp = project_whose_bridge_prints(&[
+        bridge_changeset(
+            "customers",
+            "changelog.xml",
+            2,
+            "CREATE TABLE customers (id bigint PRIMARY KEY);",
+        ),
+        bridge_changeset(
+            "orders",
+            "changelog.xml",
+            5,
+            "CREATE TABLE orders (id bigint);",
+        ),
+        bridge_changeset(
+            "invoices",
+            "changelog.xml",
+            8,
+            "CREATE TABLE invoices (id bigint);",
+        ),
     ]);
+
+    let output = lint_project_with_its_programs(
+        tmp.path(),
+        &[
+            "--changed-files",
+            &tmp.path().join("changelog.xml").to_string_lossy(),
+        ],
+    );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let tables_without_a_primary_key: Vec<&str> = ["customers", "orders", "invoices"]
@@ -4994,10 +5068,12 @@ fn every_changeset_of_a_changed_changelog_file_is_linted() {
 #[cfg(unix)]
 #[test]
 fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_master_does_not() {
-    let tmp = update_sql_project(
-        "-- Changeset changes/001.xml::tables::dev\n\
-         CREATE TABLE customers (id bigint PRIMARY KEY);\n",
-    );
+    let tmp = project_whose_bridge_prints(&[bridge_changeset(
+        "tables",
+        "changes/001.xml",
+        2,
+        "CREATE TABLE customers (id bigint PRIMARY KEY);",
+    )]);
     let not_included = tmp.path().join("changes/002.xml");
     std::fs::create_dir(tmp.path().join("changes")).expect("mkdir");
     std::fs::write(
@@ -5007,14 +5083,10 @@ fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_mast
     .expect("write changelog");
     let changed_files = comma_join(&[tmp.path().join("changelog.xml"), not_included.clone()]);
 
-    let output = run_lint(&[
-        "--config",
-        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
-        "--changed-files",
-        &changed_files,
-        "--fail-on",
-        "info",
-    ]);
+    let output = lint_project_with_its_programs(
+        tmp.path(),
+        &["--changed-files", &changed_files, "--fail-on", "info"],
+    );
 
     assert_eq!(
         unmatched_changed_file_warnings(&output),
@@ -5031,22 +5103,19 @@ fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_mast
 #[cfg(unix)]
 #[test]
 fn a_deleted_file_beside_a_liquibase_master_changelog_at_the_repository_root_does_not_warn() {
-    let tmp = update_sql_project(
-        "-- Changeset changelog.xml::tables::dev\n\
-         CREATE TABLE customers (id bigint PRIMARY KEY);\n",
-    );
+    let tmp = project_whose_bridge_prints(&[bridge_changeset(
+        "tables",
+        "changelog.xml",
+        2,
+        "CREATE TABLE customers (id bigint PRIMARY KEY);",
+    )]);
     let changed_files = comma_join(&[
         tmp.path().join("package.json"),
         tmp.path().join(".github/workflows/ci.yml"),
         tmp.path().join("changes/009.xml"),
     ]);
 
-    let output = run_lint(&[
-        "--config",
-        &tmp.path().join("pg-migration-lint.toml").to_string_lossy(),
-        "--changed-files",
-        &changed_files,
-    ]);
+    let output = lint_project_with_its_programs(tmp.path(), &["--changed-files", &changed_files]);
 
     assert_eq!(
         unmatched_changed_file_warnings(&output),
@@ -5063,16 +5132,30 @@ fn a_deleted_file_beside_a_liquibase_master_changelog_at_the_repository_root_doe
 #[test]
 fn replay_warning_of_a_later_changeset_is_printed_once_when_an_earlier_one_is_judged_at_end_of_file()
  {
-    let output = lint_update_sql_output(
-        "-- Changeset changelog.xml::tables::dev\n\
-         CREATE TABLE customers (id bigint PRIMARY KEY);\n\
-         CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint);\n\
-         -- Changeset changelog.xml::foreign-key::dev\n\
-         ALTER TABLE orders ADD CONSTRAINT fk_orders_customer \
-         FOREIGN KEY (customer_id) REFERENCES customers (id);\n\
-         -- Changeset changelog.xml::index::dev\n\
-         CREATE INDEX IF NOT EXISTS customers ON orders (customer_id);\n",
-    );
+    let tmp = project_whose_bridge_prints(&[
+        bridge_changeset(
+            "tables",
+            "changelog.xml",
+            2,
+            "CREATE TABLE customers (id bigint PRIMARY KEY);\n\
+             CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint);",
+        ),
+        bridge_changeset(
+            "foreign-key",
+            "changelog.xml",
+            6,
+            "ALTER TABLE orders ADD CONSTRAINT fk_orders_customer \
+             FOREIGN KEY (customer_id) REFERENCES customers (id);",
+        ),
+        bridge_changeset(
+            "index",
+            "changelog.xml",
+            9,
+            "CREATE INDEX IF NOT EXISTS customers ON orders (customer_id);",
+        ),
+    ]);
+
+    let output = lint_project_with_its_programs(tmp.path(), &[]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
