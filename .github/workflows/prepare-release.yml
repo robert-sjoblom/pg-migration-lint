@@ -314,12 +314,17 @@ jobs:
       - name: Refuse to build while a release-checksums.txt is on the runner
         run: tools/scripts/release/check-no-checksums-file.sh "$GITHUB_WORKSPACE"
 
+      # The image is the one bridge/Dockerfile builds the JAR in, read from
+      # the build tree: pinned by digest there and covered by the source id
+      # like every other file of the tree. RELEASING.md says how it is moved.
       - name: Build fat JAR with Maven (via Docker)
         run: |
+          maven_image="$(tools/scripts/release/bridge-build-image.sh build/bridge/Dockerfile)"
+          echo "Building in ${maven_image}"
           docker run --rm \
             -v "$PWD/build/bridge:/build" \
             -w /build \
-            maven:3.9-eclipse-temurin-21 \
+            "$maven_image" \
             sh -c 'mvn package -q -DskipTests && cp target/liquibase-bridge-1.0.0.jar target/liquibase-bridge.jar'
 
       - name: Upload bridge JAR

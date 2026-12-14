@@ -609,19 +609,17 @@ To run the test suite:
 cargo test
 ```
 
-To build the Liquibase bridge JAR (requires Docker or a local Maven + JDK 21 installation):
+To build the Liquibase bridge JAR (requires Docker; `bridge/Dockerfile` names the Maven image, pinned by digest):
 
 ```bash
-cd bridge
-docker run --rm -v "$PWD:/build" -w /build maven:3.9-eclipse-temurin-21 mvn package -q -DskipTests
+./bridge/build.sh
 
-# Still in bridge/: the JAR is at target/liquibase-bridge-1.0.0.jar. Copy it to
-# the configured bridge_jar_path. The default is tools/liquibase-bridge.jar,
-# relative to the directory of the config file; with the config file in the
-# repository root that is:
-mkdir -p ../tools
-cp target/liquibase-bridge-1.0.0.jar ../tools/liquibase-bridge.jar
+# The JAR is at tools/liquibase-bridge.jar, the default of bridge_jar_path
+# when the config file is in the repository root (the path is relative to the
+# directory of the config file).
 ```
+
+With a local Maven and a JDK of version 17 or later (the POM compiles for Java 17; CI and the release build use 21), `mvn -f bridge/pom.xml package -DskipTests` builds `bridge/target/liquibase-bridge-1.0.0.jar` instead.
 
 ## License
 
