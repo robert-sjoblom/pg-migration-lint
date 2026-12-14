@@ -158,6 +158,20 @@ The JAR is a fat JAR: it contains the bridge's own classes and the libraries `po
 
 Liquibase is held to the 4.x line. 4.33.0 is its last release under the Apache License 2.0: from 5.0 on Liquibase is under the Functional Source License (FSL-1.1-ALv2), and the JAR does not contain it. `.github/dependabot.yml` ignores Liquibase 5 and later for that reason. The licences are the ones the libraries state: in their POMs, or for the Apache Commons libraries and `jaxb-api` in the POM they inherit from and the `META-INF/LICENSE.txt` inside their JARs; `mvn org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime` lists the versions.
 
+The JAR carries the licence texts and notices itself:
+
+| Entry of the JAR | Holds |
+|------------------|-------|
+| `META-INF/LICENSE` | The Apache License 2.0, unchanged and once, for the bridge and every library under it. Below it, under the heading `LICENCES OF THE PARTS OF THIS JAR`, the index: one entry for the bridge and one for each library, with its licence and the file that holds the text. For `jaxb-api` it also says where its source code is, which the CDDL asks of whoever passes the library on. |
+| `META-INF/NOTICE` | The `NOTICE` files of the libraries that have one (the four Apache Commons libraries), merged under a header that names this project. |
+| `META-INF/licenses/MIT.txt` | The MIT licence of the bridge's own code, which is under MIT or Apache-2.0 like the rest of this project. |
+| `META-INF/licenses/jaxb-api-LICENSE.txt` | CDDL 1.1 and GPL 2 with the Classpath Exception, the file `jaxb-api` ships. |
+| `META-INF/licenses/bundled-libraries.txt` | The dependency tree with the versions, as the build resolved it. |
+
+The licence file and the texts are in `src/main/resources/META-INF/`. The libraries' own `META-INF/LICENSE.txt` and `META-INF/NOTICE.txt` share one name each and are not copied as they are: shading would keep the first and drop the rest. Their class and resource files are unchanged.
+
+A build of the JAR fails when a library in it has no entry in the index, when an entry names a library that is not in it, or when a file an entry names is missing or is outside `META-INF/LICENSE` and `META-INF/licenses/`. So a dependency that an upgrade adds or removes fails `mvn package` until the index says what its licence is. It also fails when the text above the index is not byte for byte the Apache License 2.0 (by its SHA-256), and when `jaxb-api-LICENSE.txt` is not byte for byte the file in the `jaxb-api` JAR the build resolved. `src/test/java/BundledLibraryLicences.java` is that check; `pom.xml` runs it on the shaded JAR in every build: CI, `Dockerfile.test`, `bridge/Dockerfile` and the release build. It is among the test sources, and so not in the JAR, for `BundledLibraryLicencesTest` to call. The Rust test `tests/bridge_licences.rs` compares `MIT.txt` with the `LICENSE-MIT` of the repository, which Maven does not see, and the Apache text with `src/test/resources/licences/Apache-2.0.txt`.
+
 A library that only Liquibase pulls in is held to a later version in the `dependencyManagement` of `pom.xml` when the version Liquibase asks for has a published advisory. That is `commons-lang3` (3.17.0 has CVE-2025-48924).
 
 An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`dbchangelog-5.0.xsd`) is validated against the latest schema it has, with a `Warning:` line that names the schema (`SchemasOfLaterLiquibase`). What only a later Liquibase knows is still an error.
@@ -187,4 +201,8 @@ bridge/
   src/main/java/
     com/pgmigrationlint/
       LiquibaseBridge.java   The bridge program (~100 LOC)
+  src/main/resources/
+    META-INF/               The licence file and texts the JAR carries
+  src/test/java/
+    BundledLibraryLicences.java   Build check: every bundled library has a licence entry
 ```

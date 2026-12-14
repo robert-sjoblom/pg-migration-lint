@@ -146,6 +146,27 @@
                 </executions>
             </plugin>
 
+            <!-- Writes the libraries the JAR bundles, with their versions,
+                 into the JAR. The licence check below reads the list, and it
+                 is where a reader of META-INF/LICENSE finds the versions. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>list-bundled-libraries</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>tree</goal>
+                        </goals>
+                        <configuration>
+                            <scope>runtime</scope>
+                            <outputFile>${project.build.outputDirectory}/META-INF/licenses/bundled-libraries.txt</outputFile>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
             <!-- Set the main class for the JAR manifest -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -184,6 +205,33 @@
                                 </transformer>
                                 <!-- Merge META-INF/services files (required by Liquibase SPI) -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <!-- The licences of what the JAR bundles. The libraries
+                                     bring files of the same names (META-INF/LICENSE.txt,
+                                     META-INF/NOTICE.txt), of which shading would keep
+                                     the first it meets and drop the rest.
+                                     The NOTICE files are merged into META-INF/NOTICE,
+                                     under a header that names this project; without
+                                     these parameters the header says the JAR is a
+                                     product of the Apache Software Foundation.
+                                     Every META-INF/LICENSE, LICENSE.txt and LICENSE.md
+                                     is dropped, the one of this project too, which is
+                                     why the last transformer puts it back. It is the
+                                     Apache License 2.0, once for all that is under it,
+                                     followed by an index of the licences of the JAR's
+                                     parts. The other licence texts are in
+                                     src/main/resources/META-INF/licenses/ under names
+                                     no library uses. -->
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer">
+                                    <projectName>pg-migration-lint Liquibase bridge</projectName>
+                                    <copyright>pg-migration-lint Liquibase bridge, copyright 2026 pg-migration-lint contributors</copyright>
+                                    <organizationName>the pg-migration-lint project</organizationName>
+                                    <organizationURL>https://github.com/robert-sjoblom/pg-migration-lint</organizationURL>
+                                </transformer>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheLicenseResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/resources/META-INF/LICENSE</file>
+                                </transformer>
                             </transformers>
                             <filters>
                                 <filter>
@@ -196,6 +244,37 @@
                                 </filter>
                             </filters>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- Fails the build when a library in the shaded JAR has no
+                 licence entry in its META-INF/LICENSE. Declared after the
+                 shade plugin, so that it runs on the shaded JAR. Every build
+                 of the JAR runs it: CI, Dockerfile.test, bridge/Dockerfile
+                 and the release build all run "mvn package". The class path
+                 is that of the libraries, in whose JARs the check finds the
+                 originals of the licence files that are copies. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.8.0</version>
+                <executions>
+                    <execution>
+                        <id>check-bundled-library-licences</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <classpathScope>runtime</classpathScope>
+                            <executable>${java.home}/bin/java</executable>
+                            <arguments>
+                                <argument>${project.basedir}/src/test/java/BundledLibraryLicences.java</argument>
+                                <argument>${project.build.directory}/${project.build.finalName}.jar</argument>
+                                <classpath/>
+                            </arguments>
                         </configuration>
                     </execution>
                 </executions>

@@ -109,7 +109,7 @@ What changes for a project that was linted through `update-sql`:
 
 ## The Liquibase in the bridge
 
-The bridge JAR bundles Liquibase 4.33.0 and reads your changelogs as that version does, whatever version of Liquibase applies them to your databases. 4.33.0 is the last release under the Apache License 2.0; Liquibase 5.0 and later are under the Functional Source License, and the JAR does not contain them. The other libraries in the JAR are the ones Liquibase 4.33.0 needs and Gson, all under the Apache License 2.0 except `jaxb-api`, which is under CDDL 1.1 or GPL 2 with the Classpath Exception.
+The bridge JAR bundles Liquibase 4.33.0 and reads your changelogs as that version does, whatever version of Liquibase applies them to your databases. 4.33.0 is the last release under the Apache License 2.0; Liquibase 5.0 and later are under the Functional Source License, and the JAR does not contain them. The other libraries in the JAR are the ones Liquibase 4.33.0 needs and Gson, all under the Apache License 2.0 except `jaxb-api`, which is under CDDL 1.1 or GPL 2 with the Classpath Exception. The JAR carries the texts: `META-INF/LICENSE` in it is the Apache License 2.0 followed by a list of every library with its licence, the other licence texts are under `META-INF/licenses/`, and `META-INF/NOTICE` holds the libraries' notices.
 
 Changelogs written for Liquibase 5 are read with these limits:
 
