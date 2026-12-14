@@ -19,29 +19,22 @@ strategy = "liquibase"
 default_schema = "public"
 
 [liquibase]
-# The bridge JAR gives the best results: exact changeset-to-SQL mapping with
-# line numbers.  Falls back to `liquibase update-sql` if the JAR is missing.
-strategy = "auto"
+# The bridge JAR reads the changelogs: exact changeset-to-SQL mapping with
+# line numbers. It is the only Liquibase loader and needs a java of version
+# 17 or newer on PATH. With `bridge: true` the GitHub Action installs the JAR:
+# delete this line then, because a path written here wins over that JAR.
 bridge_jar_path = "tools/liquibase-bridge.jar"
-
-# Path to the liquibase CLI binary (for update-sql fallback).
-# A bare name like "liquibase" is resolved via $PATH.
-binary_path = "liquibase"
-
-# Uncomment if you use a liquibase.properties file:
-# properties_file = "liquibase.properties"
 
 # Uncomment when changelog includes are written relative to the classpath
 # (the Spring Boot layout), and point `paths` above at the real master, e.g.
 # "src/main/resources/db/changelog/db.changelog-master.yaml":
 # search_paths = ["src/main/resources"]
 
-# Uncomment when a changelog reads an environment variable as ${NAME}. java
-# and the liquibase binary are started with the variables a JVM needs (PATH,
-# JAVA_HOME, HOME, ...) and the ones listed here. The bridge fills only the
-# listed ones into ${NAME}; liquibase update-sql fills in every variable it
-# is started with. See docs/liquibase.md, "Environment variables in
-# changelogs":
+# Uncomment when a changelog reads an environment variable as ${NAME}. The
+# java of the bridge is started with the variables a JVM needs (PATH,
+# JAVA_HOME, HOME, ...) and the ones listed here, and the bridge fills only
+# the listed ones into ${NAME}. See docs/liquibase.md, "Environment
+# variables in changelogs":
 # pass_env = ["DEPLOY_REGION"]
 
 [output]

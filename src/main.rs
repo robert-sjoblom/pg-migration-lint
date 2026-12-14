@@ -31,15 +31,13 @@ mod paths;
 
 use changed_files::UnmatchedChangedFile;
 use pg_migration_lint::config::{
-    FailOn, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
+    FailOn, HOW_TO_GET_THE_BRIDGE_JAR, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
 };
 use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
 use pg_migration_lint::input::MigrationUnit;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase_reading;
-use pg_migration_lint::input::liquibase_search_paths::{
-    locate_changelog, unusable_by_update_sql, unusable_search_path,
-};
+use pg_migration_lint::input::liquibase_search_paths::{locate_changelog, unusable_search_path};
 use pg_migration_lint::input::project_files::{ProjectFiles, ReadError};
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
@@ -92,7 +90,7 @@ struct Args {
     fail_on: Option<String>,
 
     /// Validate configuration and check that the migration paths and, for the
-    /// Liquibase strategy, its tools exist, then exit
+    /// Liquibase strategy, the bridge JAR exist, then exit
     #[arg(long)]
     validate_config: bool,
 
@@ -764,10 +762,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 /// Load migration files using the strategy configured in `config.migrations.strategy`.
 ///
 /// - `"filename_lexicographic"` (default): Load `.sql` files sorted by filename, digit runs as numbers.
-/// - `"liquibase"`: Use the Liquibase two-tier fallback (bridge JAR -> update-sql).
-///
-/// For the Liquibase strategy, the sub-strategy is controlled by `config.liquibase.strategy`
-/// (`"auto"`, `"bridge"`, `"update-sql"`).
+/// - `"liquibase"`: Load the changelogs with the Liquibase bridge JAR.
 ///
 /// # Errors
 ///
@@ -777,10 +772,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     match config.migrations.strategy.as_str() {
         "liquibase" => {
-            eprintln!(
-                "pg-migration-lint: using liquibase strategy (sub-strategy: {})",
-                config.liquibase.strategy
-            );
+            eprintln!("pg-migration-lint: using liquibase strategy (bridge JAR)");
             let raw_units = load_liquibase_reading(
                 &config.liquibase,
                 &config.migrations.paths,
@@ -821,13 +813,13 @@ fn project_files_of(config: &Config) -> Result<ProjectFiles> {
 }
 
 /// Runs `--validate-config`: prints whether each `migrations.paths` entry
-/// exists and, for the Liquibase strategy, whether its tools can be found.
-/// The Liquibase loaders hand each entry to Liquibase as the changelog file,
-/// so a directory is an error there.
+/// exists and, for the Liquibase strategy, whether the bridge JAR is there.
+/// The bridge hands each entry to Liquibase as the changelog file, so a
+/// directory is an error there. No program is started.
 ///
 /// # Errors
 ///
-/// Returns an error (exit 2) when a migrations path or a required tool is
+/// Returns an error (exit 2) when a migrations path or the bridge JAR is
 /// missing.
 fn print_config_validation(config: &Config) -> Result<bool> {
     println!("pg-migration-lint: configuration validation");
@@ -864,7 +856,7 @@ fn print_config_validation(config: &Config) -> Result<bool> {
     }
 
     if config.migrations.strategy == "liquibase" {
-        check_liquibase_tools(&config.liquibase, &mut errors);
+        check_bridge_jar(&config.liquibase, &mut errors);
     } else {
         println!(
             "\n  No Liquibase checks needed for strategy \"{}\".",
@@ -889,10 +881,7 @@ fn print_config_validation(config: &Config) -> Result<bool> {
 
 /// Prints whether each `liquibase.search_paths` entry is a directory, and
 /// adds to `errors` each one that is not and each changelog file of
-/// `migrations.paths` that none of them contains. An entry with a comma in
-/// its path is an error under `strategy = "update-sql"`, where the run fails
-/// on it, and a printed note under `"auto"`, where the run fails on it only
-/// when the bridge does not load the changelog.
+/// `migrations.paths` that none of them contains.
 fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
     let search_paths = &config.liquibase.search_paths;
     if search_paths.is_empty() {
@@ -901,17 +890,6 @@ fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
 
     let mut every_root_is_usable = true;
     for root in search_paths {
-        if let Some(message) = unusable_by_update_sql(root) {
-            match config.liquibase.strategy.as_str() {
-                "update-sql" => errors.push(message),
-                "auto" => println!(
-                    "  liquibase search path: usable by the bridge only, a comma separates \
-                     search paths for update-sql ({})",
-                    root.display()
-                ),
-                _ => {}
-            }
-        }
         match unusable_search_path(root) {
             None => println!("  liquibase search path: found ({})", root.display()),
             Some(message) => {
@@ -936,81 +914,30 @@ fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
     }
 }
 
-/// Prints whether the bridge JAR, the Liquibase binary and the properties
-/// file can be found, and adds to `errors` each one the configured
-/// sub-strategy cannot do without.
-fn check_liquibase_tools(
-    lb: &pg_migration_lint::config::LiquibaseConfig,
-    errors: &mut Vec<String>,
-) {
+/// Prints whether the bridge JAR is at its path and what set the path, and
+/// adds to `errors` a JAR that is not there. `java` is not started: whether
+/// it runs the JAR shows on the first lint run.
+fn check_bridge_jar(lb: &pg_migration_lint::config::LiquibaseConfig, errors: &mut Vec<String>) {
     let jar_source = lb.bridge_jar_source;
 
-    println!("  liquibase sub-strategy: {}", lb.strategy);
-
-    // Bridge JAR
     match lb.bridge_jar_path {
         Some(ref path) if path.exists() => {
             println!("  bridge JAR: found ({}; {jar_source})", path.display());
         }
         Some(ref path) => {
-            let msg = format!("bridge JAR not found: {} ({jar_source})", path.display());
             println!("  bridge JAR: NOT found ({}; {jar_source})", path.display());
-            if lb.strategy == "bridge" {
-                errors.push(msg);
-            }
-        }
-        None if lb.strategy == "bridge" => {
-            let msg = "bridge_jar_path not configured but strategy is \"bridge\"".to_string();
-            println!("  bridge JAR: not configured");
-            errors.push(msg);
+            errors.push(format!(
+                "bridge JAR not found: {} ({jar_source}). {}",
+                path.display(),
+                lb.how_to_get_the_bridge_jar()
+            ));
         }
         None => {
             println!("  bridge JAR: not configured");
-        }
-    }
-
-    // Liquibase binary
-    match lb.binary_path {
-        Some(ref path) => {
-            let reachable = if path.components().count() == 1 {
-                pg_migration_lint::input::child_environment::command(path, &lb.pass_env)
-                    .arg("--version")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok()
-            } else {
-                path.exists()
-            };
-
-            if reachable {
-                println!("  liquibase binary: reachable ({})", path.display());
-            } else {
-                let msg = format!("liquibase binary not reachable: {}", path.display());
-                println!("  liquibase binary: NOT reachable ({})", path.display());
-                if lb.strategy == "update-sql" {
-                    errors.push(msg);
-                }
-            }
-        }
-        None if lb.strategy == "update-sql" => {
-            let msg = "binary_path not configured but strategy is \"update-sql\"".to_string();
-            println!("  liquibase binary: not configured");
-            errors.push(msg);
-        }
-        None => {
-            println!("  liquibase binary: not configured");
-        }
-    }
-
-    // Properties file
-    if let Some(ref path) = lb.properties_file {
-        if path.exists() {
-            println!("  properties file: found ({})", path.display());
-        } else {
-            let msg = format!("properties file not found: {}", path.display());
-            println!("  properties file: NOT found ({})", path.display());
-            errors.push(msg);
+            errors.push(format!(
+                "liquibase.bridge_jar_path is not set, and the bridge JAR is the only Liquibase \
+                 loader. {HOW_TO_GET_THE_BRIDGE_JAR}"
+            ));
         }
     }
 }
@@ -1039,7 +966,6 @@ mod load_migrations_tests {
             config.migrations.strategy = strategy.to_string();
             config.migrations.paths = Vec::new();
             config.liquibase.bridge_jar_path = None;
-            config.liquibase.binary_path = None;
 
             if let Err(error) = load_migrations(&config) {
                 let unknown_strategy =

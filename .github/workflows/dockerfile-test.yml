@@ -1,7 +1,7 @@
 name: Dockerfile.test
 
 # `make bridge-verify` and `make bridge-generate` build Dockerfile.test to run
-# the bridge tests in an image that has the JDK and the Liquibase CLI. No other
+# the bridge tests in an image that has the JDK. No other
 # workflow uses that file, so this one runs `make bridge-verify` to report when
 # it stops working.
 #

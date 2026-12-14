@@ -12,7 +12,6 @@ use thiserror::Error;
 pub mod child_environment;
 pub mod liquibase_bridge;
 pub mod liquibase_search_paths;
-pub mod liquibase_updatesql;
 pub mod project_files;
 pub mod sql;
 
@@ -221,13 +220,13 @@ impl<N> MigrationUnit<N> {
 /// as the loaders produce it: parsed, not yet normalized.
 ///
 /// It holds forward migrations only. `sql::SqlLoader::load` leaves out down
-/// migration files, and the Liquibase loaders read no rollback SQL.
+/// migration files, and the Liquibase loader reads no rollback SQL.
 #[derive(Debug)]
 pub struct MigrationHistory {
     pub units: Vec<MigrationUnit<QualifiedName>>,
 }
 
-/// Raw migration unit with unparsed SQL text. Used by Liquibase loaders
+/// Raw migration unit with unparsed SQL text. Used by the Liquibase loader
 /// as an intermediate step before SQL parsing.
 #[derive(Debug, Clone)]
 pub struct RawMigrationUnit {
@@ -569,11 +568,6 @@ pub enum LoadError {
     #[error("Configuration error: {message}")]
     Config { message: String },
 
-    /// The bridge JAR is from before `[liquibase] search_paths` existed and
-    /// ignored the configured search paths. `message` is the whole error.
-    #[error("{message}")]
-    OlderBridgeJar { message: String },
-
     /// The bridge JAR is from before the bridge kept the environment out of
     /// changelogs: it fills every environment variable and Java system
     /// property it has into `${...}`, so it is given no changelog to read.
@@ -582,8 +576,8 @@ pub enum LoadError {
     BridgeJarReadsEnvironment { message: String },
 
     /// The bridge refused the changelog: it holds something the bridge will
-    /// not do, such as a value Liquibase would construct a class from. No
-    /// other loader is tried on it. `message` is the whole error.
+    /// not do, such as a value Liquibase would construct a class from.
+    /// `message` is the whole error.
     #[error("{message}")]
     ChangelogRefused { message: String },
 }

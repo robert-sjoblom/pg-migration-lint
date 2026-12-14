@@ -14,12 +14,11 @@ strategy = "liquibase"
 
 [liquibase]
 bridge_jar_path = "tools/liquibase-bridge.jar"
-strategy = "auto"
 ```
 
-With the [GitHub Action](github-actions#liquibase-changelogs) and its `bridge: true` input, leave `bridge_jar_path` out: the action installs the JAR and the linter finds it. Set `strategy = "bridge"` there, so that a bridge that cannot run is an error and not a silent fallback to `update-sql`.
+With the [GitHub Action](github-actions#liquibase-changelogs) and its `bridge: true` input, leave `bridge_jar_path` out: the action installs the JAR and the linter finds it.
 
-`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`, and `[liquibase] strategy` is `"auto"`, `"bridge"` or `"update-sql"`. Any other value in either is a config error (exit 2).
+`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`. `[liquibase] strategy` has one value, `"bridge"`, which is also the default, so the key can be left out: the bridge JAR is the only Liquibase loader. Any other value in either is a config error (exit 2). For `"auto"` and `"update-sql"`, which 2.x had, see [Upgrading from update-sql or auto](#upgrading-from-update-sql-or-auto).
 
 For Liquibase, `paths` must point to the root changelog file (e.g. `migrations.xml`), not the directory containing it. The tool follows `<include>` elements from this entrypoint to discover changesets in order.
 
@@ -68,27 +67,45 @@ search_paths = ["src/main/resources"]
 ```
 
 - `paths` still names the real master changelog. It must be under one of the `search_paths`, and is opened by its path relative to that root.
-- List several roots when the includes span them, such as a shared changelog module. Includes resolve against all of them, and an `includeAll` directory that exists in several roots is read from all of them. A file that two roots have under the same relative path is refused by Liquibase by default, and the run exits 2. When Liquibase is told to warn instead (`LIQUIBASE_DUPLICATE_FILE_MODE=WARN` in the environment, and `pass_env = ["LIQUIBASE_DUPLICATE_FILE_MODE"]` so that Liquibase gets the variable, see [Environment variables in changelogs](#environment-variables-in-changelogs)), the file of the first root in `search_paths` order is used, with both strategies.
+- List several roots when the includes span them, such as a shared changelog module. Includes resolve against all of them, and an `includeAll` directory that exists in several roots is read from all of them. A file that two roots have under the same relative path is refused by Liquibase by default, and the run exits 2. When Liquibase is told to warn instead (`LIQUIBASE_DUPLICATE_FILE_MODE=WARN` in the environment, and `pass_env = ["LIQUIBASE_DUPLICATE_FILE_MODE"]` so that Liquibase gets the variable, see [Environment variables in changelogs](#environment-variables-in-changelogs)), the file of the first root in `search_paths` order is used.
 - Findings name the files on disk (`src/main/resources/db/changelog/001-create-accounts.sql`), and `--changed-files` takes the same paths, as without the setting.
-- Both strategies take the setting. `liquibase update-sql` gets the roots as its `--search-path`, which separates them with commas, so a root with a comma in its path is a config error (exit 2) with that strategy. `--validate-config` reports it as an error under `strategy = "update-sql"` and as a note under `"auto"`, where the run fails on it only when the bridge does not load the changelog.
-- The bridge JAR must be the one released with this version of pg-migration-lint or later. An older JAR is not used (see [An older bridge JAR](#an-older-bridge-jar)): with `strategy = "bridge"` the run fails with a message that says the JAR is older than this release. With `"auto"` the run falls back to `liquibase update-sql` when that works, and prints a warning on stderr that names the JAR.
+- The bridge JAR must be the one released with this version of pg-migration-lint or later. An older JAR is not used (see [An older bridge JAR](#an-older-bridge-jar)): the run fails with a message that says the JAR is older than this release.
 - `--validate-config` checks that every root is a directory and that each changelog is under one of them.
 - The warning for a changed changelog that no changeset was loaded from (see the notes below) then covers every changelog under a root, not only those under the master's directory.
 
 You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The path of a `sqlFile` change, and of a `createProcedure` or `createView` written with `path`, is resolved the same way: against the roots, or beside the changelog with `relativeToChangelogFile` (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
 
-Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with either strategy and with `search_paths` set. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
+Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with `search_paths` set or not. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
 
-## Two-tier processing
+## The bridge JAR
 
-The tool uses a two-tier approach for Liquibase XML processing (JRE required):
+Changelogs are read by the bridge JAR: a small Java program that embeds Liquibase and reports the SQL of each changeset with the file and the line it comes from. It is the only Liquibase loader, so a Liquibase project needs the JAR and a Java runtime (see [Java](#java)). The linter never starts the `liquibase` binary, and a Liquibase CLI on the runner is not used. The JAR bundles Liquibase 4.33.0, see [The Liquibase in the bridge](#the-liquibase-in-the-bridge). Where the JAR comes from depends on how you run the linter:
 
-1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Requires a JRE. It bundles Liquibase 4.33.0, see [The Liquibase in the bridge](#the-liquibase-in-the-bridge). Where the JAR comes from depends on how you run the linter:
+- **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against its SHA-256, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
+- **Anywhere else**, download `liquibase-bridge.jar` from the [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) your binary came from and place it at the configured `bridge_jar_path`. From v3.0.0 on a release also has `liquibase-bridge.jar.sha256`: run `sha256sum -c liquibase-bridge.jar.sha256` next to the JAR to check the download.
 
-   - **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against its SHA-256, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
-   - **Anywhere else**, download `liquibase-bridge.jar` from the [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) your binary came from and place it at the configured `bridge_jar_path`. From v3.0.0 on a release also has `liquibase-bridge.jar.sha256`: run `sha256sum -c liquibase-bridge.jar.sha256` next to the JAR to check the download.
+### Upgrading from update-sql or auto
 
-2. **`liquibase update-sql` (secondary)** -- If the bridge JAR is unavailable but the Liquibase binary is on the PATH, the tool invokes `liquibase update-sql` for less structured but functional output.
+Before v3.0.0, `[liquibase] strategy` also took `"update-sql"`, which ran the `liquibase update-sql` of a Liquibase CLI on the runner, and `"auto"`, the default, which tried the bridge and then `update-sql`. Both were removed in 3.0, with the two keys only `update-sql` read. A configuration that still has one of these is a config error (exit 2) that names the line and says what to do:
+
+| In the config file | What to do |
+|---|---|
+| `strategy = "update-sql"` or `strategy = "auto"` | Delete the line, or write `strategy = "bridge"`. |
+| `binary_path` | Delete the line. The Liquibase CLI is no longer started. |
+| `properties_file` | Delete the line. Only `update-sql` read it, as `--defaults-file`; the bridge never did. |
+| `bridge_jar_path`, with `bridge: true` on the GitHub Action | Delete the line. A path written in the config file wins over the JAR the action installs, so a line left from the 2.x example, `bridge_jar_path = "tools/liquibase-bridge.jar"`, fails with `Bridge JAR not found at: <path> (set by liquibase.bridge_jar_path)`. Keep the line only when it names a JAR of your own. |
+| no `strategy` line | Nothing to change in the file. The default is now `"bridge"`. |
+
+Then make sure the bridge can run: the runner needs Java 17 or newer and the `liquibase-bridge.jar` of the release, as described above. With the GitHub Action that is `bridge: true`. A project that ran on `"auto"` without a bridge JAR was linted through `update-sql` and now fails with `Bridge JAR not found at: <path>` until the JAR is there. `--validate-config` fails for such a project too (exit 2): under `"auto"` it passed with `bridge JAR: NOT found`, as `update-sql` could still run.
+
+What changes for a project that was linted through `update-sql`:
+
+- Findings are on the lines of the changelog file. `update-sql` counted the lines of every changeset from 1, so a `-- pgm-lint:suppress` comment was matched against the wrong line; with the bridge it covers the statement below it (see [Suppression comments](#suppression-comments)).
+- The statements of a `sqlFile` are reported in the SQL file, not in the changelog (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
+- `runInTransaction="false"` is read per changeset. `update-sql` did not report it, so PGM003 fired on `CONCURRENTLY` statements of such changesets.
+- A changelog that includes the same file twice is read. `update-sql` rejected it.
+- The rows of a `loadData` are not read: the change is skipped with a warning (see [Changes the bridge skips](#changes-the-bridge-skips)). `update-sql` turned them into `INSERT` statements.
+- The bridge reads changelogs as Liquibase 4.33.0 does, not as the Liquibase CLI of the runner did, and under its own rules: see [What the bridge runs](#what-the-bridge-runs), [Environment variables in changelogs](#environment-variables-in-changelogs) and [Which files a changelog can read](#which-files-a-changelog-can-read). A value from a `liquibase.properties` file is not read; define it as a property of the changelog, or pass it as an environment variable listed in `pass_env`.
 
 ## The Liquibase in the bridge
 
@@ -103,8 +120,6 @@ Changelogs written for Liquibase 5 are read with these limits:
 - **The formatted SQL directives of Liquibase 5** (`--include file:`, `--includeAll`, `--tagDatabase:`, `--rollbackSqlFile`) are plain comments to 4.33.0. The files they name are not read and not linted, and nothing is printed about it. Include such files from an XML, YAML or JSON changelog to have them linted.
 - **An unknown change in another XML namespace** that has no attributes and no children, such as `<ext:foo/>`, is passed over without a message. Liquibase 5 fails with `Unknown change type`.
 
-`liquibase update-sql` runs the Liquibase CLI you have installed, in its version.
-
 The bridge lists the foreign keys of a `createTable` in the order the changelog lists their columns. Liquibase's own order for them is arbitrary and changes with the Java version and the machine, so findings on such a table could come in a different order from one run to another.
 
 ## Which JAR is used
@@ -115,13 +130,13 @@ The linter takes the path of the bridge JAR from the first of these that applies
 2. The environment variable `PG_MIGRATION_LINT_BRIDGE_JAR`, when it is set and not empty. The GitHub Action sets it with `bridge: true`. The path is used as it is written, so a relative one is relative to the working directory.
 3. The default, `tools/liquibase-bridge.jar`, next to the config file, or in the working directory when there is no config file.
 
-When the JAR is not at a path that the variable set, the error names the variable: `Bridge JAR not found at: <path> (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. For the other two it names the path alone.
+When the JAR is not at its path the run fails (exit 2) with `Bridge JAR not found at: <path>`, followed by what the bridge needs and where to get the JAR. When the variable set the path, the error names the variable: `Bridge JAR not found at: <path> (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. When the config file set it, the error says `(set by liquibase.bridge_jar_path)` and that the line wins over the JAR the GitHub Action installs: with `bridge: true`, delete the `bridge_jar_path` line. If the variable names a JAR that is there, the error says that the line overrides it. For the default it names the path alone.
 
-`pg-migration-lint --validate-config` prints the path and which of the three set it, for example `bridge JAR: found (<runner temp>/pg-migration-lint-bridge/liquibase-bridge.jar; set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. `found` says that a file is at the path: `--validate-config` starts no JVM, so an older JAR is `found` there too and is refused only by a lint run (see [An older bridge JAR](#an-older-bridge-jar)).
+`pg-migration-lint --validate-config` prints the path and which of the three set it, for example `bridge JAR: found (<runner temp>/pg-migration-lint-bridge/liquibase-bridge.jar; set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. A JAR that is not at its path is an error there too (exit 2). `found` says that a file is at the path: `--validate-config` starts no program, neither a JVM nor a `liquibase` binary, so an older JAR is `found` there too and is refused only by a lint run (see [An older bridge JAR](#an-older-bridge-jar)).
 
 ## Java
 
-The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. With `strategy = "bridge"` it is the error of the run. With `strategy = "auto"` the linter then tries `liquibase update-sql`, and the message is part of the error only when that fails too. When `update-sql` succeeds and the JAR's path came from `PG_MIGRATION_LINT_BRIDGE_JAR`, the run goes on and prints one warning on stderr, `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` followed by the bridge's error, whatever made the bridge fail (`..., <path>, is not there` when the JAR is missing). The one exception is a JAR older than this release: it gets the warning that says so, and no second one. Set `strategy = "bridge"` when you install the JAR with the GitHub Action, so that a bridge that cannot run fails the run instead.
+The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. It is the error of the run (exit 2): there is no other loader to fall back to.
 
 ## What the bridge runs
 
@@ -145,7 +160,7 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
   ```
 
   The value is judged as Liquibase would read it, with its `${...}` properties filled in. The test is on the form alone, so data of that form is refused too, though Liquibase would not convert it: any single-line value that holds `!{` and ends in `}`, such as a column `defaultValue` or an `insert` column `value` of `{"greeting":"Hi !{name}"}`, or the single-line text of a `sql` change that ends in `}`. Write such a change as a raw `sql` change whose text spans two or more lines, or in a formatted SQL changelog: a value of several lines is never refused, and formatted SQL changelogs are not affected.
-- **A changelog the bridge refuses ends the run** (exit 2), with `strategy = "bridge"` and with `"auto"` alike. The refusals are the `text!{some.Class}` value, the `includeAll` `filter`, and a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read)). Under `"auto"` the changelog is not handed to `liquibase update-sql`, which would do what the bridge refused to; the error ends with `A changelog the bridge refuses is not handed to liquibase update-sql.` `"auto"` falls back to `update-sql` only when the bridge cannot run or cannot read the changelog: no Java, no JAR, an older JAR, or any other failure of the bridge.
+- **A changelog the bridge refuses ends the run** (exit 2). The refusals are the `text!{some.Class}` value, the `includeAll` `filter`, and a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read)). The error starts with `The Liquibase bridge refused the changelog <path>:`.
 - XML is parsed with Liquibase's `secureParsing` on. `LIQUIBASE_SECURE_PARSING`, or the system property, does not turn it off for the bridge.
 
 What a skipped change does to the database is unknown to the linter: a table that a `customChange` creates is one the linter has not seen created.
@@ -153,9 +168,6 @@ What a skipped change does to the database is unknown to the linter: a table tha
 What the bridge does not control:
 
 - **The bridge JAR itself.** The linter runs the JAR the configuration names and trusts it. Before v3.0.0 the bridge ran the command of an `executeCommand` change, and Liquibase constructed the classes named by a `customChange`, an `includeAll` and a `text!{class}` value while the bridge read the changelog. The linter gives such a JAR no changelog to read (see [An older bridge JAR](#an-older-bridge-jar)), but it tells an older bridge from this release's by asking the JAR, so a file at that path that is not a bridge at all still runs: use the `liquibase-bridge.jar` of v3.0.0 or later.
-- **`strategy = "update-sql"`, and `"auto"` when it falls back.** `update-sql` hands the changelog to the Liquibase CLI, and so does `"auto"` when the bridge cannot run or fails without refusing the changelog. The CLI applies Liquibase's own rules, not the bridge's: it prints the command of an `executeCommand` as a comment without running it, and it loads and constructs the classes a changelog names. A project that lints changelogs it does not trust should set `strategy = "bridge"`, so that only the bridge ever reads them.
-- **Which files the Liquibase CLI reads with `update-sql`.** The limits of [Which files a changelog can read](#which-files-a-changelog-can-read) are the bridge's. The Liquibase CLI follows an `include`, `includeAll` or `<property file="...">` path wherever it leads, `..` and symbolic links included.
-- **Environment variables and Java system properties with `update-sql`.** The Liquibase CLI fills every environment variable it is started with, and every Java system property (`user.name`, `user.home`, `java.home`), into `${...}` in a changelog. The linter can only limit the variables it starts the CLI with. See [Environment variables in changelogs](#environment-variables-in-changelogs).
 
 ## Environment variables in changelogs
 
@@ -168,23 +180,22 @@ The linter therefore keeps the environment out of `${...}`. A changelog reads a 
 pass_env = ["DEPLOY_REGION", "TENANT"]
 ```
 
-This is about what `${...}` is filled in with. Files are limited separately: with the bridge a changelog reads only regular files of the project, and nothing under `/proc`, where Linux keeps the environment of a process in a file (see [Which files a changelog can read](#which-files-a-changelog-can-read)). A file inside the project that holds environment variables, such as a `.env` file a workflow step wrote into the checkout, is still readable as a properties file.
+This is about what `${...}` is filled in with. Files are limited separately: a changelog reads only regular files of the project, and nothing under `/proc`, where Linux keeps the environment of a process in a file (see [Which files a changelog can read](#which-files-a-changelog-can-read)). A file inside the project that holds environment variables, such as a `.env` file a workflow step wrote into the checkout, is still readable as a properties file.
 
-- **What the child processes get.** `java` (for the bridge JAR) and the `liquibase` binary (for `update-sql`, and for the `liquibase --version` check of `--validate-config`) are not started with the environment of the linter. They get the variables a JVM needs to run, when they are set: `PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `LANG`, `LANGUAGE`, every `LC_*` variable, `TZ`, `TMPDIR`, `TEMP`, `TMP` and `HOME`, on Windows also `SystemRoot`, `USERPROFILE` and `PATHEXT`. They get the variables `pass_env` lists. They get nothing else: no `GITHUB_TOKEN`, no job secret, and no `LIQUIBASE_*` variable (`LIQUIBASE_COMMAND_PASSWORD`, `LIQUIBASE_LICENSE_KEY`, `LIQUIBASE_HOME`, `LIQUIBASE_DUPLICATE_FILE_MODE`) unless `pass_env` lists it. `JAVA_OPTS` is not passed either.
-- **What a changelog can read with the bridge.** A `${name}` is filled in from, in this order: Liquibase's own parameters (`database.*`, `LIQUIBASE_EXECUTION_*`) and the properties the changelogs define (`<property>`, a `--property` line, a `<property file="...">`); then the variables `pass_env` lists. A changelog's own property therefore wins over a listed variable of the same name. Names are compared without regard to letter case, as Liquibase compares them. Nothing else of the environment is filled in: not the variables a JVM needs (`${HOME}`, `${PATH}`), and no Java system property (`${user.name}`, `${java.home}`, a `-D` option in `JAVA_TOOL_OPTIONS`). A `${name}` with no value stays in the SQL as it is written. Liquibase's parameters for the names of its own tables and their schema (`${database.databaseChangeLogTableName}`, `${database.databaseChangeLogLockTableName}`, `${database.liquibaseSchemaName}`) are fixed to `databasechangelog`, `databasechangeloglock` and `public`, whatever `liquibase.*` system properties or `LIQUIBASE_*` variables say.
+- **What the child process gets.** The `java` of the bridge JAR, the only program the linter starts for Liquibase, is not started with the environment of the linter. It gets the variables a JVM needs to run, when they are set: `PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `LANG`, `LANGUAGE`, every `LC_*` variable, `TZ`, `TMPDIR`, `TEMP`, `TMP` and `HOME`, on Windows also `SystemRoot`, `USERPROFILE` and `PATHEXT`. It gets the variables `pass_env` lists. It gets nothing else: no `GITHUB_TOKEN`, no job secret, and no `LIQUIBASE_*` variable (`LIQUIBASE_COMMAND_PASSWORD`, `LIQUIBASE_LICENSE_KEY`, `LIQUIBASE_HOME`, `LIQUIBASE_DUPLICATE_FILE_MODE`) unless `pass_env` lists it. `JAVA_OPTS` is not passed either.
+- **What a changelog can read.** A `${name}` is filled in from, in this order: Liquibase's own parameters (`database.*`, `LIQUIBASE_EXECUTION_*`) and the properties the changelogs define (`<property>`, a `--property` line, a `<property file="...">`); then the variables `pass_env` lists. A changelog's own property therefore wins over a listed variable of the same name. Names are compared without regard to letter case, as Liquibase compares them. Nothing else of the environment is filled in: not the variables a JVM needs (`${HOME}`, `${PATH}`), and no Java system property (`${user.name}`, `${java.home}`, a `-D` option in `JAVA_TOOL_OPTIONS`). A `${name}` with no value stays in the SQL as it is written. Liquibase's parameters for the names of its own tables and their schema (`${database.databaseChangeLogTableName}`, `${database.databaseChangeLogLockTableName}`, `${database.liquibaseSchemaName}`) are fixed to `databasechangelog`, `databasechangeloglock` and `public`, whatever `liquibase.*` system properties or `LIQUIBASE_*` variables say.
 - **`JAVA_TOOL_OPTIONS` is printed by the JVM.** A JVM that is started with `JAVA_TOOL_OPTIONS` (or `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`) prints its content on stderr (`Picked up JAVA_TOOL_OPTIONS: ...`), and the linter forwards the bridge's stderr, so these variables should hold no secrets. No changelog has a part in that.
 - **`pass_env` entries** are exact names of variables: letters, digits and `_`, not starting with a digit. A pattern such as `LIQUIBASE_*`, an empty entry or `NAME=value` is a config error (exit 2), and so are two entries that differ only in letter case (`region` and `REGION`), which would be one name to a changelog. A listed variable that is not set is passed to nobody and fills in nothing. A listed variable is readable by every changelog the run loads, so list only what may appear in findings.
-- **With `update-sql`** the Liquibase CLI fills in every variable it gets, so there the JVM variables above (`${HOME}`, `${PATH}`, `${JAVA_TOOL_OPTIONS}`) and the listed ones are readable, and they win over a changelog's own property of the same name. The CLI still exposes every Java system property, which the linter cannot prevent. Set `strategy = "bridge"` when the changelogs are not trusted.
 
 **Upgrading.** Before v3.0.0 every variable and system property was filled in. A changelog that relies on one now keeps its `${NAME}` until the config file lists `NAME` in `pass_env`, or, for a system property, until the changelog defines a property of that name. `${database.liquibaseSchemaName}`, which had no value and stayed as written, is now `public`, and `${database.databaseChangeLogTableName}` and `${database.databaseChangeLogLockTableName}` no longer follow `liquibase.*` system properties. What the run then reports:
 
-- For a variable that is set in the environment of the linter and not listed, one warning on stderr per variable, with either strategy:
+- For a variable that is set in the environment of the linter and not listed, one warning on stderr per variable:
 
   ```text
   Warning: changeset 'create-orders' (db/changelog/001-orders.xml) holds ${DEPLOY_REGION}, which was not filled in. DEPLOY_REGION is an environment variable of this run, and a changelog reads an environment variable only when [liquibase] pass_env lists it: pass_env = ["DEPLOY_REGION"]
   ```
 
-  The warning covers a `${NAME}` that reached the SQL of a changeset, and is always one line. One in the path of an `include`, an `includeAll` or a `<property file="...">` makes the bridge fail on the path (`Illegal character in opaque part`, or a file that does not exist). The error of the run then ends with `Hint: ${DEPLOY_REGION} was not filled in. DEPLOY_REGION is an environment variable of this run, ...`, with the same advice. `update-sql` gets no such hint.
+  The warning covers a `${NAME}` that reached the SQL of a changeset, and is always one line. One in the path of an `include`, an `includeAll` or a `<property file="...">` makes the bridge fail on the path (`Illegal character in opaque part`, or a file that does not exist). The error of the run then ends with `Hint: ${DEPLOY_REGION} was not filled in. DEPLOY_REGION is an environment variable of this run, ...`, with the same advice.
 
   The warning and the hint tell which variable names exist in the environment of the run, when a changelog names them. They never hold a value.
 - For a Java system property, the bridge prints `Warning: the changelog reads ${user.name}, which was not filled in: the bridge fills in no Java system property. Define 'user.name' as a property of the changelog`.
@@ -194,8 +205,7 @@ This is about what `${...}` is filled in with. Files are limited separately: wit
 
 A bridge JAR from before v3.0.0 fills every environment variable and system property it is started with into changelogs, and what it prints while it reads a changelog, on stdout and on stderr, is partly the changelog's to choose. Nothing such a run prints can therefore prove which JAR ran, or be shown. The linter asks before any changelog is read: once per run it starts the JAR with the one argument `--bridge-protocol`, in the same cut-down environment. The bridge of this release reads no changelog then, prints `pg-migration-lint bridge protocol 3` on stdout and exits 0. Every older bridge exits 2 with its usage text, as it does without a `--changelog` argument. Only a JAR that gave the answer is run on a changelog: the answer also says that the JAR limits the files a changelog reads ([Which files a changelog can read](#which-files-a-changelog-can-read)). The question costs one start of the JVM, about 50 ms.
 
-- With `strategy = "bridge"` and an older JAR the run fails (exit 2): ``The bridge JAR at <path> is older than this release of pg-migration-lint: it fills every environment variable and Java system property it is started with into ${...} in a changelog, where this release fills in only what liquibase.pass_env lists. It was not given a changelog to read. Replace it with the liquibase-bridge.jar of this release: download it from the assets of the release on GitHub, or set `bridge: true` on the GitHub Action, which installs it.``
-- With `strategy = "auto"` the run falls back to `liquibase update-sql` when that works, and prints the same text as a warning on stderr, followed by `The changelogs were loaded with liquibase update-sql instead.`
+- With an older JAR the run fails (exit 2): ``The bridge JAR at <path> is older than this release of pg-migration-lint: it fills every environment variable and Java system property it is started with into ${...} in a changelog, where this release fills in only what liquibase.pass_env lists. It was not given a changelog to read. Replace it with the liquibase-bridge.jar of this release: download it from the assets of the release on GitHub, or set `bridge: true` on the GitHub Action, which installs it.`` When `bridge_jar_path` of the config file set the path, the message goes on to say that the line wins over the JAR the action installs and that with `bridge: true` the line should be deleted.
 - An older JAR never reads the changelog, so it prints nothing of it and runs nothing from it.
 - A JAR that neither answers nor exits with the usage of a bridge (a corrupt file, a JVM that does not start, a JAR that is something else) is reported with its exit status and what it printed, and is not called older. It read no changelog either.
 
@@ -211,7 +221,7 @@ The linter and the bridge therefore read such a file only when it is a regular f
 - the directory of the config file, when it is the working directory or a directory above it (the repository root, for a linter that runs in `repo/svc`);
 - a `migrations.paths` entry (for a changelog, the directory that holds it) or a `liquibase.search_paths` entry that the config file writes as a path outside those directories, such as `../shared/db` or an absolute path elsewhere.
 
-The config file is trusted: it names these directories, the bridge JAR and the `liquibase` binary. A workflow that lints pull requests it does not trust must take the config file from a trusted place, such as the base branch, and not from the pull request. A config file that is kept anywhere else than in the working directory or above it (a second checkout of the base branch, a temporary directory) does not make its directory readable: the files beside it are refused like any other file outside the project, unless a configured path names their directory. Relative paths in such a config file are still resolved against its own directory, so it names the migrations of the checkout by absolute paths or with `..`. A config file kept in a directory above the checkout is the opposite case: that whole directory is on the list, so a link or a `..` path in a pull request can reach every file under it (a `.git` directory stays refused). Keep nothing there that a pull request should not read.
+The config file is trusted: it names these directories and the bridge JAR. A workflow that lints pull requests it does not trust must take the config file from a trusted place, such as the base branch, and not from the pull request. A config file that is kept anywhere else than in the working directory or above it (a second checkout of the base branch, a temporary directory) does not make its directory readable: the files beside it are refused like any other file outside the project, unless a configured path names their directory. Relative paths in such a config file are still resolved against its own directory, so it names the migrations of the checkout by absolute paths or with `..`. A config file kept in a directory above the checkout is the opposite case: that whole directory is on the list, so a link or a `..` path in a pull request can reach every file under it (a `.git` directory stays refused). Keep nothing there that a pull request should not read.
 
 A configured path that is written as one inside the working directory, or inside a config file's directory that is on the list, adds nothing to it. When a symbolic link in the repository takes it somewhere else, the files behind the link are refused: the link is content of the repository, not configuration.
 
@@ -246,13 +256,12 @@ Error processing changelog: refused to read '../../outside/secret.properties': i
 
 The other reasons are `which is inside a .git directory`, `which is under /proc` (or `/sys`, `/dev`), `it is not a regular file`, `it is a symbolic link that leads to no file`, `it is larger than 64 MiB` and `it was replaced by another file while it was being opened`. The path in the message is the resolved one, so the message tells where a link leads.
 
-- **A file a changelog includes, a properties file, a file an `includeAll` finds, the SQL file of a `sqlFile`, `createProcedure` or `createView`**: the bridge refuses the changelog and the run ends with exit 2, with `strategy = "bridge"` and with `"auto"`. It is not handed to `liquibase update-sql`. An `includeAll` passes over a `.git` directory without a word; a directory it would enter through a symbolic link that leaves the project fails the run.
+- **A file a changelog includes, a properties file, a file an `includeAll` finds, the SQL file of a `sqlFile`, `createProcedure` or `createView`**: the bridge refuses the changelog and the run ends with exit 2. An `includeAll` passes over a `.git` directory without a word; a directory it would enter through a symbolic link that leaves the project fails the run.
 - **A plain SQL migration file** (a symbolic link among the files of `migrations.paths`): the run ends with exit 2. A migration that is silently left out would change what every later file is linted against. This includes a symbolic link named `*.sql` that leads to no file, which earlier releases passed over. A `migrations.paths` directory that is itself a link out of the project is refused as a directory, and the files in it are not listed.
 - **The file a `logicalFilePath` names**: the changeset is still linted. The bridge prints `Warning: refused to read '<path>': <reason>; the lines of the changesets recorded under it are not known` and reports the changeset on line 1, and the linter prints `Warning: refused to read '<path>': <reason>; its suppression comments are not applied`. The findings of the changeset are kept.
 
 What this does not cover:
 
-- **`strategy = "update-sql"`**, and `"auto"` when it falls back: the Liquibase CLI reads whatever a changelog names. Only the linter's own reads (suppression comments, plain SQL files) are limited there.
 - **A secret inside the project.** A file under the directories above is readable as a changelog, a properties file or the SQL file of a `sqlFile`, `createProcedure` or `createView` change, whatever it holds. A file read as SQL is parsed, and words of a statement that fails to parse can appear in the finding. Keep the credentials of the lint job out of the checkout; `.git/config`, where `actions/checkout` keeps its token, is covered.
 - **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that does not by the error it gets, anywhere on the machine, and a refusal names the resolved path of the file it refuses. The `path` of a `sqlFile`, `createProcedure` or `createView` is one more way to ask: a file that exists outside the project is refused, one that does not exist is a skipped change.
 - **A hard link.** A hard link to a file outside the project is a file of the project and is read. Git does not store hard links, so a pull request cannot bring one; a step of the job that creates one can.
@@ -271,7 +280,7 @@ The remedy for the first three is to run the linter from a directory that holds 
 
 ## Line numbers
 
-With the bridge JAR a finding is on a line of the changelog file. How exact that line is depends on the format of the file:
+A finding is on a line of the changelog file. How exact that line is depends on the format of the file:
 
 | Format | A finding is on |
 |--------|-----------------|
@@ -288,8 +297,6 @@ A plain SQL file that a changelog includes, one without a `--changeset` line, is
 A changeset the bridge cannot find in its file has every finding on line 1 of the file, never on a line counted from the changeset, and the bridge prints `Warning: N changeset(s) of formatted SQL, YAML or JSON changelogs were not found in their files` on stderr. That happens when Liquibase records the changeset under a path that is not a file (a `logicalFilePath`). A YAML or JSON `id` that YAML reads as a number, a boolean or a date (`002`, `1.10`, `yes`, `2024-01-15`) is found: the bridge compares it the way Liquibase reports it, and takes a changeset by its place in the file when the file holds as many changesets as Liquibase reports for it. A YAML or JSON changeset written once per database under one `id` (`dbms: oracle`, `dbms: postgresql`) is found at the one whose `dbms` allows PostgreSQL; when the file still holds more changesets of that `id` and author than Liquibase reports, none is picked and they are reported on line 1. A changelog that is not UTF-8 is read as ISO-8859-1.
 
 This needs the `liquibase-bridge.jar` of v3.0.0 or later. An older JAR is not used at all: see [An older bridge JAR](#an-older-bridge-jar).
-
-`liquibase update-sql` does not say where a changeset stands in its file. With that strategy every changeset's statements are numbered from line 1, in every format.
 
 ## SQL in a file of its own
 
@@ -338,8 +345,6 @@ Without `relativeToChangelogFile` the reason ends with `a path under the search 
 
 **A changeset that mixes these changes with others**, such as a `createTable`, a `sqlFile` and a `createIndex`, is read in the order Liquibase runs it. The statements written in the changelog are reported there, on their usual lines, and those of the SQL file in the SQL file. The parts are linted together (see Changed files above), but the linter sees them as separate migration units. Known limitation: a rule that looks at what runs in one transaction sees each part on its own. PGM024 raises its finding when one transaction locks several partitioned parents; it does not when two SQL files of one changeset, or a SQL file and the changelog, each lock a different parent. PGM003 is not affected, as `runInTransaction` reaches every part.
 
-`liquibase update-sql` reads these files too, but does not say which file a statement came from: with that strategy the statements are reported in the changelog, numbered from line 1 of their changeset, and only a changed changelog selects them.
-
 `loadData` and `loadUpdateData` are still skipped, see below.
 
 ## Changes the bridge skips
@@ -368,11 +373,9 @@ The SQL of a skipped change is absent from the schema the linter builds. What a 
 
 A changeset whose changes are all skipped, or have no SQL, gives nothing to lint. The statements that remain keep their lines: in YAML and JSON each is on the line of its own change, and in XML they follow the changeset's line one after the other, without a line for the skipped change.
 
-`liquibase update-sql` reads CSV files itself: with that strategy the rows of a `loadData` arrive as `INSERT` statements. A `loadData` whose CSV file does not exist makes `update-sql` fail, as it makes Liquibase fail.
-
 ## Suppression comments
 
-`pgm-lint:suppress-file` works in every format that has comments, with both strategies. `pgm-lint:suppress` needs the bridge JAR, and what it covers depends on the format:
+`pgm-lint:suppress-file` works in every format that has comments. What `pgm-lint:suppress` covers depends on the format:
 
 A directive reaches over blank lines and comment lines (`--` lines, single-line `<!-- ... -->` comments and, in YAML, `#` lines) to the next line that is none of these. A line that holds a `/* ... */` comment is not passed over: it is the line the directive covers. A directive left at the end of a changeset, above its `--rollback` lines or as a dangling `#` comment before the next `- changeSet:`, therefore covers that next changeset.
 
@@ -436,16 +439,10 @@ To cover one statement of a `sql` change that holds several, write a SQL comment
 
 **XML.** A `<!-- pgm-lint:suppress PGM001 -->` comment directly above a `<changeSet>`, or inside it, suppresses the rule for every statement of that changeset. The `<changeSet` tag may be wrapped over several lines, but its `id` must be written `id="..."`, with double quotes and no spaces around `=`: otherwise the bridge does not find the changeset's line and the comment does nothing.
 
-With `liquibase update-sql` the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing. Use `pgm-lint:suppress-file` there.
-
 ## Notes
 
-> **Note:** Rollback SQL is never linted. Both strategies read only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. The filename rule that makes the SQL loader ignore down migrations (`.down.sql`) is not applied to Liquibase changelogs or to the files they include.
+> **Note:** Rollback SQL is never linted. The bridge reads only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. The filename rule that makes the SQL loader ignore down migrations (`.down.sql`) is not applied to Liquibase changelogs or to the files they include.
 
 > **Note:** A changed changelog that no changeset was loaded from is not linted. When such a file exists, lies under the master changelog's directory and holds a changeset, the linter prints `Warning: changed file '...' is under the changelog directory but no changeset was loaded from it` on stderr. The usual causes are a new changelog file that no changelog includes yet, and a `logicalFilePath` that makes Liquibase record the changesets under a path other than the file's: on `databaseChangeLog`, on a changeset, or on the `--liquibase formatted sql` line of a formatted SQL changelog. A changelog that only includes other files gets no warning.
-
-> **Note:** With `strategy = "auto"`, when both the bridge JAR and `update-sql` fail, the error lists what each of them reported, with a loader's output indented under its name. The hint to check the JRE, `bridge_jar_path` and `binary_path` is printed only when neither `java` nor `liquibase` could be run; once one of them ran, what it reported is the cause.
-
-> **Note:** `liquibase update-sql` rejects changelogs that `<include>` the same file more than once ("duplicate identifiers" validation error). The bridge JAR does not have this limitation. In production, Liquibase silently skips already-applied changesets, so duplicate includes are harmless. Prefer the bridge JAR for maximum compatibility.
 
 > **Note:** Once one rule fires `group_threshold` times in one file (default 5, under `[output]`), the findings are reported as one finding at the lowest line. Code Scanning tracks an alert by that primary location, so in a single-file changelog a new changeset's violation can join an existing group instead of showing up as a new alert. Set `group_threshold = 0` under `[output]` to report every finding separately.
