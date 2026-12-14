@@ -7,10 +7,15 @@ use crate::catalog::generated_names::TakenNames;
 use crate::names::RelationName;
 use crate::parser::ir::{DefaultExpr, IndexColumn, IndexKeyOptions, PartitionStrategy, TypeName};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
-    tables: HashMap<RelationName, TableState>,
+    /// Each table is shared with the copies of the catalog until one of them
+    /// changes it ([`get_table_mut`](Self::get_table_mut)), so a copy costs
+    /// its names and not the columns, indexes and constraints of every
+    /// table.
+    tables: HashMap<RelationName, Arc<TableState>>,
     /// Reverse lookup: index → owning table. An index lives in its table's
     /// schema, so every key has the same schema as the table it maps to.
     index_to_table: HashMap<RelationName, RelationName>,
@@ -29,11 +34,11 @@ impl Catalog {
 
     /// Look up a table by its schema-qualified name.
     pub fn get_table(&self, name: &RelationName) -> Option<&TableState> {
-        self.tables.get(name)
+        self.tables.get(name).map(Arc::as_ref)
     }
 
     pub(crate) fn get_table_mut(&mut self, name: &RelationName) -> Option<&mut TableState> {
-        self.tables.get_mut(name)
+        self.tables.get_mut(name).map(Arc::make_mut)
     }
 
     /// True if a table with this schema-qualified name exists.
@@ -83,7 +88,7 @@ impl Catalog {
                 .insert(table.name.in_same_schema(&idx.name), table.name.clone());
         }
         self.seen_without_state.remove(&table.name);
-        self.tables.insert(table.name.clone(), table);
+        self.tables.insert(table.name.clone(), Arc::new(table));
     }
 
     /// Remove a table, and the reverse-lookup entries of its indexes that
@@ -93,7 +98,7 @@ impl Catalog {
     /// temporary table's does not, as its name means nothing once its
     /// session has ended.
     pub(crate) fn remove_table(&mut self, name: &RelationName) -> Option<TableState> {
-        let table = self.tables.remove(name)?;
+        let table = Arc::unwrap_or_clone(self.tables.remove(name)?);
         for idx in &table.indexes {
             self.unregister_index(&table.name.in_same_schema(&idx.name), &table.name);
         }
@@ -152,12 +157,12 @@ impl Catalog {
     /// The state of `index`, looked up in `index`'s schema only.
     pub(crate) fn get_index(&self, index: &RelationName) -> Option<&IndexState> {
         let table = self.index_to_table.get(index)?;
-        let table = self.tables.get(table)?;
+        let table = self.get_table(table)?;
         table.indexes.iter().find(|idx| idx.name == index.name)
     }
 
     pub fn tables(&self) -> impl Iterator<Item = &TableState> {
-        self.tables.values()
+        self.tables.values().map(Arc::as_ref)
     }
 
     /// The names `schema` already uses, for choosing a generated name in it.
@@ -1014,6 +1019,47 @@ mod tests {
         assert!(!catalog.is_partition_child(&rel("parent")));
         assert!(!catalog.is_partition_child(&rel("standalone")));
         assert!(!catalog.is_partition_child(&rel("nonexistent")));
+    }
+
+    #[test]
+    fn changing_a_table_leaves_it_as_it_was_in_a_copy_made_before() {
+        let mut catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false)
+                    .column("status", "text", true);
+            })
+            .build();
+        let copy_made_before = catalog.clone();
+
+        catalog
+            .get_table_mut(&rel("orders"))
+            .expect("orders is in the catalog")
+            .columns
+            .retain(|column| column.name != "status");
+
+        assert!(catalog.table("orders").get_column("status").is_none());
+        assert!(
+            copy_made_before
+                .table("orders")
+                .get_column("status")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn removing_a_table_leaves_it_in_a_copy_made_before() {
+        let mut catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false);
+            })
+            .build();
+        let copy_made_before = catalog.clone();
+
+        let removed = catalog.remove_table(&rel("orders"));
+
+        assert!(removed.is_some_and(|table| table.get_column("id").is_some()));
+        catalog.assert_no_table("orders");
+        assert!(copy_made_before.table("orders").get_column("id").is_some());
     }
 
     #[test]
