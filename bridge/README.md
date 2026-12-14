@@ -1,10 +1,10 @@
 # Liquibase Bridge JAR
 
-A minimal Java program (~100 LOC) that embeds Liquibase as a library and produces structured JSON output mapping changesets to their generated SQL statements. This enables `pg-migration-lint` to lint Liquibase XML changelogs with exact changeset-to-SQL traceability and line number mapping.
+A Java program that embeds Liquibase as a library and produces structured JSON output mapping changesets to their generated SQL statements. This enables `pg-migration-lint` to lint Liquibase changelogs with exact changeset-to-SQL traceability and line number mapping.
 
 ## What it does
 
-The bridge takes a Liquibase changelog XML file as input, iterates through all changesets, generates the SQL that Liquibase would produce for PostgreSQL, and outputs a JSON array to stdout:
+The bridge takes a Liquibase changelog file as input, iterates through all changesets, generates the SQL that Liquibase would produce for PostgreSQL, and outputs a JSON array to stdout:
 
 ```json
 [
@@ -181,7 +181,7 @@ An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`d
 ## How it works
 
 1. Initializes Liquibase with an **offline PostgreSQL connection** (no actual database required).
-2. Parses the changelog XML using Liquibase's own parser, which resolves `<include>` directives and preconditions.
+2. Parses the changelog using Liquibase's own parser, which resolves includes and preconditions.
 3. For each changeset, calls `generateStatements()` on every change and converts them to SQL using Liquibase's SQL generator for PostgreSQL.
 4. Outputs the results as a JSON array where each entry contains the changeset ID, author, generated SQL, source file path, and transaction mode.
 
@@ -190,7 +190,7 @@ Liquibase lists the foreign keys of a `createTable` in the order of a hash set, 
 ## Requirements
 
 - Docker (for building)
-- Java 11+ runtime (for running the JAR; included in the Docker image)
+- Java 17 or newer runtime (for running the JAR, which `pom.xml` compiles for Java 17; included in the Docker image)
 
 ## Project structure
 
@@ -202,7 +202,7 @@ bridge/
   Makefile         Alternative build via Make
   src/main/java/
     com/pgmigrationlint/
-      LiquibaseBridge.java   The bridge program (~100 LOC)
+      LiquibaseBridge.java   The bridge's main class, beside the classes it uses
   src/main/resources/
     META-INF/               The licence file and texts the JAR carries
   src/test/java/

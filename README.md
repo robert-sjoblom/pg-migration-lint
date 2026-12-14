@@ -140,7 +140,7 @@ Nine details matter here:
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
 | `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary, verified like the binary (against the checksums committed with the action when they are for that release, against the release's `liquibase-bridge.jar.sha256` otherwise), and sets `PG_MIGRATION_LINT_BRIDGE_JAR` to its path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that cannot be verified fails the step and nothing is installed; so does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on; older action code ignores it. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/github-actions#liquibase-changelogs). |
 
-For Liquibase XML changelogs, set `bridge: true` (action code and release v3.0.0 or newer). The action installs the bridge JAR of the same release as the binary, verified against its checksum, and the linter uses it when the config file sets no `liquibase.bridge_jar_path`: no download step, no path. The bridge needs a `java` of version 17 or newer on `PATH`; GitHub-hosted `ubuntu-latest` runners have one, on other runners add `actions/setup-java` before the action. The bridge is the only Liquibase loader, so a bridge that cannot run fails the run (exit 2): there is nothing to set for that.
+For Liquibase changelogs, set `bridge: true` (action code and release v3.0.0 or newer). The action installs the bridge JAR of the same release as the binary, verified against its checksum, and the linter uses it when the config file sets no `liquibase.bridge_jar_path`: no download step, no path. The bridge needs a `java` of version 17 or newer on `PATH`; GitHub-hosted `ubuntu-latest` runners have one, on other runners add `actions/setup-java` before the action. The bridge is the only Liquibase loader, so a bridge that cannot run fails the run (exit 2): there is nothing to set for that.
 
 ```yaml
       - name: Lint changed migrations
@@ -214,7 +214,7 @@ Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never r
 ## Integrations
 
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) -- Workflow YAML for linting changed migrations on PRs with SARIF upload
-- [Liquibase XML](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR configuration
+- [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR configuration
 
 ## Configuration Reference
 

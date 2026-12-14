@@ -123,7 +123,7 @@ What the pin does not cover: the committed hashes say which files the release wo
 
 ### Liquibase changelogs
 
-A repository whose migrations are Liquibase XML changelogs sets `bridge: true`. The action then installs the bridge JAR next to the binary, from the same release, so the two always match and the workflow needs no download step and no second version number:
+A repository whose migrations are Liquibase changelogs sets `bridge: true`. The action then installs the bridge JAR next to the binary, from the same release, so the two always match and the workflow needs no download step and no second version number:
 
 ```yaml
 name: PostgreSQL Migration Lint
