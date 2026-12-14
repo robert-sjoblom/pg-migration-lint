@@ -154,6 +154,8 @@ An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`d
 3. For each changeset, calls `generateStatements()` on every change and converts them to SQL using Liquibase's SQL generator for PostgreSQL.
 4. Outputs the results as a JSON array where each entry contains the changeset ID, author, generated SQL, source file path, and transaction mode.
 
+Liquibase lists the foreign keys of a `createTable` in the order of a hash set, which changes with the machine and the Java version, so the bridge registers a `createTable` of its own (`CreateTableInColumnOrder`) that lists them in the order of their columns.
+
 ## Requirements
 
 - Docker (for building)
