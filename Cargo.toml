@@ -54,6 +54,11 @@ octocrab = { version = "0.55", default-features = false, optional = true, featur
 ] }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 
+# `O_NOFOLLOW`, so that a report file is not written through a symbolic
+# link (`src/output/report_directory.rs`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["github-review"]
 bridge-tests = []

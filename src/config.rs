@@ -4,6 +4,7 @@
 
 use crate::input::TransactionMode;
 use crate::input::project_files::{ProjectFiles, RootError};
+use crate::output::ReportDirectory;
 use crate::rules::{Finding, Severity, WrittenRuleId};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -409,7 +410,8 @@ pub struct OutputConfig {
     #[serde(default = "default_formats")]
     pub formats: Vec<String>,
 
-    /// Output directory for the report file of a format that writes one
+    /// Output directory for the report file of a format that writes one.
+    /// A report is written to it only through [`Config::report_directory`].
     #[serde(default = "default_output_dir")]
     pub dir: PathBuf,
 
@@ -1184,7 +1186,10 @@ const SECTION_OUTPUT: &str = "\
   dir = \"build/reports/migration-lint\"
     Directory where the SARIF report is written. A plain lint run uses
     it only when formats names \"sarif\"; github-review always writes
-    its report here.
+    its report here. It must be inside the project (under the working
+    directory, or under the directory of the config file when that holds
+    the working directory) and reached through no symbolic link; anything
+    else is a config error (exit 2).
     Type: path
     Default: \"build/reports/migration-lint\"
 
@@ -1320,16 +1325,38 @@ impl Config {
         .map_err(|error| self.naming_the_path_as_the_config_file_writes_it(error))
     }
 
+    /// Where a run with this configuration writes its report files:
+    /// `output.dir`, which must lie in the project and be reached through
+    /// no symbolic link (see [`ReportDirectory`]). The project is the
+    /// working directory and the directory of the config file when it holds
+    /// the working directory, as for [`Config::project_files`], without the
+    /// configured paths.
+    pub fn report_directory(&self) -> ReportDirectory {
+        self.report_directory_in(std::env::current_dir().ok().as_deref())
+    }
+
+    /// [`Config::report_directory`] of a run from `working_dir`.
+    pub fn report_directory_from(&self, working_dir: &Path) -> ReportDirectory {
+        self.report_directory_in(Some(working_dir))
+    }
+
+    fn report_directory_in(&self, working_dir: Option<&Path>) -> ReportDirectory {
+        let dir = &self.output.dir;
+        ReportDirectory::new(dir, working_dir, self.config_dir.as_deref())
+            .named(self.as_the_config_file_writes_it(dir))
+    }
+
     /// A relative path of the config file is held joined to the directory
     /// of the file ([`Config::resolve_paths`]); the error names it without.
     fn naming_the_path_as_the_config_file_writes_it(&self, error: RootError) -> RootError {
-        error.naming_its_path(|path| {
-            self.config_dir
-                .as_deref()
-                .and_then(|config_dir| path.strip_prefix(config_dir).ok())
-                .unwrap_or(path)
-                .to_path_buf()
-        })
+        error.naming_its_path(|path| self.as_the_config_file_writes_it(path).to_path_buf())
+    }
+
+    fn as_the_config_file_writes_it<'a>(&self, path: &'a Path) -> &'a Path {
+        self.config_dir
+            .as_deref()
+            .and_then(|config_dir| path.strip_prefix(config_dir).ok())
+            .unwrap_or(path)
     }
 
     fn configured_paths(&self) -> Vec<PathBuf> {

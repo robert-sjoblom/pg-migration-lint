@@ -353,6 +353,9 @@ formats = ["text"]
 
 # Directory for the SARIF report. A plain lint run uses it only when
 # formats names "sarif"; github-review always writes its report here.
+# It must be inside the project (under the working directory, or under the
+# directory of this file when that holds the working directory) and reached
+# through no symbolic link. Anything else is a config error (exit 2).
 # Default: "build/reports/migration-lint"
 dir = "build/reports/migration-lint"
 
@@ -585,6 +588,8 @@ Names, file names and SQL from the migrations are printed as text only. A contro
 When `--format` is provided, it overrides the `[output].formats` setting from the config file with a single format. To produce multiple formats in one run, use the config file.
 
 `[output] formats` and `--format` apply to the plain lint run only. `github-review` has no `--format` and does not act on `[output] formats`: it always writes the SARIF report to `[output] dir`, names it on stderr with the same `wrote` line, and prints no text report, as its findings go to the pull request.
+
+A report is written only inside the project, and never through a symbolic link (3.0, breaking). `[output] dir` must be under the working directory, or under the directory of the config file when that holds the working directory. No directory from there down to it may be a symbolic link, the report file may not be one either, and the directory may not be inside `.git`. Anything else is a configuration error: the tool exits 2, writes nothing, and names the path and what to change. In CI the config file and the checkout come from the pull request, and without this rule an `[output] dir` such as `/tmp/reports` or `../..`, or a symbolic link committed where the report goes, would let a pull request overwrite files elsewhere on the runner. If you need the report somewhere else, write it inside the project and copy it in a later step. A config file kept beside the checkout can still name a directory in it, by an absolute path into the working directory or by a relative one that leads there (`dir = "../checkout/out"` with the config file in the directory above the checkout). A report file that is a hard link is refused as well. An existing report file is overwritten as before, and a run that only prints text does not check `[output] dir`. The working directory itself is trusted: see [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) on `working-directory`.
 
 Format names are read in any letter case, on the command line and in the config file. A name that is not a format, which includes a comma-separated list passed to `--format`, is an error: the tool exits 2 before it lints anything.
 

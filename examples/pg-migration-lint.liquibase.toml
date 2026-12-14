@@ -45,7 +45,8 @@ bridge_jar_path = "tools/liquibase-bridge.jar"
 [output]
 # Write a SARIF report for GitHub Code Scanning. Without this key the
 # findings are printed as text and no report file is written.
-# Add "text" to print them as well.
+# Add "text" to print them as well. The report directory must be inside the
+# project and reached through no symbolic link.
 formats = ["sarif"]
 dir = "build/reports/migration-lint"
 

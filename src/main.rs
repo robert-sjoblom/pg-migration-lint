@@ -43,7 +43,9 @@ use pg_migration_lint::input::liquibase_search_paths::{locate_changelog, unusabl
 use pg_migration_lint::input::project_files::{ProjectFiles, ReadError};
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
-use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
+use pg_migration_lint::output::{
+    ReportError, Reporter, SarifReporter, TextReporter, report_written_notice,
+};
 use pg_migration_lint::rules::{Rule, RuleId, WrittenRuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
@@ -264,6 +266,13 @@ fn run(args: Args) -> Result<bool> {
         return print_config_validation(&config);
     }
 
+    let report_directory = config.report_directory();
+    if formats.contains(&OutputFormat::Sarif) {
+        report_directory
+            .check(&[SarifReporter::new().filename()])
+            .map_err(|error| report_failure(error, "Failed to check the report directory"))?;
+    }
+
     // Parse changed files
     let changed_files = parse_changed_files(&args)?;
 
@@ -291,8 +300,10 @@ fn run(args: Args) -> Result<bool> {
         };
 
         let written = reporter
-            .emit(&all_findings, &config.output.dir)
-            .context(format!("Failed to write {} report", format.name()))?;
+            .emit(&all_findings, &report_directory)
+            .map_err(|error| {
+                report_failure(error, &format!("Failed to write {} report", format.name()))
+            })?;
         if let Some(path) = written {
             stderr_line!("{}", report_written_notice(&path));
         }
@@ -301,6 +312,17 @@ fn run(args: Args) -> Result<bool> {
     stderr_line!("pg-migration-lint: {} finding(s)", all_findings.len());
 
     Ok(fail_on.is_reached_by(&all_findings))
+}
+
+/// The error of a run whose report could not be written. A report
+/// directory or file that is refused (outside the project, or reached
+/// through a symbolic link) is a configuration error; `while_doing` names
+/// what failed for any other cause.
+fn report_failure(error: ReportError, while_doing: &str) -> anyhow::Error {
+    match error {
+        ReportError::Refused(refusal) => anyhow::anyhow!("Configuration error: {refusal}"),
+        other => anyhow::Error::new(other).context(while_doing.to_string()),
+    }
 }
 
 const FOR_THE_FAIL_ON_FLAG: &str = "for --fail-on";

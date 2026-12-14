@@ -24,8 +24,8 @@ pub mod filter;
 use anyhow::Context;
 use pg_migration_lint::config::FailOn;
 use pg_migration_lint::neutralise::{on_one_line, terminal, workflow_command};
-use pg_migration_lint::output::{Reporter, SarifReporter, report_written_notice};
-use pg_migration_lint::{Config, Finding, stderr_line};
+use pg_migration_lint::output::{ReportDirectory, Reporter, SarifReporter, report_written_notice};
+use pg_migration_lint::{Finding, stderr_line};
 
 use crate::GithubReviewArgs;
 
@@ -269,6 +269,10 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // Same lint pipeline the flat CLI mode uses, restricted to the PR's
     // changed files instead of a `--changed-files` CLI value.
     let config = crate::load_config(&resolved.config)?;
+    let report_directory = config.report_directory();
+    report_directory
+        .check(&[SarifReporter::new().filename()])
+        .map_err(|error| crate::report_failure(error, "Failed to check the report directory"))?;
     let history = crate::load_migrations(&config)?;
     let (mut all_findings, unmatched_files) =
         crate::lint_history_listing_unmatched_files(history, &config, Some(&changed_files));
@@ -293,7 +297,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     // `strip_prefix` is applied now, for report display, since routing is
     // already decided.
     crate::normalize_report_paths(&mut all_findings, &config);
-    write_sarif_report(&all_findings, &config)?;
+    write_sarif_report(&all_findings, &report_directory)?;
 
     stderr_line!(
         "github-review: PR #{} ({owner}/{repo}), comment scope '{}' -- {} changed file(s), \
@@ -589,14 +593,17 @@ fn unmatched_file_annotations(
     of_each_file.chain(of_the_others).collect()
 }
 
-/// Writes the SARIF report to `[output] dir`, for consumers that upload it
+/// Writes the SARIF report to `[output] dir`, the `report_directory`, for consumers that upload it
 /// to GitHub Code Scanning, and names the file on stderr. It is written on
 /// every run: `[output] formats` applies to the plain lint run only, and the
 /// findings of this one go to the pull request, not to stdout.
-fn write_sarif_report(findings: &[Finding], config: &Config) -> anyhow::Result<()> {
+fn write_sarif_report(
+    findings: &[Finding],
+    report_directory: &ReportDirectory,
+) -> anyhow::Result<()> {
     let written = SarifReporter::new()
-        .emit(findings, &config.output.dir)
-        .context("Failed to write SARIF report")?;
+        .emit(findings, report_directory)
+        .map_err(|error| crate::report_failure(error, "Failed to write SARIF report"))?;
     if let Some(path) = written {
         stderr_line!("{}", report_written_notice(&path));
     }
@@ -1114,7 +1121,7 @@ mod tests {
         let repo = tempfile::tempdir().expect("tempdir");
         let migrations_dir = repo.path().join("db/migrations");
         std::fs::create_dir_all(&migrations_dir).expect("mkdir");
-        let mut migrations = Config::default().migrations;
+        let mut migrations = pg_migration_lint::Config::default().migrations;
         migrations.paths = vec![migrations_dir.clone()];
         names
             .iter()
@@ -1968,13 +1975,13 @@ mod tests {
     #[case::sarif_next_to_text(Some(&["text", "SARIF"][..]))]
     fn the_sarif_report_is_written_whatever_the_output_formats(#[case] formats: Option<&[&str]>) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut config = Config::default();
+        let mut config = pg_migration_lint::Config::default();
         config.output.dir = dir.path().join("reports");
         if let Some(formats) = formats {
             config.output.formats = formats.iter().map(ToString::to_string).collect();
         }
 
-        write_sarif_report(&[], &config).expect("write");
+        write_sarif_report(&[], &config.report_directory_from(dir.path())).expect("write");
 
         assert!(config.output.dir.join("findings.sarif").exists());
     }

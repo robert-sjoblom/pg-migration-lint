@@ -1502,6 +1502,7 @@ dependencies = [
  "anyhow",
  "clap",
  "insta",
+ "libc",
  "minijinja",
  "octocrab",
  "pg_query",
