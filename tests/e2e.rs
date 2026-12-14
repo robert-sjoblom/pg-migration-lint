@@ -28,10 +28,23 @@ fn fixture_path(name: &str) -> PathBuf {
     fixtures_dir().join(name)
 }
 
-/// Run the binary with the given arguments, returning the full Output.
+/// `suppressed/migrations/V001__baseline.sql` is a symbolic link to the
+/// baseline of `all-rules`, which the linter reads only in a project that
+/// holds both repos.
+fn directory_of_the_fixture_repos_that_share_a_baseline() -> PathBuf {
+    fixtures_dir()
+}
+
+/// Run the binary with the given arguments in a new, empty directory, so
+/// that it finds no config file and no migration the arguments do not name.
 fn run_lint(args: &[&str]) -> Output {
-    Command::new(binary_path())
-        .args(args)
+    output_in_an_empty_directory(Command::new(binary_path()).args(args))
+}
+
+fn output_in_an_empty_directory(command: &mut Command) -> Output {
+    let empty_directory = tempfile::tempdir().expect("tempdir");
+    command
+        .current_dir(empty_directory.path())
         .output()
         .expect("failed to execute pg-migration-lint binary")
 }
@@ -196,8 +209,6 @@ fn test_exit_1_findings_above_threshold() {
 
 #[test]
 fn test_exit_0_findings_below_threshold() {
-    // The all-rules fixture has findings with various severities.
-    // The suppressed fixture has all findings suppressed, producing exit 0.
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("suppressed").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -212,14 +223,17 @@ fn test_exit_0_findings_below_threshold() {
 
     let changed = comma_join(&changed_migration_files("suppressed"));
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-        "--format",
-        "text",
-    ]);
+    let output = run_lint_in(
+        &directory_of_the_fixture_repos_that_share_a_baseline(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+            "--format",
+            "text",
+        ],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -981,14 +995,14 @@ fn github_review_rejects_a_bad_fail_on_flag_before_it_needs_a_pull_request() {
                 .to_string(),
         ),
     ] {
-        let output = Command::new(binary_path())
-            .args(["github-review", "--fail-on", value])
-            .env_remove("GITHUB_EVENT_PATH")
-            .env_remove("GITHUB_REPOSITORY")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_TOKEN")
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+        let output = output_in_an_empty_directory(
+            Command::new(binary_path())
+                .args(["github-review", "--fail-on", value])
+                .env_remove("GITHUB_EVENT_PATH")
+                .env_remove("GITHUB_REPOSITORY")
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GH_TOKEN"),
+        );
 
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(String::from_utf8_lossy(&output.stderr), message);
@@ -1194,17 +1208,17 @@ async fn github_review_of_a_pull_request_that_only_removes_a_migration_prints_no
 #[cfg(feature = "github-review")]
 #[test]
 fn github_review_rejects_a_comment_scope_over_the_limit_with_exit_2_before_any_request() {
-    let output = Command::new(binary_path())
-        .args(["github-review", "--pr", "1", "--repo", "o/r"])
-        .args([
-            "--github-token",
-            "unused",
-            "--comment-scope",
-            &"a".repeat(201),
-        ])
-        .env_remove("GITHUB_API_URL")
-        .output()
-        .expect("failed to execute pg-migration-lint binary");
+    let output = output_in_an_empty_directory(
+        Command::new(binary_path())
+            .args(["github-review", "--pr", "1", "--repo", "o/r"])
+            .args([
+                "--github-token",
+                "unused",
+                "--comment-scope",
+                &"a".repeat(201),
+            ])
+            .env_remove("GITHUB_API_URL"),
+    );
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
@@ -2061,9 +2075,7 @@ fn run_with_liquibase_config(
     if let Some(jar) = installed_bridge_jar {
         command.env(BRIDGE_JAR_ENV, jar);
     }
-    command
-        .output()
-        .expect("failed to execute pg-migration-lint binary")
+    output_in_an_empty_directory(&mut command)
 }
 
 fn installed_bridge_jar_in(tmp: &Path) -> PathBuf {
@@ -2241,12 +2253,12 @@ fn lint_with_the_installed_bridge_jar_and_no_java_on_path_exits_2_and_names_setu
     let directory_without_java = tmp.path().join("empty-path");
     std::fs::create_dir(&directory_without_java).expect("create the PATH directory");
 
-    let output = Command::new(binary_path())
-        .args(["--config", &config_path.to_string_lossy()])
-        .env(BRIDGE_JAR_ENV, &jar)
-        .env("PATH", &directory_without_java)
-        .output()
-        .expect("failed to execute pg-migration-lint binary");
+    let output = output_in_an_empty_directory(
+        Command::new(binary_path())
+            .args(["--config", &config_path.to_string_lossy()])
+            .env(BRIDGE_JAR_ENV, &jar)
+            .env("PATH", &directory_without_java),
+    );
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
@@ -3854,16 +3866,8 @@ fn test_changed_files_relative_path_suffix_matching() {
     );
 
     // Use a relative path that is a suffix of the absolute source_file path.
-    // "repos/all-rules/migrations/V002__violations.sql" does NOT exist on disk
-    // (no "repos/" directory in the repo root), so canonicalize will fail.
     // The path has 4 components (> 1), enabling the suffix match.
     let relative_changed = "repos/all-rules/migrations/V002__violations.sql";
-
-    // Verify our assumption: the relative path does not exist on disk
-    assert!(
-        !std::path::Path::new(relative_changed).exists(),
-        "Relative path should NOT exist on disk for this test to be valid"
-    );
 
     let output = run_lint(&[
         "--config",
@@ -4992,14 +4996,14 @@ fn path_with_the_programs_of(project: &Path) -> std::ffi::OsString {
 /// Lint `project` with its config file and its `bin/` first on `PATH`.
 #[cfg(unix)]
 fn lint_project_with_its_programs(project: &Path, args: &[&str]) -> Output {
-    Command::new(binary_path())
-        .arg("--config")
-        .arg(project.join("pg-migration-lint.toml"))
-        .args(args)
-        .env("PATH", path_with_the_programs_of(project))
-        .env_remove(BRIDGE_JAR_ENV)
-        .output()
-        .expect("failed to execute pg-migration-lint binary")
+    output_in_an_empty_directory(
+        Command::new(binary_path())
+            .arg("--config")
+            .arg(project.join("pg-migration-lint.toml"))
+            .args(args)
+            .env("PATH", path_with_the_programs_of(project))
+            .env_remove(BRIDGE_JAR_ENV),
+    )
 }
 
 #[cfg(unix)]

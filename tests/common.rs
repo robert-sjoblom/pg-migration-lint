@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use pg_migration_lint::LintPipeline;
+use pg_migration_lint::input::project_files::ProjectFiles;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
 use pg_migration_lint::rules::{Finding, RuleId, dedup_findings};
@@ -96,7 +97,9 @@ pub fn lint_fixture_rules<S: AsRef<str>>(
     )
 }
 
-/// Shared implementation for all lint_fixture variants.
+/// Shared implementation for all lint_fixture variants. The project the
+/// loader reads from is the directory of all fixture repos, because
+/// `suppressed` links to the baseline of `all-rules`.
 pub fn lint_fixture_inner<S: AsRef<str>>(
     fixture_name: &str,
     changed_filenames: &[S],
@@ -105,12 +108,11 @@ pub fn lint_fixture_inner<S: AsRef<str>>(
     disabled_rules: &[&str],
     skip_suppress: bool,
 ) -> Vec<Finding> {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/repos")
-        .join(fixture_name)
-        .join("migrations");
+    let fixture_repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
+    let base = fixture_repos.join(fixture_name).join("migrations");
 
-    let loader = SqlLoader::default();
+    let loader =
+        SqlLoader::default().reading(ProjectFiles::new(&fixture_repos, None, &[]).expect("roots"));
     let history = loader
         .load(std::slice::from_ref(&base))
         .expect("Failed to load fixture");
