@@ -5120,8 +5120,8 @@ fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_mast
         unmatched_changed_file_warnings(&output),
         [format!(
             "Warning: changed file '{}' is under the changelog directory but no changeset was \
-             loaded from it, so it was not linted. Either no changelog includes it, or its \
-             changesets are recorded under another path (logicalFilePath).",
+             loaded from it, so it was not linted. Either no changelog includes it, or none of \
+             its changesets has SQL for PostgreSQL.",
             not_included.display()
         )]
     );

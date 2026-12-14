@@ -993,6 +993,147 @@ databaseChangeLog:
         );
     }
 
+    const MASTER_OF_CUSTOMERS_AND_MOVED_CHANGELOGS: &str = "\
+databaseChangeLog:
+  - include:
+      file: 000-customers.sql
+  - include:
+      file: 001-indexes.sql
+  - include:
+      file: 002-indexes.xml
+  - include:
+      file: 003-indexes.yaml
+";
+
+    const FORMATTED_SQL_WITH_A_LOGICAL_FILE_PATH: &str = "\
+--liquibase formatted sql logicalFilePath:legacy/001-indexes.sql
+
+--changeset dev:index-customers-name-and-email
+CREATE INDEX customers_name_idx ON customers (name);
+-- pgm-lint:suppress PGM001
+CREATE INDEX customers_email_idx ON customers (email);
+";
+
+    const XML_CHANGESETS_ONE_OF_THEM_SUPPRESSED: &str = "    \
+    <changeSet id=\"index-customers-city\" author=\"dev\">
+        <sql>CREATE INDEX customers_city_idx ON customers (city)</sql>
+    </changeSet>
+    <!-- pgm-lint:suppress PGM001 -->
+    <changeSet id=\"index-customers-city-name\" author=\"dev\">
+        <sql>CREATE INDEX customers_city_name_idx ON customers (city, name)</sql>
+    </changeSet>
+</databaseChangeLog>
+";
+
+    const YAML_WITH_A_LOGICAL_FILE_PATH: &str = "\
+databaseChangeLog:
+  - logicalFilePath: legacy/003-indexes.yaml
+  - changeSet:
+      id: index-customers-email-name
+      author: dev
+      changes:
+        - sql:
+            sql: CREATE INDEX customers_email_name_idx ON customers (email, name)
+        # pgm-lint:suppress PGM001
+        - sql:
+            sql: CREATE INDEX customers_name_email_idx ON customers (name, email)
+";
+
+    const CHANGELOGS_WITH_A_LOGICAL_FILE_PATH: [&str; 3] = [
+        "changelog/001-indexes.sql",
+        "changelog/002-indexes.xml",
+        "changelog/003-indexes.yaml",
+    ];
+
+    fn lint_changed_changelogs_that_set_a_logical_file_path() -> std::process::Output {
+        let xml = format!(
+            "{}{XML_CHANGESETS_ONE_OF_THEM_SUPPRESSED}",
+            XML_CHANGELOG_HEADER.replace(
+                "<databaseChangeLog ",
+                "<databaseChangeLog logicalFilePath=\"legacy/002-indexes.xml\" "
+            )
+        );
+        let repo = repo_with_bridge_config(&[
+            ("master.yaml", MASTER_OF_CUSTOMERS_AND_MOVED_CHANGELOGS),
+            ("000-customers.sql", CUSTOMERS_TABLE),
+            ("001-indexes.sql", FORMATTED_SQL_WITH_A_LOGICAL_FILE_PATH),
+            ("002-indexes.xml", &xml),
+            ("003-indexes.yaml", YAML_WITH_A_LOGICAL_FILE_PATH),
+        ]);
+        run_lint_in(
+            repo.path(),
+            &[
+                "--changed-files",
+                &CHANGELOGS_WITH_A_LOGICAL_FILE_PATH.join(","),
+            ],
+        )
+    }
+
+    #[test]
+    fn test_bridge_changed_changelog_that_sets_a_logical_file_path_is_linted_on_the_lines_of_its_file()
+     {
+        let output = lint_changed_changelogs_that_set_a_logical_file_path();
+
+        let unsuppressed_lines = CHANGELOGS_WITH_A_LOGICAL_FILE_PATH
+            .map(|changelog| reported_lines(&output, "PGM001", changelog));
+        assert_eq!(unsuppressed_lines, [[4], [6], [8]], "{output:?}");
+    }
+
+    #[test]
+    fn test_bridge_nothing_is_reported_under_a_logical_file_path_and_no_changed_file_is_left_out() {
+        let output = lint_changed_changelogs_that_set_a_logical_file_path();
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains("legacy/"), "{stdout}");
+        assert!(
+            !stderr.contains("no changeset was loaded from it"),
+            "{stderr}"
+        );
+    }
+
+    const MASTER_OF_CUSTOMERS_AND_ONE_XML_CHANGELOG: &str = "\
+databaseChangeLog:
+  - include:
+      file: 000-customers.sql
+  - include:
+      file: 002-indexes.xml
+";
+
+    #[rstest::rstest]
+    #[case::with_the_classpath_prefix("classpath:002-indexes.xml")]
+    #[case::with_the_classpath_prefix_and_a_slash("classpath:/002-indexes.xml")]
+    #[case::with_a_leading_slash("/002-indexes.xml")]
+    #[case::through_another_directory("elsewhere/../002-indexes.xml")]
+    fn test_bridge_changed_changelog_recorded_under_its_own_path_in_another_spelling_is_linted(
+        #[case] logical_file_path: &str,
+    ) {
+        let xml = format!(
+            "{}{XML_CHANGESETS_ONE_OF_THEM_SUPPRESSED}",
+            XML_CHANGELOG_HEADER.replace(
+                "<databaseChangeLog ",
+                &format!("<databaseChangeLog logicalFilePath=\"{logical_file_path}\" ")
+            )
+        );
+        let repo = repo_with_bridge_config(&[
+            ("master.yaml", MASTER_OF_CUSTOMERS_AND_ONE_XML_CHANGELOG),
+            ("000-customers.sql", CUSTOMERS_TABLE),
+            ("002-indexes.xml", &xml),
+        ]);
+
+        let output = run_lint_in(
+            repo.path(),
+            &["--changed-files", "changelog/002-indexes.xml"],
+        );
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/002-indexes.xml"),
+            [6],
+            "{output:?}"
+        );
+    }
+
     fn skipped_change_fixture_changelog() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/repos/liquibase-skipped-change/changelog/master.yaml")
@@ -2276,10 +2417,10 @@ databaseChangeLog:
 
     #[cfg(unix)]
     #[test]
-    fn test_bridge_file_outside_the_project_named_as_logical_file_path_gives_no_lines_and_no_suppressions()
+    fn test_bridge_file_outside_the_project_named_as_logical_file_path_is_not_read_for_lines_or_suppressions()
      {
         let files = ProjectBesideOtherFiles::with_master_changelog("");
-        let outside_file = files.write_outside(
+        files.write_outside(
             "notes.xml",
             "<!-- pgm-lint:suppress-file PGM502 -->\n\n\n<changeSet id=\"create-notes\" \
              author=\"dev\">\n",
@@ -2300,29 +2441,11 @@ databaseChangeLog:
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = outside_the_project(&outside_file);
         assert!(
-            stdout.contains("PGM502 ../outside/notes.xml:1\n"),
+            stdout.contains("PGM502 changelog/master.xml:10\n"),
             "{stdout}{stderr}"
         );
-        assert!(
-            stderr
-                .lines()
-                .any(|line| line.starts_with("Warning: refused to read '")
-                    && line.ends_with(&format!(
-                        "{reason}; the lines of the changesets recorded under it are not known"
-                    ))),
-            "{stderr}"
-        );
-        assert!(
-            stderr
-                .lines()
-                .any(|line| line.starts_with("Warning: refused to read '")
-                    && line.ends_with(&format!(
-                        "{reason}; its suppression comments are not applied"
-                    ))),
-            "{stderr}"
-        );
+        assert!(!stderr.contains("refused to read"), "{stderr}");
     }
 
     #[cfg(unix)]

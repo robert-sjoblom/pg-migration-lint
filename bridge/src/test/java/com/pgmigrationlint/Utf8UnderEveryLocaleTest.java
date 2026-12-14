@@ -557,11 +557,13 @@ class Utf8UnderEveryLocaleTest {
     @ParameterizedTest
     @EnabledOnOs(OS.LINUX)
     @MethodSource("localesThatAreNotUtf8WithAndWithoutASearchPath")
-    void logicalFilePathOutsideAsciiIsReportedAsWrittenAndNotRefused(
+    void changelogWithALogicalFilePathOutsideAsciiIsReportedUnderItsFileAndLines(
             Map<String, String> locale, List<String> arguments) throws Exception {
         Run underUtf8 = bridge(UTF_8_LOCALE, NO_OPTIONS, arguments.toArray(new String[0]));
         assertEquals(0, underUtf8.exitStatus, underUtf8.stderrAsUtf8());
-        assertTrue(underUtf8.stdoutAsUtf8().contains("\"xml_file\": \"logisk/sökväg.sql\""),
+        assertTrue(underUtf8.stdoutAsUtf8().contains("\"xml_file\": \"db/recorded-elsewhere.sql\""),
+            underUtf8.stdoutAsUtf8());
+        assertTrue(underUtf8.stdoutAsUtf8().contains("\"xml_line\": 3"),
             underUtf8.stdoutAsUtf8());
 
         Run run = bridge(locale, NO_OPTIONS, arguments.toArray(new String[0]));

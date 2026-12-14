@@ -156,8 +156,8 @@ pub fn unmatched_changed_file(
         UnmatchedChangedFile::new(entry, |entry| {
             format!(
                 "changed file '{entry}' is under {scope} but no changeset was loaded from \
-                 it, so it was not linted. Either no changelog includes it, or its changesets \
-                 are recorded under another path (logicalFilePath)."
+                 it, so it was not linted. Either no changelog includes it, or none of its \
+                 changesets has SQL for PostgreSQL."
             )
         })
     })
@@ -413,8 +413,7 @@ mod tests {
             format!(
                 "Warning: changed file '{entry}' is under the changelog directory but no \
                  changeset was loaded from it, so it was not linted. Either no changelog \
-                 includes it, or its changesets are recorded under another path \
-                 (logicalFilePath)."
+                 includes it, or none of its changesets has SQL for PostgreSQL."
             )
         );
     }

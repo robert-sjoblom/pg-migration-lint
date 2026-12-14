@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -275,7 +276,8 @@ class FilesOutsideTheProjectTest {
     }
 
     @Test
-    void linesOfAFormattedSqlChangesetAreNotLookedUpInAFileOutsideTheProject() throws Exception {
+    void formattedSqlChangesetRecordedUnderAFileOutsideTheProjectHasTheLinesOfItsOwnFile()
+            throws Exception {
         Files.writeString(outside.resolve("lines.sql"),
             "--liquibase formatted sql\n\n\n--changeset alice:probe\n\n\nSELECT 'guess';\n");
         Path master = project.resolve("master.sql");
@@ -288,17 +290,30 @@ class FilesOutsideTheProjectTest {
             List<LiquibaseBridge.ChangesetEntry> entries =
                 LiquibaseBridge.processChangelog(master.toString());
             assertEquals(1, entries.size());
-            assertEquals(1, entries.get(0).xml_line);
-            assertEquals("SELECT 'guess';", entries.get(0).sql);
+            assertEquals("master.sql", entries.get(0).xml_file);
+            assertEquals(2, entries.get(0).xml_line);
+            assertEquals("\nSELECT 'guess';", entries.get(0).sql);
         });
 
-        assertTrue(stderr.contains("Warning: refused to read '"), stderr);
-        assertTrue(stderr.contains("lines.sql': it is " + outside.resolve("lines.sql")
-            + ", which is outside the project"), stderr);
+        assertEquals("", stderr);
     }
 
     @Test
-    void lineOfAnXmlChangesetIsNotLookedUpInAFileOutsideTheProject() throws Exception {
+    void fileOutsideTheProjectIsNotReadForLinesAndTheWarningSaysTheLinesAreNotKnown()
+            throws Exception {
+        Path lines = outside.resolve("lines.sql");
+        Files.writeString(lines, "--liquibase formatted sql\n--changeset alice:probe\nSELECT 1;\n");
+        ProjectFiles files = ProjectFiles.under(List.of(project));
+
+        String stderr = stderrOf(() -> assertNull(files.readForLines(lines)));
+
+        assertTrue(stderr.startsWith("Warning: refused to read '"), stderr);
+        assertTrue(stderr.stripTrailing().endsWith(
+            "; the lines of its changesets are not known"), stderr);
+    }
+
+    @Test
+    void xmlChangesetRecordedUnderAFileOutsideTheProjectHasTheLineOfItsOwnFile() throws Exception {
         Files.writeString(outside.resolve("lines.xml"), "\n\n\n\n<changeSet id=\"probe\"/>\n");
         Path master = project.resolve("master.xml");
         Files.writeString(master, ChangelogText.XML_HEADER.replace(
@@ -310,7 +325,8 @@ class FilesOutsideTheProjectTest {
             LiquibaseBridge.processChangelog(master.toString());
 
         assertEquals(1, entries.size());
-        assertEquals(1, entries.get(0).xml_line);
+        assertEquals("master.xml", entries.get(0).xml_file);
+        assertEquals(6, entries.get(0).xml_line);
     }
 
     /** The schema that knows errorIfMissing on every element that takes a path. */
