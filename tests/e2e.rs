@@ -4858,13 +4858,31 @@ fn bridge_changeset(id: &str, file: &str, line: usize, sql: &str) -> serde_json:
     })
 }
 
+/// Makes `program` in the `bin/` of `project` a link to `stand_in`, a script
+/// of `tests/fixtures/liquibase-bin`.
+///
+/// No test writes or copies a program it then starts: while one test has
+/// such a file open for writing, a child another test starts inherits the
+/// descriptor until its own `exec`, and starting the program fails with
+/// "Text file busy" until then. A link opens no file for writing.
+#[cfg(unix)]
+fn link_program_to_stand_in(project: &Path, program: &str, stand_in: &str) {
+    let bin = project.join("bin");
+    std::fs::create_dir_all(&bin).expect("create the PATH directory");
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/liquibase-bin")
+            .join(stand_in),
+        bin.join(program),
+    )
+    .expect("link the program to its stand-in");
+}
+
 /// A project whose `changelog.xml` holds no changeset and whose `java`, in
 /// `bin/`, stands in for the bridge: it answers the protocol probe and
 /// prints `changesets` for the changelog.
 #[cfg(unix)]
 fn project_whose_bridge_prints(changesets: &[serde_json::Value]) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
-
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
         .expect("write changelog");
@@ -4874,19 +4892,11 @@ fn project_whose_bridge_prints(changesets: &[serde_json::Value]) -> tempfile::Te
         serde_json::Value::from(changesets.to_vec()).to_string(),
     )
     .expect("write bridge output");
-    std::fs::create_dir(tmp.path().join("bin")).expect("create the PATH directory");
-    let java = tmp.path().join("bin/java");
-    std::fs::write(
-        &java,
-        "#!/bin/sh\n\
-         case \"$*\" in\n\
-         *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;;\n\
-         *) cat \"$(dirname \"$0\")/../changesets.json\" ;;\n\
-         esac\n",
-    )
-    .expect("write java script");
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
-        .expect("make java script executable");
+    link_program_to_stand_in(
+        tmp.path(),
+        "java",
+        "bridge-prints-the-changesets-of-its-project.sh",
+    );
     std::fs::write(
         tmp.path().join("pg-migration-lint.toml"),
         "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
@@ -4944,25 +4954,16 @@ fn variables_java_was_started_with(project: &Path, record: &str) -> Vec<String> 
 
 #[cfg(unix)]
 fn project_whose_java_records_its_environment(pass_env: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
-
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(tmp.path().join("changelog.xml"), "<databaseChangeLog/>\n")
         .expect("write changelog");
     std::fs::write(tmp.path().join("liquibase-bridge.jar"), "").expect("write JAR");
-    std::fs::create_dir(tmp.path().join("bin")).expect("create the PATH directory");
     std::fs::create_dir(tmp.path().join("started-with")).expect("create the record directory");
-    let java = tmp.path().join("bin/java");
-    std::fs::write(
-        &java,
-        "#!/bin/sh\n\
-         case \"$*\" in *--bridge-protocol*) record=protocol ;; *) record=changelog ;; esac\n\
-         env | sed 's/=.*//' > \"$(dirname \"$0\")/../started-with/$record\"\n\
-         case $record in protocol) echo 'pg-migration-lint bridge protocol 3' ;; *) echo '[]' ;; esac\n",
-    )
-    .expect("write java script");
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
-        .expect("make java script executable");
+    link_program_to_stand_in(
+        tmp.path(),
+        "java",
+        "bridge-records-the-variables-it-is-started-with.sh",
+    );
     std::fs::write(
         tmp.path().join("pg-migration-lint.toml"),
         format!(
@@ -5003,16 +5004,7 @@ fn java_of_the_bridge_is_started_without_the_variables_pass_env_does_not_list(
 /// `liquibase-was-started` in the project when it is started.
 #[cfg(unix)]
 fn add_a_liquibase_that_records_its_start(project: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let liquibase = project.join("bin/liquibase");
-    std::fs::write(
-        &liquibase,
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/../liquibase-was-started\"\n",
-    )
-    .expect("write liquibase script");
-    std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
-        .expect("make liquibase script executable");
+    link_program_to_stand_in(project, "liquibase", "liquibase-records-its-start.sh");
 }
 
 #[cfg(unix)]
@@ -5060,14 +5052,7 @@ fn validate_config_of_a_liquibase_project_starts_neither_liquibase_nor_java() {
 #[cfg(unix)]
 fn project_whose_java_is(stand_in: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().expect("temp dir");
-    std::fs::create_dir(tmp.path().join("bin")).expect("create bin dir");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/liquibase-bin")
-            .join(stand_in),
-        tmp.path().join("bin/java"),
-    )
-    .expect("copy the stand-in for java");
+    link_program_to_stand_in(tmp.path(), "java", stand_in);
     std::fs::write(tmp.path().join("liquibase-bridge.jar"), "").expect("write JAR");
     std::fs::write(tmp.path().join("changelog.xml"), "").expect("write changelog");
     std::fs::write(
@@ -5632,26 +5617,29 @@ fn migration_file_that_is_a_link_to_no_file_fails_the_run() {
 /// suppression comments.
 #[cfg(unix)]
 fn project_whose_bridge_reports_a_changeset_of(xml_file: &str) -> ProjectBesideOtherFiles {
-    use std::os::unix::fs::PermissionsExt;
+    let repo = liquibase_project_beside_other_files_whose_java_is(
+        "bridge-prints-the-changesets-of-its-project.sh",
+    );
+    std::fs::write(
+        repo.project.join("changesets.json"),
+        serde_json::json!([{
+            "changeset_id": "index",
+            "sql": "CREATE INDEX notes_title_idx ON notes (title);",
+            "xml_file": xml_file,
+        }])
+        .to_string(),
+    )
+    .expect("write bridge output");
+    repo
+}
 
+#[cfg(unix)]
+fn liquibase_project_beside_other_files_whose_java_is(stand_in: &str) -> ProjectBesideOtherFiles {
     let repo = ProjectBesideOtherFiles::new();
     std::fs::write(repo.project.join("changelog.xml"), "<databaseChangeLog/>\n")
         .expect("write changelog");
     std::fs::write(repo.project.join("liquibase-bridge.jar"), "").expect("write JAR");
-    std::fs::create_dir(repo.project.join("bin")).expect("create the PATH directory");
-    let java = repo.project.join("bin/java");
-    std::fs::write(
-        &java,
-        format!(
-            "#!/bin/sh\n\
-             case \"$*\" in *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;; \
-             *) echo '[{{\"changeset_id\": \"index\", \"sql\": \"CREATE INDEX notes_title_idx ON \
-             notes (title);\", \"xml_file\": \"{xml_file}\"}}]' ;; esac\n"
-        ),
-    )
-    .expect("write java script");
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
-        .expect("make java script executable");
+    link_program_to_stand_in(&repo.project, "java", stand_in);
     std::fs::write(
         repo.project.join("pg-migration-lint.toml"),
         "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
@@ -5728,19 +5716,8 @@ fn suppression_comments_are_read_from_a_file_of_the_project_that_a_changeset_is_
 #[cfg(unix)]
 #[test]
 fn bridge_is_given_the_working_directory_as_a_readable_root() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let repo = project_whose_bridge_reports_a_changeset_of("changelog.xml");
-    let java = repo.project.join("bin/java");
-    std::fs::write(
-        &java,
-        "#!/bin/sh\n\
-         case \"$*\" in *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;; \
-         *) echo \"$*\" > \"$(dirname \"$0\")/../arguments\"; echo '[]' ;; esac\n",
-    )
-    .expect("write java script");
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
-        .expect("make java script executable");
+    let repo =
+        liquibase_project_beside_other_files_whose_java_is("bridge-records-its-arguments.sh");
 
     let output = lint_with_the_stand_in_for_java(&repo);
 
@@ -5970,8 +5947,6 @@ fn migrations_path_written_outside_the_working_directory_that_is_a_directory_of_
 #[test]
 fn search_path_written_outside_the_working_directory_that_became_a_link_fails_the_run_before_the_bridge_is_started()
  {
-    use std::os::unix::fs::PermissionsExt;
-
     let checkout = CheckoutLintedFromAServiceDirectory::with_config(
         "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
          [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n\
@@ -5985,16 +5960,7 @@ fn search_path_written_outside_the_working_directory_that_became_a_link_fails_th
     )
     .expect("write changelog");
     std::fs::write(service.join("liquibase-bridge.jar"), "").expect("write JAR");
-    std::fs::create_dir(service.join("bin")).expect("create the PATH directory");
-    let java = service.join("bin/java");
-    std::fs::write(
-        &java,
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/../java-was-started\"\n\
-         echo 'pg-migration-lint bridge protocol 3'\n",
-    )
-    .expect("write java script");
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
-        .expect("make java script executable");
+    link_program_to_stand_in(&service, "java", "java-records-its-start.sh");
     checkout.link("shared", ".git");
     checkout.link("shared2", "../outside");
     let path = std::env::join_paths(std::iter::once(service.join("bin")).chain(
