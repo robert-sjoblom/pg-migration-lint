@@ -55,6 +55,15 @@
 #      follow, gives no version at all instead of a wrong one. A version
 #      with a pre-release or build suffix names no release and fails too.
 #
+#  10. when the checkout of the action holds a release-checksums.txt for the
+#      release being installed, the tarball, and the JAR with `bridge`, are
+#      verified against the hashes in that file and the release's .sha256
+#      assets are neither needed nor downloaded, whatever they say; for any
+#      other release, and without the file, the .sha256 assets are used as
+#      before; one line of the log says which; a file that is there but not
+#      well formed fails the run before any `gh` call, whatever release is
+#      asked for.
+#
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 # Needs `cargo`, for `cargo metadata` only: nothing is built.
 #
@@ -66,6 +75,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../.." && pwd)"
 download_binary="$repo_root/scripts/download-binary.sh"
+release_checksums_library="$repo_root/scripts/release-checksums.sh"
 gh_stub="$script_dir/gh-stub.sh"
 
 if ! command -v jq >/dev/null; then
@@ -77,6 +87,10 @@ if ! command -v cargo >/dev/null; then
   echo "test-download-binary.sh needs cargo: it compares the version download-binary.sh reads from Cargo.toml with the one cargo metadata reports. Install cargo and run it again." >&2
   exit 1
 fi
+
+suite_scratch_root="$(mktemp -d)"
+trap 'rm -rf -- "$suite_scratch_root"' EXIT
+export TMPDIR="$suite_scratch_root"
 
 failures=0
 
@@ -179,7 +193,11 @@ MANIFEST
 # scenario's: by default one whose package version is 2.17.0. Prefix the
 # call with SCENARIO_ACTION_VERSION for another package version, or with
 # SCENARIO_ACTION_MANIFEST for a manifest file to copy instead (`absent`:
-# the checkout has no Cargo.toml). The script is started the way action.yml
+# the checkout has no Cargo.toml). The checkout has no release-checksums.txt
+# unless the call is prefixed with SCENARIO_CHECKSUMS, the file to copy
+# there (`directory`: a directory of that name instead; `dangling-symlink`:
+# a symbolic link of that name to a file that does not exist). The script is
+# started the way action.yml
 # starts it, through $GITHUB_ACTION_PATH, from a working directory outside
 # the checkout.
 #
@@ -211,6 +229,13 @@ run_scenario() {
   local action_checkout="$SANDBOX/action"
   mkdir -p "$action_checkout/scripts"
   cp "$download_binary" "$action_checkout/scripts/download-binary.sh"
+  cp "$release_checksums_library" "$action_checkout/scripts/release-checksums.sh"
+  case "${SCENARIO_CHECKSUMS-}" in
+    "") ;;
+    directory) mkdir "$action_checkout/release-checksums.txt" ;;
+    dangling-symlink) ln -s "no-such-file" "$action_checkout/release-checksums.txt" ;;
+    *) cp "$SCENARIO_CHECKSUMS" "$action_checkout/release-checksums.txt" ;;
+  esac
   case "${SCENARIO_ACTION_MANIFEST-}" in
     absent) ;;
     "") manifest_with_package_version "${SCENARIO_ACTION_VERSION-2.17.0}" > "$action_checkout/Cargo.toml" ;;
@@ -235,6 +260,8 @@ run_scenario() {
   set +e
   (
   cd "$consumer_workspace"
+  # The child shell expands GITHUB_ACTION_PATH, as the action's run step does.
+  # shellcheck disable=SC2016
   PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GITHUB_ACTION_PATH="$action_checkout" \
     GH_STUB_LOG="$GH_LOG" \
@@ -828,10 +855,11 @@ assert_contains "$SANDBOX/stderr.log" "ERROR: sha256sum is not installed or not 
 assert_stopped_before_any_gh_call
 
 readonly commit_sha_ref="177bf30c259b67837a30ce9d0ac741df6f763d6b"
-readonly releases_with_a_newer_one="$(releases_response \
+releases_with_a_newer_one="$(releases_response \
   "$(release_entry v9.9.9)" \
   "$(release_entry v2.17.0)" \
   "$(release_entry v2.16.2)")"
+readonly releases_with_a_newer_one
 
 echo
 echo "Scenario AA: ACTION_REF is a commit SHA and version is v2.16.2; newer releases exist"
@@ -953,17 +981,19 @@ for malformed_version in "${malformed_versions[@]}"; do
   fi
 done
 
-readonly releases_of_three_majors="$(releases_response \
+releases_of_three_majors="$(releases_response \
   "$(release_entry v4.0.0)" \
   "$(release_entry v3.0.2)" \
   "$(release_entry v3.0.0)" \
   "$(release_entry v30.1.0)" \
   "$(release_entry v2.17.0)")"
-readonly releases_with_a_newer_v3_minor="$(releases_response \
+readonly releases_of_three_majors
+releases_with_a_newer_v3_minor="$(releases_response \
   "$(release_entry v4.0.0)" \
   "$(release_entry v3.2.0)" \
   "$(release_entry v3.1.2)" \
   "$(release_entry v3.0.0)")"
+readonly releases_with_a_newer_v3_minor
 
 echo
 echo "Scenario AK: ACTION_REF is a commit SHA whose Cargo.toml says 3.0.0; newer v3 and v4 releases exist"
@@ -1508,8 +1538,8 @@ done
 for missing_tool in sort grep; do
   echo
   echo "Scenario BE: $missing_tool is not installed"
-  other_tool=grep
-  [[ "$missing_tool" == grep ]] && other_tool=sort
+  other_tool="grep"
+  [[ "$missing_tool" == grep ]] && other_tool="sort"
   path_without_tool="$(directory_with_only env bash tar sha256sum "$other_tool")"
   ln -s "$gh_stub" "$path_without_tool/gh"
   SCENARIO_PATH="$path_without_tool" run_scenario "v2.16.2" "match"
@@ -1813,6 +1843,463 @@ if [[ "$RUN_EXIT" -eq 0 && -f "$BRIDGE_JAR" && "$(cat "$BRIDGE_JAR")" == "stale-
   pass "leaves the earlier step's JAR as it is"
 else
   fail "leaves the earlier step's JAR as it is (exit $RUN_EXIT)"
+fi
+
+# Prints the SHA-256 of the named release asset as the gh stub serves it.
+stub_asset_hash() {
+  local asset="$1" dir line
+  dir="$(mktemp -d)"
+  GH_STUB_LOG="$dir/gh.log" GH_STUB_KNOWN_TAGS="v3.0.0" GH_STUB_SHA256_MODE="match" \
+    "$gh_stub" release download v3.0.0 --repo test-owner/test-repo --pattern "$asset" --dir "$dir/assets" --clobber
+  line="$(sha256sum < "$dir/assets/$asset")"
+  printf '%s\n' "${line%% *}"
+}
+
+readonly TARBALL_NAME="pg-migration-lint-x86_64-linux.tar.gz"
+readonly JAR_NAME="liquibase-bridge.jar"
+stub_tarball_hash="$(stub_asset_hash "$TARBALL_NAME")"
+stub_jar_hash="$(stub_asset_hash "$JAR_NAME")"
+another_hash="$(printf 'another file' | sha256sum)"
+another_hash="${another_hash%% *}"
+a_source_id="$(printf 'a source tree' | sha256sum)"
+a_source_id="${a_source_id%% *}"
+readonly stub_tarball_hash stub_jar_hash another_hash a_source_id
+
+# Prints the path of a new file holding the given lines.
+file_with_lines() {
+  local file
+  file="$(mktemp)"
+  printf '%s\n' "$@" > "$file"
+  printf '%s\n' "$file"
+}
+
+# Prints the path of a well-formed release-checksums.txt for the given
+# version, with the given hashes of the tarball and the JAR (by default the
+# hashes of the files the gh stub serves).
+checksums_file() {
+  local version="$1" tarball="${2-$stub_tarball_hash}" jar="${3-$stub_jar_hash}"
+  file_with_lines \
+    "# SHA-256 of the files of release v${version}." \
+    "version ${version}" \
+    "source ${a_source_id}" \
+    "run 4242" \
+    "${tarball}  ${TARBALL_NAME}" \
+    "${jar}  ${JAR_NAME}"
+}
+
+assert_verified_against_committed_checksums() {
+  local expected_tag="$1" expected_downloads="${2-1}"
+
+  if [[ "$RUN_EXIT" -eq 0 ]]; then
+    pass "script exits 0"
+  else
+    fail "script exits 0 (got $RUN_EXIT)"
+    sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
+  fi
+
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $TARBALL_NAME --dir $INSTALL_DIR --clobber" \
+    "downloads the tarball of $expected_tag"
+  assert_not_contains "$GH_LOG" ".sha256 --dir" \
+    "downloads no .sha256 asset"
+
+  if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq "$expected_downloads" ]]; then
+    pass "downloads $expected_downloads asset(s) and nothing else"
+  else
+    fail "downloads $expected_downloads asset(s) and nothing else"
+    sed 's/^/    gh log: /' "$GH_LOG"
+  fi
+
+  assert_contains "$SANDBOX/stdout.log" "pg-migration-lint: release $expected_tag is verified against the SHA-256 values committed in release-checksums.txt at the action's ref." \
+    "says the checksums come from the action's own commit"
+  assert_not_contains "$SANDBOX/stdout.log" "its own .sha256 assets" \
+    "does not say the checksums come from the release"
+
+  if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+    pass "extracted binary exists and is executable"
+  else
+    fail "extracted binary exists and is executable (not found or not +x at $INSTALL_DIR/pg-migration-lint)"
+  fi
+
+  assert_contains "$GITHUB_PATH_FILE" "$INSTALL_DIR" \
+    "adds the install directory to \$GITHUB_PATH"
+}
+
+assert_says_checksums_come_from_release() {
+  local expected_tag="$1" reason="$2"
+
+  assert_contains "$SANDBOX/stdout.log" "pg-migration-lint: release $expected_tag is verified against its own .sha256 assets: $reason" \
+    "says the checksums come from the release, and why"
+  assert_not_contains "$SANDBOX/stdout.log" "committed in release-checksums.txt" \
+    "does not say the checksums come from the action's own commit"
+}
+
+echo
+echo "Scenario DA: ACTION_REF is a commit SHA whose Cargo.toml and release-checksums.txt name 3.0.0; the release's .sha256 holds another hash"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "mismatch"
+
+assert_verified_against_committed_checksums "v3.0.0"
+assert_not_contains "$GH_LOG" "gh api" \
+  "does not list releases"
+
+echo
+echo "Scenario DB: ACTION_REF is a commit SHA of 3.0.0; the release's tarball is not the committed one, and the release's .sha256 matches the tarball"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$another_hash")" SCENARIO_STALE_BINARY=1 \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $TARBALL_NAME (release v3.0.0): the downloaded file has the SHA-256 $stub_tarball_hash, but release-checksums.txt at the action's ref records $another_hash for it." \
+  "names the hash of the download and the committed hash"
+assert_contains "$SANDBOX/stderr.log" "Refusing to install." \
+  "says it refuses to install"
+assert_contains "$SANDBOX/stderr.log" "the asset of the release was replaced after the release was made" \
+  "says what a mismatch with the committed hash can mean"
+assert_not_contains "$GH_LOG" ".sha256 --dir" \
+  "does not fall back to the release's .sha256"
+assert_failed_without_installing
+
+echo
+echo "Scenario DC: ACTION_REF is the exact release tag v3.0.0 and release-checksums.txt names 3.0.0; the release lists no .sha256"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" run_scenario "v3.0.0" "unlisted"
+
+assert_verified_against_committed_checksums "v3.0.0"
+assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
+  "prints no notice"
+
+echo
+echo "Scenario DD: ACTION_REF is v3 at the commit of 3.0.2, the newest v3 release; the release's .sha256 holds another hash"
+SCENARIO_ACTION_VERSION=3.0.2 SCENARIO_CHECKSUMS="$(checksums_file 3.0.2)" \
+  run_scenario "v3" "mismatch" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0)")"
+
+assert_verified_against_committed_checksums "v3.0.2"
+assert_contains "$GH_LOG" "gh api repos/test-owner/test-repo/releases?per_page=100 --paginate --jq" \
+  "lists the releases to find the newest v3"
+
+echo
+echo "Scenario DE: ACTION_REF is v3 at the commit of 3.0.0 and v3.0.2 is the newest v3 release"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$another_hash" "$another_hash")" \
+  run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0)")"
+
+assert_resolved_major_ref_to "v3.0.2"
+assert_says_checksums_come_from_release "v3.0.2" "release-checksums.txt at the action's ref is for v3.0.0, another release."
+
+echo
+echo "Scenario DF: ACTION_REF is v3 at the commit of 3.0.0, v3.0.2 is the newest v3 release and its .sha256 does not match"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "v3" "mismatch" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0)")"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $TARBALL_NAME (release v3.0.2). Refusing to install." \
+  "fails on the release's own .sha256, though the committed hash of 3.0.0 equals the tarball's"
+assert_failed_without_installing
+
+echo
+echo "Scenario DG: ACTION_REF is a branch whose Cargo.toml and release-checksums.txt name 3.0.0"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" run_scenario "main" "mismatch"
+
+assert_verified_against_committed_checksums "v3.0.0"
+assert_contains "$SANDBOX/stderr.log" "::notice::pg-migration-lint: the action ref 'main' resolves to the release that the Cargo.toml at that ref names, v3.0.0" \
+  "still prints the notice about the release a branch installs"
+
+echo
+assert_refused_as_no_release_commit() {
+  local ref="$1" names_the_release="${2-its Cargo.toml names}"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the action ref '$ref' is not the commit of a release whose files were built: $names_the_release v3.0.2, but its release-checksums.txt holds the checksums of v3.0.0." \
+    "says the ref is not the commit of a release with built files, and names both versions"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was installed." \
+    "says nothing was installed"
+  if [[ "$names_the_release" == "the tag names" ]]; then
+    assert_contains "$SANDBOX/stderr.log" "Release v3.0.2 was merged without built files, or its tag was moved: use another release. Pin the action to that release's tag or commit SHA or to a major version tag (vN), or set the action's 'version' input to a published release." \
+      "says the release has no built files and to use another one"
+    assert_not_contains "$SANDBOX/stderr.log" "Pin the action to a release tag (vX.Y.Z)" \
+      "does not tell a user who pinned a release tag to pin a release tag"
+  else
+    assert_contains "$SANDBOX/stderr.log" "Pin the action to a release tag (vX.Y.Z), to the commit SHA of one or to a major version tag (vN), or set the action's 'version' input to a published release." \
+      "says what to pin instead"
+  fi
+  assert_not_contains "$SANDBOX/stdout.log" "is verified against" \
+    "does not say the release is verified against anything"
+  assert_stopped_before_any_gh_call
+}
+
+echo "Scenario DH: ACTION_REF is the release branch: its Cargo.toml names 3.0.2 and its release-checksums.txt still 3.0.0; the release's .sha256 matches"
+SCENARIO_ACTION_VERSION=3.0.2 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$another_hash")" \
+  run_scenario "release-please--branches--main" "match"
+
+assert_refused_as_no_release_commit "release-please--branches--main"
+
+echo
+echo "Scenario DX: ACTION_REF is a commit SHA whose Cargo.toml names 3.0.2 and whose release-checksums.txt names 3.0.0 (a release merged without built files); the release's .sha256 matches"
+SCENARIO_ACTION_VERSION=3.0.2 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_refused_as_no_release_commit "0123456789abcdef0123456789abcdef01234567"
+
+echo
+echo "Scenario DZ: ACTION_REF is the exact release tag v3.0.2 and its release-checksums.txt names 3.0.0 (a release merged without built files); the release's .sha256 matches"
+SCENARIO_ACTION_VERSION=3.0.2 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" run_scenario "v3.0.2" "match"
+
+assert_refused_as_no_release_commit "v3.0.2" "the tag names"
+
+echo
+echo "Scenario DY: ACTION_REF is a commit SHA whose Cargo.toml names 3.0.2 and whose release-checksums.txt names 3.0.0; version names 3.0.0"
+SCENARIO_VERSION=3.0.0 SCENARIO_ACTION_VERSION=3.0.2 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "mismatch"
+
+assert_verified_against_committed_checksums "v3.0.0"
+
+echo
+echo "Scenario DI: version names 3.0.2 and release-checksums.txt names 3.0.0; ACTION_REF is a commit SHA of 3.0.0"
+SCENARIO_VERSION=v3.0.2 SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$another_hash")" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_installed_exactly "v3.0.2"
+assert_says_checksums_come_from_release "v3.0.2" "release-checksums.txt at the action's ref is for v3.0.0, another release."
+
+echo
+echo "Scenario DJ: version names 3.0.0, the release that release-checksums.txt names; ACTION_REF is v3 and v3.0.2 exists"
+SCENARIO_VERSION=3.0.0 SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "v3" "mismatch" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2)" \
+  "$(release_entry v3.0.0)")"
+
+assert_verified_against_committed_checksums "v3.0.0"
+assert_not_contains "$GH_LOG" "v3.0.2" \
+  "does not touch the newer release"
+
+echo
+echo "Scenario DK: the checkout has no release-checksums.txt (every commit before the first release that has one)"
+SCENARIO_ACTION_VERSION=3.0.0 run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_installed_without_listing_releases "v3.0.0"
+assert_says_checksums_come_from_release "v3.0.0" "the action's ref has no release-checksums.txt."
+
+echo
+echo "Scenario DL: no release-checksums.txt and the release's .sha256 does not match"
+SCENARIO_ACTION_VERSION=3.0.0 run_scenario "0123456789abcdef0123456789abcdef01234567" "mismatch"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $TARBALL_NAME (release v3.0.0). Refusing to install." \
+  "fails on the release's own .sha256"
+assert_failed_without_installing
+
+echo
+echo "Scenario DM: bridge is true; release-checksums.txt names 3.0.0 and both files match it; the release lists no .sha256 for either"
+SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "unlisted"
+
+assert_verified_against_committed_checksums "v3.0.0" 2
+assert_contains "$GH_LOG" "gh release download v3.0.0 --repo test-owner/test-repo --pattern $JAR_NAME --dir $(dirname "$BRIDGE_JAR") --clobber" \
+  "downloads the bridge JAR of v3.0.0"
+if [[ -f "$BRIDGE_JAR" && "$(cat "$BRIDGE_JAR")" == "fake-jar-contents" ]]; then
+  pass "the bridge JAR of the release is installed"
+else
+  fail "the bridge JAR of the release is installed (not found, or other contents, at $BRIDGE_JAR)"
+fi
+if [[ "$(cat "$GITHUB_ENV_FILE")" == "PG_MIGRATION_LINT_BRIDGE_JAR=$BRIDGE_JAR" ]]; then
+  pass "writes the JAR's path to \$GITHUB_ENV as PG_MIGRATION_LINT_BRIDGE_JAR, and nothing else"
+else
+  fail "writes the JAR's path to \$GITHUB_ENV as PG_MIGRATION_LINT_BRIDGE_JAR, and nothing else"
+fi
+
+echo
+echo "Scenario DN: bridge is true; the release's JAR is not the committed one, and the release's .sha256 matches the JAR"
+SCENARIO_BRIDGE=true SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$stub_tarball_hash" "$another_hash")" \
+  SCENARIO_JAR_SHA256_MODE=match SCENARIO_STALE_JAR=1 \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $JAR_NAME (release v3.0.0): the downloaded file has the SHA-256 $stub_jar_hash, but release-checksums.txt at the action's ref records $another_hash for it." \
+  "names the hash of the downloaded JAR and the committed hash"
+assert_not_contains "$GH_LOG" ".sha256 --dir" \
+  "does not fall back to the release's .sha256"
+assert_failed_without_installing
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario DO: bridge is false; the committed hash of the JAR is not the release's JAR's"
+SCENARIO_BRIDGE=false SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0 "$stub_tarball_hash" "$another_hash")" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_verified_against_committed_checksums "v3.0.0"
+assert_not_contains "$GH_LOG" "--pattern $JAR_NAME" \
+  "does not download the JAR"
+
+echo
+echo "Scenario DP: release-checksums.txt names 3.0.0 and the release has no tarball (yet)"
+SCENARIO_TARBALL_MODE=unlisted SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "unlisted"
+
+assert_contains "$SANDBOX/stderr.log" "release v3.0.0 of test-owner/test-repo has no $TARBALL_NAME asset." \
+  "says the release has no tarball"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+# Writes to the given file a release-checksums.txt that is well formed but
+# for the named fault.
+malformed_checksums_case() {
+  local version_line="version 3.0.0" source_line="source $a_source_id" run_line="run 4242"
+  local tarball_line="$stub_tarball_hash  $TARBALL_NAME" jar_line="$stub_jar_hash  $JAR_NAME"
+
+  case "$1" in
+    "an empty file") : > "$2" ;;
+    "no version line") printf '%s\n' "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "no source line") printf '%s\n' "$version_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "no run line") printf '%s\n' "$version_line" "$source_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "no line for the tarball") printf '%s\n' "$version_line" "$source_line" "$run_line" "$jar_line" > "$2" ;;
+    "no line for the JAR") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" > "$2" ;;
+    "two version lines") printf '%s\n' "$version_line" "version 3.0.2" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "two run lines") printf '%s\n' "$version_line" "$source_line" "$run_line" "run 4343" "$tarball_line" "$jar_line" > "$2" ;;
+    "two lines for the tarball") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$another_hash  $TARBALL_NAME" "$jar_line" > "$2" ;;
+    "a version with a v") printf '%s\n' "version v3.0.0" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "a version with a pre-release suffix") printf '%s\n' "version 3.0.0-rc.1" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "a version with a digit that is not ASCII") printf '%s\n' "version ٣.0.0" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "a run id with a leading zero") printf '%s\n' "$version_line" "$source_line" "run 04242" "$tarball_line" "$jar_line" > "$2" ;;
+    "a run id that is no number") printf '%s\n' "$version_line" "$source_line" "run 42a2" "$tarball_line" "$jar_line" > "$2" ;;
+    "a hash in upper case") printf '%s\n' "$version_line" "$source_line" "$run_line" "${stub_tarball_hash^^}  $TARBALL_NAME" "$jar_line" > "$2" ;;
+    "a hash that lacks its last digit") printf '%s\n' "$version_line" "$source_line" "$run_line" "${stub_tarball_hash%?}  $TARBALL_NAME" "$jar_line" > "$2" ;;
+    "a NUL byte inside a hash")
+      printf '%s\n' "$version_line" "$source_line" "$run_line" > "$2"
+      printf '%s\0%s  %s\n' "${stub_tarball_hash:0:32}" "${stub_tarball_hash:32}" "$TARBALL_NAME" >> "$2"
+      printf '%s\n' "$jar_line" >> "$2"
+      ;;
+    "one space between hash and name") printf '%s\n' "$version_line" "$source_line" "$run_line" "$stub_tarball_hash $TARBALL_NAME" "$jar_line" > "$2" ;;
+    "the hash of another file as well") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" "$another_hash  pg-migration-lint" > "$2" ;;
+    "a line of another shape") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" "SHA256 ($TARBALL_NAME) = $stub_tarball_hash" > "$2" ;;
+    "a blank line") printf '%s\n' "$version_line" "" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "CRLF line ends") printf '%s\r\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "a carriage return at the end of a comment line") printf '%s\n' $'# a comment\r' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "a carriage return inside a comment line") printf '%s\n' $'# a comment\rversion 3.0.2' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
+    "no newline after the last line")
+      printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" > "$2"
+      printf '%s' "$jar_line" >> "$2"
+      ;;
+    "more lines than a checksums file has")
+      printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2"
+      for _ in {1..40}; do echo "# padding" >> "$2"; done
+      ;;
+    *) echo "malformed_checksums_case: unknown case: $1" >&2; exit 99 ;;
+  esac
+}
+
+for malformed in "an empty file" "no version line" "no source line" "no run line" "no line for the tarball" "no line for the JAR" \
+  "two version lines" "two run lines" "two lines for the tarball" "a version with a v" "a version with a pre-release suffix" \
+  "a version with a digit that is not ASCII" "a run id with a leading zero" "a run id that is no number" \
+  "a hash in upper case" "a hash that lacks its last digit" "a NUL byte inside a hash" "one space between hash and name" \
+  "the hash of another file as well" "a line of another shape" "a blank line" "CRLF line ends" \
+  "a carriage return at the end of a comment line" "a carriage return inside a comment line" \
+  "no newline after the last line" "more lines than a checksums file has"; do
+  echo
+  echo "Scenario DQ: release-checksums.txt is malformed ($malformed); the release's .sha256 matches"
+  malformed_file="$(mktemp)"
+  malformed_checksums_case "$malformed" "$malformed_file"
+  SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$malformed_file" \
+    run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: release-checksums.txt at the action's ref cannot be read as the checksums of a release:" \
+    "says the checksums file cannot be read"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was installed." \
+    "says nothing was installed"
+  assert_stopped_before_any_gh_call
+  case "$malformed" in
+    "a NUL byte inside a hash") expected_reason="of a release: it holds a NUL byte." ;;
+    "no newline after the last line") expected_reason="of a release: line 5, the last, is not ended by a newline." ;;
+    "a version with a digit that is not ASCII") expected_reason="of a release: line 1 names a version that is not a plain X.Y.Z release version." ;;
+    "no run line") expected_reason="of a release: it has no run line." ;;
+    "CRLF line ends" | "a carriage return at the end of a comment line" | "a carriage return inside a comment line")
+      expected_reason="of a release: line 1 holds a carriage return." ;;
+    "two run lines") expected_reason="of a release: line 4 is a second run line." ;;
+    "a run id with a leading zero" | "a run id that is no number") expected_reason="of a release: line 3 is not a comment, a version line, a source line, a run line or a SHA-256 line as sha256sum writes it." ;;
+    *) expected_reason="" ;;
+  esac
+  if [[ -n "$expected_reason" ]]; then
+    assert_contains "$SANDBOX/stderr.log" "$expected_reason" "gives the reason"
+  fi
+done
+
+echo
+echo "Scenario DR: release-checksums.txt is malformed and version names another release, which the file would not be used for"
+SCENARIO_VERSION=v3.0.2 SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(file_with_lines "version 3.0.0")" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: release-checksums.txt at the action's ref cannot be read as the checksums of a release: it has no source line." \
+  "says what the file lacks"
+assert_stopped_before_any_gh_call
+
+echo
+echo "Scenario DS: release-checksums.txt is a directory"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS=directory run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: release-checksums.txt at the action's ref cannot be read as the checksums of a release: it is not a readable regular file." \
+  "says the file is no regular file"
+assert_stopped_before_any_gh_call
+
+echo
+echo "Scenario DT: bridge is true, release-checksums.txt is malformed and the bridge directory already holds a JAR"
+SCENARIO_BRIDGE=true SCENARIO_STALE_JAR=1 SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(file_with_lines "version 3.0.0")" \
+  SCENARIO_JAR_SHA256_MODE=match run_scenario "v3.0.0" "match"
+
+assert_stopped_before_any_gh_call
+assert_no_bridge_jar_handed_over
+
+echo
+echo "Scenario DW: release-checksums.txt is a symbolic link to a file that does not exist"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS=dangling-symlink run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: release-checksums.txt at the action's ref cannot be read as the checksums of a release: it is not a readable regular file." \
+  "says the file is no regular file, and does not take the link for a missing file"
+assert_stopped_before_any_gh_call
+
+echo
+echo "Scenario DU: release-checksums.txt has its lines in another order, with comments"
+unordered_file="$(mktemp)"
+printf '%s\n' "$stub_jar_hash  $JAR_NAME" "# a comment" "source $a_source_id" "$stub_tarball_hash  $TARBALL_NAME" "#" "run 4242" "version 3.0.0" > "$unordered_file"
+SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$unordered_file" run_scenario "v3.0.0" "mismatch"
+
+assert_verified_against_committed_checksums "v3.0.0"
+
+echo
+echo "Scenario DV: a release-checksums.txt that the library prints is read back with the same values"
+printed_checksums_are_read_back() (
+  # shellcheck source=scripts/release-checksums.sh
+  source "$release_checksums_library"
+  printed_file="$(mktemp)"
+  print_release_checksums "3.1.2" "$a_source_id" "4242" "$stub_tarball_hash" "$stub_jar_hash" > "$printed_file" \
+    && read_release_checksums "$printed_file" \
+    && [[ "$RELEASE_CHECKSUMS_VERSION" == "3.1.2" && "$RELEASE_CHECKSUMS_SOURCE" == "$a_source_id" && "$RELEASE_CHECKSUMS_RUN_ID" == "4242" ]] \
+    && [[ "$RELEASE_CHECKSUMS_ARCHIVE_HASH" == "$stub_tarball_hash" && "$RELEASE_CHECKSUMS_JAR_HASH" == "$stub_jar_hash" ]] \
+    && [[ "$(grep -c "^$stub_tarball_hash  $TARBALL_NAME\$" "$printed_file")" -eq 1 ]] \
+    && [[ "$(grep -c "^$stub_jar_hash  $JAR_NAME\$" "$printed_file")" -eq 1 ]]
+)
+printer_refuses() (
+  # shellcheck source=scripts/release-checksums.sh
+  source "$release_checksums_library"
+  [[ -z "$(print_release_checksums "$@" || true)" ]] && ! print_release_checksums "$@" > /dev/null
+)
+
+if printed_checksums_are_read_back; then
+  pass "the reader gives the values that were printed, and the hash lines are the ones sha256sum writes"
+else
+  fail "the reader gives the values that were printed, and the hash lines are the ones sha256sum writes"
+fi
+if printer_refuses "v3.1.2" "$a_source_id" "4242" "$stub_tarball_hash" "$stub_jar_hash"; then
+  pass "prints nothing for a version with a v"
+else
+  fail "prints nothing for a version with a v"
+fi
+if printer_refuses "3.1.2" "$a_source_id" "4242" "${stub_tarball_hash^^}" "$stub_jar_hash"; then
+  pass "prints nothing for a hash in upper case"
+else
+  fail "prints nothing for a hash in upper case"
+fi
+if printer_refuses "3.1.2" "$a_source_id" "run-4242" "$stub_tarball_hash" "$stub_jar_hash"; then
+  pass "prints nothing for a run id that is no number"
+else
+  fail "prints nothing for a run id that is no number"
 fi
 
 echo

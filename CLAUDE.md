@@ -331,6 +331,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 ## Key Files Reference
 
 - **Specification**: `SPEC.md` - Complete rule definitions, input formats, output formats
+- **Releases**: `RELEASING.md` - How a release is made. `.github/workflows/prepare-release.yml`, started by hand, builds the release files in the release pull request and commits their SHA-256 as `release-checksums.txt`; `.github/workflows/release-please.yml` builds nothing: on a push it sets the pull request's `release-checksums` status and, after the merge, publishes those files (format and reader: `scripts/release-checksums.sh`; the workflows' steps: `scripts/release/`, tested by `scripts/tests/test-release-scripts.sh`). `scripts/download-binary.sh`, the Action's installer, verifies against that file (`scripts/tests/test-download-binary.sh`). Never write `release-checksums.txt` by hand
 
 These documents are the source of truth for behavior and architecture. When implementing, refer to:
 - `SPEC.md` for "what" (requirements, rule behavior)

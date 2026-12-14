@@ -85,7 +85,7 @@ The tool uses a two-tier approach for Liquibase XML processing (JRE required):
 
 1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Requires a JRE. Where the JAR comes from depends on how you run the linter:
 
-   - **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against the release's `liquibase-bridge.jar.sha256`, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
+   - **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against its SHA-256, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
    - **Anywhere else**, download `liquibase-bridge.jar` from the [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) your binary came from and place it at the configured `bridge_jar_path`. From v3.0.0 on a release also has `liquibase-bridge.jar.sha256`: run `sha256sum -c liquibase-bridge.jar.sha256` next to the JAR to check the download.
 
 2. **`liquibase update-sql` (secondary)** -- If the bridge JAR is unavailable but the Liquibase binary is on the PATH, the tool invokes `liquibase update-sql` for less structured but functional output.

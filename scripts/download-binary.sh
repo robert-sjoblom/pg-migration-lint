@@ -74,6 +74,12 @@
 #                      vX.Y.Z only), is an error before any `gh` call. Read
 #                      only for a ref that is neither a release tag nor a
 #                      major-version tag, and only without BINARY_VERSION.
+#   release-checksums.sh  The library next to this script, which reads
+#                      release-checksums.txt (see "Checksum verification").
+#
+# Optional file:
+#   ../release-checksums.txt  The SHA-256 of the files of one release, in the
+#                      action's own checkout. See "Checksum verification".
 #
 # Optional environment:
 #   BINARY_VERSION            The action's `version` input: the release whose
@@ -99,17 +105,53 @@
 #                             `mktemp -d` when unset (e.g. under manual
 #                             testing outside a real runner).
 #
-# Checksum verification: .github/workflows/release-please.yml publishes a
-# `.sha256` asset alongside pg-migration-lint-x86_64-linux.tar.gz. Nothing is
-# installed from an archive that was not verified against it: a release
-# without the `.sha256` in its asset list is an error, and so is a `.sha256`
-# that cannot be downloaded or does not start with a SHA-256 hash, the format
-# `sha256sum` writes. Only that hash is read from the file. It is checked
-# against the downloaded archive itself, whatever file name the `.sha256`
-# gives, so a `.sha256` that describes another file verifies nothing.
-# The checksum guards against a corrupted or mismatched download, not against
-# a compromised release: whoever can replace the archive can replace its
-# `.sha256` too.
+# Checksum verification: nothing is installed from a file that was not
+# verified against a SHA-256 hash, and the hash comes from one of two places.
+# One line of the log says which.
+#
+#   The action's own commit. release-checksums.txt in the action's checkout
+#   records the hashes of the files of one release, and names its version
+#   (scripts/release-checksums.sh has the format;
+#   .github/workflows/prepare-release.yml commits the file in the release
+#   pull request, before the files are published). When the release this run
+#   installs is that version, the archive, and the bridge JAR when it is
+#   asked for, are verified against the hashes in the file, and against
+#   nothing else: the release's `.sha256` assets are not downloaded and need
+#   not exist, as they could only repeat the committed hash or contradict
+#   it, and a file that contradicts the committed hash is refused either
+#   way. This is the case for the commit of a release tag, by SHA or by tag,
+#   for every commit after it up to the next release commit, and for a `vN`
+#   ref while its own release is the newest of its major. A commit SHA pin
+#   therefore fixes the bytes of the binary and of the JAR along with the
+#   action's code: a release asset replaced later no longer has the
+#   committed hash, and the run fails.
+#
+#   Neither. A commit SHA or a branch whose Cargo.toml names one release,
+#   or an exact release tag, while the commit's release-checksums.txt holds
+#   the checksums of another release, is not the commit of a release whose
+#   files were built: it is the release pull request's branch, or a release
+#   merged without its files. With no `version` input the run fails there,
+#   before anything is looked up. A `vN` ref is not judged this way.
+#
+#   The release. In any other case the hash is the one in the release's
+#   `.sha256` asset, which .github/workflows/release-please.yml publishes
+#   alongside each file: when the action's checkout has no
+#   release-checksums.txt (every commit before v3.0.0), when a `vN` ref
+#   resolves to a release newer than the commit the tag is on (the minutes
+#   between a release and the move of its major tag), and when the
+#   `version` input names another release. A release without the `.sha256` in its asset list is then
+#   an error, and so is a `.sha256` that cannot be downloaded or does not
+#   start with a SHA-256 hash, the format `sha256sum` writes. Only that hash
+#   is read from the file. It is checked against the downloaded file itself,
+#   whatever file name the `.sha256` gives, so a `.sha256` that describes
+#   another file verifies nothing. This hash guards against a corrupted or
+#   mismatched download, not against a compromised release: whoever can
+#   replace the archive can replace its `.sha256` too.
+#
+# A release-checksums.txt that is there but is not well formed is an error
+# before any `gh` call, whatever release the run would install: the run never
+# falls back to the release's `.sha256` because the committed file could not
+# be read.
 # Releases before v2.16.0 have no `.sha256`. No ref leads this script to one:
 # a major-version ref such as `v2` only resolves to a release that has both
 # assets, BINARY_VERSION and the Cargo.toml of a branch or commit SHA ref
@@ -119,8 +161,9 @@
 # Bridge JAR: with INSTALL_BRIDGE=true the script downloads
 # liquibase-bridge.jar from the release it installs the binary from, never
 # from another one, into a directory of its own that is not on PATH, and
-# verifies it against the release's liquibase-bridge.jar.sha256 exactly as it
-# verifies the archive. It then appends
+# verifies it exactly as it verifies the archive: against the hash in
+# release-checksums.txt when that file is for the release, against the
+# release's liquibase-bridge.jar.sha256 otherwise. It then appends
 # `PG_MIGRATION_LINT_BRIDGE_JAR=<path of the JAR>` to $GITHUB_ENV, which the
 # linter reads as the default of `liquibase.bridge_jar_path`, so the
 # consumer's config needs no path. v3.0.0 is the first release with a
@@ -155,7 +198,17 @@
 
 set -euo pipefail
 
-readonly ASSET_PATTERN='pg-migration-lint-x86_64-linux.tar.gz'
+# Without `dirname`, so that the check for the tools the script needs, below,
+# is what reports a PATH that lacks them.
+case "${BASH_SOURCE[0]}" in
+  */*) readonly SCRIPT_DIR="${BASH_SOURCE[0]%/*}" ;;
+  *) readonly SCRIPT_DIR="." ;;
+esac
+
+# shellcheck source=scripts/release-checksums.sh
+source "${SCRIPT_DIR}/release-checksums.sh"
+
+readonly ASSET_PATTERN="$RELEASE_ARCHIVE_ASSET"
 readonly ASSET_RUNNER_OS='Linux'
 readonly ASSET_RUNNER_ARCH='X64'
 readonly BINARY_NAME='pg-migration-lint'
@@ -166,7 +219,7 @@ readonly BINARY_VERSION_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+$'
 # so every release that the `version` input or the Cargo.toml of a branch or
 # commit SHA ref may name can be verified.
 readonly MINIMUM_BINARY_VERSION='v2.16.0'
-readonly BRIDGE_JAR_ASSET='liquibase-bridge.jar'
+readonly BRIDGE_JAR_ASSET="$RELEASE_BRIDGE_JAR_ASSET"
 readonly BRIDGE_JAR_VARIABLE='PG_MIGRATION_LINT_BRIDGE_JAR'
 # v3.0.0 is the first release with a .sha256 asset for the bridge JAR, and
 # the first whose binary reads BRIDGE_JAR_VARIABLE.
@@ -404,6 +457,38 @@ if [[ "$BRIDGE_REQUESTED" == true ]]; then
   rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
 fi
 
+readonly ACTION_CHECKSUMS="${SCRIPT_DIR}/../${RELEASE_CHECKSUMS_FILE_NAME}"
+
+# Before the release is chosen, so that a file that cannot be read stops the
+# run whatever release it would install, and before any `gh` call.
+committed_checksums_version=""
+if [[ -e "$ACTION_CHECKSUMS" || -L "$ACTION_CHECKSUMS" ]]; then
+  if ! read_release_checksums "$ACTION_CHECKSUMS"; then
+    echo "ERROR: ${RELEASE_CHECKSUMS_FILE_NAME} at the action's ref cannot be read as the checksums of a release: ${RELEASE_CHECKSUMS_ERROR}. Nothing was installed. The release workflow of ${ACTION_REPOSITORY} writes that file, so a release tag and the commit SHA of one always hold a readable one: pin the action to one of those, and report this to ${ACTION_REPOSITORY} if the ref is one already." >&2
+    exit 1
+  fi
+  committed_checksums_version="$RELEASE_CHECKSUMS_VERSION"
+fi
+readonly committed_checksums_version
+
+# A release commit holds the checksums of its own version, and so does every
+# commit up to the next one. A ref that names one release, by its tag or by
+# its Cargo.toml, at a commit whose checksums are of another is the release
+# pull request's branch before its files are built, or a release that was
+# merged without them: no files were ever published for the release it
+# names, and the release's own .sha256 would be the only thing to verify
+# against. A commit without the file predates committed checksums and is
+# verified as it always was. A major version tag is not judged here: it
+# follows the newest release, which its commit need not be.
+refuse_ref_whose_checksums_are_of_another_release() {
+  local names_the_release="$1" what_to_do="$2"
+
+  if [[ -n "$committed_checksums_version" && "v${committed_checksums_version}" != "$tag" ]]; then
+    echo "ERROR: the action ref '${ACTION_REF}' is not the commit of a release whose files were built: ${names_the_release} ${tag}, but its ${RELEASE_CHECKSUMS_FILE_NAME} holds the checksums of v${committed_checksums_version}. Nothing was installed. ${what_to_do}" >&2
+    exit 1
+  fi
+}
+
 if [[ -n "${BINARY_VERSION:-}" ]]; then
   tag="$(release_tag_for_version "$BINARY_VERSION")"
   readonly CHOOSE_ANOTHER_RELEASE="set the action's 'version' input to a release that has the asset"
@@ -411,6 +496,10 @@ if [[ -n "${BINARY_VERSION:-}" ]]; then
   readonly RELEASE_MAY_NOT_BE_PUBLISHED_YET=""
 elif [[ "$(kind_of_ref "$ACTION_REF")" != other ]]; then
   tag="$(resolve_tag "$ACTION_REPOSITORY" "$ACTION_REF")"
+  if [[ "$(kind_of_ref "$ACTION_REF")" == release_tag ]]; then
+    refuse_ref_whose_checksums_are_of_another_release "the tag names" \
+      "Release ${tag} was merged without built files, or its tag was moved: use another release. Pin the action to that release's tag or commit SHA or to a major version tag (vN), or set the action's 'version' input to a published release."
+  fi
   readonly CHOOSE_ANOTHER_RELEASE="pin the action to a release that has the asset"
   readonly TAG_SOURCE=""
   readonly RELEASE_MAY_NOT_BE_PUBLISHED_YET=""
@@ -422,6 +511,8 @@ else
   # release only after that commit is merged, and its own release branch
   # carries the bumped version before that.
   readonly RELEASE_MAY_NOT_BE_PUBLISHED_YET=" A release is published shortly after its release commit is merged, and gets its assets a few minutes later: if the ref is the release commit of ${tag}, or a commit soon after it, run the job again. If the ref is a commit whose version was bumped without a release, set the action's 'version' input to the release to install."
+  refuse_ref_whose_checksums_are_of_another_release "its Cargo.toml names" \
+    "Pin the action to a release tag (vX.Y.Z), to the commit SHA of one or to a major version tag (vN), or set the action's 'version' input to a published release."
 fi
 
 if [[ "$BRIDGE_REQUESTED" == true ]] && ! is_at_least "$tag" "$MINIMUM_BRIDGE_VERSION"; then
@@ -440,16 +531,51 @@ release_has_asset() {
   grep -Fxq -- "$1" <<<"$release_assets"
 }
 
+if [[ "v${committed_checksums_version}" == "$tag" ]]; then
+  readonly COMMITTED_ARCHIVE_HASH="$RELEASE_CHECKSUMS_ARCHIVE_HASH"
+  readonly COMMITTED_BRIDGE_JAR_HASH="$RELEASE_CHECKSUMS_JAR_HASH"
+  echo "${BINARY_NAME}: release ${tag} is verified against the SHA-256 values committed in ${RELEASE_CHECKSUMS_FILE_NAME} at the action's ref."
+else
+  readonly COMMITTED_ARCHIVE_HASH=""
+  readonly COMMITTED_BRIDGE_JAR_HASH=""
+  if [[ -n "$committed_checksums_version" ]]; then
+    echo "${BINARY_NAME}: release ${tag} is verified against its own .sha256 assets: ${RELEASE_CHECKSUMS_FILE_NAME} at the action's ref is for v${committed_checksums_version}, another release."
+  else
+    echo "${BINARY_NAME}: release ${tag} is verified against its own .sha256 assets: the action's ref has no ${RELEASE_CHECKSUMS_FILE_NAME}."
+  fi
+fi
+
 # Downloads the named asset of the release into the given directory and
-# verifies it against the hash in the release's `<asset>.sha256`. Fails,
-# having said why, unless the file now in the directory has that hash.
+# verifies it: against the given committed hash, or, when that is empty,
+# against the hash in the release's `<asset>.sha256`. Fails, having said why,
+# unless the file now in the directory has that hash.
 download_verified_asset() {
-  local asset="$1" dir="$2" expected_hash=""
+  local asset="$1" dir="$2" committed_hash="$3" expected_hash="" actual_hash=""
   local checksum_asset="${asset}.sha256"
 
   if ! release_has_asset "$asset"; then
     echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${asset} asset. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
     return 1
+  fi
+  if [[ -n "$committed_hash" ]]; then
+    if ! gh release download "$tag" \
+      --repo "$ACTION_REPOSITORY" \
+      --pattern "$asset" \
+      --dir "$dir" \
+      --clobber; then
+      echo "ERROR: could not download ${asset} from release ${tag} of ${ACTION_REPOSITORY}." >&2
+      return 1
+    fi
+    if ! actual_hash="$(sha256_of_file "$dir/$asset")"; then
+      echo "ERROR: could not compute the SHA-256 of the downloaded ${asset} (release ${tag}), so it cannot be verified. Refusing to install." >&2
+      return 1
+    fi
+    if [[ "$actual_hash" != "$committed_hash" ]]; then
+      echo "ERROR: checksum verification failed for ${asset} (release ${tag}): the downloaded file has the SHA-256 ${actual_hash}, but ${RELEASE_CHECKSUMS_FILE_NAME} at the action's ref records ${committed_hash} for it. That file was committed when ${tag} was built, so either the download was damaged or the asset of the release was replaced after the release was made. Refusing to install. Run the job again; if it fails the same way, do not install this release by other means, and report it to ${ACTION_REPOSITORY}." >&2
+      return 1
+    fi
+    echo "${asset}: OK (SHA-256 ${actual_hash}, as committed)"
+    return 0
   fi
   if ! release_has_asset "$checksum_asset"; then
     echo "ERROR: release ${tag} of ${ACTION_REPOSITORY} has no ${checksum_asset} asset, so ${asset} cannot be verified. Refusing to install without verification. A release gets its assets a few minutes after it is published: if ${tag} was just released, run the job again, otherwise ${CHOOSE_ANOTHER_RELEASE}." >&2
@@ -488,10 +614,10 @@ install_dir="${scratch_dir}/pg-migration-lint-bin"
 mkdir -p "$install_dir"
 rm -rf -- "${install_dir:?}/$BINARY_NAME"
 
-download_verified_asset "$ASSET_PATTERN" "$install_dir" || exit 1
+download_verified_asset "$ASSET_PATTERN" "$install_dir" "$COMMITTED_ARCHIVE_HASH" || exit 1
 
 if [[ "$BRIDGE_REQUESTED" == true ]]; then
-  if ! download_verified_asset "$BRIDGE_JAR_ASSET" "$bridge_dir"; then
+  if ! download_verified_asset "$BRIDGE_JAR_ASSET" "$bridge_dir" "$COMMITTED_BRIDGE_JAR_HASH"; then
     rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
     echo "ERROR: the 'bridge' input of the ${BINARY_NAME} action is true, and the bridge JAR of release ${tag} could not be installed, so nothing was installed." >&2
     exit 1
