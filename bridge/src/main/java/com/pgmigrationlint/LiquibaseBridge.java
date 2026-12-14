@@ -6,6 +6,7 @@ import liquibase.GlobalConfiguration;
 import liquibase.Scope;
 import liquibase.change.Change;
 import liquibase.change.ChangeFactory;
+import liquibase.change.DbmsTargetedChange;
 import liquibase.change.core.CreateProcedureChange;
 import liquibase.change.core.CreateViewChange;
 import liquibase.change.core.ExecuteShellCommandChange;
@@ -18,7 +19,9 @@ import liquibase.changelog.ChangeSet;
 import liquibase.changelog.DatabaseChangeLog;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
+import liquibase.database.DatabaseList;
 import liquibase.database.OfflineConnection;
+import liquibase.exception.ValidationErrors;
 import liquibase.executor.ExecutorService;
 import liquibase.executor.LoggingExecutor;
 import liquibase.parser.ChangeLogParser;
@@ -31,17 +34,26 @@ import liquibase.sqlgenerator.SqlGeneratorFactory;
 import liquibase.statement.SqlStatement;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UnsupportedEncodingException;
 import java.io.Writer;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -91,10 +103,18 @@ import java.util.stream.Collectors;
  *
  * A change whose SQL the bridge does not have is left out with one line on
  * stderr that names it and its changeset: one that is never run, one whose
- * SQL is in a file the bridge does not read (fileNotReadBy), and one for
- * which Liquibase throws. The other changes of its changeset are emitted,
- * on the lines they would have had with it. A changeset left without any
- * SQL has no entry.
+ * rows are in a CSV file the bridge does not read (fileNotReadBy), and one
+ * for which Liquibase throws. The other changes of its changeset are
+ * emitted, on the lines they would have had with it. A changeset left
+ * without any SQL has no entry.
+ *
+ * A change whose SQL is in a file of its own (sqlFileNamedBy: a sqlFile, a
+ * createProcedure or createView with a path) is read by Liquibase through
+ * the accessor over the project's files (readingFilesThrough), and is an
+ * entry of its own, a SqlFileEntry: its sql_file names the file and its sql
+ * is laid out on the lines of that file. The changes of its changeset that
+ * are written in the changelog are entries before and after it, in the
+ * order Liquibase runs them (partsByFile).
  *
  * Exits 2 on an argument it does not know or that lacks its value, so that a
  * caller passing an option of a later release is told, not ignored. Exits 3
@@ -570,9 +590,11 @@ public class LiquibaseBridge {
                 // emitted.
                 List<Change> changes = changeSet.getChanges();
                 List<List<String>> statementsOfEachChange = new ArrayList<>();
+                List<Path> sqlFileOfEachChange = new ArrayList<>();
                 boolean hasSql = false;
                 for (Change change : changes) {
                     List<String> statementsOfChange = List.of();
+                    Path sqlFile = null;
                     String fileNotRead = fileNotReadBy(change);
                     if (isNeverRun(change)) {
                         warnOfSkipped(change, changeSet, NEVER_RUN);
@@ -583,17 +605,28 @@ public class LiquibaseBridge {
                             + ", so the SQL of the change is not known");
                     } else {
                         try {
-                            statementsOfChange = sqlOf(change, database);
+                            if (sqlFileNamedBy(change) == null) {
+                                statementsOfChange = sqlOf(change, database);
+                            } else if (isForTheDatabase(change, database)) {
+                                files.takeLastOpened();
+                                statementsOfChange = withoutLeadingCommentLines(readingFilesThrough(
+                                    resourceAccessor, () -> sqlOf(change, database)));
+                                sqlFile = files.takeLastOpened();
+                            } else {
+                                warnOfDbmsThatLiquibaseDoesNotKnow(change, changeSet);
+                            }
                         } catch (Exception e) {
                             if (refusalIn(e) != null) {
                                 throw e;
                             }
                             skippedChangeCount++;
-                            warnOfSkipped(change, changeSet, reasonOnOneLine(e));
+                            warnOfSkipped(change, changeSet, sqlFileNamedBy(change) == null
+                                ? reasonOnOneLine(e) : whyTheFileWasNotRead(change, e));
                         }
                     }
                     hasSql |= !statementsOfChange.isEmpty();
                     statementsOfEachChange.add(statementsOfChange);
+                    sqlFileOfEachChange.add(statementsOfChange.isEmpty() ? null : sqlFile);
                 }
 
                 if (!hasSql) {
@@ -601,44 +634,70 @@ public class LiquibaseBridge {
                     continue;
                 }
 
-                ChangesetEntry entry = new ChangesetEntry();
-                entry.changeset_id = changeSet.getId();
-                entry.author = changeSet.getAuthor() != null ? changeSet.getAuthor() : "";
-
                 // Resolve the XML file path relative to the original changelog location,
                 // preserving the path the user provided.
-                String filePath = changeSet.getFilePath();
-                if (filePath != null) {
-                    entry.xml_file = filePath;
-                } else {
-                    entry.xml_file = changelogPath;
-                }
-
+                String xmlFile = changeSet.getFilePath() != null
+                    ? changeSet.getFilePath() : changelogPath;
+                String searchPath = null;
+                Path fileOnDisk = null;
                 if (searchPaths.isEmpty()) {
-                    entry.fileOnDisk = resolvedOrNull(resourceRoots.get(0), entry.xml_file);
+                    fileOnDisk = resolvedOrNull(resourceRoots.get(0), xmlFile);
                 } else {
-                    int root = indexOfRootHolding(entry.xml_file, resourceAccessor, resourceRoots);
+                    int root = indexOfRootHolding(xmlFile, resourceAccessor, resourceRoots);
                     if (root >= 0) {
-                        entry.search_path = searchPaths.get(root);
-                        entry.fileOnDisk = resourceRoots.get(root).resolve(entry.xml_file);
+                        searchPath = searchPaths.get(root);
+                        fileOnDisk = resourceRoots.get(root).resolve(xmlFile);
                     }
                 }
 
+                UnaryOperator<String> expanded =
+                    text -> withPropertiesFilledIn(text, parameters, changeSet.getChangeLog());
                 List<ChangeSet> changeSetsOfFile = changeSetsByFile.get(changeSet.getFilePath());
-                boolean isOnALineOfItsFile = layOutSql(
-                    entry, changes, statementsOfEachChange,
-                    text -> withPropertiesFilledIn(text, parameters, changeSet.getChangeLog()),
+                PlaceInItsFile place = placeInItsFile(
+                    changeSet.getId(), xmlFile, fileOnDisk, authorOf(changeSet), expanded,
                     file -> changelogFiles.computeIfAbsent(
                         file, unread -> ChangelogFile.read(unread, files)),
                     indexOfSame(changeSetsOfFile, changeSet), changeSetsOfFile.size(),
                     countWithTheIdAndAuthorOf(changeSet, changeSetsOfFile));
-                if (!isOnALineOfItsFile && ChangelogFile.isOfAFormatReadForLines(entry.xml_file)) {
+
+                boolean isOnALineOfItsFile = true;
+                int linesOfEarlierEntries = 0;
+                for (ChangesWrittenInOneFile part : partsByFile(sqlFileOfEachChange)) {
+                    List<List<String>> statementsOfPart =
+                        part.onlyTheStatementsOf(statementsOfEachChange);
+                    if (statementsOfPart.stream().allMatch(List::isEmpty)) {
+                        continue;
+                    }
+                    ChangesetEntry entry;
+                    if (part.sqlFile == null) {
+                        entry = new ChangesetEntry();
+                    } else {
+                        SqlFileEntry inAFile = new SqlFileEntry();
+                        setSqlFile(inAFile, part.sqlFile, resourceRoots, searchPaths);
+                        entry = inAFile;
+                    }
+                    entry.changeset_id = changeSet.getId();
+                    entry.author = authorOf(changeSet);
+                    entry.xml_file = xmlFile;
+                    entry.search_path = searchPath;
+                    entry.fileOnDisk = fileOnDisk;
+                    entry.run_in_transaction = changeSet.isRunInTransaction();
+
+                    if (part.sqlFile == null) {
+                        isOnALineOfItsFile &= layOutSql(entry, place, changes, statementsOfPart,
+                            expanded, linesOfEarlierEntries);
+                        linesOfEarlierEntries += lineCountOf(statementsOfPart);
+                    } else {
+                        setTheChangesetLine(entry, place);
+                        entry.sql = sqlOnTheLinesOfItsOwnFile(
+                            part.sqlFile, changes.get(part.firstChange),
+                            statementsOfEachChange.get(part.firstChange), expanded, files);
+                    }
+                    entries.add(entry);
+                }
+                if (!isOnALineOfItsFile && ChangelogFile.isOfAFormatReadForLines(xmlFile)) {
                     notFoundCount++;
                 }
-
-                entry.run_in_transaction = changeSet.isRunInTransaction();
-
-                entries.add(entry);
             } catch (Exception e) {
                 if (refusalIn(e) != null) {
                     throw e;
@@ -702,19 +761,24 @@ public class LiquibaseBridge {
     }
 
     /**
-     * The file that holds the SQL or the rows of the change, as the
-     * changelog writes it, or null when the change has none. The bridge does
-     * not read such a file. Liquibase would look for it through an accessor
-     * the bridge does not provide, which has only what is on the bridge's
-     * own classpath, so a file of the changelog is not found there whether
-     * it exists or not. The change is skipped without being asked, so that
-     * its stderr line says what is true and a path can never be answered
-     * from inside the JAR.
+     * The CSV file that holds the rows of a loadData or loadUpdateData
+     * change, as the changelog writes it, or null for any other change. The
+     * bridge does not read such a file, and the change is skipped without
+     * being asked for its SQL, so that its stderr line says what is true.
      */
     static String fileNotReadBy(Change change) {
         if (change instanceof LoadDataChange) {
             return ((LoadDataChange) change).getFile();
         }
+        return null;
+    }
+
+    /**
+     * The file that holds the SQL of the change, as the changelog writes
+     * it: the path of a sqlFile, or of a createProcedure or createView that
+     * is written with one. Null for a change whose SQL is in the changelog.
+     */
+    static String sqlFileNamedBy(Change change) {
         if (change instanceof SQLFileChange) {
             return ((SQLFileChange) change).getPath();
         }
@@ -727,13 +791,334 @@ public class LiquibaseBridge {
         return null;
     }
 
+    private static String encodingOf(Change change) {
+        if (change instanceof SQLFileChange) {
+            return ((SQLFileChange) change).getEncoding();
+        }
+        if (change instanceof CreateProcedureChange) {
+            return ((CreateProcedureChange) change).getEncoding();
+        }
+        if (change instanceof CreateViewChange) {
+            return ((CreateViewChange) change).getEncoding();
+        }
+        return null;
+    }
+
+    /**
+     * Whether the dbms attribute of the change lets it run on the database.
+     * Liquibase checks it when it runs a changeset, not when a change
+     * generates its statements, so the bridge checks it before it has the
+     * file of a change read.
+     */
+    private static boolean isForTheDatabase(Change change, Database database) {
+        return !(change instanceof DbmsTargetedChange)
+            || DatabaseList.definitionMatches(
+                ((DbmsTargetedChange) change).getDbms(), database, true);
+    }
+
+    /**
+     * Says on stderr that the dbms attribute of a change that is not for
+     * the database holds a name Liquibase has no database for, such as
+     * "pg" or "postgres" for "postgresql". Liquibase refuses to run such a
+     * changelog. The bridge reads it, and the change gives no SQL, which
+     * without this line would look like a change meant for another database.
+     */
+    private static void warnOfDbmsThatLiquibaseDoesNotKnow(Change change, ChangeSet changeSet) {
+        String dbms = ((DbmsTargetedChange) change).getDbms();
+        ValidationErrors unknownNames = new ValidationErrors();
+        DatabaseList.validateDefinitions(dbms, unknownNames);
+        if (unknownNames.hasErrors()) {
+            System.err.println("Warning: change '" + nameOf(change) + "' of changeset '"
+                + changeSet.getId() + "' (" + changeSet.getFilePath() + ") gives no SQL: its dbms \""
+                + onOneLine(dbms) + "\" holds a name that Liquibase knows no database by"
+                + " (PostgreSQL is \"postgresql\"), so its file is not read");
+        }
+    }
+
+    private static boolean isRelativeToTheChangelogFile(Change change) {
+        Boolean relative = null;
+        if (change instanceof SQLFileChange) {
+            relative = ((SQLFileChange) change).isRelativeToChangelogFile();
+        } else if (change instanceof CreateProcedureChange) {
+            relative = ((CreateProcedureChange) change).isRelativeToChangelogFile();
+        } else if (change instanceof CreateViewChange) {
+            relative = ((CreateViewChange) change).getRelativeToChangelogFile();
+        }
+        return Boolean.TRUE.equals(relative);
+    }
+
+    /**
+     * Runs the work with the accessor over the project's files as the one
+     * of the Scope. A sqlFile, createProcedure or createView change opens
+     * its file through the Scope's accessor, not through the one the
+     * changelog was parsed with, and the Scope otherwise holds an accessor
+     * that has only the bridge's own classpath. So Liquibase finds the file
+     * by its own rules (the resource roots, relativeToChangelogFile) and
+     * reads it through ProjectFiles, which refuses what it refuses for
+     * every other file.
+     */
+    private static <T> T readingFilesThrough(
+            ResourceAccessor resourceAccessor, Scope.ScopedRunnerWithReturn<T> work)
+            throws Exception {
+        Map<String, Object> settings = new HashMap<>();
+        settings.put(Scope.Attr.resourceAccessor.name(), resourceAccessor);
+        return Scope.child(settings, work);
+    }
+
+    private static String authorOf(ChangeSet changeSet) {
+        return changeSet.getAuthor() != null ? changeSet.getAuthor() : "";
+    }
+
+    /**
+     * Changes of one changeset that follow one another and are written in
+     * one file: in the changelog (sqlFile is null), or one change whose SQL
+     * is in a file of its own. Each becomes one entry, in this order, so
+     * that the statements are replayed in the order Liquibase runs them.
+     */
+    static final class ChangesWrittenInOneFile {
+        final Path sqlFile;
+        final int firstChange;
+        int lastChange;
+
+        ChangesWrittenInOneFile(Path sqlFile, int firstChange) {
+            this.sqlFile = sqlFile;
+            this.firstChange = firstChange;
+            this.lastChange = firstChange;
+        }
+
+        /** The statements of every change, those of the changes outside this part left out. */
+        List<List<String>> onlyTheStatementsOf(List<List<String>> statementsOfEachChange) {
+            List<List<String>> statements = new ArrayList<>();
+            for (int i = 0; i < statementsOfEachChange.size(); i++) {
+                statements.add(i >= firstChange && i <= lastChange
+                    ? statementsOfEachChange.get(i) : List.of());
+            }
+            return statements;
+        }
+    }
+
+    /**
+     * @param sqlFileOfEachChange per change of a changeset, the file its
+     *     SQL was read from, or null when it is written in the changelog
+     */
+    static List<ChangesWrittenInOneFile> partsByFile(List<Path> sqlFileOfEachChange) {
+        List<ChangesWrittenInOneFile> parts = new ArrayList<>();
+        ChangesWrittenInOneFile inTheChangelog = null;
+        for (int i = 0; i < sqlFileOfEachChange.size(); i++) {
+            Path sqlFile = sqlFileOfEachChange.get(i);
+            if (sqlFile != null) {
+                parts.add(new ChangesWrittenInOneFile(sqlFile, i));
+                inTheChangelog = null;
+            } else if (inTheChangelog == null) {
+                inTheChangelog = new ChangesWrittenInOneFile(null, i);
+                parts.add(inTheChangelog);
+            } else {
+                inTheChangelog.lastChange = i;
+            }
+        }
+        return parts;
+    }
+
+    private static int lineCountOf(List<List<String>> statementsOfEachChange) {
+        return statementsOfEachChange.stream()
+            .flatMap(List::stream)
+            .mapToInt(statement -> (int) statement.lines().count())
+            .sum();
+    }
+
+    /**
+     * Sets sql_file to the file's path under the resource root that holds
+     * it, with forward slashes, as xml_file is a path under a root, and
+     * sql_file_search_path to that root's --search-path as it was given. A
+     * file under no root, which a path relative to the changelog can name,
+     * is written with its absolute path and no search path.
+     */
+    private static void setSqlFile(
+            SqlFileEntry entry, Path sqlFile, List<Path> resourceRoots, List<String> searchPaths) {
+        Path file = sqlFile.toAbsolutePath().normalize();
+        for (int i = 0; i < resourceRoots.size(); i++) {
+            Path root = resourceRoots.get(i).toAbsolutePath().normalize();
+            if (file.startsWith(root)) {
+                entry.sql_file = root.relativize(file).toString().replace(File.separatorChar, '/');
+                entry.sql_file_search_path = searchPaths.isEmpty() ? null : searchPaths.get(i);
+                return;
+            }
+        }
+        entry.sql_file = file.toString();
+    }
+
+    /**
+     * The statements without the blank lines and `--` comment lines each
+     * starts with, and without those that hold nothing but comments.
+     * Liquibase keeps the comments of a SQL file unless the change says
+     * stripComments, and drops blank lines between them and the statement,
+     * so with them a statement cannot be put on the line it starts on. A
+     * statement of comments alone is one Liquibase sends to the database,
+     * where it does nothing.
+     */
+    static List<String> withoutLeadingCommentLines(List<String> statements) {
+        List<String> stripped = new ArrayList<>();
+        for (String statement : statements) {
+            String sql = statement.lines()
+                .dropWhile(line -> line.isBlank() || line.stripLeading().startsWith("--"))
+                .collect(Collectors.joining("\n"));
+            if (!holdsOnlyComments(sql)) {
+                stripped.add(sql);
+            }
+        }
+        return stripped;
+    }
+
+    /**
+     * Whether the SQL is nothing but whitespace, `--` comments and block
+     * comments, which PostgreSQL nests. A block comment that is not closed
+     * is an error to PostgreSQL, not a comment.
+     */
+    static boolean holdsOnlyComments(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            if (Character.isWhitespace(sql.charAt(at))) {
+                at++;
+            } else if (sql.startsWith("--", at)) {
+                int endOfLine = sql.indexOf('\n', at);
+                at = endOfLine < 0 ? sql.length() : endOfLine + 1;
+            } else if (sql.startsWith("/*", at) && endOfBlockComment(sql, at) > at) {
+                at = endOfBlockComment(sql, at);
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The index after the block comment that starts at `start`, or -1 when it is not closed. */
+    private static int endOfBlockComment(String sql, int start) {
+        int depth = 0;
+        int at = start;
+        while (at < sql.length()) {
+            if (sql.startsWith("/*", at)) {
+                depth++;
+                at += 2;
+            } else if (sql.startsWith("*/", at)) {
+                depth--;
+                at += 2;
+                if (depth == 0) {
+                    return at;
+                }
+            } else {
+                at++;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The SQL of a change that Liquibase read from a file, each statement
+     * on the line of that file it starts on, so that line N of the sql is
+     * line N of the file. A statement that is not found there is on the
+     * first line that holds SQL, or for a createView on the first line that
+     * is not blank: Liquibase puts CREATE VIEW in front of the file's text,
+     * comments included. When the lines cannot be read, every statement is
+     * on line 1.
+     */
+    private static String sqlOnTheLinesOfItsOwnFile(
+            Path sqlFile, Change change, List<String> statements, UnaryOperator<String> expanded,
+            ProjectFiles files) {
+        LineAlignedSql sql = new LineAlignedSql(1);
+        List<String> lines = linesOf(sqlFile, encodingOf(change), files);
+        if (lines.isEmpty()) {
+            for (String statement : statements) {
+                sql.place(onOneLine(statement), 1);
+            }
+            return sql.toString();
+        }
+        int lineOfAStatementNotFound = change instanceof CreateViewChange
+            ? firstLineThatIsNotBlank(lines)
+            : StatementFinder.firstCodeLine(lines, 1, lines.size(), 1);
+        StatementFinder finder =
+            new StatementFinder(lines, 1, lines.size(), lineOfAStatementNotFound, expanded);
+        for (String statement : statements) {
+            sql.place(statement, finder.lineOf(statement));
+        }
+        return sql.toString();
+    }
+
+    private static int firstLineThatIsNotBlank(List<String> lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            if (!lines.get(i).isBlank()) {
+                return i + 1;
+            }
+        }
+        return 1;
+    }
+
+    /** The lines of the file in the encoding its change names, or none when it cannot be read. */
+    private static List<String> linesOf(Path sqlFile, String encoding, ProjectFiles files) {
+        try {
+            byte[] bytes = files.readForLines(sqlFile);
+            if (bytes == null) {
+                return List.of();
+            }
+            String text = encoding == null
+                ? ChangelogFile.textOf(bytes) : new String(bytes, Charset.forName(encoding));
+            return text.lines().toList();
+        } catch (IOException | RuntimeException e) {
+            return List.of();
+        }
+    }
+
     private static void warnOfSkipped(Change change, ChangeSet changeSet, String reason) {
         System.err.println("Warning: Skipped change '" + nameOf(change)
             + "' of changeset '" + changeSet.getId() + "' ("
             + changeSet.getFilePath() + "): " + reason);
     }
 
-    private static String reasonOnOneLine(Exception e) {
+    /**
+     * Why the file of a change was not read, for the stderr line of the
+     * skipped change. Liquibase wraps the failure in exceptions whose
+     * messages name only their cause's class, and the message of the first
+     * cause is often no sentence: only a path for a file that is missing,
+     * only the name for an encoding Java does not have. So the reason is
+     * written here, from the path and the encoding as the changelog writes
+     * them, and never holds anything read from a file.
+     */
+    private static String whyTheFileWasNotRead(Change change, Throwable failure) {
+        String path = onOneLine(sqlFileNamedBy(change));
+        if (causeOfType(failure, UnsupportedCharsetException.class) != null
+                || causeOfType(failure, IllegalCharsetNameException.class) != null
+                || causeOfType(failure, UnsupportedEncodingException.class) != null) {
+            return "unknown encoding " + onOneLine(String.valueOf(encodingOf(change)));
+        }
+        if (causeOfType(failure, FileNotFoundException.class) != null
+                || causeOfType(failure, NoSuchFileException.class) != null) {
+            return "file not found: " + path + (isRelativeToTheChangelogFile(change)
+                ? ", a path relative to the changelog file"
+                : ", a path under the search path");
+        }
+        Throwable firstCause = firstCauseOf(failure);
+        return "the file " + path + " could not be read: "
+            + firstCause.getClass().getSimpleName() + ": " + reasonOnOneLine(firstCause);
+    }
+
+    private static <T extends Throwable> T causeOfType(Throwable failure, Class<T> type) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
+            }
+        }
+        return null;
+    }
+
+    private static Throwable firstCauseOf(Throwable failure) {
+        Throwable cause = failure;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    private static String reasonOnOneLine(Throwable e) {
         String reason = e.getMessage() == null || e.getMessage().isBlank()
             ? e.toString() : e.getMessage();
         return reason.strip().replaceAll("\\s*\\R\\s*", " ");
@@ -753,6 +1138,56 @@ public class LiquibaseBridge {
             }
         }
         return -1;
+    }
+
+    /**
+     * Where a changeset stands in its changelog file: the file's lines and
+     * the changeset's lines among them. Both are null for a changeset that
+     * is not found, or whose file is not read for lines (XML).
+     */
+    static final class PlaceInItsFile {
+        final ChangelogFile file;
+        final ChangelogFile.ChangesetLines changeset;
+
+        PlaceInItsFile(ChangelogFile file, ChangelogFile.ChangesetLines changeset) {
+            this.file = file;
+            this.changeset = changeset;
+        }
+    }
+
+    /**
+     * Looks the changeset up in its file, once: ChangelogFile.take hands
+     * out each changeset of a file one time.
+     *
+     * @param changelogFileAt reads a changelog file for its lines
+     * @param position the changeset's place among those Liquibase reports for its file
+     * @param countReported how many changesets Liquibase reports for its file
+     * @param countReportedWithTheSameIdAndAuthor how many of those have its id and author
+     */
+    static PlaceInItsFile placeInItsFile(
+            String id, String xmlFile, Path fileOnDisk, String author,
+            UnaryOperator<String> expanded,
+            Function<Path, ChangelogFile> changelogFileAt,
+            int position,
+            int countReported,
+            int countReportedWithTheSameIdAndAuthor) {
+        try {
+            ChangelogFile file = fileOnDisk == null ? null : changelogFileAt.apply(fileOnDisk);
+            ChangelogFile.ChangesetLines changeset = file == null ? null
+                : file.take(id, author, expanded, position, countReported,
+                    countReportedWithTheSameIdAndAuthor);
+            if (changeset != null) {
+                return new PlaceInItsFile(file, changeset);
+            }
+        } catch (RuntimeException e) {
+            warnThatTheLinesAreNotKnown(id, xmlFile, e);
+        }
+        return new PlaceInItsFile(null, null);
+    }
+
+    private static void warnThatTheLinesAreNotKnown(String id, String xmlFile, RuntimeException e) {
+        System.err.println("Warning: could not work out the lines of changeset '"
+            + id + "' (" + xmlFile + "): " + e);
     }
 
     /**
@@ -779,22 +1214,38 @@ public class LiquibaseBridge {
             int position,
             int countReported,
             int countReportedWithTheSameIdAndAuthor) {
+        PlaceInItsFile place = placeInItsFile(
+            entry.changeset_id, entry.xml_file, entry.fileOnDisk, entry.author, expanded,
+            changelogFileAt, position, countReported, countReportedWithTheSameIdAndAuthor);
+        return layOutSql(entry, place, changes, statementsOfEachChange, expanded, 0);
+    }
+
+    /**
+     * @param statementsOfEachChange the statements of the entry, per change
+     *     of the changeset; empty for a change that another entry of the
+     *     changeset holds
+     * @param linesOfEarlierEntries how many lines the statements take that
+     *     earlier entries of the changeset hold. An XML changeset has its
+     *     statements one after the other from the changeset's line, so
+     *     those of a later entry start as many lines down
+     */
+    private static boolean layOutSql(
+            ChangesetEntry entry,
+            PlaceInItsFile place,
+            List<Change> changes,
+            List<List<String>> statementsOfEachChange,
+            UnaryOperator<String> expanded,
+            int linesOfEarlierEntries) {
         try {
-            ChangelogFile file = entry.fileOnDisk == null ? null
-                : changelogFileAt.apply(entry.fileOnDisk);
-            ChangelogFile.ChangesetLines changeset = file == null ? null
-                : file.take(entry.changeset_id, entry.author, expanded, position, countReported,
-                    countReportedWithTheSameIdAndAuthor);
-            if (changeset != null) {
+            if (place.changeset != null) {
                 entry.sql = sqlOnTheLinesOfTheFile(
-                    file.lines(), changeset, changes, statementsOfEachChange, expanded);
-                entry.xml_line = changeset.firstLine;
+                    place.file.lines(), place.changeset, changes, statementsOfEachChange, expanded);
+                entry.xml_line = place.changeset.firstLine;
                 entry.xmlLineIsSet = true;
                 return true;
             }
         } catch (RuntimeException e) {
-            System.err.println("Warning: could not work out the lines of changeset '"
-                + entry.changeset_id + "' (" + entry.xml_file + "): " + e);
+            warnThatTheLinesAreNotKnown(entry.changeset_id, entry.xml_file, e);
         }
 
         List<String> statements = statementsOfEachChange.stream()
@@ -809,11 +1260,22 @@ public class LiquibaseBridge {
             entry.sql = onLineOne.toString();
             entry.xmlLineIsSet = true;
         } else {
-            entry.sql = statements.stream()
+            entry.sql = "\n".repeat(linesOfEarlierEntries) + statements.stream()
                 .map(statement -> statement + ";")
                 .collect(Collectors.joining("\n"));
         }
         return false;
+    }
+
+    /**
+     * Sets xml_line of an entry whose sql is in a file of its own to the
+     * line its changeset opens on in the changelog, as layOutSql does for
+     * an entry whose sql is in the changelog.
+     */
+    private static void setTheChangesetLine(ChangesetEntry entry, PlaceInItsFile place) {
+        entry.xml_line = place.changeset != null ? place.changeset.firstLine : 1;
+        entry.xmlLineIsSet =
+            place.changeset != null || ChangelogFile.isOfAFormatReadForLines(entry.xml_file);
     }
 
     /**
@@ -1037,5 +1499,18 @@ public class LiquibaseBridge {
         transient boolean xmlLineIsSet;
         int xml_line;
         boolean run_in_transaction;
+    }
+
+    /**
+     * An entry whose sql Liquibase read from a file of its own: a sqlFile
+     * change, or a createProcedure or createView written with a path. Its
+     * xml_file and xml_line still say where its changeset is, and line N of
+     * its sql is line N of sql_file. Only such an entry has the two keys,
+     * so the output for a changelog without these changes is what it was.
+     */
+    @SuppressWarnings("unused")
+    static final class SqlFileEntry extends ChangesetEntry {
+        String sql_file;
+        String sql_file_search_path;
     }
 }

@@ -174,6 +174,7 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
         statements: statements.to_vec(),
         source_file: PathBuf::new(),
         source_line_offset: 1,
+        changelog_file: None,
         transaction_mode: TransactionMode::OneTransactionPerFile,
     };
     let mut replayed = catalog.clone();
@@ -203,6 +204,7 @@ pub fn findings_per_changed_migration(
         statements: normalized(crate::parser::pg_query::parse_sql(sql)),
         source_file: PathBuf::from(format!("migrations/{number:03}.sql")),
         source_line_offset: 1,
+        changelog_file: None,
         transaction_mode,
     };
     let mut pipeline = LintPipeline::new();

@@ -1408,6 +1408,470 @@ databaseChangeLog:
         );
     }
 
+    const SQL_FILE_FIXTURE_FILES: [&str; 17] = [
+        "master.yaml",
+        "001-create-members-and-loans.xml",
+        "002-index-members.xml",
+        "003-reports.yaml",
+        "004-index-loans.xml",
+        "005-reservations-and-fines.xml",
+        "sql/002-index-members.sql",
+        "sql/003-member-loan-count.sql",
+        "sql/003-overdue-loans.sql",
+        "sql/003-move-returned-loans.sql",
+        "sql/004-index-loans-member.sql",
+        "sql/004-index-loans-due-on.sql",
+        "sql/004-index-loans-due-on.oracle.sql",
+        "sql/005-create-reservations.sql",
+        "sql/005-index-reservations.sql",
+        "sql/005-index-fines.sql",
+        "sql/unused.sql",
+    ];
+
+    fn sql_file_fixture_changelog() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repos/liquibase-sql-file/changelog/master.yaml")
+    }
+
+    fn lint_changed_files_of_the_sql_file_fixture(changed_files: &[&str]) -> std::process::Output {
+        let repo = copy_of_fixture_changelog_with_bridge_config(
+            "liquibase-sql-file",
+            &SQL_FILE_FIXTURE_FILES,
+        );
+        run_lint_in(repo.path(), &["--changed-files", &changed_files.join(",")])
+    }
+
+    /// The rule, file and line of each finding of a text report.
+    fn reported_findings(output: &std::process::Output) -> Vec<(String, String, usize)> {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let mut findings: Vec<(String, String, usize)> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .map(|heading| {
+                let mut parts = heading.splitn(3, ' ');
+                let rule = parts.nth(1).expect("rule");
+                let (path, line) = parts
+                    .next()
+                    .expect("location")
+                    .rsplit_once(':')
+                    .expect("path:line");
+                (
+                    rule.to_string(),
+                    path.to_string(),
+                    line.trim().parse().expect("a line number"),
+                )
+            })
+            .collect();
+        findings.sort();
+        findings
+    }
+
+    fn finding(rule: &str, file: &str, line: usize) -> (String, String, usize) {
+        (rule.to_string(), file.to_string(), line)
+    }
+
+    fn findings_of_the_index_members_sql_file() -> Vec<(String, String, usize)> {
+        vec![
+            finding("PGM001", "changelog/sql/002-index-members.sql", 3),
+            finding("PGM001", "changelog/sql/002-index-members.sql", 8),
+        ]
+    }
+
+    #[test]
+    fn test_bridge_changed_sql_file_of_an_unchanged_changelog_is_linted_on_the_lines_of_the_sql_file()
+     {
+        let output =
+            lint_changed_files_of_the_sql_file_fixture(&["changelog/sql/002-index-members.sql"]);
+
+        assert_eq!(
+            reported_findings(&output),
+            findings_of_the_index_members_sql_file(),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_unchanged_sql_file_of_a_changed_changelog_is_linted_and_reported_in_the_sql_file()
+     {
+        let output =
+            lint_changed_files_of_the_sql_file_fixture(&["changelog/002-index-members.xml"]);
+
+        assert_eq!(
+            reported_findings(&output),
+            findings_of_the_index_members_sql_file(),
+            "{output:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("matched no"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_sql_file_is_not_linted_when_neither_it_nor_its_changelog_is_changed() {
+        let output = lint_changed_files_of_the_sql_file_fixture(&[
+            "changelog/001-create-members-and-loans.xml",
+        ]);
+
+        assert!(
+            reported_findings(&output)
+                .iter()
+                .all(|(_rule, file, _line)| file == "changelog/001-create-members-and-loans.xml"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_changed_sql_file_that_no_changeset_names_is_not_linted() {
+        let output = lint_changed_files_of_the_sql_file_fixture(&["changelog/sql/unused.sql"]);
+
+        assert_eq!(reported_findings(&output), [], "{output:?}");
+    }
+
+    #[test]
+    fn test_bridge_sql_file_of_a_changeset_outside_a_transaction_may_create_an_index_concurrently()
+    {
+        let output = lint_changed_files_of_the_sql_file_fixture(&["changelog/004-index-loans.xml"]);
+
+        assert_eq!(
+            reported_findings(&output),
+            [finding(
+                "PGM003",
+                "changelog/sql/004-index-loans-due-on.sql",
+                2
+            )],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_changes_around_a_sql_file_are_reported_in_the_changelog_and_its_statements_in_the_sql_file()
+     {
+        let output = lint_changed_files_of_the_sql_file_fixture(&["changelog/003-reports.yaml"]);
+
+        assert_eq!(
+            reported_findings(&output),
+            [
+                finding("PGM001", "changelog/003-reports.yaml", 29),
+                finding("PGM302", "changelog/sql/003-move-returned-loans.sql", 4),
+                finding("PGM502", "changelog/003-reports.yaml", 17),
+            ],
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_foreign_key_of_one_sql_file_is_covered_by_the_index_of_the_next_changesets_sql_file()
+     {
+        let whole_changelog = lint_changed_files_of_the_sql_file_fixture(&[
+            "changelog/005-reservations-and-fines.xml",
+        ]);
+        let only_the_file_with_the_key = lint_changed_files_of_the_sql_file_fixture(&[
+            "changelog/sql/005-create-reservations.sql",
+        ]);
+
+        assert_eq!(
+            reported_findings(&whole_changelog),
+            [],
+            "{whole_changelog:?}"
+        );
+        assert_eq!(
+            reported_findings(&only_the_file_with_the_key),
+            [],
+            "{only_the_file_with_the_key:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_changed_sql_file_may_index_the_table_its_changeset_creates_in_the_changelog() {
+        let output =
+            lint_changed_files_of_the_sql_file_fixture(&["changelog/sql/005-index-fines.sql"]);
+
+        assert_eq!(reported_findings(&output), [], "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("linted 2 of "),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_units_of_sql_files_name_the_file_and_the_changelog_and_parse() {
+        let master = sql_file_fixture_changelog();
+        let directory = master.parent().expect("the fixture has a directory");
+        let mut raw_units = BridgeLoader::new(bridge_jar_path())
+            .load(&master)
+            .expect("Failed to load via bridge");
+        resolve_source_paths(&mut raw_units, directory);
+
+        let in_files: Vec<(String, PathBuf, Option<PathBuf>, usize)> = raw_units
+            .into_iter()
+            .filter(|unit| unit.changelog_file.is_some())
+            .map(|unit| {
+                let (id, file, changelog) = (
+                    unit.id.clone(),
+                    unit.source_file.clone(),
+                    unit.changelog_file.clone(),
+                );
+                let statements = unit.into_migration_unit().statements;
+                assert!(
+                    statements
+                        .iter()
+                        .all(|statement| !matches!(statement.node, IrNode::Unparseable { .. })),
+                    "{id}: {statements:#?}"
+                );
+                (id, file, changelog, statements[0].span.start_line)
+            })
+            .collect();
+
+        let unit = |id: &str, sql_file: &str, changelog: &str, first_line: usize| {
+            (
+                id.to_string(),
+                directory.join(sql_file),
+                Some(directory.join(changelog)),
+                first_line,
+            )
+        };
+        assert_eq!(
+            in_files,
+            [
+                unit(
+                    "index-members",
+                    "sql/002-index-members.sql",
+                    "002-index-members.xml",
+                    3
+                ),
+                unit(
+                    "report-functions-and-views",
+                    "sql/003-member-loan-count.sql",
+                    "003-reports.yaml",
+                    2
+                ),
+                unit(
+                    "report-functions-and-views",
+                    "sql/003-overdue-loans.sql",
+                    "003-reports.yaml",
+                    1
+                ),
+                unit(
+                    "archive-loans",
+                    "sql/003-move-returned-loans.sql",
+                    "003-reports.yaml",
+                    1
+                ),
+                unit(
+                    "index-loans-member",
+                    "sql/004-index-loans-member.sql",
+                    "004-index-loans.xml",
+                    1
+                ),
+                unit(
+                    "index-loans-due-on",
+                    "sql/004-index-loans-due-on.sql",
+                    "004-index-loans.xml",
+                    2
+                ),
+                unit(
+                    "create-reservations",
+                    "sql/005-create-reservations.sql",
+                    "005-reservations-and-fines.xml",
+                    1
+                ),
+                unit(
+                    "index-reservations",
+                    "sql/005-index-reservations.sql",
+                    "005-reservations-and-fines.xml",
+                    1
+                ),
+                unit(
+                    "create-fines",
+                    "sql/005-index-fines.sql",
+                    "005-reservations-and-fines.xml",
+                    1
+                ),
+            ]
+        );
+    }
+
+    /// The statements of each changeset, in order, as the parser reads
+    /// them, so that the two loaders are compared by what their SQL does and
+    /// not by how each lays it out.
+    fn statements_by_changeset(raw_units: Vec<RawMigrationUnit>) -> Vec<(String, Vec<String>)> {
+        let mut by_changeset: Vec<(String, Vec<String>)> = Vec::new();
+        for unit in raw_units {
+            let id = unit.id.clone();
+            let statements = unit
+                .into_migration_unit()
+                .statements
+                .into_iter()
+                .map(|statement| {
+                    format!("{:?}", statement.node)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            match by_changeset.last_mut() {
+                Some((last_id, last_statements)) if *last_id == id => {
+                    last_statements.extend(statements)
+                }
+                _ => by_changeset.push((id, statements.collect())),
+            }
+        }
+        by_changeset
+    }
+
+    #[test]
+    fn test_bridge_and_updatesql_read_the_same_statements_from_sql_files() {
+        let master = sql_file_fixture_changelog();
+        let bridge = BridgeLoader::new(bridge_jar_path())
+            .load(&master)
+            .expect("Failed to load via bridge");
+        let updatesql = UpdateSqlLoader::new(liquibase_binary_path())
+            .load(&master)
+            .expect("Failed to load via update-sql");
+
+        assert_eq!(
+            statements_by_changeset(bridge),
+            statements_by_changeset(updatesql)
+        );
+    }
+
+    fn repo_with_a_sql_file_under_a_second_search_path() -> tempfile::TempDir {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let write = |file: &str, content: &str| {
+            let file = repo.path().join(file);
+            std::fs::create_dir_all(file.parent().expect("a parent")).expect("create dirs");
+            std::fs::write(file, content).expect("write file");
+        };
+        write(
+            "src/main/resources/db/changelog/master.yaml",
+            "databaseChangeLog:\n\
+             \x20 - include:\n\
+             \x20     file: db/changelog/001-create-parcels.yaml\n\
+             \x20 - include:\n\
+             \x20     file: db/changelog/002-index-parcels.yaml\n",
+        );
+        write(
+            "src/main/resources/db/changelog/001-create-parcels.yaml",
+            "databaseChangeLog:\n\
+             \x20 - changeSet:\n\
+             \x20     id: create-parcels\n\
+             \x20     author: dev\n\
+             \x20     changes:\n\
+             \x20       - sql:\n\
+             \x20           sql: CREATE TABLE parcels (id bigint PRIMARY KEY, depot text)\n",
+        );
+        write(
+            "src/main/resources/db/changelog/002-index-parcels.yaml",
+            "databaseChangeLog:\n\
+             \x20 - changeSet:\n\
+             \x20     id: index-parcels\n\
+             \x20     author: dev\n\
+             \x20     changes:\n\
+             \x20       - sqlFile:\n\
+             \x20           path: db/sql/index-parcels.sql\n",
+        );
+        write(
+            "shared/db/sql/index-parcels.sql",
+            "\nCREATE INDEX parcels_depot_idx ON parcels (depot);\n",
+        );
+        write(
+            "pg-migration-lint.toml",
+            &format!(
+                "[migrations]\n\
+                 paths = [\"src/main/resources/db/changelog/master.yaml\"]\n\
+                 strategy = \"liquibase\"\n\
+                 [liquibase]\n\
+                 strategy = \"bridge\"\n\
+                 bridge_jar_path = {:?}\n\
+                 search_paths = [\"src/main/resources\", \"shared\"]\n",
+                bridge_jar_path()
+            ),
+        );
+        repo
+    }
+
+    #[rstest::rstest]
+    #[case::the_sql_file_is_changed("shared/db/sql/index-parcels.sql")]
+    #[case::the_changelog_is_changed("src/main/resources/db/changelog/002-index-parcels.yaml")]
+    fn test_bridge_sql_file_found_in_a_search_path_is_reported_by_its_path_on_disk(
+        #[case] changed: &str,
+    ) {
+        let repo = repo_with_a_sql_file_under_a_second_search_path();
+
+        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+
+        assert_eq!(
+            reported_findings(&output),
+            [finding("PGM001", "shared/db/sql/index-parcels.sql", 2)],
+            "{output:?}"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::sql_file("<sqlFile path=\"../../outside.sql\" relativeToChangelogFile=\"true\"/>")]
+    #[case::create_procedure(
+        "<createProcedure path=\"../../outside.sql\" relativeToChangelogFile=\"true\"/>"
+    )]
+    #[case::create_view(
+        "<createView viewName=\"leak\" path=\"../../outside.sql\" relativeToChangelogFile=\"true\"/>"
+    )]
+    fn test_bridge_sql_file_outside_the_project_is_refused_and_nothing_of_it_is_shown(
+        #[case] change: &str,
+    ) {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let repo = parent.path().join("repo");
+        std::fs::create_dir_all(repo.join("changelog")).expect("create dirs");
+        std::fs::write(
+            parent.path().join("outside.sql"),
+            "SELECT 'text-of-a-file-outside-the-project';\n",
+        )
+        .expect("write the file outside");
+        std::fs::write(
+            repo.join("changelog/master.xml"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n\
+                 \x20   xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n\
+                 \x20   xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n\
+                 \x20   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n\
+                 <changeSet id=\"read\" author=\"mallory\">{change}</changeSet>\n\
+                 </databaseChangeLog>\n"
+            ),
+        )
+        .expect("write changelog");
+        std::fs::write(
+            repo.join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\
+                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+
+        let output = std::process::Command::new(lint_binary())
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(&repo)
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(2), "{printed}");
+        assert!(printed.contains("refused to read '"), "{printed}");
+        assert!(
+            printed.contains("which is outside the project"),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains("text-of-a-file-outside-the-project"),
+            "{printed}"
+        );
+    }
+
     #[test]
     fn test_bridge_does_not_run_the_command_of_an_execute_command_change() {
         let repo = repo_with_bridge_config(&[("master.yaml", "databaseChangeLog: []\n")]);

@@ -1,0 +1,34 @@
+databaseChangeLog:
+  - changeSet:
+      id: report-functions-and-views
+      author: alice
+      changes:
+        - createProcedure:
+            path: sql/003-member-loan-count.sql
+            relativeToChangelogFile: true
+        - createView:
+            viewName: overdue_loans
+            path: sql/003-overdue-loans.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: archive-loans
+      author: alice
+      changes:
+        - createTable:
+            tableName: loans_archive
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+              - column:
+                  name: member_id
+                  type: bigint
+        - sqlFile:
+            path: sql/003-move-returned-loans.sql
+            relativeToChangelogFile: true
+        - createIndex:
+            indexName: loans_returned_on_idx
+            tableName: loans
+            columns:
+              - column:
+                  name: returned_on

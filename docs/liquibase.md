@@ -75,7 +75,7 @@ search_paths = ["src/main/resources"]
 - `--validate-config` checks that every root is a directory and that each changelog is under one of them.
 - The warning for a changed changelog that no changeset was loaded from (see the notes below) then covers every changelog under a root, not only those under the master's directory.
 
-You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The setting does not change what the bridge can read: it still skips a `sqlFile` change (see [Changes the bridge skips](#changes-the-bridge-skips)).
+You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The path of a `sqlFile` change, and of a `createProcedure` or `createView` written with `path`, is resolved the same way: against the roots, or beside the changelog with `relativeToChangelogFile` (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
 
 Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with either strategy and with `search_paths` set. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
 
@@ -203,7 +203,7 @@ After the answer, a bridge whose stdout is not JSON is reported as `Failed to pa
 
 ## Which files a changelog can read
 
-A changelog names files: `include`, `includeAll` and `<property file="...">` paths, and the `logicalFilePath` a changeset is recorded under, which the linter reads for line numbers and suppression comments. A migrations directory can hold symbolic links. In a pull request workflow such a path could name any file of the lint job, and what a changelog or a properties file holds can appear in findings and error messages.
+A changelog names files: `include`, `includeAll` and `<property file="...">` paths, the `path` of a `sqlFile`, `createProcedure` or `createView` change, and the `logicalFilePath` a changeset is recorded under, which the linter reads for line numbers and suppression comments. A migrations directory can hold symbolic links. In a pull request workflow such a path could name any file of the lint job, and what a changelog or a properties file holds can appear in findings and error messages.
 
 The linter and the bridge therefore read such a file only when it is a regular file of the project. With every symbolic link in its path resolved, the file must lie under one of these directories:
 
@@ -246,15 +246,15 @@ Error processing changelog: refused to read '../../outside/secret.properties': i
 
 The other reasons are `which is inside a .git directory`, `which is under /proc` (or `/sys`, `/dev`), `it is not a regular file`, `it is a symbolic link that leads to no file`, `it is larger than 64 MiB` and `it was replaced by another file while it was being opened`. The path in the message is the resolved one, so the message tells where a link leads.
 
-- **A file a changelog includes, a properties file, a file an `includeAll` finds**: the bridge refuses the changelog and the run ends with exit 2, with `strategy = "bridge"` and with `"auto"`. It is not handed to `liquibase update-sql`. An `includeAll` passes over a `.git` directory without a word; a directory it would enter through a symbolic link that leaves the project fails the run.
+- **A file a changelog includes, a properties file, a file an `includeAll` finds, the SQL file of a `sqlFile`, `createProcedure` or `createView`**: the bridge refuses the changelog and the run ends with exit 2, with `strategy = "bridge"` and with `"auto"`. It is not handed to `liquibase update-sql`. An `includeAll` passes over a `.git` directory without a word; a directory it would enter through a symbolic link that leaves the project fails the run.
 - **A plain SQL migration file** (a symbolic link among the files of `migrations.paths`): the run ends with exit 2. A migration that is silently left out would change what every later file is linted against. This includes a symbolic link named `*.sql` that leads to no file, which earlier releases passed over. A `migrations.paths` directory that is itself a link out of the project is refused as a directory, and the files in it are not listed.
 - **The file a `logicalFilePath` names**: the changeset is still linted. The bridge prints `Warning: refused to read '<path>': <reason>; the lines of the changesets recorded under it are not known` and reports the changeset on line 1, and the linter prints `Warning: refused to read '<path>': <reason>; its suppression comments are not applied`. The findings of the changeset are kept.
 
 What this does not cover:
 
 - **`strategy = "update-sql"`**, and `"auto"` when it falls back: the Liquibase CLI reads whatever a changelog names. Only the linter's own reads (suppression comments, plain SQL files) are limited there.
-- **A secret inside the project.** A file under the directories above is readable as a changelog or a properties file, whatever it holds. Keep the credentials of the lint job out of the checkout; `.git/config`, where `actions/checkout` keeps its token, is covered.
-- **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that does not by the error it gets, anywhere on the machine, and a refusal names the resolved path of the file it refuses.
+- **A secret inside the project.** A file under the directories above is readable as a changelog, a properties file or the SQL file of a `sqlFile`, `createProcedure` or `createView` change, whatever it holds. A file read as SQL is parsed, and words of a statement that fails to parse can appear in the finding. Keep the credentials of the lint job out of the checkout; `.git/config`, where `actions/checkout` keeps its token, is covered.
+- **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that does not by the error it gets, anywhere on the machine, and a refusal names the resolved path of the file it refuses. The `path` of a `sqlFile`, `createProcedure` or `createView` is one more way to ask: a file that exists outside the project is refused, one that does not exist is a skipped change.
 - **A hard link.** A hard link to a file outside the project is a file of the project and is read. Git does not store hard links, so a pull request cannot bring one; a step of the job that creates one can.
 - **A link that moves a configured directory inside the repository.** When the working directory is two or more levels below the repository root (`repo/a/b`) and the config file names a directory outside it (`../../shared`), a pull request can make that directory a link to a directory that holds the working directory (`repo/shared -> a`). That link passes as a link of the system above the repository does, and the files of `repo/a` become readable. Such a link lies in the checkout and leads further down toward the working directory, so what becomes readable is always files of the same checkout, and `.git` stays refused. Running from the repository root, or keeping the config file there, closes this.
 - **A file that is swapped while it is read.** The linter checks the file it has opened, not only its name. The bridge checks the name again after opening, which leaves a short window; a pull request cannot change files during the run unless the job runs its code. Neither asks a file for more than the limit and one byte, whatever the file's size says.
@@ -283,13 +283,64 @@ The lines of a formatted SQL changeset are found by looking for each statement i
 
 In YAML and JSON a change that is not written under `changes:` is on the line of its `changeSet` key, and so is every change of a changeset whose changes Liquibase reports differently from the way the file lists them. A change that generates SQL of several lines, such as a `createView` with a query of several lines, takes those lines from its own line down; a change after it is still on its own line.
 
-A plain SQL file that a changelog includes, one without a `--changeset` line, is reported on its own lines too.
+A plain SQL file that a changelog includes, one without a `--changeset` line, is reported on its own lines too. So is the file of a `sqlFile` change: see [SQL in a file of its own](#sql-in-a-file-of-its-own).
 
 A changeset the bridge cannot find in its file has every finding on line 1 of the file, never on a line counted from the changeset, and the bridge prints `Warning: N changeset(s) of formatted SQL, YAML or JSON changelogs were not found in their files` on stderr. That happens when Liquibase records the changeset under a path that is not a file (a `logicalFilePath`). A YAML or JSON `id` that YAML reads as a number, a boolean or a date (`002`, `1.10`, `yes`, `2024-01-15`) is found: the bridge compares it the way Liquibase reports it, and takes a changeset by its place in the file when the file holds as many changesets as Liquibase reports for it. A YAML or JSON changeset written once per database under one `id` (`dbms: oracle`, `dbms: postgresql`) is found at the one whose `dbms` allows PostgreSQL; when the file still holds more changesets of that `id` and author than Liquibase reports, none is picked and they are reported on line 1. A changelog that is not UTF-8 is read as ISO-8859-1.
 
 This needs the `liquibase-bridge.jar` of v3.0.0 or later. An older JAR is not used at all: see [An older bridge JAR](#an-older-bridge-jar).
 
 `liquibase update-sql` does not say where a changeset stands in its file. With that strategy every changeset's statements are numbered from line 1, in every format.
+
+## SQL in a file of its own
+
+A `sqlFile` change keeps its SQL in a file, and so does a `createProcedure` or `createView` change written with `path`. The bridge has Liquibase read that file, and the linter lints and replays its statements.
+
+Before v3.0.0 the bridge skipped these changes ([#623](https://github.com/robert-sjoblom/pg-migration-lint/issues/623)): their SQL was never linted and never reached the schema the linter builds. A run with this release can therefore report findings in SQL files that no earlier run looked at, and later changesets are judged against what those files create, alter and drop.
+
+**Findings are reported in the SQL file**, on the line of that file each statement starts on, not in the changelog. Comment lines and blank lines above a statement do not shift it. A `createView` is reported on the first line of its file that is not blank, since the file holds only the query. Paths are the ones on disk, as for changelogs.
+
+**Changed files.** Such a file is linted when it is among the changed files, and also when the changelog whose changeset names it is, since a new changeset can run a file that was already there. Pass both kinds of file in `--changed-files`; a list of every changed file of a pull request has them. A SQL file that no changeset names is not linted. The `linted N of M migration file(s)` line counts each SQL file as a file.
+
+A changeset is linted as a whole. When a changed SQL file is run by a changeset that also has changes written in the changelog, or runs other SQL files, those parts are linted too and their findings are reported, though their file is not among the changed files. A changeset is one transaction, and its parts cannot be judged apart: a `CREATE INDEX` in the SQL file on a table that a `createTable` of the same changeset creates is an index on a new table, and is not reported by PGM001. The other changesets of the changelog are not linted because of a changed SQL file.
+
+**Rules that look at a whole file** treat the SQL file as part of the changelog that runs it. PGM501 does not report a foreign key when a later change or changeset of the same changelog indexes its columns, whether the key and the index are written in the changelog, in one SQL file or in two. An index created by another changelog later does not count, as with any changelog.
+
+**Suppression comments** go in the SQL file and work as in a plain SQL migration: `-- pgm-lint:suppress PGM001` above a statement, `-- pgm-lint:suppress-file PGM001` anywhere in the file. A comment in the changelog, such as one above the `<changeSet>`, does not cover findings in the SQL file.
+
+**What Liquibase does with the file is kept**, as the bridge takes the statements from Liquibase:
+
+| Attribute | Effect |
+|-----------|--------|
+| `path`, `relativeToChangelogFile` | The file is looked up as Liquibase does: under the resource roots (the changelog's directory, or `search_paths`), or beside the changelog file. |
+| `splitStatements`, `endDelimiter` | The file is split into statements as Liquibase splits it. With `splitStatements="false"` it is one statement. |
+| `stripComments` | Followed. Comments are not linted either way. |
+| `encoding` | The file is read in that encoding. |
+| `dbms` | A change whose `dbms` leaves PostgreSQL out (`oracle`, `!postgresql`) gives no SQL, and its file is not read. PostgreSQL is `postgresql`: for a name Liquibase does not know, such as `pg` or `postgres`, the bridge prints a warning that names the changeset, and the change gives no SQL. Liquibase itself refuses to run such a changelog. |
+| `runInTransaction="false"` on the changeset | Reaches the linter as for any changeset, so `CREATE INDEX CONCURRENTLY` in such a file is not reported by PGM003. |
+| `${property}` in the file | Filled in by Liquibase from the properties of the changelogs and from the variables listed in `pass_env`, as in a changelog (see [Environment variables in changelogs](#environment-variables-in-changelogs)). A `${...}` that is not filled in stays in the SQL. |
+
+**Which files are read.** The path is content of the changelog, so the file is opened under the same rules as an included changelog (see [Which files a changelog can read](#which-files-a-changelog-can-read)). Nothing outside those rules is opened. What happens to the run depends on how Liquibase looks the path up:
+
+- **Refused, and the run ends with exit 2**: a path that Liquibase resolves to a file that exists but may not be read. That is a path that leaves the project through `..` (with or without `relativeToChangelogFile`, with or without `search_paths`), an absolute path with `relativeToChangelogFile="true"`, a symbolic link that leads out of the project, a path into a `.git` directory, anything that is not a regular file, and a file over 64 MiB.
+- **Not found, and the change is skipped with a warning**: a path Liquibase finds no file for. Without `relativeToChangelogFile` Liquibase takes every path as a name under the changelog's directory or the search paths, so an absolute path such as `/etc/passwd` and a `file:` URL are not found there. A `file:` URL with `relativeToChangelogFile="true"` and any path to a file that does not exist are not found either. The run goes on.
+
+A changelog can so tell whether a file outside the project exists, by a refusal or a skipped change. That is the limitation listed under [Which files a changelog can read](#which-files-a-changelog-can-read); no content of such a file is read.
+
+**A file that is not read** makes Liquibase fail when the changelog is applied. The bridge skips the change and says why on stderr, and the rest of the changeset is read:
+
+```text
+Warning: Skipped change 'sqlFile' of changeset 'index-orders' (db/changelog.xml): file not found: sql/missing.sql, a path relative to the changelog file
+```
+
+Without `relativeToChangelogFile` the reason ends with `a path under the search path`. An `encoding` that Java has no charset for gives `unknown encoding <name>`. The path and the encoding are printed as the changelog writes them; nothing read from a file is printed.
+
+**A file of comments alone**, `--` or `/* */`, has no statement and is not linted.
+
+**A changeset that mixes these changes with others**, such as a `createTable`, a `sqlFile` and a `createIndex`, is read in the order Liquibase runs it. The statements written in the changelog are reported there, on their usual lines, and those of the SQL file in the SQL file. The parts are linted together (see Changed files above), but the linter sees them as separate migration units. Known limitation: a rule that looks at what runs in one transaction sees each part on its own. PGM024 raises its finding when one transaction locks several partitioned parents; it does not when two SQL files of one changeset, or a SQL file and the changelog, each lock a different parent. PGM003 is not affected, as `runInTransaction` reaches every part.
+
+`liquibase update-sql` reads these files too, but does not say which file a statement came from: with that strategy the statements are reported in the changelog, numbered from line 1 of their changeset, and only a changed changelog selects them.
+
+`loadData` and `loadUpdateData` are still skipped, see below.
 
 ## Changes the bridge skips
 
@@ -307,18 +358,17 @@ Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed. The
 | Change | What happens |
 |--------|--------------|
 | `loadData`, `loadUpdateData` | Always skipped, whether the CSV file exists or not: the bridge does not read it. The rows are not seen as `INSERT` statements, so PGM301 does not report them. |
-| `sqlFile` | Always skipped: the bridge does not read the file ([#623](https://github.com/robert-sjoblom/pg-migration-lint/issues/623)). |
-| `createProcedure`, `createView` with `path` | Always skipped, for the same reason. Written with the SQL inline, they are read. |
+| `sqlFile`, and `createProcedure` or `createView` with `path` | Read, see [SQL in a file of its own](#sql-in-a-file-of-its-own). Skipped only when the file does not exist or Liquibase cannot read it. |
 | `stop` | Always skipped. The changes before and after it in the changeset, and the changesets after it, are read, though Liquibase would stop there. |
 | `executeCommand`, `customChange` | Always skipped: the bridge never runs them. See [What the bridge runs](#what-the-bridge-runs). |
 | `output` | Not skipped: it has no SQL, prints nothing and gets no warning. |
 | Any other change | Skipped when Liquibase fails to generate its SQL. The line on stderr gives Liquibase's message. |
 
-The SQL of a skipped change is absent from the schema the linter builds. What a skipped `sqlFile`, `createProcedure` or `createView` creates, alters or drops is not known to later changesets: a statement on a table it creates is reported as one on a table the linter has not seen created, and a table it alters is judged as it was before. A `loadData` only inserts rows, so skipping it leaves the schema as it is.
+The SQL of a skipped change is absent from the schema the linter builds. What a skipped `sqlFile`, `createProcedure` or `createView` would create, alter or drop is not known to later changesets: a statement on a table it creates is reported as one on a table the linter has not seen created, and a table it alters is judged as it was before. A `loadData` only inserts rows, so skipping it leaves the schema as it is.
 
 A changeset whose changes are all skipped, or have no SQL, gives nothing to lint. The statements that remain keep their lines: in YAML and JSON each is on the line of its own change, and in XML they follow the changeset's line one after the other, without a line for the skipped change.
 
-`liquibase update-sql` reads these files itself: with that strategy the rows of a `loadData` arrive as `INSERT` statements and the SQL of a `sqlFile` is linted. A `loadData` whose CSV file does not exist makes `update-sql` fail, as it makes Liquibase fail.
+`liquibase update-sql` reads CSV files itself: with that strategy the rows of a `loadData` arrive as `INSERT` statements. A `loadData` whose CSV file does not exist makes `update-sql` fail, as it makes Liquibase fail.
 
 ## Suppression comments
 

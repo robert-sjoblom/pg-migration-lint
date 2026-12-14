@@ -20,7 +20,8 @@ import java.util.zip.GZIPInputStream;
  *
  * A changelog may come from a pull request that is not trusted, and a path
  * in it (an include, an includeAll directory, a property file, a
- * logicalFilePath) or a symbolic link among the changelog files can name
+ * logicalFilePath, the SQL file of a sqlFile, createProcedure or
+ * createView) or a symbolic link among the changelog files can name
  * any file the process may open. A file is read only when, with its
  * symbolic links resolved, it is a regular file under one of the roots,
  * has no `.git` directory anywhere in its path (in any letter case), is not
@@ -81,6 +82,7 @@ final class ProjectFiles {
     private final List<Path> roots;
     private final long maxFileBytes;
     private RefusedFileException firstRefusal;
+    private Path lastOpened;
 
     /**
      * Run once a path has passed the rules, before its file is opened, and
@@ -130,10 +132,25 @@ final class ProjectFiles {
      */
     InputStream open(Path file, String writtenAs) throws IOException {
         try {
-            return opened(file, writtenAs);
+            InputStream stream = opened(file, writtenAs);
+            lastOpened = file;
+            return stream;
         } catch (RefusedFileException refusal) {
             throw kept(refusal);
         }
+    }
+
+    /**
+     * The file the last open that the rules allowed was asked for, as it
+     * was named there (its links not resolved), or null when none was
+     * opened since the last call. The bridge asks around the one change it
+     * has Liquibase read a file for, to learn which file Liquibase's own
+     * lookup ended at.
+     */
+    Path takeLastOpened() {
+        Path opened = lastOpened;
+        lastOpened = null;
+        return opened;
     }
 
     /**

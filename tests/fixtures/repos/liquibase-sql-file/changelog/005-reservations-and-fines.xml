@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <changeSet id="create-reservations" author="alice">
+        <sqlFile path="sql/005-create-reservations.sql" relativeToChangelogFile="true"/>
+    </changeSet>
+
+    <changeSet id="index-reservations" author="alice">
+        <sqlFile path="sql/005-index-reservations.sql" relativeToChangelogFile="true"/>
+    </changeSet>
+
+    <changeSet id="create-fines" author="alice">
+        <createTable tableName="fines">
+            <column name="id" type="bigint">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="loan_id" type="bigint">
+                <constraints nullable="false"/>
+            </column>
+            <column name="amount" type="numeric(10, 2)"/>
+        </createTable>
+        <sqlFile path="sql/005-index-fines.sql" relativeToChangelogFile="true"/>
+    </changeSet>
+
+</databaseChangeLog>
