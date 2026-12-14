@@ -1738,6 +1738,38 @@ databaseChangeLog:
         );
     }
 
+    #[test]
+    fn test_bridge_include_written_with_the_classpath_prefix_ends_the_run_with_what_to_write() {
+        let repo = repo_with_bridge_config(&[
+            (
+                "master.yaml",
+                "databaseChangeLog:
+  - include:
+      file: classpath:000-customers.sql
+",
+            ),
+            ("000-customers.sql", CUSTOMERS_TABLE),
+        ]);
+
+        let output = run_lint_in(repo.path(), &[]);
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "The Liquibase bridge refused the changelog ./changelog/master.yaml:\n\
+                 [bridge] Error processing changelog: master.yaml: the path \
+                 'classpath:000-customers.sql' was not found: the bridge does not resolve the \
+                 classpath: prefix. Write the path without the prefix, '000-customers.sql', \
+                 which Liquibase resolves the same way at run time. If the path is relative to \
+                 a resource root that is not the directory of the master changelog, name that \
+                 root in [liquibase] search_paths\n"
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("Exception"), "{stderr}");
+    }
+
     fn repo_with_bridge_config_and_an_xml_master(
         changelog_files: &[(&str, &str)],
     ) -> tempfile::TempDir {

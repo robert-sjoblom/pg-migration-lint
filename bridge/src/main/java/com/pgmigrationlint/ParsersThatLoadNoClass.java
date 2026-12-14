@@ -36,6 +36,9 @@ import java.util.Map;
  * (register). An includeAll is looked for at every depth of a file and its
  * attributes are matched in any letter case, which is at least where and
  * how Liquibase reads them.
+ *
+ * Each of them also says what to do when the changelog it reads fails for
+ * a path written with the `classpath:` prefix (ClasspathPrefix).
  */
 final class ParsersThatLoadNoClass {
 
@@ -74,6 +77,17 @@ final class ParsersThatLoadNoClass {
 
     static final class Xml extends XMLChangeLogSAXParser implements LoadsNoClass {
         @Override
+        public DatabaseChangeLog parse(
+                String physicalChangeLogLocation, ChangeLogParameters changeLogParameters,
+                ResourceAccessor resourceAccessor) throws ChangeLogParseException {
+            try {
+                return super.parse(physicalChangeLogLocation, changeLogParameters, resourceAccessor);
+            } catch (ChangeLogParseException e) {
+                throw ClasspathPrefix.explained(e, physicalChangeLogLocation, resourceAccessor);
+            }
+        }
+
+        @Override
         protected ParsedNode parseToNode(
                 String physicalChangeLogLocation, ChangeLogParameters changeLogParameters,
                 ResourceAccessor resourceAccessor) throws ChangeLogParseException {
@@ -92,6 +106,17 @@ final class ParsersThatLoadNoClass {
 
     static final class Yaml extends YamlChangeLogParser implements LoadsNoClass {
         @Override
+        public DatabaseChangeLog parse(
+                String physicalChangeLogLocation, ChangeLogParameters changeLogParameters,
+                ResourceAccessor resourceAccessor) throws ChangeLogParseException {
+            try {
+                return super.parse(physicalChangeLogLocation, changeLogParameters, resourceAccessor);
+            } catch (ChangeLogParseException e) {
+                throw ClasspathPrefix.explained(e, physicalChangeLogLocation, resourceAccessor);
+            }
+        }
+
+        @Override
         protected void replaceParameters(
                 Object parsed, ChangeLogParameters changeLogParameters, DatabaseChangeLog changeLog)
                 throws ChangeLogParseException {
@@ -101,6 +126,17 @@ final class ParsersThatLoadNoClass {
     }
 
     static final class Json extends JsonChangeLogParser implements LoadsNoClass {
+        @Override
+        public DatabaseChangeLog parse(
+                String physicalChangeLogLocation, ChangeLogParameters changeLogParameters,
+                ResourceAccessor resourceAccessor) throws ChangeLogParseException {
+            try {
+                return super.parse(physicalChangeLogLocation, changeLogParameters, resourceAccessor);
+            } catch (ChangeLogParseException e) {
+                throw ClasspathPrefix.explained(e, physicalChangeLogLocation, resourceAccessor);
+            }
+        }
+
         @Override
         protected void replaceParameters(
                 Object parsed, ChangeLogParameters changeLogParameters, DatabaseChangeLog changeLog)
