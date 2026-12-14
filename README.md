@@ -328,6 +328,17 @@ bridge_jar_path = "tools/liquibase-bridge.jar"
 # Default: "bridge"
 strategy = "bridge"
 
+# How many seconds one run of the bridge may take: the java that reads one
+# migrations.paths entry. A run that takes longer is stopped and the lint
+# fails (exit 2), so a changelog that makes Liquibase hang or loop holds the
+# bridge no longer than this. Raise it when the changelogs really take
+# longer to read. 1 to 86400; 0, a negative number and anything larger are
+# config errors, and there is no value for "no timeout".
+# The output of a run is bounded too, by limits that are not settings: see
+# docs/liquibase.md, "Time and output limits".
+# Default: 300
+timeout_seconds = 300
+
 [output]
 # Output formats to produce. One or more of: "sarif", "text", in any letter case.
 # Any other name is a config error. ("sonarqube" was removed in 3.0.)

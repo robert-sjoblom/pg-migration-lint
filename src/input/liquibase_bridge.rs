@@ -14,11 +14,21 @@
 //!
 //! The bridge jar is a small Java program that embeds Liquibase and produces
 //! JSON with exact changeset-to-SQL-to-line mapping.
+//!
+//! How long a run takes and how much it prints is partly the changelog's to
+//! choose, so every `java` is run by [`bounded_child::run`]: stopped after
+//! `[liquibase] timeout_seconds`, stopped when its stdout passes
+//! [`STDOUT_CAP_BYTES`], and with at most [`STDERR_CAP_BYTES`] of its stderr
+//! kept.
 
-use crate::config::{BridgeJarSource, LiquibaseConfig, invalid_liquibase_strategy};
+use crate::config::{
+    BridgeJarSource, DEFAULT_TIMEOUT_SECONDS, LiquibaseConfig, invalid_liquibase_strategy,
+    invalid_timeout_seconds,
+};
 use crate::input::LoadError;
 use crate::input::RawMigrationUnit;
 use crate::input::TransactionMode;
+use crate::input::bounded_child::{self, Limits};
 use crate::input::child_environment;
 use crate::input::liquibase_search_paths::locate_changelog;
 use crate::input::project_files::ProjectFiles;
@@ -26,6 +36,27 @@ use serde::Deserialize;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The most a bridge may print on stdout in one run. Its stdout is the JSON
+/// of every changeset of one master changelog: about 350 bytes a changeset
+/// in the fixture repositories (14 KiB for the largest, 42 changesets), so
+/// some megabytes for ten thousand changesets, and tens of megabytes when
+/// each of them carries kilobytes of SQL. The cap is far above that, and
+/// still bounds what the linter holds: the bytes, then the same text parsed.
+pub const STDOUT_CAP_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most of a bridge's stderr that is kept from one run: the whole lines
+/// in the first half and in the last half of it. A bridge prints a line of
+/// a few hundred bytes for a change it skips and a stack trace when it
+/// fails; what is kept is shown as it is, in the linter's own stderr or in
+/// its error.
+pub const STDERR_CAP_BYTES: usize = 1024 * 1024;
+
+/// How long the output of a `java` that has exited may stay open. The exit
+/// closes it, so this passes only when a process that `java` started holds
+/// it; reading what is left in a pipe takes no time to speak of.
+const WAIT_FOR_OUTPUT_AFTER_EXIT: Duration = Duration::from_secs(5);
 
 /// Start of the error for a bridge JAR that is not at the configured path.
 const JAR_NOT_FOUND: &str = "Bridge JAR not found";
@@ -67,7 +98,17 @@ pub struct BridgeLoader {
     files: Option<ProjectFiles>,
     /// What the JAR answered to `--bridge-protocol`, once it has been asked.
     answer_to_the_probe: OnceCell<ProbeAnswer>,
+    /// What each `java` is kept within.
+    limits: Limits,
 }
+
+/// The limits of a loader that is not told its timeout.
+const DEFAULT_LIMITS: Limits = Limits {
+    timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
+    stdout_cap: STDOUT_CAP_BYTES,
+    stderr_cap: STDERR_CAP_BYTES,
+    wait_for_output_after_exit: WAIT_FOR_OUTPUT_AFTER_EXIT,
+};
 
 /// A single changeset entry from the bridge JAR JSON output.
 #[derive(Debug, Deserialize)]
@@ -146,6 +187,7 @@ impl BridgeLoader {
             pass_env: Vec::new(),
             files: None,
             answer_to_the_probe: OnceCell::new(),
+            limits: DEFAULT_LIMITS,
         }
     }
 
@@ -157,6 +199,7 @@ impl BridgeLoader {
             pass_env: Vec::new(),
             files: None,
             answer_to_the_probe: OnceCell::new(),
+            limits: DEFAULT_LIMITS,
         }
     }
 
@@ -202,6 +245,13 @@ impl BridgeLoader {
         self
     }
 
+    /// The same loader, which stops a `java` that has not exited `timeout`
+    /// after it was started (`[liquibase] timeout_seconds`).
+    pub fn stopping_after(mut self, timeout: Duration) -> Self {
+        self.limits.timeout = timeout;
+        self
+    }
+
     /// Load migration units from a single changelog file using the bridge JAR.
     ///
     /// Shells out to `java -jar <jar_path> --changelog <changelog_path>`, plus
@@ -224,6 +274,8 @@ impl BridgeLoader {
     /// changelog ([`refusal_of_bridge`]). [`LoadError::BridgeJarReadsEnvironment`]
     /// when the JAR does not answer `--bridge-protocol` and exits with its
     /// usage: it is older than this release, and is not given the changelog.
+    /// [`LoadError::BridgeError`] also when the bridge was stopped: it ran
+    /// longer than the timeout, or printed more than [`STDOUT_CAP_BYTES`].
     pub fn load(&self, changelog_path: &Path) -> Result<Vec<RawMigrationUnit>, LoadError> {
         self.load_with_java(JAVA_PROGRAM, changelog_path)
     }
@@ -248,8 +300,8 @@ impl BridgeLoader {
 
         self.require_the_protocol(java_program)?;
 
-        let output = child_environment::command(java_program, &self.pass_env)
-            .arg("-jar")
+        let mut java = child_environment::command(java_program, &self.pass_env);
+        java.arg("-jar")
             .arg(&self.jar_path)
             .arg("--changelog")
             .arg(changelog_path)
@@ -267,11 +319,16 @@ impl BridgeLoader {
                 readable_roots
                     .iter()
                     .flat_map(|root| [OsStr::new("--readable-root"), root.as_os_str()]),
-            )
-            .output()
-            .map_err(|error| LoadError::BridgeError {
-                message: java_not_started_message(&error),
-            })?;
+            );
+        let output = bounded_child::run(&mut java, &self.limits).map_err(|failure| {
+            LoadError::BridgeError {
+                message: message_for_a_bridge_without_output(
+                    &failure,
+                    &self.limits,
+                    &StartedTo::ReadTheChangelog(changelog_path),
+                ),
+            }
+        })?;
 
         let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -338,14 +395,17 @@ impl BridgeLoader {
     }
 
     fn probe(&self, java_program: &str) -> ProbeAnswer {
-        let output = match child_environment::command(java_program, &self.pass_env)
-            .arg("-jar")
-            .arg(&self.jar_path)
-            .arg(PROTOCOL_ARGUMENT)
-            .output()
-        {
+        let mut java = child_environment::command(java_program, &self.pass_env);
+        java.arg("-jar").arg(&self.jar_path).arg(PROTOCOL_ARGUMENT);
+        let output = match bounded_child::run(&mut java, &self.limits) {
             Ok(output) => output,
-            Err(error) => return ProbeAnswer::NotAnswered(java_not_started_message(&error)),
+            Err(failure) => {
+                return ProbeAnswer::NotAnswered(message_for_a_bridge_without_output(
+                    &failure,
+                    &self.limits,
+                    &StartedTo::AnswerWithItsProtocol,
+                ));
+            }
         };
         match answer_to_the_probe(
             output.status.success(),
@@ -362,6 +422,96 @@ impl BridgeLoader {
             }
             answer => answer,
         }
+    }
+}
+
+/// What a `java` was started for.
+enum StartedTo<'a> {
+    AnswerWithItsProtocol,
+    ReadTheChangelog(&'a Path),
+}
+
+/// The error for a `java` that [`bounded_child::run`] has no output of,
+/// after "Liquibase bridge failed: ".
+fn message_for_a_bridge_without_output(
+    failure: &bounded_child::Failure,
+    limits: &Limits,
+    started_to: &StartedTo,
+) -> String {
+    let started = match started_to {
+        StartedTo::AnswerWithItsProtocol => {
+            format!("The bridge was asked for its protocol ({PROTOCOL_ARGUMENT})")
+        }
+        StartedTo::ReadTheChangelog(changelog) => format!(
+            "The bridge was started to read the changelog {}",
+            changelog.display()
+        ),
+    };
+    match failure {
+        bounded_child::Failure::NotStarted(error) => java_not_started_message(error),
+        bounded_child::Failure::TimedOut { stderr } => {
+            let timeout = format!(
+                "within its timeout (liquibase.timeout_seconds = {}), so it was stopped",
+                limits.timeout.as_secs_f64()
+            );
+            let advice = match started_to {
+                StartedTo::AnswerWithItsProtocol => format!(
+                    "and had not answered {timeout}. It reads no changelog for that, so the \
+                     `java` on PATH hangs or is very slow to start. Raise the setting (default \
+                     {DEFAULT_TIMEOUT_SECONDS}) if it really takes that long."
+                ),
+                StartedTo::ReadTheChangelog(_) => format!(
+                    "and had not finished {timeout}. Raise the setting (default \
+                     {DEFAULT_TIMEOUT_SECONDS}) if the changelogs really take longer to read. \
+                     A changelog that makes Liquibase hang or loop ends here too."
+                ),
+            };
+            format!(
+                "{started} {advice}{}",
+                what_a_stopped_bridge_printed(stderr)
+            )
+        }
+        bounded_child::Failure::StdoutPassedItsCap { stderr } => {
+            let cap = bounded_child::size_in_words(limits.stdout_cap);
+            let advice = match started_to {
+                StartedTo::AnswerWithItsProtocol => format!(
+                    "and printed more than {cap} on stdout, where its answer is one line, so \
+                     it was stopped. The limit is not a setting."
+                ),
+                StartedTo::ReadTheChangelog(_) => format!(
+                    "and printed more than {cap} on stdout, so it was stopped. Its stdout is \
+                     the JSON of the changesets, which is far smaller for any project; a \
+                     changelog that makes the bridge print without end stops here. The limit \
+                     is not a setting."
+                ),
+            };
+            format!(
+                "{started} {advice}{}",
+                what_a_stopped_bridge_printed(stderr)
+            )
+        }
+        bounded_child::Failure::OutputHeldOpen { status, stderr } => format!(
+            "{started}, and `java` exited ({status}), but its output was still open {} seconds \
+             later, so it has no end to read to. A process that `java` started holds it open: \
+             the bridge starts none, so check whether the `java` on PATH is a wrapper that \
+             leaves a process running.{}",
+            limits.wait_for_output_after_exit.as_secs_f64(),
+            what_a_stopped_bridge_printed(stderr)
+        ),
+        bounded_child::Failure::NotRead(error) => {
+            format!("{started}, and its output could not be read: {error}")
+        }
+    }
+}
+
+fn what_a_stopped_bridge_printed(stderr: &[u8]) -> String {
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Before that it printed on stderr: {}",
+            String::from_utf8_lossy(stderr)
+        )
     }
 }
 
@@ -644,8 +794,8 @@ pub fn resolve_source_paths(units: &mut [RawMigrationUnit], base_dir: &Path) {
 /// # Errors
 ///
 /// [`LoadError::Config`] when `config.strategy` is not the one value the
-/// key takes, which `Config::from_file` rejects already; this covers a
-/// `LiquibaseConfig` built in code.
+/// key takes, or `config.timeout_seconds` is not a timeout. `Config::from_file`
+/// rejects both already; this covers a `LiquibaseConfig` built in code.
 pub fn load_liquibase(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
@@ -676,6 +826,9 @@ pub fn load_liquibase_reading(
     }
 
     if let Some(message) = invalid_liquibase_strategy(&config.strategy) {
+        return Err(LoadError::Config { message });
+    }
+    if let Some(message) = invalid_timeout_seconds(config.timeout_seconds) {
         return Err(LoadError::Config { message });
     }
 
@@ -729,7 +882,8 @@ fn load_with_bridge(
 
     let loader = BridgeLoader::with_search_paths(jar_path.clone(), config.search_paths.clone())
         .passing(config.pass_env.clone())
-        .reading(files.clone());
+        .reading(files.clone())
+        .stopping_after(Duration::from_secs(config.timeout_seconds));
     load_each_changelog(paths, |path| {
         let mut units = loader
             .load(path)
@@ -1604,6 +1758,325 @@ mod tests {
         let units = run.loaded.expect("a bridge of this release should load");
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].id, "create-orders");
+    }
+
+    /// Loads `master.xml` with a loader that was already answered with the
+    /// protocol, so the stand-in is started once, for the changelog.
+    #[cfg(unix)]
+    fn load_with_stand_in_for_java_within(script: &str, limits: Limits) -> StandInRun {
+        let run = probe_and_load_with_stand_in_for_java_within(script, limits, |loader| {
+            let _ = loader.answer_to_the_probe.set(ProbeAnswer::ThisRelease);
+        });
+        assert!(
+            !run.file_beside_the_jar(".asked-for-its-protocol").exists(),
+            "{script} was asked for its protocol"
+        );
+        run
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    fn stand_in_that_is_asked_for_its_protocol_notes_that_beside_the_jar(
+        #[values(
+            "bridge-sleeps-on-the-changelog.sh",
+            "bridge-prints-13-kib-that-is-not-a-changeset.sh",
+            "bridge-prints-13-kib-of-warnings-and-one-changeset.sh",
+            "java-exits-and-leaves-a-process-running.sh"
+        )]
+        script: &str,
+    ) {
+        let directory_of_the_jar = tempfile::tempdir().expect("temp dir");
+        let jar_path = directory_of_the_jar.path().join("liquibase-bridge.jar");
+
+        std::process::Command::new(stand_in_for_java(script))
+            .arg("-jar")
+            .arg(&jar_path)
+            .arg(PROTOCOL_ARGUMENT)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the stand-in runs");
+
+        let asked = std::fs::read_to_string(
+            directory_of_the_jar
+                .path()
+                .join("liquibase-bridge.jar.asked-for-its-protocol"),
+        );
+        assert_eq!(asked.ok().as_deref(), Some("asked\n"));
+    }
+
+    #[cfg(unix)]
+    fn probe_and_load_with_stand_in_for_java_within(
+        script: &str,
+        limits: Limits,
+        prepare: impl FnOnce(&BridgeLoader),
+    ) -> StandInRun {
+        let directory_of_the_jar = tempfile::tempdir().expect("temp dir");
+        let jar_path = directory_of_the_jar.path().join("liquibase-bridge.jar");
+        std::fs::write(&jar_path, "").expect("file standing in for the JAR");
+        let mut loader = BridgeLoader::new(jar_path);
+        loader.limits = limits;
+        prepare(&loader);
+        let loaded = loader.load_with_java(&stand_in_for_java(script), Path::new("master.xml"));
+        StandInRun {
+            directory_of_the_jar,
+            loaded,
+        }
+    }
+
+    #[cfg(unix)]
+    const A_FRACTION_OF_A_SECOND: Duration = Duration::from_millis(300);
+
+    #[cfg(unix)]
+    const LONG_BEFORE_A_STAND_IN_ENDS_BY_ITSELF: Duration = Duration::from_secs(10);
+
+    #[cfg(unix)]
+    const LIMITS_NO_STAND_IN_REACHES: Limits = Limits {
+        timeout: Duration::from_secs(120),
+        stdout_cap: 64 * 1024,
+        stderr_cap: 64 * 1024,
+        wait_for_output_after_exit: Duration::from_secs(120),
+    };
+
+    #[cfg(unix)]
+    fn message_of_a_bridge_error(run: StandInRun) -> String {
+        match run.loaded {
+            Err(LoadError::BridgeError { message }) => message,
+            other => panic!("expected a bridge error, got: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_that_hangs_on_its_changelog_is_stopped_at_the_timeout_and_the_setting_is_named() {
+        let started = std::time::Instant::now();
+
+        let run = load_with_stand_in_for_java_within(
+            "bridge-sleeps-on-the-changelog.sh",
+            Limits {
+                timeout: A_FRACTION_OF_A_SECOND,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+        );
+
+        assert!(started.elapsed() < LONG_BEFORE_A_STAND_IN_ENDS_BY_ITSELF);
+        let message = message_of_a_bridge_error(run);
+        assert!(
+            message.starts_with(
+                "The bridge was started to read the changelog master.xml and had not finished \
+                 within its timeout (liquibase.timeout_seconds = 0.3), so it was stopped. Raise \
+                 the setting (default 300) if the changelogs really take longer to read. A \
+                 changelog that makes Liquibase hang or loop ends here too."
+            ),
+            "{message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_that_hangs_before_it_answers_with_its_protocol_is_stopped_at_the_timeout() {
+        let started = std::time::Instant::now();
+
+        let run = probe_and_load_with_stand_in_for_java_within(
+            "bridge-sleeps-on-its-protocol.sh",
+            Limits {
+                timeout: A_FRACTION_OF_A_SECOND,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+            |_| {},
+        );
+
+        assert!(started.elapsed() < LONG_BEFORE_A_STAND_IN_ENDS_BY_ITSELF);
+        assert_eq!(
+            message_of_a_bridge_error(run),
+            "The bridge was asked for its protocol (--bridge-protocol) and had not answered \
+             within its timeout (liquibase.timeout_seconds = 0.3), so it was stopped. It reads \
+             no changelog for that, so the `java` on PATH hangs or is very slow to start. Raise \
+             the setting (default 300) if it really takes that long."
+        );
+    }
+
+    #[test]
+    fn stderr_a_stopped_bridge_printed_follows_the_message() {
+        let message = message_for_a_bridge_without_output(
+            &bounded_child::Failure::TimedOut {
+                stderr: b"INFO: reading the changelog\n".to_vec(),
+            },
+            &DEFAULT_LIMITS,
+            &StartedTo::ReadTheChangelog(Path::new("master.xml")),
+        );
+
+        assert!(
+            message.ends_with(
+                "(liquibase.timeout_seconds = 300), so it was stopped. Raise the setting \
+                 (default 300) if the changelogs really take longer to read. A changelog that \
+                 makes Liquibase hang or loop ends here too. Before that it printed on stderr: \
+                 INFO: reading the changelog\n"
+            ),
+            "{message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_whose_stdout_passes_the_cap_is_stopped_and_the_cap_is_named() {
+        let run = load_with_stand_in_for_java_within(
+            "bridge-prints-13-kib-that-is-not-a-changeset.sh",
+            Limits {
+                stdout_cap: 4096,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+        );
+
+        assert_eq!(
+            message_of_a_bridge_error(run),
+            "The bridge was started to read the changelog master.xml and printed more than \
+             4 KiB on stdout, so it was stopped. Its stdout is the JSON of the changesets, \
+             which is far smaller for any project; a changelog that makes the bridge print \
+             without end stops here. The limit is not a setting."
+        );
+    }
+
+    #[test]
+    fn protocol_answer_over_the_stdout_cap_is_not_called_the_json_of_changesets() {
+        assert_eq!(
+            message_for_a_bridge_without_output(
+                &bounded_child::Failure::StdoutPassedItsCap { stderr: Vec::new() },
+                &DEFAULT_LIMITS,
+                &StartedTo::AnswerWithItsProtocol,
+            ),
+            "The bridge was asked for its protocol (--bridge-protocol) and printed more than \
+             128 MiB on stdout, where its answer is one line, so it was stopped. The limit is \
+             not a setting."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_that_exits_and_leaves_a_process_holding_its_output_is_reported_as_that() {
+        let run = load_with_stand_in_for_java_within(
+            "java-exits-and-leaves-a-process-running.sh",
+            Limits {
+                wait_for_output_after_exit: A_FRACTION_OF_A_SECOND,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+        );
+        let message = message_of_a_bridge_error(run);
+
+        assert!(
+            message.starts_with(
+                "The bridge was started to read the changelog master.xml, and `java` exited \
+                 (exit status: 1), but its output was still open 0.3 seconds later, so it has \
+                 no end to read to."
+            ),
+            "{message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_of_a_java_that_left_its_output_held_open_follows_the_message() {
+        let exited_with_a_failure = std::process::Command::new("false")
+            .status()
+            .expect("false runs");
+
+        assert_eq!(
+            message_for_a_bridge_without_output(
+                &bounded_child::Failure::OutputHeldOpen {
+                    status: exited_with_a_failure,
+                    stderr: b"wrapper: the JVM was started in the background\n".to_vec(),
+                },
+                &DEFAULT_LIMITS,
+                &StartedTo::ReadTheChangelog(Path::new("master.xml")),
+            ),
+            "The bridge was started to read the changelog master.xml, and `java` exited (exit \
+             status: 1), but its output was still open 5 seconds later, so it has no end to \
+             read to. A process that `java` started holds it open: the bridge starts none, so \
+             check whether the `java` on PATH is a wrapper that leaves a process running. \
+             Before that it printed on stderr: wrapper: the JVM was started in the background\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_whose_answer_to_the_protocol_question_passes_the_stdout_cap_is_stopped() {
+        let run = probe_and_load_with_stand_in_for_java_within(
+            "java-prints-13-kib-whatever-it-is-asked.sh",
+            Limits {
+                stdout_cap: 4096,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+            |_| {},
+        );
+
+        assert_eq!(
+            message_of_a_bridge_error(run),
+            "The bridge was asked for its protocol (--bridge-protocol) and printed more than \
+             4 KiB on stdout, where its answer is one line, so it was stopped. The limit is not \
+             a setting."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_whose_stderr_passes_the_cap_is_still_read() {
+        let run = load_with_stand_in_for_java_within(
+            "bridge-prints-13-kib-of-warnings-and-one-changeset.sh",
+            Limits {
+                stderr_cap: 1024,
+                ..LIMITS_NO_STAND_IN_REACHES
+            },
+        );
+
+        let units = run.loaded.expect("warnings over the cap are no failure");
+        assert_eq!(units[0].id, "create-orders");
+    }
+
+    #[test]
+    fn line_that_says_what_was_left_out_of_stderr_is_not_taken_for_a_refusal() {
+        let kept = format!(
+            "INFO: first\n{}INFO: last\n",
+            bounded_child::left_out_line(600_000, STDERR_CAP_BYTES)
+        );
+
+        assert_eq!(
+            refusal_of_bridge(Some(BRIDGE_REFUSED_EXIT_STATUS), &kept),
+            None
+        );
+    }
+
+    #[test]
+    fn loader_that_is_told_no_timeout_has_the_default_of_the_setting_and_the_caps() {
+        let loader = BridgeLoader::new(PathBuf::from("liquibase-bridge.jar"));
+
+        assert_eq!(
+            loader.limits,
+            Limits {
+                timeout: Duration::from_secs(300),
+                stdout_cap: 128 * 1024 * 1024,
+                stderr_cap: 1024 * 1024,
+                wait_for_output_after_exit: Duration::from_secs(5),
+            }
+        );
+    }
+
+    #[test]
+    fn timeout_that_is_no_timeout_in_a_config_built_in_code_is_a_config_error() {
+        let config = LiquibaseConfig {
+            timeout_seconds: 0,
+            ..LiquibaseConfig::default()
+        };
+
+        let error = load_liquibase(&config, &[]).expect_err("0 seconds is no timeout");
+
+        assert!(
+            matches!(
+                &error,
+                LoadError::Config { message }
+                    if message.starts_with("liquibase.timeout_seconds = 0 is not a timeout.")
+            ),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]

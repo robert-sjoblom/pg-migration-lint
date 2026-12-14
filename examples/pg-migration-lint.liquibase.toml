@@ -37,6 +37,11 @@ bridge_jar_path = "tools/liquibase-bridge.jar"
 # variables in changelogs":
 # pass_env = ["DEPLOY_REGION"]
 
+# One run of the bridge is stopped after this many seconds, and the lint then
+# fails (default 300). Uncomment and raise it when the changelogs really take
+# longer to read. See docs/liquibase.md, "Time and output limits":
+# timeout_seconds = 300
+
 [output]
 # Write a SARIF report for GitHub Code Scanning. Without this key the
 # findings are printed as text and no report file is written.

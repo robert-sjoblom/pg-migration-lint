@@ -138,6 +138,25 @@ When the JAR is not at its path the run fails (exit 2) with `Bridge JAR not foun
 
 The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. It is the error of the run (exit 2): there is no other loader to fall back to.
 
+## Time and output limits
+
+The linter runs on pull requests, so a changelog is input nobody has reviewed yet, and how long the bridge runs and how much it prints is partly the changelog's to choose. Each run of the bridge is therefore bounded:
+
+```toml
+[liquibase]
+timeout_seconds = 300
+```
+
+- **Time.** One run of `java` may take `timeout_seconds` (default 300): the run that reads one `migrations.paths` entry, and the short one before it that asks the JAR for its protocol. A run that takes longer is stopped and the lint fails (exit 2): `The bridge was started to read the changelog <path> and had not finished within its timeout (liquibase.timeout_seconds = 300), so it was stopped. Raise the setting (default 300) if the changelogs really take longer to read. A changelog that makes Liquibase hang or loop ends here too.` What the bridge had printed on stderr follows. Raise the setting when your changelogs really take that long, for instance on a slow runner. It takes 1 to 86400 (a day); 0, a negative number and anything larger are config errors, and there is no value for "no timeout".
+- **stdout.** The bridge prints the JSON of the changesets there, about 350 bytes for a small changeset, so some megabytes for ten thousand of them. A run that prints more than 128 MiB is stopped at once and the lint fails (exit 2): `The bridge was started to read the changelog <path> and printed more than 128 MiB on stdout, so it was stopped. Its stdout is the JSON of the changesets, which is far smaller for any project; a changelog that makes the bridge print without end stops here. The limit is not a setting.`
+- **stderr.** The bridge prints its warnings there, such as the line for a change it skips. More than 1 MiB of it does not fail the run: the lines in the first and in the last 512 KiB are kept, with a line between them that says how many bytes were left out, and shown as always. Only whole lines are kept, so a line that is cut at either end of the gap is left out with it. If the reason for a failure was in the part that was left out, the error does not show it; run the bridge on the changelog by hand to see all of it.
+
+The two output limits are not settings. They are far above what any project prints, and they keep one run of the bridge from filling the memory of the job.
+
+The limits are on the bridge, the `java` the linter starts. The linter's own work on the changesets the bridge returns is not timed.
+
+Only that `java` is stopped. The bridge starts no program of its own (see [What the bridge runs](#what-the-bridge-runs)), so with a `java` that is the JVM nothing is left running. A `java` on `PATH` that is a wrapper script and starts the JVM without `exec` is different: stopping the wrapper leaves its JVM running. If such a wrapper exits while a process it started still holds its output, the lint fails after 5 seconds and says so, instead of waiting for that process.
+
 ## Encoding and locale
 
 The bridge reads changelogs as UTF-8 and writes UTF-8, whatever the locale of the job: `LC_ALL=POSIX`, `C` or no locale at all, as in many containers, gives the same findings as a UTF-8 locale. A table named `räksmörgås` is reported as `räksmörgås`. An XML changelog that declares another encoding, and a `sqlFile` with an `encoding` attribute, are read in that encoding. A properties file is read as ISO-8859-1, as Liquibase reads one.

@@ -9,6 +9,7 @@ use strum::VariantArray;
 use strum_macros::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
+pub mod bounded_child;
 pub mod child_environment;
 pub mod liquibase_bridge;
 pub mod liquibase_search_paths;
