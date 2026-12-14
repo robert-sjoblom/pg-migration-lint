@@ -17,8 +17,11 @@
     </description>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <!-- release, not source and target: javac then also compiles
+             against the class library of this Java version, so a call to
+             an API that only a later one has fails the build, whatever JDK
+             runs it. -->
+        <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <liquibase.version>4.33.0</liquibase.version>
         <gson.version>2.15.0</gson.version>
