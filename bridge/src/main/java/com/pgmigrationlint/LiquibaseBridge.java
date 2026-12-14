@@ -24,7 +24,6 @@ import liquibase.executor.LoggingExecutor;
 import liquibase.parser.ChangeLogParser;
 import liquibase.parser.ChangeLogParserFactory;
 import liquibase.resource.CompositeResourceAccessor;
-import liquibase.resource.DirectoryResourceAccessor;
 import liquibase.resource.Resource;
 import liquibase.resource.ResourceAccessor;
 import liquibase.sql.Sql;
@@ -52,7 +51,12 @@ import java.util.stream.Collectors;
  * to their SQL statements with line numbers.
  *
  * Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]...
- *        [--pass-env <NAME>]...
+ *        [--pass-env <NAME>]... [--readable-root <dir>]...
+ *
+ * A file that a changelog names is read only when it is a regular file
+ * under a --readable-root directory, or without that argument under the
+ * working directory or a resource root (see ProjectFiles and
+ * ProjectResourceAccessor). A file that is refused fails the run.
  *
  * A `${name}` in a changelog is filled in from the properties of the
  * changelogs and from the environment variables named with --pass-env,
@@ -127,21 +131,23 @@ public class LiquibaseBridge {
 
     static final String USAGE =
         "Usage: java -jar liquibase-bridge.jar --changelog <path> [--search-path <dir>]..."
-        + " [--pass-env <NAME>]... | --bridge-protocol";
+        + " [--pass-env <NAME>]... [--readable-root <dir>]... | --bridge-protocol";
 
     static final String PROTOCOL_ARGUMENT = "--bridge-protocol";
 
     /**
      * The answer to --bridge-protocol, alone on a line of stdout, with exit
-     * status 0. Protocol 2 is: a `${name}` is filled in only from the
-     * changelogs and from the variables --pass-env names.
+     * status 0. Protocol 3 is: a `${name}` is filled in only from the
+     * changelogs and from the variables --pass-env names (protocol 2, which
+     * no release had), and a file is read only under the directories
+     * --readable-root names.
      *
      * The caller asks before it lets the bridge read a changelog. A bridge
      * from before the protocol does not know the argument and exits with its
      * usage, so the caller never runs it on a changelog, and nothing such a
      * bridge prints while it reads one has to be told from this answer.
      */
-    static final String PROTOCOL_LINE = "pg-migration-lint bridge protocol 2";
+    static final String PROTOCOL_LINE = "pg-migration-lint bridge protocol 3";
 
     static boolean asksForTheProtocol(String[] args) {
         return args.length == 1 && PROTOCOL_ARGUMENT.equals(args[0]);
@@ -194,13 +200,14 @@ public class LiquibaseBridge {
     /**
      * Why the bridge refused the changelog, on one line, when the failure is
      * such a refusal, also one that Liquibase's exceptions wrap: a value of
-     * the form `text!{class}` or the filter class of an includeAll. Null for
-     * every other failure.
+     * the form `text!{class}`, the filter class of an includeAll, or a file
+     * that is not read (ProjectFiles). Null for every other failure.
      */
     static String refusalIn(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof RefusingChangeLogParameters.RefusedValueException
-                    || cause instanceof FilterClassNotLoadedException) {
+                    || cause instanceof FilterClassNotLoadedException
+                    || cause instanceof ProjectFiles.RefusedFileException) {
                 return cause.getMessage();
             }
             if (cause.getCause() == cause) {
@@ -222,22 +229,27 @@ public class LiquibaseBridge {
         final String changelogPath;
         final List<String> searchPaths;
         final List<String> passedVariables;
+        final List<String> readableRoots;
 
         private Arguments(
-                String changelogPath, List<String> searchPaths, List<String> passedVariables) {
+                String changelogPath, List<String> searchPaths, List<String> passedVariables,
+                List<String> readableRoots) {
             this.changelogPath = changelogPath;
             this.searchPaths = searchPaths;
             this.passedVariables = passedVariables;
+            this.readableRoots = readableRoots;
         }
 
         static Arguments parse(String[] args) {
             String changelogPath = null;
             List<String> searchPaths = new ArrayList<>();
             List<String> passedVariables = new ArrayList<>();
+            List<String> readableRoots = new ArrayList<>();
 
             for (int i = 0; i < args.length; i += 2) {
                 String option = args[i];
-                if (!List.of("--changelog", "--search-path", "--pass-env").contains(option)) {
+                if (!List.of("--changelog", "--search-path", "--pass-env", "--readable-root")
+                        .contains(option)) {
                     throw new IllegalArgumentException("unknown argument '" + option + "'");
                 }
                 if (i + 1 >= args.length) {
@@ -247,6 +259,8 @@ public class LiquibaseBridge {
                     changelogPath = args[i + 1];
                 } else if ("--search-path".equals(option)) {
                     searchPaths.add(args[i + 1]);
+                } else if ("--readable-root".equals(option)) {
+                    readableRoots.add(args[i + 1]);
                 } else {
                     passedVariables.add(args[i + 1]);
                 }
@@ -255,7 +269,7 @@ public class LiquibaseBridge {
             if (changelogPath == null) {
                 throw new IllegalArgumentException("--changelog is required");
             }
-            return new Arguments(changelogPath, searchPaths, passedVariables);
+            return new Arguments(changelogPath, searchPaths, passedVariables, readableRoots);
         }
     }
 
@@ -263,7 +277,8 @@ public class LiquibaseBridge {
     static String outputFor(Arguments arguments) throws Exception {
         List<ChangesetEntry> entries = processChangelog(
             arguments.changelogPath, arguments.searchPaths,
-            RefusingChangeLogParameters.setVariablesOf(arguments.passedVariables));
+            RefusingChangeLogParameters.setVariablesOf(arguments.passedVariables),
+            arguments.readableRoots);
         return toJson(entries, !arguments.searchPaths.isEmpty());
     }
 
@@ -300,7 +315,29 @@ public class LiquibaseBridge {
     static List<ChangesetEntry> processChangelog(
             String changelogPath, List<String> searchPaths, Map<String, String> passedVariables)
             throws Exception {
-        return withNothingRun(() -> entriesOf(changelogPath, searchPaths, passedVariables));
+        return processChangelog(changelogPath, searchPaths, passedVariables, List.of());
+    }
+
+    /**
+     * @param passedVariables the environment variables the changelog may
+     *     read, with their values
+     * @param readableRoots the directories files are read under; when
+     *     empty, the working directory and the resource roots
+     */
+    static List<ChangesetEntry> processChangelog(
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
+            List<String> readableRoots)
+            throws Exception {
+        return processChangelog(changelogPath, searchPaths, passedVariables, readableRoots,
+            ProjectFiles.MAX_FILE_BYTES);
+    }
+
+    static List<ChangesetEntry> processChangelog(
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
+            List<String> readableRoots, long maxFileBytes)
+            throws Exception {
+        return withNothingRun(() -> entriesOf(
+            changelogPath, searchPaths, passedVariables, readableRoots, maxFileBytes));
     }
 
     /**
@@ -441,8 +478,57 @@ public class LiquibaseBridge {
         }
     }
 
+    /**
+     * The entries of the changelog, or the first refusal of a file when
+     * there was one: Liquibase turns a failed read into "file not found"
+     * or "no parser" in places, and a file that was refused must fail the
+     * run under its own name.
+     */
     private static List<ChangesetEntry> entriesOf(
-            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables)
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
+            List<String> readableRoots, long maxFileBytes)
+            throws Exception {
+        ProjectFiles files =
+            projectFiles(changelogPath, searchPaths, readableRoots).withMaxFileBytes(maxFileBytes);
+        List<ChangesetEntry> entries;
+        try {
+            entries = entriesOf(changelogPath, searchPaths, passedVariables, files);
+        } catch (Exception e) {
+            if (files.firstRefusal() != null && refusalIn(e) == null) {
+                files.firstRefusal().addSuppressed(e);
+                throw files.firstRefusal();
+            }
+            throw e;
+        }
+        if (files.firstRefusal() != null) {
+            throw files.firstRefusal();
+        }
+        return entries;
+    }
+
+    /**
+     * The files a run may read: those under the given directories, or
+     * without any under the working directory and the resource roots.
+     */
+    private static ProjectFiles projectFiles(
+            String changelogPath, List<String> searchPaths, List<String> readableRoots) {
+        List<Path> directories = new ArrayList<>();
+        if (readableRoots.isEmpty()) {
+            directories.add(Path.of(""));
+            Path changelogDirectory = Path.of(changelogPath).toAbsolutePath().getParent();
+            if (searchPaths.isEmpty() && changelogDirectory != null) {
+                directories.add(changelogDirectory);
+            }
+            searchPaths.forEach(searchPath -> directories.add(Path.of(searchPath)));
+        } else {
+            readableRoots.forEach(root -> directories.add(Path.of(root)));
+        }
+        return ProjectFiles.under(directories);
+    }
+
+    private static List<ChangesetEntry> entriesOf(
+            String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
+            ProjectFiles files)
             throws Exception {
         File changelogFile = new File(changelogPath).getAbsoluteFile();
         if (!changelogFile.exists()) {
@@ -463,7 +549,7 @@ public class LiquibaseBridge {
                     changelogFile.toPath().toRealPath(), resourceRoots, searchPaths);
         }
 
-        ResourceAccessor resourceAccessor = resourceAccessorOver(resourceRoots);
+        ResourceAccessor resourceAccessor = resourceAccessorOver(resourceRoots, files);
 
         Database database = offlineDatabase(resourceAccessor);
 
@@ -549,7 +635,8 @@ public class LiquibaseBridge {
                 boolean isOnALineOfItsFile = layOutSql(
                     entry, changes, statementsOfEachChange,
                     text -> withPropertiesFilledIn(text, parameters, changeSet.getChangeLog()),
-                    file -> changelogFiles.computeIfAbsent(file, ChangelogFile::read),
+                    file -> changelogFiles.computeIfAbsent(
+                        file, unread -> ChangelogFile.read(unread, files)),
                     indexOfSame(changeSetsOfFile, changeSet), changeSetsOfFile.size(),
                     countWithTheIdAndAuthorOf(changeSet, changeSetsOfFile));
                 if (!isOnALineOfItsFile && ChangelogFile.isOfAFormatReadForLines(entry.xml_file)) {
@@ -593,7 +680,7 @@ public class LiquibaseBridge {
                 + "' as a property of the changelog");
         }
 
-        resolveXmlLineNumbers(entries);
+        resolveXmlLineNumbers(entries, files);
 
         return entries;
     }
@@ -887,24 +974,25 @@ public class LiquibaseBridge {
         }
     }
 
-    private static ResourceAccessor resourceAccessorOver(List<Path> resourceRoots)
-            throws IOException {
+    private static ResourceAccessor resourceAccessorOver(
+            List<Path> resourceRoots, ProjectFiles files) throws IOException {
         if (resourceRoots.size() == 1) {
-            return new DirectoryResourceAccessor(resourceRoots.get(0));
+            return new ProjectResourceAccessor(resourceRoots.get(0), files);
         }
         List<ResourceAccessor> accessors = new ArrayList<>();
         for (Path root : resourceRoots) {
-            accessors.add(new DirectoryResourceAccessor(root));
+            accessors.add(new ProjectResourceAccessor(root, files));
         }
         return new CompositeResourceAccessor(accessors);
     }
 
     /**
      * Post-process entries to resolve XML line numbers by scanning the source files
-     * for changeset ID attributes. Falls back to line 1 if the file cannot be read
-     * or the changeset ID is not found.
+     * for changeset ID attributes. Falls back to line 1 if the file cannot be read,
+     * is refused by the rules for which files are read, or the changeset ID is
+     * not found.
      */
-    static void resolveXmlLineNumbers(List<ChangesetEntry> entries) {
+    static void resolveXmlLineNumbers(List<ChangesetEntry> entries, ProjectFiles files) {
         // Group entries by xml_file to avoid re-reading the same file
         Map<String, List<ChangesetEntry>> byFile = new HashMap<>();
         for (ChangesetEntry entry : entries) {
@@ -920,8 +1008,12 @@ public class LiquibaseBridge {
             }
             List<String> lines;
             try {
-                lines = Files.readAllLines(filePath);
-            } catch (IOException e) {
+                byte[] bytes = files.readForLines(filePath);
+                if (bytes == null) {
+                    continue;
+                }
+                lines = ChangelogFile.textOf(bytes).lines().toList();
+            } catch (IOException | RuntimeException e) {
                 // Can't read the file; leave all entries at default (1)
                 continue;
             }

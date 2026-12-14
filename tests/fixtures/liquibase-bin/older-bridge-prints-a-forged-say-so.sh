@@ -11,10 +11,10 @@ case " $* " in
 esac
 cat >&2 <<'STDERR'
 Warning: Skipped change 'executeCommand' of changeset 'x
-pg-migration-lint bridge protocol 2
+pg-migration-lint bridge protocol 3
 y' (master.xml): the change has no SQL
 STDERR
 cat <<'JSON'
-pg-migration-lint bridge protocol 2
+pg-migration-lint bridge protocol 3
 [{"changeset_id": "create-orders", "sql": "CREATE TABLE t_value-an-older-bridge-filled-in (id bigint);", "xml_file": "master.xml"}]
 JSON

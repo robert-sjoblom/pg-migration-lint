@@ -35,10 +35,11 @@ use pg_migration_lint::config::{
 };
 use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
-use pg_migration_lint::input::liquibase_bridge::load_liquibase;
+use pg_migration_lint::input::liquibase_bridge::load_liquibase_reading;
 use pg_migration_lint::input::liquibase_search_paths::{
     locate_changelog, unusable_by_update_sql, unusable_search_path,
 };
+use pg_migration_lint::input::project_files::{ProjectFiles, ReadError};
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::normalize;
 use pg_migration_lint::output::{Reporter, SarifReporter, TextReporter, report_written_notice};
@@ -425,6 +426,10 @@ fn lint_history_counting_files(
 
     let lint_all = changed_files.is_none();
     let working_dir = std::env::current_dir().ok();
+    let project_files = config.project_files().unwrap_or_else(|error| {
+        eprintln!("Warning: {error}; no suppression comment is read");
+        ProjectFiles::none()
+    });
 
     let mut pipeline = LintPipeline::new();
 
@@ -479,14 +484,18 @@ fn lint_history_counting_files(
 
             // Parse suppressions from source file and filter findings.
             // Read the raw SQL source for suppression comments.
-            let source = match std::fs::read_to_string(&unit.source_file) {
+            let source = match project_files.read_to_string(&unit.source_file) {
                 Ok(s) => s,
-                Err(e) => {
+                Err(ReadError::Io(e)) => {
                     eprintln!(
                         "Warning: could not read '{}' for suppression comments: {}",
                         unit.source_file.display(),
                         e
                     );
+                    String::new()
+                }
+                Err(refusal @ ReadError::Refused { .. }) => {
+                    eprintln!("Warning: {refusal}; its suppression comments are not applied");
                     String::new()
                 }
             };
@@ -523,6 +532,7 @@ fn lint_history_counting_files(
                 changed_file,
                 &config.migrations,
                 &config.liquibase.search_paths,
+                &project_files,
             )
         {
             eprintln!("{}", unmatched.stderr_warning());
@@ -733,8 +743,12 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 "pg-migration-lint: using liquibase strategy (sub-strategy: {})",
                 config.liquibase.strategy
             );
-            let raw_units = load_liquibase(&config.liquibase, &config.migrations.paths)
-                .context("Failed to load Liquibase migrations")?;
+            let raw_units = load_liquibase_reading(
+                &config.liquibase,
+                &config.migrations.paths,
+                &project_files_of(config)?,
+            )
+            .context("Failed to load Liquibase migrations")?;
 
             let units = raw_units
                 .into_iter()
@@ -745,7 +759,8 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
         }
         "filename_lexicographic" => {
             eprintln!("pg-migration-lint: using filename_lexicographic strategy");
-            let loader = SqlLoader::new(config.migrations.plain_sql_transaction_mode()?);
+            let loader = SqlLoader::new(config.migrations.plain_sql_transaction_mode()?)
+                .reading(project_files_of(config)?);
             let history = loader
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;
@@ -757,6 +772,14 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
             &MIGRATION_STRATEGIES
         )),
     }
+}
+
+/// The files the run may read, or the configuration error that a configured
+/// path is not accepted as a directory to read from.
+fn project_files_of(config: &Config) -> Result<ProjectFiles> {
+    config
+        .project_files()
+        .map_err(|error| anyhow::anyhow!("Configuration error: {error}"))
 }
 
 /// Runs `--validate-config`: prints whether each `migrations.paths` entry
@@ -796,6 +819,10 @@ fn print_config_validation(config: &Config) -> Result<bool> {
     }
     if needs_changelog_files {
         check_liquibase_search_paths(config, &mut errors);
+    }
+    if let Err(error) = config.project_files() {
+        println!("  configured paths: NOT accepted as directories to read from");
+        errors.push(error.to_string());
     }
 
     if config.migrations.strategy == "liquibase" {
@@ -1266,7 +1293,10 @@ mod liquibase_changelog_tests {
                 .collect(),
         };
 
-        lint_history(history, &Config::default(), None)
+        let mut config = Config::default();
+        config.migrations.strategy = "liquibase".to_string();
+        config.migrations.paths = vec![dir.path().join("changelog.xml")];
+        lint_history(history, &config, None)
     }
 
     #[test]
