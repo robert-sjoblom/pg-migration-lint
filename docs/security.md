@@ -1,0 +1,117 @@
+---
+layout: default
+title: Security Model
+---
+{% raw %}
+# Security Model
+
+This page says what pg-migration-lint does with the files it lints, what a project can rely on when it lints pull requests it does not trust, and what it cannot rely on. It describes v3.0.0 and later, and links to the details in [Liquibase Support](liquibase) and [GitHub Actions Integration](github-actions).
+
+## What linting does
+
+- **SQL is parsed, never run.** The linter reads migration files, parses them with PostgreSQL's parser as a library, and replays them against its own model of the schema. It connects to no database and has no setting for one.
+- **It starts one program**: `java`, for the Liquibase bridge JAR, and only for a project with `[migrations] strategy = "liquibase"`. It never starts a `liquibase` binary.
+- **The network.** The linter itself opens no network connection in a plain lint run. For the bridge's JVM see [below](#what-is-not-protected). `pg-migration-lint github-review`, which the GitHub Action runs, calls the GitHub REST API (`GITHUB_API_URL`) with the token it is given, to read the pull request and its changed files and to post, edit and delete its own comments. The Action's download step fetches the release files with `gh`.
+- **Only files of the project are read.** A migration file, and every file a changelog names, is read only when, with its symbolic links resolved, it is a regular file of at most 64 MiB under the working directory, under the directory of the config file when that holds the working directory, or under a `migrations.paths` or `liquibase.search_paths` entry of the config file. Nothing is read from a `.git` directory or from `/proc`, `/sys` or `/dev`. A refused migration file, or a refused file that a changelog names, fails the run (exit 2) and is not left out silently. The exceptions: an `includeAll` passes over a `.git` directory; a file that is refused when it is read a second time, for the line numbers of its changesets or for its suppression comments, gives a warning and its findings are kept; and a changed file that is not a loaded migration is passed over without a warning when the check for whether it holds a changeset cannot read it. The full rules, and what they do not cover, are in [Which files a changelog can read](liquibase#which-files-a-changelog-can-read).
+- **Text from migrations is written as text.** Table names, file names, changeset ids and what the bridge prints come from the pull request. In the job log and in workflow annotations a control character is written as its escape sequence, and a name cannot start a workflow command. In pull request comments Markdown in a name is not rendered either, and `@name` notifies nobody. In the SARIF report a message is plain text with control characters escaped. Every line of the bridge's stderr is shown after `[bridge] `, so it cannot pass for a line of the linter. See [Comments across pushes](github-actions#comments-across-pushes) and [What the bridge prints](liquibase#what-the-bridge-prints).
+
+## What the bridge does with a changelog
+
+The bridge is a Java program that embeds Liquibase. It parses changelogs and has Liquibase generate their SQL for an offline database, without a database connection. It is built to run nothing that a changelog names:
+
+- **No command.** An `executeCommand` change is skipped, never started.
+- **No class.** The class of a `customChange` is not loaded: the changelog is read also when the class is absent. The class of a `customPrecondition` or of an `includeAll` `resourceComparator` is not constructed. A changelog with an `includeAll` `filter`, or with a value of the form `text!{some.Class}`, is refused and the run fails. Preconditions are never evaluated. See [What the bridge runs](liquibase#what-the-bridge-runs).
+- **Files.** Liquibase opens files on disk only under the rule above. The linter works out the readable directories from its configuration and passes them to the bridge (`--readable-root`).
+- **Environment.** `java` is not started with the linter's environment. It gets the variables a JVM needs (`PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `TZ`, `LANG`, `LANGUAGE` and `LC_*`) and those `[liquibase] pass_env` lists. `GITHUB_TOKEN` and the job's secrets are not among them unless `pass_env` names them. A `${NAME}` in a changelog is filled in only from Liquibase's own parameters (`database.*`, `LIQUIBASE_EXECUTION_*`), from the changelogs' own properties and from the `pass_env` variables, and from no Java system property. See [Environment variables in changelogs](liquibase#environment-variables-in-changelogs).
+- **Time and output.** Each run of `java` is stopped after `[liquibase] timeout_seconds` (default 300, at most 86400) and when it prints more than 128 MiB on stdout; of its stderr at most 1 MiB is kept. See [Time and output limits](liquibase#time-and-output-limits).
+- **Older JARs.** A bridge JAR from before v3.0.0 has none of this. The linter asks the JAR for its protocol first and gives an older one no changelog. See [An older bridge JAR](liquibase#an-older-bridge-jar).
+
+### What is not protected
+
+- **The network is not blocked.** XML is parsed with Liquibase's `secureParsing` on. The bridge sets it where it outranks the environment; a test covers the system property that would turn it off, and a changelog has no way to set it. Two more tests: an XML changelog that names a schema the JAR does not hold fails with Liquibase's error instead of the schema being fetched (the test checks the error, not the network), and an XML external entity that names a file fails the changelog. Beyond that, the bridge's own classes open no connection. No test watches the network, and nothing stops the JVM from opening a connection.
+- **It is not a sandbox.** The linter and the JVM run as the user of the job, with that user's access to the machine. A bug in the SQL parser, in the JVM or in Liquibase is not contained by anything described here.
+- **The linter's own work is not bounded**, in time or in memory. The limits above are on `java`. That is what the job's `timeout-minutes` is for.
+- **The report is written wherever its path leads.** Every run of the Action writes `findings.sarif` under `[output] dir` (default `build/reports/migration-lint`), creating the directory, anywhere the user of the job can write. The write follows symbolic links, so a link in the checkout at the report's path redirects it without any change to the config file. A plain lint run does the same when it writes a SARIF report.
+- **A file inside the project is readable whatever it holds**, and words of it can appear in findings and errors. Keep credentials out of the checkout. A changelog can also tell whether a path outside the project exists.
+- **`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`** reach the JVM, which prints their content, so they should hold no secrets. The other variables that are always passed are for paths, the locale and the time zone.
+- **A self-hosted runner.** A pull request can run code in the job (see [What decides what runs](#what-decides-what-runs)). On a self-hosted runner that code has the machine, what earlier jobs left on it, and its network. Lint pull requests from forks on GitHub-hosted or ephemeral runners only.
+- **Releases before v3.0.0** have none of the limits on this page, with or without the bridge. The `@v2` in examples elsewhere in these docs installs such a release.
+- **Windows** is not tested.
+
+## What decides what runs
+
+The config file (`pg-migration-lint.toml`), the command line, the environment the linter is started in, and the bridge JAR are trusted. Migration files, changelogs and the files they name are not: everything above is about them.
+
+In a pull request's checkout the config file is the pull request's, and so is a JAR in the repository, unless the workflow takes them from elsewhere. A pull request that edits or adds the config file can:
+
+- **Turn the lint off.** `[rules] disabled` disables rules, `fail_on = "none"` under `[cli]` keeps findings from failing the run (the Action's `fail-on` input wins over it), and `[migrations] paths` can point away from the migrations. Other keys change what is reported, among them `migrations.transaction_mode` (PGM003 and PGM024 read it), `migrations.default_schema` (the schema an unqualified name means), `rules.enabled` (the opt-in rules) and `output.group_threshold` (how repeated findings are grouped, not the exit code). Without touching the config file, an author can silence a finding with a suppression comment, name a file `X.down.sql`, which is ignored as a down migration, or put a `.sql` file in a subdirectory of a migrations directory, which is not loaded and gets only a warning. The lint helps a reviewer. It is not a gate against an author who wants to get past it: what stops that is the reviewer, who sees all of this in the diff.
+- **Run code in the job.** `[liquibase] bridge_jar_path` can name a JAR the pull request adds, and the linter runs it with `java -jar`. The key wins over the JAR that `bridge: true` installs. Without the key and without an installed JAR, the default path is `tools/liquibase-bridge.jar` beside the config file, which is a path in the checkout too. A project with plain SQL migrations is not exempt: the pull request can set `strategy = "liquibase"`. See [Which JAR is used](liquibase#which-jar-is-used).
+- **Read more.** `pass_env` lets a changelog read the listed variables of the lint step, `GITHUB_TOKEN` included, and a `migrations.paths` or `liquibase.search_paths` entry outside the working directory makes that directory readable.
+- **Run longer.** `timeout_seconds` can be raised to a day.
+- **Write the report elsewhere.** `[output] dir` names the directory `findings.sarif` is written to (see [above](#what-is-not-protected)).
+
+Under the `pull_request` trigger none of this gives a pull request more than it normally has: the run is for the pull request's merge commit, so the pull request can change the workflow file as well. What protects the project there is how little GitHub gives the job of a pull request from a fork: a read-only token and no secrets.
+
+The Action takes neither the binary nor, with `bridge: true`, the JAR from the checkout. It downloads both from the release it installs and checks their SHA-256. The hash comes from `release-checksums.txt` in the Action's own commit when that file is for the release, and from the release's `.sha256` assets otherwise, which guard against a damaged download only. A file that does not match fails the step, and nothing is installed. Pinned by the commit SHA of a release from v3.0.0 on, and without the `version` input, the Action's code and the bytes of both files are fixed: [What a commit SHA pins](github-actions#what-a-commit-sha-pins) has the cases and says what the pin does not cover.
+
+## Linting pull requests from forks
+
+Use the `pull_request` trigger:
+
+```yaml
+name: PostgreSQL Migration Lint
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: migration-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint-migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v3.0.0 tag> # v3.0.0
+        with:
+          bridge: true
+          fail-on: major
+```
+
+Leave `bridge: true` out for plain SQL migrations.
+
+- **`pull_request`.** GitHub's documentation of [the trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) says that for a pull request from a fork the `GITHUB_TOKEN` is read-only and secrets are not passed to the runner. A private repository has [settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) that send write tokens and secrets to pull requests from forks; leave them off.
+- **What a fork then gets.** The Action cannot post comments with a read-only token. It logs a warning, prints the findings in the job log, adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the repository itself get comments. See [Pull requests from forks](github-actions#pull-requests-from-forks).
+- **`permissions:`** Ask for what the job uses and nothing more; [The GitHub Action](github-actions#the-github-action) and [Uploading SARIF to Code Scanning](github-actions#uploading-sarif-to-code-scanning) say which scopes those are.
+- **`timeout-minutes`.** Bounds the whole job, the linter's own work included. GitHub's default is 360 minutes. Leave room for the bridge: it runs once for each `migrations.paths` entry and once before them, each run for at most `timeout_seconds`. With the default of 300 seconds that is up to 10 minutes for one entry and 15 for two, before the linter's own work, so raise the 15 of the example for a project with two entries or more.
+- **`persist-credentials: false`.** `actions/checkout` otherwise keeps the token for the rest of the job: up to v5 in `.git/config`, from v6 on in a file under `$RUNNER_TEMP` that `.git/config` points to. By default the linter and the bridge read neither: a `.git` directory is refused and `$RUNNER_TEMP` is not part of the checkout. A configured path could name `$RUNNER_TEMP`, though, and other steps of the job are not held to any of this. The Action does not need the credentials: it gets its token through the `github-token` input.
+- **`runs-on: ubuntu-latest`.** A GitHub-hosted runner, which is thrown away after the job. Do not lint pull requests from forks on a self-hosted runner that is kept between jobs (see [What is not protected](#what-is-not-protected)).
+- **No secrets in the job.** Set no `env:` with secrets on the job or its steps. The linter has the environment of its step; only the `java` it starts gets less.
+- **Pin by commit SHA**, as above. A tag can be moved; a commit SHA cannot. That holds for every action a workflow uses. The examples in these docs write `actions/checkout` by its major tag for brevity; pin it the same way.
+- **`bridge: true`** for Liquibase changelogs, and no `bridge_jar_path` in the config file, so that the JAR is the released one the Action verified.
+
+## Do not lint a pull request's checkout with the project's token
+{: #privileged-triggers}
+
+Workflows triggered by `pull_request_target` or `workflow_run` run with the base repository's token and secrets, also when the pull request comes from a fork. Do not check out a pull request's head and lint it in such a workflow. The same holds for any workflow that checks out a pull request's head while it has the repository's write token or secrets, such as one started by `issue_comment` or `workflow_dispatch`. `actions/checkout` itself refuses to check out a fork's pull request code under `pull_request_target` and `workflow_run` unless `allow-unsafe-pr-checkout: true` is set. Its release notes give that for v7.0.0 and for the backports v6.1.0, v5.1.0, v4.4.0, v3.7.0 and v2.8.0; older releases do not refuse. Leave the input unset.
+
+The reason is in [What decides what runs](#what-decides-what-runs): the checkout's config file steers a process that holds the token. With `bridge_jar_path` naming a JAR of the pull request, the pull request's code runs in the job and can take the token and every secret of the job. The limits on what a changelog can do are no help, because the config file is trusted by design. Taking the config file and the JAR from the base branch removes that route and still leaves a linter that is not a sandbox reading files from a fork next to a write token, and writing its report wherever a link in the checkout points.
+
+What to do instead: lint under `pull_request`, as above, and accept that pull requests from forks get their findings as annotations and as a passed or failed check, not as comments. The linter has no mode that posts comments for findings another run produced. To show findings on the pull request itself, add the [SARIF upload](github-actions#uploading-sarif-to-code-scanning): GitHub's documentation says that code scanning [accepts uploads from runs the `pull_request` event triggers](https://docs.github.com/en/code-security/code-scanning/troubleshooting-code-scanning/resource-not-accessible-by-integration), without the `security-events: write` scope. That page is written about pull requests from Dependabot and does not name forks. This project has not tested an upload from a fork.
+
+## Reporting a vulnerability
+
+Report a vulnerability privately, as the repository's [security policy](https://github.com/robert-sjoblom/pg-migration-lint/blob/main/SECURITY.md) describes, and not in a public issue.
+{% endraw %}

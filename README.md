@@ -91,11 +91,13 @@ concurrency:
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Lint changed migrations
         uses: robert-sjoblom/pg-migration-lint@v2
@@ -103,7 +105,7 @@ jobs:
           fail-on: major
 ```
 
-Nine details matter here:
+Eleven details matter here:
 
 - **The action requires a Linux x86_64 runner, such as `ubuntu-latest`.** It installs the Linux x86_64 release binary, so on a macOS, Windows or ARM runner it stops with an error before downloading anything.
 
@@ -126,7 +128,8 @@ Nine details matter here:
 - **A re-run does not repost its comments.** Each run compares its findings with the comments already on the pull request. A finding that is still there keeps its comment, with the thread's replies and resolved state, also when its line shifted; when the line the comment sits on was itself changed, GitHub marks the comment as outdated and the finding gets a new one. A group of repeated findings is identified by its first statement in the diff, so it gets a new comment when that statement goes away. Only new findings get a comment, in one review, and a run with nothing new submits none. The comment of a finding that is gone is deleted, or, when someone replied in its thread, edited to say that the finding is no longer reported, so the replies stay. The summary comment is one comment that is edited in place.
 - **Several jobs can lint one pull request**, for example one per service of a monorepo. Every comment carries a scope in its hidden marker, and a run edits and deletes only the comments of its own scope, so each job keeps its own inline comments and its own summary comment, whose title names the scope. The scope is where the run lints, relative to the repository root: the `config-path` file when one is given, the `working-directory` otherwise. Two jobs with the same `working-directory` and `config-path` need a `comment-scope` input each. Setting, removing or renaming `config-path` on an existing setup changes the scope: on open pull requests the comments and the summary of the old scope are left as they are and the findings are posted again, unless you also set `comment-scope` to the old scope (`.` for a job at the repository root that had no `config-path`). See [Several jobs on one pull request](https://robert-sjoblom.github.io/pg-migration-lint/github-actions#several-jobs-on-one-pull-request).
 - **Check out the PR head commit explicitly**, via `ref: ${{ github.event.pull_request.head.sha }}`. On a `pull_request` trigger, `actions/checkout` defaults to the ephemeral merge commit rather than the PR's actual head, and this action's line numbers come from the GitHub Files API computed against head content -- checking out anything else risks mismatched line numbers on PRs with conflicts. The default (shallow) `fetch-depth: 1` is fine as-is: the action never runs `git diff` itself, it only reads whatever files are on disk plus the changed-file list from the GitHub API.
-- **Pull requests from forks cannot be commented on with the default token.** On a `pull_request` trigger, a run originating from a fork always receives a read-only `GITHUB_TOKEN`, no matter what the `permissions:` block asks for, so comment posting fails with a 403. The action does not treat that as a failure of its own: it logs a warning, prints every finding in the job log and adds each one as a workflow annotation, and the exit code still follows `fail-on`. A fork pull request therefore fails only when it has findings at or above the threshold. GitHub's supported answer is the [`pull_request_target`](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target) trigger, which carries real security trade-offs -- read that documentation before adopting it. Same-repository pull requests, including those from branches pushed by org members, are unaffected.
+- **Pull requests from forks cannot be commented on with the default token.** On a `pull_request` trigger, a run originating from a fork always receives a read-only `GITHUB_TOKEN`, no matter what the `permissions:` block asks for, so comment posting fails with a 403. The action does not treat that as a failure of its own: it logs a warning, prints every finding in the job log and adds each one as a workflow annotation, and the exit code still follows `fail-on`. A fork pull request therefore fails only when it has findings at or above the threshold. Do not move the lint to the [`pull_request_target`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target) trigger to get comments there: the workflow would then run with the repository's token and secrets while the pull request's checkout, its config file included, decides what the linter runs. See the [Security Model](https://robert-sjoblom.github.io/pg-migration-lint/security#privileged-triggers). Same-repository pull requests, including those from branches pushed by org members, are unaffected.
+- **`timeout-minutes` and `persist-credentials: false` limit what a pull request can do with the job.** The pull request chooses the files the job reads, so the job is bounded in time and `actions/checkout` does not keep its token for the rest of the job (up to v5 it is kept in `.git/config`, from v6 on in a file under `$RUNNER_TEMP` that `.git/config` points to); the action does not need those credentials. The [Security Model](https://robert-sjoblom.github.io/pg-migration-lint/security) says what the linter runs and reads, what it trusts, and how to lint pull requests from forks.
 
 ### Inputs
 
@@ -215,6 +218,7 @@ Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never r
 
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) -- Workflow YAML for linting changed migrations on PRs with SARIF upload
 - [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR configuration
+- [Security model](https://robert-sjoblom.github.io/pg-migration-lint/security) -- What linting runs and reads, what is trusted, and how to lint pull requests from forks
 
 ## Configuration Reference
 

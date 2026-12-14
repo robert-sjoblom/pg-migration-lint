@@ -28,11 +28,13 @@ concurrency:
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Lint changed migrations
         uses: robert-sjoblom/pg-migration-lint@v2
@@ -49,6 +51,8 @@ jobs:
 - **`concurrency:`** -- Cancels a run that a newer push to the same pull request has superseded, so two quick pushes do not race each other. A duplicate summary comment that such a race leaves is removed by the next run.
 
 - **`ref: ${{ github.event.pull_request.head.sha }}`** -- Checks out the pull request's head commit instead of the merge commit `actions/checkout` uses by default, so the line numbers of the comments match the files GitHub shows. The default shallow clone is enough: the action gets the list of changed files from the GitHub API, not from `git diff`.
+
+- **`timeout-minutes: 15`** and **`persist-credentials: false`** -- The pull request chooses the files the job reads, so the job is bounded in time and `actions/checkout` does not keep its token for the rest of the job (up to v5 it is kept in `.git/config`, from v6 on in a file under `$RUNNER_TEMP` that `.git/config` points to). The action does not need those credentials. See [Linting pull requests from forks](security#linting-pull-requests-from-forks).
 
 - **`fail-on: major`** -- The step fails when a finding has Major severity or higher, which blocks the pull request when branch protection requires the check. Without it the threshold is `critical`.
 
@@ -142,11 +146,13 @@ concurrency:
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Lint changed migrations
         uses: robert-sjoblom/pg-migration-lint@v3
@@ -213,13 +219,15 @@ More than one job can run the action on the same pull request, for example one j
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         service: [billing, orders]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: robert-sjoblom/pg-migration-lint@v2
         with:
           working-directory: services/${{ matrix.service }}
@@ -269,7 +277,7 @@ The action passes every changed file of the pull request to the linter, which li
 
 ### Pull requests from forks
 
-A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) has the details and GitHub's alternative trigger.
+A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN` whatever the `permissions:` block asks for, so the action cannot post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected. Do not move the lint to the `pull_request_target` or `workflow_run` trigger to get comments there: see the [Security Model](security#privileged-triggers), which also has a workflow for linting pull requests from forks.
 
 ### GitHub Enterprise Server
 
@@ -302,11 +310,13 @@ concurrency:
 jobs:
   lint-migrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Lint changed migrations
         uses: robert-sjoblom/pg-migration-lint@v2
@@ -322,7 +332,7 @@ jobs:
 
 What the extra lines do:
 
-- **`security-events: write`** -- Required to upload SARIF to Code Scanning. Without it the upload fails with a 403 error.
+- **`security-events: write`** -- Required to upload SARIF to Code Scanning from a run that the `pull_request` event did not trigger; without it such an upload fails with a 403 error. For `pull_request` runs see the paragraph below. Keep the line either way.
 
 - **`actions: read`** -- `upload-sarif` needs it in a private repository.
 
@@ -330,7 +340,7 @@ What the extra lines do:
 
 - **`sarif_file`** -- A relative `[output] dir` is resolved against the directory of the config file. Without a config file the report goes under `working-directory`. Adjust the path in both places if you set either of them.
 
-Code Scanning has to be enabled for the repository. A run from a fork cannot upload either, for the same read-only token reason as above.
+Code Scanning has to be enabled for the repository. For a pull request from a fork, GitHub's documentation says that code scanning [accepts uploads from runs the `pull_request` event triggers](https://docs.github.com/en/code-security/code-scanning/troubleshooting-code-scanning/resource-not-accessible-by-integration), also without the `security-events: write` scope, which a fork's read-only token does not have. That page is written about pull requests from Dependabot and does not name forks. This project has not tested an upload from a fork.
 
 ## Alternative: run the binary without the Action
 
@@ -352,10 +362,12 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: List changed migration files
         id: changes
@@ -395,6 +407,8 @@ jobs:
 ```
 
 ### What each step does
+
+- **`timeout-minutes: 15`** and **`persist-credentials: false`** -- As in the workflow at the top of this page. The `git diff` step works on what the checkout already fetched, so it does not need the credentials either.
 
 - **`fetch-depth: 0`** -- By default, `actions/checkout` performs a shallow clone (only the latest commit). The `git diff` step needs the full commit history to compare your PR branch against the base branch. Without this, the diff will fail or produce incorrect results.
 
