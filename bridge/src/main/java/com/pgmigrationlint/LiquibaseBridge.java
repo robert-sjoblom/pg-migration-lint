@@ -34,13 +34,16 @@ import liquibase.sqlgenerator.SqlGeneratorFactory;
 import liquibase.statement.SqlStatement;
 
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -56,6 +59,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.logging.Handler;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 /**
@@ -123,6 +128,14 @@ import java.util.stream.Collectors;
  *
  * Output: JSON array to stdout matching the format expected by pg-migration-lint's
  * BridgeChangeset struct.
+ *
+ * Everything the bridge writes is UTF-8, whatever the locale and the
+ * default charset of the JVM: stdout and stderr (writeUtf8). What it reads
+ * never followed the locale: Liquibase reads a changelog or SQL file that
+ * names no encoding as UTF-8 unless liquibase.fileEncoding says otherwise
+ * (LIQUIBASE_FILE_ENCODING, which reaches the bridge only when the caller
+ * passes it on). File names are the one thing the locale still decides,
+ * see FileNameEncoding.
  */
 public class LiquibaseBridge {
 
@@ -173,17 +186,49 @@ public class LiquibaseBridge {
         return args.length == 1 && PROTOCOL_ARGUMENT.equals(args[0]);
     }
 
+    /**
+     * Makes stderr UTF-8 and returns stdout as UTF-8. The JVM's own
+     * System.out and System.err encode in the charset of the locale (on
+     * Java 17 in that of file.encoding), which under the POSIX locale of
+     * many containers writes `?` for every character outside ASCII.
+     *
+     * Only the JSON may reach stdout. Liquibase writes messages of its own
+     * to System.out (in duplicateFileMode WARN, for one), so everything
+     * else that prints there goes to stderr from here on. Liquibase logs
+     * through java.util.logging, whose console handler encodes in the
+     * default charset until it is told otherwise.
+     */
+    private static PrintStream writeUtf8() {
+        PrintStream stderr = utf8(FileDescriptor.err);
+        System.setErr(stderr);
+        System.setOut(stderr);
+        for (Handler handler : Logger.getLogger("").getHandlers()) {
+            try {
+                handler.setEncoding(StandardCharsets.UTF_8.name());
+            } catch (UnsupportedEncodingException | SecurityException e) {
+                // The handler keeps its encoding; only log lines are affected.
+            }
+        }
+        return utf8(FileDescriptor.out);
+    }
+
+    private static PrintStream utf8(FileDescriptor descriptor) {
+        return new PrintStream(new FileOutputStream(descriptor), true, StandardCharsets.UTF_8);
+    }
+
     public static void main(String[] args) {
+        run(args, writeUtf8());
+    }
+
+    /**
+     * A run of the bridge that prints its JSON, or the protocol line, to
+     * the given stream and everything else to System.err.
+     */
+    static void run(String[] args, PrintStream jsonOutput) {
         if (asksForTheProtocol(args)) {
-            System.out.println(PROTOCOL_LINE);
+            jsonOutput.println(PROTOCOL_LINE);
             return;
         }
-
-        // Only the JSON may reach stdout. Liquibase writes messages of its own
-        // to System.out (in duplicateFileMode WARN, for one), so everything
-        // else that prints there goes to stderr from here on.
-        PrintStream jsonOutput = System.out;
-        System.setOut(System.err);
 
         Arguments arguments;
         try {
@@ -202,8 +247,9 @@ public class LiquibaseBridge {
             // exception, so that every failure of a run with search paths
             // names them.
             if (!arguments.searchPaths.isEmpty()) {
-                System.err.println(SEARCH_PATHS_LINE_START
-                    + String.join(", ", arguments.searchPaths));
+                System.err.println(SEARCH_PATHS_LINE_START + arguments.searchPaths.stream()
+                    .map(FileNameEncoding.OF_THIS_JVM::shown)
+                    .collect(Collectors.joining(", ")));
             }
             String refusal = refusalIn(e);
             if (refusal != null) {
@@ -501,6 +547,12 @@ public class LiquibaseBridge {
             String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
             List<String> readableRoots, long maxFileBytes)
             throws Exception {
+        ProjectFiles.RefusedFileException refusedArgument = refusalOfAnArgument(
+            changelogPath, searchPaths, readableRoots, System.getProperty("user.dir"),
+            FileNameEncoding.OF_THIS_JVM);
+        if (refusedArgument != null) {
+            throw refusedArgument;
+        }
         ProjectFiles files =
             projectFiles(changelogPath, searchPaths, readableRoots).withMaxFileBytes(maxFileBytes);
         List<ChangesetEntry> entries;
@@ -517,6 +569,54 @@ public class LiquibaseBridge {
             throw files.firstRefusal();
         }
         return entries;
+    }
+
+    /**
+     * The refusal of the first path given to the bridge that this JVM
+     * cannot use, or null: one it could not decode, or a search path
+     * outside ASCII that it decoded in another encoding than UTF-8. A
+     * search path is written to the output as it was given, so one read as
+     * other characters than it has would be reported under a wrong name;
+     * the other paths are only opened. The message names the argument and
+     * not the path, which the JVM does not have as it was given.
+     */
+    static ProjectFiles.RefusedFileException refusalOfAnArgument(
+            String changelogPath, List<String> searchPaths, List<String> readableRoots,
+            String workingDirectory, FileNameEncoding names) {
+        String reason = names.refusalOfUndecodedPath(changelogPath, "the --changelog argument");
+        for (String searchPath : searchPaths) {
+            if (reason == null) {
+                reason = names.refusalOfUndecodedPath(searchPath, "a --search-path argument");
+            }
+            if (reason == null) {
+                reason = names.refusalOfName(searchPath, "a --search-path argument");
+            }
+        }
+        for (String readableRoot : readableRoots) {
+            if (reason == null) {
+                reason = names.refusalOfUndecodedPath(readableRoot, "a --readable-root argument");
+            }
+        }
+        if (reason == null && workingDirectory != null) {
+            reason = names.refusalOfUndecodedPath(workingDirectory, "the working directory");
+        }
+        return reason == null
+            ? null : ProjectFiles.RefusedFileException.ofAPathGivenToTheBridge(reason);
+    }
+
+    /**
+     * The refusal of a changelog whose path under its resource root, which
+     * is the xml_file of its entries, the JVM decoded in another encoding
+     * than UTF-8, or null. Under a single-byte locale the file opens, but
+     * the name the JVM has for it is not the file's. The message does not
+     * quote that name.
+     */
+    static ProjectFiles.RefusedFileException refusalOfTheChangelogName(
+            String pathUnderItsResourceRoot, FileNameEncoding names) {
+        String reason = names.refusalOfName(
+            pathUnderItsResourceRoot, "the name of the changelog, in the --changelog argument,");
+        return reason == null
+            ? null : ProjectFiles.RefusedFileException.ofAPathGivenToTheBridge(reason);
     }
 
     /**
@@ -545,7 +645,8 @@ public class LiquibaseBridge {
             throws Exception {
         File changelogFile = new File(changelogPath).getAbsoluteFile();
         if (!changelogFile.exists()) {
-            throw new IllegalArgumentException("Changelog file not found: " + changelogFile);
+            throw new IllegalArgumentException("Changelog file not found: "
+                + FileNameEncoding.OF_THIS_JVM.shown(changelogFile.toString()));
         }
 
         List<Path> resourceRoots;
@@ -560,6 +661,12 @@ public class LiquibaseBridge {
             resourceRoots = realDirectories(searchPaths);
             relativeChangelog = pathRelativeToFirstRootContaining(
                     changelogFile.toPath().toRealPath(), resourceRoots, searchPaths);
+        }
+
+        ProjectFiles.RefusedFileException refusedName =
+            refusalOfTheChangelogName(relativeChangelog, FileNameEncoding.OF_THIS_JVM);
+        if (refusedName != null) {
+            throw refusedName;
         }
 
         ResourceAccessor resourceAccessor = resourceAccessorOver(resourceRoots, files);
@@ -1377,7 +1484,8 @@ public class LiquibaseBridge {
             Path directory = Path.of(searchPath);
             if (!Files.isDirectory(directory)) {
                 throw new IllegalArgumentException(
-                        "Search path is not a directory: " + directory.toAbsolutePath());
+                        "Search path is not a directory: " + FileNameEncoding.OF_THIS_JVM
+                            .shown(directory.toAbsolutePath().toString()));
             }
             directories.add(directory.toRealPath());
         }
@@ -1394,8 +1502,10 @@ public class LiquibaseBridge {
                 return root.relativize(changelog).toString().replace(File.separatorChar, '/');
             }
         }
-        throw new IllegalArgumentException("Changelog file " + changelog
-                + " is not under any search path: " + String.join(", ", searchPaths));
+        FileNameEncoding names = FileNameEncoding.OF_THIS_JVM;
+        throw new IllegalArgumentException("Changelog file " + names.shown(changelog.toString())
+                + " is not under any search path: "
+                + searchPaths.stream().map(names::shown).collect(Collectors.joining(", ")));
     }
 
     private static Path resolvedOrNull(Path root, String file) {
@@ -1412,6 +1522,11 @@ public class LiquibaseBridge {
      */
     private static int indexOfRootHolding(
             String file, ResourceAccessor resourceAccessor, List<Path> resourceRoots) {
+        if (!FileNameEncoding.OF_THIS_JVM.isEncodedAsUtf8(file)) {
+            // A logicalFilePath: a changelog read from a file of that name is
+            // refused. Asking the accessor for it would refuse the changelog.
+            return -1;
+        }
         try {
             List<Resource> found = resourceAccessor.getAll(file);
             if (found == null || found.isEmpty()) {

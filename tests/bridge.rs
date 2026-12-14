@@ -2391,4 +2391,200 @@ databaseChangeLog:
             "{printed}"
         );
     }
+
+    /// A changelog whose table, with a name outside ASCII, has no primary
+    /// key, so PGM502 names it.
+    const CHANGELOG_WITH_A_TABLE_NAMED_OUTSIDE_ASCII: &str = "databaseChangeLog:
+  - changeSet:
+      id: skapa-räksmörgås
+      author: åsa
+      changes:
+        - createTable:
+            tableName: räksmörgås
+            columns:
+              - column:
+                  name: pålägg
+                  type: text
+";
+
+    /// Runs the linter, and so the JVM of the bridge, under the given locale
+    /// and no other locale setting, whatever locale the tests run under.
+    fn run_lint_under_locale(repo: &std::path::Path, lc_all: &str) -> std::process::Output {
+        run_lint_under_locale_with(repo, lc_all, &[])
+    }
+
+    /// [`run_lint_under_locale`] with more variables in the linter's
+    /// environment.
+    fn run_lint_under_locale_with(
+        repo: &std::path::Path,
+        lc_all: &str,
+        variables: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut command = std::process::Command::new(lint_binary());
+        for (name, _) in std::env::vars_os() {
+            let name_text = name.to_string_lossy();
+            if name_text.starts_with("LC_") || name_text == "LANG" || name_text == "LANGUAGE" {
+                command.env_remove(&name);
+            }
+        }
+        command
+            .env("LC_ALL", lc_all)
+            .envs(variables.iter().copied())
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(repo)
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    #[rstest::rstest]
+    #[case::posix("POSIX")]
+    #[case::c("C")]
+    #[case::utf8("C.UTF-8")]
+    fn test_bridge_finding_names_an_identifier_outside_ascii_as_the_changelog_has_it_under_locale(
+        #[case] lc_all: &str,
+    ) {
+        let repo =
+            repo_with_bridge_config(&[("master.yaml", CHANGELOG_WITH_A_TABLE_NAMED_OUTSIDE_ASCII)]);
+
+        let output = run_lint_under_locale(repo.path(), lc_all);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = String::from_utf8(output.stdout).expect("the report is UTF-8");
+        assert!(
+            report.contains("PGM502 changelog/master.yaml:")
+                && report.contains("Table 'räksmörgås' has no primary key"),
+            "{report}"
+        );
+    }
+
+    /// A repository whose changelog is in a directory named outside ASCII,
+    /// which the linter passes to the bridge as an argument.
+    fn repo_with_a_changelog_directory_named_outside_ascii() -> tempfile::TempDir {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let directory = repo.path().join("ändringar");
+        std::fs::create_dir_all(&directory).expect("create changelog dir");
+        std::fs::write(
+            directory.join("master.yaml"),
+            CHANGELOG_WITH_A_TABLE_NAMED_OUTSIDE_ASCII,
+        )
+        .expect("write changelog");
+        std::fs::write(
+            repo.path().join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\n\
+                 paths = [\"ändringar/master.yaml\"]\n\
+                 strategy = \"liquibase\"\n\
+                 [liquibase]\n\
+                 strategy = \"bridge\"\n\
+                 bridge_jar_path = {:?}\n",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+        repo
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn test_bridge_changelog_path_outside_ascii_is_read_and_reported_under_a_utf8_locale() {
+        let repo = repo_with_a_changelog_directory_named_outside_ascii();
+
+        let output = run_lint_under_locale(repo.path(), "C.UTF-8");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = String::from_utf8(output.stdout).expect("the report is UTF-8");
+        assert!(report.contains("PGM502 ändringar/master.yaml:"), "{report}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bridge_changelog_path_outside_ascii_is_refused_with_the_reason_under_a_posix_locale() {
+        let repo = repo_with_a_changelog_directory_named_outside_ascii();
+
+        let output = run_lint_under_locale(repo.path(), "POSIX");
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(
+                "refused to read files: the --changelog argument holds characters outside \
+                 ASCII that this JVM could not decode, and this JVM encodes file names as "
+            ) && printed.contains(
+                ", not UTF-8, which the locale it runs under decides (LC_ALL, LC_CTYPE, LANG): \
+                 run it under a UTF-8 locale, such as LC_ALL=C.UTF-8"
+            ),
+            "{printed}"
+        );
+        assert!(!printed.contains("PGM502"), "{printed}");
+        assert!(!printed.contains("ndringar/master.yaml'"), "{printed}");
+    }
+
+    /// A repository whose formatted SQL changelog is in ISO-8859-1, which a
+    /// formatted SQL changelog cannot say of itself, and whose config has
+    /// the given line under `[liquibase]`.
+    fn repo_with_a_formatted_sql_changelog_in_iso_8859_1(
+        liquibase_config_line: &str,
+    ) -> tempfile::TempDir {
+        let repo = repo_with_bridge_config(&[(
+            "master.yaml",
+            "databaseChangeLog:\n  - include:\n      file: orders.sql\n      \
+             relativeToChangelogFile: true\n",
+        )]);
+        std::fs::write(
+            repo.path().join("changelog/orders.sql"),
+            b"--liquibase formatted sql\n\n--changeset dev:1\n\
+              CREATE TABLE \"r\xe4ksm\xf6rg\xe5s\" (id bigint);\n",
+        )
+        .expect("write changelog");
+        let config = repo.path().join("pg-migration-lint.toml");
+        let mut config_text = std::fs::read_to_string(&config).expect("read config");
+        config_text.push_str(liquibase_config_line);
+        std::fs::write(config, config_text).expect("write config");
+        repo
+    }
+
+    const TABLE_OF_THE_CHANGELOG_IN_ISO_8859_1: &str = "Table 'räksmörgås' has no primary key";
+
+    #[rstest::rstest]
+    #[case::posix("POSIX")]
+    #[case::utf8("C.UTF-8")]
+    fn test_bridge_file_encoding_of_liquibase_listed_in_pass_env_is_followed_under_locale(
+        #[case] lc_all: &str,
+    ) {
+        let repo = repo_with_a_formatted_sql_changelog_in_iso_8859_1(
+            "pass_env = [\"LIQUIBASE_FILE_ENCODING\"]\n",
+        );
+
+        let output = run_lint_under_locale_with(
+            repo.path(),
+            lc_all,
+            &[("LIQUIBASE_FILE_ENCODING", "ISO-8859-1")],
+        );
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = String::from_utf8(output.stdout).expect("the report is UTF-8");
+        assert!(
+            report.contains(TABLE_OF_THE_CHANGELOG_IN_ISO_8859_1),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn test_bridge_file_encoding_of_liquibase_not_listed_in_pass_env_changes_nothing() {
+        let repo = repo_with_a_formatted_sql_changelog_in_iso_8859_1("");
+
+        let output = run_lint_under_locale_with(
+            repo.path(),
+            "POSIX",
+            &[("LIQUIBASE_FILE_ENCODING", "ISO-8859-1")],
+        );
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = String::from_utf8(output.stdout).expect("the report is UTF-8");
+        assert!(report.contains("has no primary key"), "{report}");
+        assert!(
+            !report.contains(TABLE_OF_THE_CHANGELOG_IN_ISO_8859_1),
+            "{report}"
+        );
+    }
 }

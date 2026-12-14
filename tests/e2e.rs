@@ -5067,6 +5067,34 @@ fn every_changeset_of_a_changed_changelog_file_is_linted() {
 
 #[cfg(unix)]
 #[test]
+fn bridge_output_that_is_not_utf8_fails_the_run_and_nothing_is_linted_from_it() {
+    let changesets = [bridge_changeset(
+        "tables",
+        "changelog.xml",
+        2,
+        "CREATE TABLE räksmörgås (id bigint);",
+    )];
+    let tmp = project_whose_bridge_prints(&changesets);
+    let in_iso_8859_1: Vec<u8> = serde_json::Value::from(changesets.to_vec())
+        .to_string()
+        .chars()
+        .map(|character| u8::try_from(u32::from(character)).expect("a character of ISO-8859-1"))
+        .collect();
+    std::fs::write(tmp.path().join("changesets.json"), in_iso_8859_1).expect("write bridge output");
+
+    let output = lint_project_with_its_programs(tmp.path(), &["--fail-on", "none"]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("The bridge's output is not UTF-8 (invalid utf-8 sequence"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_changed_changelog_that_liquibase_loads_no_changeset_from_warns_and_the_master_does_not() {
     let tmp = project_whose_bridge_prints(&[bridge_changeset(
         "tables",
