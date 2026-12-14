@@ -622,4 +622,6 @@ Licensed under either of
 
 at your option.
 
+Copyright 2026 pg-migration-lint contributors. `LICENSE-APACHE` is the Apache License 2.0 as the Apache Software Foundation publishes it, unchanged, so it names no copyright holder; this line and the one in `LICENSE-MIT` do.
+
 That is the licence of this project's own code. The `liquibase-bridge.jar` of a release also contains third-party libraries under their own licences: Liquibase 4.33.0, the last Liquibase release under the Apache License 2.0, the libraries it needs and Gson, which are under the Apache License 2.0 except `jaxb-api` (CDDL 1.1 or GPL 2 with the Classpath Exception). The JAR carries the texts: `META-INF/LICENSE` in it is the Apache License 2.0 followed by a list of every library with its licence, the other licence texts are under `META-INF/licenses/`, and `META-INF/NOTICE` holds the libraries' notices. See [Bundled libraries](bridge/README.md#bundled-libraries).

@@ -1,6 +1,7 @@
 //! The licence texts the bridge JAR carries are copies: of this project's MIT
 //! licence, and of the Apache License 2.0 as the Apache Software Foundation
-//! publishes it. These tests fail when a copy and its original differ.
+//! publishes it. The project's own `LICENSE-APACHE` is that published text
+//! too. These tests fail when a copy and its original differ.
 //!
 //! The Maven build cannot compare them, as it sees only `bridge/`. It checks
 //! the Apache text against a hash and the index below it against the
@@ -12,11 +13,17 @@ const JAR_MIT_LICENCE: &str =
 const CANONICAL_APACHE_LICENSE: &str =
     include_str!("../bridge/src/test/resources/licences/Apache-2.0.txt");
 const PROJECT_MIT_LICENCE: &str = include_str!("../LICENSE-MIT");
+const PROJECT_APACHE_LICENSE: &str = include_str!("../LICENSE-APACHE");
 const INDEX_HEADING: &str = "LICENCES OF THE PARTS OF THIS JAR";
 
 #[test]
 fn the_mit_licence_in_the_bridge_jar_is_the_one_of_the_project() {
     assert_eq!(JAR_MIT_LICENCE, PROJECT_MIT_LICENCE);
+}
+
+#[test]
+fn the_apache_license_of_the_project_is_the_canonical_text() {
+    assert_eq!(PROJECT_APACHE_LICENSE, CANONICAL_APACHE_LICENSE);
 }
 
 #[test]
