@@ -1581,6 +1581,10 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 - The new index's name is already taken by a relation in the table's schema, an index or a table alike. PostgreSQL creates nothing: it skips a `CREATE INDEX IF NOT EXISTS` with a notice and rejects any other. An unnamed index never has a taken name: when its generated name (`{table}_{columns}_idx`) is taken, PostgreSQL adds a numeric suffix (`orders_customer_id_idx1`), and the finding uses that name.
 - A later statement of the file adds a constraint of the new index's name to the table, so the linter cannot tell which of the two indexes the statement created. PostgreSQL rejects that later statement.
 
+**At most 11 findings per new index**: a new index that duplicates, is redundant with or makes redundant up to 11 other indexes gets one finding for each of them. With 12 or more, the first finding gives their number, and 10 findings follow for the first 10 in the order the table got them: `Index 'idx_orders_cust_dup' on 'orders' (customer_id) duplicates, is redundant with or makes redundant 14 other indexes on the table. Only the first 10 are named, in findings of their own.` When the file's PGM508 findings are grouped into one (`[output] group_threshold`), the group shows the message of its first line only: the total is the message shown when that statement is the first in the file with a PGM508 finding, and otherwise it is only in the SARIF report, as the message of that statement's location.
+
+A message writes at most 32 columns of an index, the most PostgreSQL allows one, and `and 968 more` for the rest.
+
 **Fix**: leave the redundant index out of the migration. When it is already deployed, drop it in a migration of its own, outside a transaction:
 ```sql
 DROP INDEX CONCURRENTLY idx_orders_cust_short;
