@@ -100,7 +100,7 @@ A release asset that was replaced after the release no longer has the committed 
 
 The job log says which one a run used, in a line that starts with `pg-migration-lint: release vX.Y.Z is verified against`. A `release-checksums.txt` that is present but cannot be read fails the step: the action never falls back to the `.sha256` assets because of it.
 
-What the pin does not cover: the committed hashes say which files the release workflow built, not that those files are good. You still trust GitHub (its runners, and the store that keeps the files between build and release), the release workflow and its scripts, the build's inputs, and the contents of the release pull request's branch at build time. The build's inputs are not pinned to hashes: the stable Rust toolchain of the day, `musl-tools` from apt, a Maven image tag, and the crates and Maven dependencies (crates are held to `Cargo.lock`). The build is not reproducible, so the hashes cannot be checked by building the tag again.
+What the pin does not cover: the committed hashes say which files the release workflow built, not that those files are good. You still trust GitHub (its runners, and the store that keeps the files between build and release), the release workflow and its scripts, the build's inputs, and the contents of the release pull request's branch at build time. Of the build's inputs only the Maven container image the JAR is built in is pinned to a hash. The others are not: the stable Rust toolchain of the day, `musl-tools` from apt, and the crates and Maven dependencies (crates are held to `Cargo.lock`). The build is not reproducible, so the hashes cannot be checked by building the tag again.
 
 ### Inputs
 

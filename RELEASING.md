@@ -51,10 +51,13 @@ that those files are good. A release still trusts:
   repository itself.
 - The workflow files and the scripts in `scripts/release/` as they are on
   `main` when the build runs.
-- The build's inputs, none of which is pinned to a hash: the stable Rust
-  toolchain of the day, `musl-tools` from apt, the
-  `maven:3.9-eclipse-temurin-21` image, and the crates and Maven dependencies
-  (crates are held to `Cargo.lock` by `--locked`).
+- The build's inputs. One is pinned to a hash: the Maven image the JAR is
+  built in, which the workflow reads from the `build` stage of
+  `bridge/Dockerfile` and refuses unless it is written with its digest; see
+  [Moving the Maven image](#moving-the-maven-image). The rest is not pinned
+  to a hash: the stable Rust toolchain of the day, `musl-tools` from apt, and
+  the crates and Maven dependencies (crates are held to `Cargo.lock` by
+  `--locked`).
 - The maintainers and the settings of the repository. The ruleset on `main`
   allows squash merges only and requires pull requests. The publish check
   below does not depend on the squash-only rule, but the rest of this
@@ -223,6 +226,46 @@ who sees `release-checksums.txt` in an ordinary pull request's diff rejects
 it. A wrong file on `main` cannot get wrong files published, because the
 publish job accepts only files of a "Prepare release" run as described under
 "What is still trusted"; it can make a release unpublishable.
+
+## Moving the Maven image
+
+The bridge JAR of a release is built in the image that the `build` stage of
+`bridge/Dockerfile` names as `maven:TAG@sha256:DIGEST`. "Prepare release"
+reads it from there with `scripts/release/bridge-build-image.sh` and builds
+nothing when the line is not in that form. `Dockerfile.test`, in which CI
+runs the bridge's tests, names the same image in its `bridge-build` stage.
+
+A maintainer moves the image, in a pull request of its own:
+
+1. Choose the tag: the full Maven version and the Java version the bridge
+   is built with, such as `3.9.16-eclipse-temurin-21`.
+2. Read the digest of the tag's image index from the registry:
+
+   ```bash
+   docker buildx imagetools inspect maven:3.9.16-eclipse-temurin-21
+   ```
+
+   The `Digest:` line at the top is the one to use. It names the index of
+   all platforms, not the image of one.
+3. Write the same `maven:TAG@sha256:DIGEST` in both files: the `build` stage
+   of `bridge/Dockerfile` and the `bridge-build` stage of `Dockerfile.test`.
+4. Run `bash scripts/tests/test-release-scripts.sh`. It fails when the two
+   files name different images, or when `bridge/Dockerfile` is no longer a
+   file the release workflow reads an image from.
+
+In the pull request the same suite runs in the `Download script test` job,
+and a change to `Dockerfile.test` starts the `Dockerfile.test` workflow,
+which builds the bridge in the new image and runs its tests. Neither is a
+required check: the ruleset on `main` requires none, so look at both before
+merging.
+
+Do this when a new Maven or Temurin release is out, and when the image of
+the current tag was rebuilt (the registry then has another digest for it).
+Dependabot is configured never to propose another tag for this image: it
+reads the Java version in the tag as a build number and would propose images
+with a later Java. It may open a pull request that changes only the digest
+in both files; whether the hosted service does that is not known, so do not
+wait for one.
 
 ## Making a release
 
