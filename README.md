@@ -611,7 +611,7 @@ To build the Liquibase bridge JAR (requires Docker; `bridge/Dockerfile` names th
 # directory of the config file).
 ```
 
-With a local Maven and a JDK of version 17 or later (the POM compiles for Java 17; CI and the release build use 21), `mvn -f bridge/pom.xml package -DskipTests` builds `bridge/target/liquibase-bridge-1.0.0.jar` instead.
+With a local Maven 3.9 or a later 3.x (the POM refuses Maven 4 and its pre-releases) and a JDK of version 17 or later (the POM compiles for Java 17; CI and the release build use 21), `mvn -f bridge/pom.xml package -DskipTests` builds `bridge/target/liquibase-bridge-1.0.0.jar` instead. The POM names the version of every Maven plugin the build runs, so the plugins are the same with any such Maven.
 
 ## License
 

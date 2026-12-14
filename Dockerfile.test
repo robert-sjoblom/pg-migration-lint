@@ -32,7 +32,7 @@ WORKDIR /build/bridge
 
 # Copy POM first for dependency caching
 COPY bridge/pom.xml .
-RUN mvn dependency:go-offline -q
+RUN mvn org.apache.maven.plugins:maven-dependency-plugin:go-offline -q
 
 # Copy Java sources and build the shaded (fat) JAR — skip tests for now
 # because the full-changelog golden file hasn't been generated yet.

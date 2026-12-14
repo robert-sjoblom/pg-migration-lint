@@ -267,6 +267,16 @@ with a later Java. It may open a pull request that changes only the digest
 in both files; whether the hosted service does that is not known, so do not
 wait for one.
 
+The image decides the Maven and the JDK, not the Maven plugins: `bridge/pom.xml`
+names the version of every plugin a build runs, Dependabot proposes their
+updates, and `maven-enforcer-plugin` fails a build that runs a plugin the POM
+gives no version, or that runs on a Maven outside the range the POM names:
+3.9 or a later 3.x, and no Maven 4, its alpha, beta and rc versions
+included. A plugin run from the command line only, as
+`maven-dependency-plugin` is in the Dockerfiles, is called as
+`groupId:artifactId:goal`, which takes the version from the POM, and is
+listed in the `additionalPlugins` of the enforcer rule.
+
 ## Making a release
 
 1. **Check the release pull request.** Read the changelog it proposes: is

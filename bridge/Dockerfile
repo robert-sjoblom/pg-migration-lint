@@ -11,7 +11,7 @@ WORKDIR /build
 
 # Copy the POM first to cache dependency downloads
 COPY pom.xml .
-RUN mvn dependency:go-offline -q
+RUN mvn org.apache.maven.plugins:maven-dependency-plugin:go-offline -q
 
 # Copy source and build the shaded JAR
 COPY src/ src/

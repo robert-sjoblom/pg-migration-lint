@@ -69,7 +69,83 @@
     </dependencies>
 
     <build>
+        <!-- Every plugin a build of this project runs has its version here or
+             in the plugins section below, so that the version does not come
+             from the Maven that runs the build and Dependabot proposes its
+             updates. The enforcer plugin fails a build that runs a plugin
+             without one. maven-dependency-plugin is run from the command
+             line only, as
+             org.apache.maven.plugins:maven-dependency-plugin:GOAL, which
+             takes its version from here. The enforcer rule finds the
+             plugins of the lifecycles and none that only a command line
+             names, so each of those is listed in its additionalPlugins. -->
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-clean-plugin</artifactId>
+                    <version>3.2.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-resources-plugin</artifactId>
+                    <version>3.4.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.15.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-install-plugin</artifactId>
+                    <version>3.1.4</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-deploy-plugin</artifactId>
+                    <version>3.1.4</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-site-plugin</artifactId>
+                    <version>3.12.1</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>3.7.0</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>enforce-declared-plugin-versions</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireMavenVersion>
+                                    <version>[3.9,4.0.0-alpha-1)</version>
+                                </requireMavenVersion>
+                                <requirePluginVersions>
+                                    <additionalPlugins>
+                                        <additionalPlugin>org.apache.maven.plugins:maven-dependency-plugin</additionalPlugin>
+                                    </additionalPlugins>
+                                </requirePluginVersions>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
             <!-- Set the main class for the JAR manifest -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
