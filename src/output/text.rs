@@ -8,11 +8,11 @@
 //! ```
 
 use crate::neutralise::terminal;
-use crate::output::{ReportError, Reporter, TextReporter};
+use crate::output::{ReportDirectory, ReportError, Reporter, TextReporter};
 use crate::rules::Finding;
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Format a single finding as a text block.
 ///
@@ -78,7 +78,7 @@ impl Reporter for TextReporter {
     fn emit(
         &self,
         findings: &[Finding],
-        output_dir: &Path,
+        report_directory: &ReportDirectory,
     ) -> Result<Option<PathBuf>, ReportError> {
         if self.use_stdout {
             let text = self.render(findings)?;
@@ -92,7 +92,7 @@ impl Reporter for TextReporter {
             handle.flush()?;
             Ok(None)
         } else {
-            super::emit_to_file(self, findings, output_dir).map(Some)
+            super::emit_to_file(self, findings, report_directory).map(Some)
         }
     }
 }

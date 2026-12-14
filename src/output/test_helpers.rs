@@ -1,8 +1,14 @@
 //! Shared test helpers for output module tests.
 
+use crate::output::ReportDirectory;
 use crate::parser::SourceSpan;
 use crate::rules::{Finding, FindingLocation, RuleId, Severity};
 use std::path::Path;
+
+/// `dir` as the report directory of a run whose working directory it is.
+pub fn report_directory_at(dir: &Path) -> ReportDirectory {
+    ReportDirectory::new(dir, Some(dir), None)
+}
 
 /// Create a standard test finding for output format tests.
 pub fn test_finding() -> Finding {

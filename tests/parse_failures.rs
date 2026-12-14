@@ -27,36 +27,39 @@ const FILES_AFTER_THE_HISTORY: &[&str] = &[
     "V009__grant_to_placeholder_role.sql",
 ];
 
+/// A copy of the fixture in a directory of its own, where a run writes its
+/// report beside the migrations: a report is written only inside the
+/// project, and the fixture itself must stay as it is.
+fn copy_of_the_fixture() -> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    for entry in std::fs::read_dir(fixture_dir().join("migrations")).expect("read fixture") {
+        let entry = entry.expect("fixture entry");
+        std::fs::copy(entry.path(), migrations.join(entry.file_name())).expect("copy migration");
+    }
+    project
+}
+
 fn lint(changed_files: Option<&[&str]>, fail_on: &str, rules_toml: &str) -> Run {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let output_dir = tmp.path().join("output");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
+    let project = copy_of_the_fixture();
+    let output_dir = project.path().join("output");
     std::fs::write(
-        &config_path,
+        project.path().join("pg-migration-lint.toml"),
         format!(
-            "[migrations]\npaths = [\"{migrations}\"]\nstrategy = \"filename_lexicographic\"\n\n\
-             [output]\nformats = [\"text\", \"sarif\"]\ndir = \"{output}\"\n\n\
+            "[migrations]\npaths = [\"migrations\"]\nstrategy = \"filename_lexicographic\"\n\n\
+             [output]\nformats = [\"text\", \"sarif\"]\ndir = \"output\"\n\n\
              [cli]\nfail_on = \"{fail_on}\"\n\n{rules_toml}",
-            migrations = fixture_dir().join("migrations").display(),
-            output = output_dir.display(),
         ),
     )
     .expect("write config");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_pg-migration-lint"));
-    command
-        .current_dir(fixture_dir())
-        .args(["--config", &config_path.to_string_lossy()]);
+    command.current_dir(project.path());
     if let Some(changed_files) = changed_files {
         let paths: Vec<String> = changed_files
             .iter()
-            .map(|name| {
-                fixture_dir()
-                    .join("migrations")
-                    .join(name)
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .map(|name| format!("migrations/{name}"))
             .collect();
         command.args(["--changed-files", &paths.join(",")]);
     }

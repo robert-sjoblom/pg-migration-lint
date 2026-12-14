@@ -19,36 +19,41 @@ fn changed_files() -> String {
     let mut files: Vec<String> = std::fs::read_dir(&migrations)
         .expect("read migrations dir")
         .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| !name.to_string_lossy().starts_with("V001"))
-        })
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("V001"))
+        .map(|name| format!("migrations/{name}"))
         .collect();
     files.sort();
     files.join(",")
 }
 
+/// A copy of the fixture in a directory of its own, where a run writes its
+/// report beside the migrations: a report is written only inside the
+/// project, and the fixture itself must stay as it is.
+fn copy_of_the_fixture() -> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    for entry in std::fs::read_dir(fixture_dir().join("migrations")).expect("read fixture") {
+        let entry = entry.expect("fixture entry");
+        std::fs::copy(entry.path(), migrations.join(entry.file_name())).expect("copy migration");
+    }
+    project
+}
+
 fn lint_fixture_as_text_and_sarif() -> Report {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let output_dir = tmp.path().join("output");
-    let config_path = tmp.path().join("pg-migration-lint.toml");
+    let project = copy_of_the_fixture();
+    let output_dir = project.path().join("output");
     std::fs::write(
-        &config_path,
-        format!(
-            "[migrations]\npaths = [\"{migrations}\"]\nstrategy = \"filename_lexicographic\"\n\n\
-             [output]\nformats = [\"text\", \"sarif\"]\ndir = \"{output}\"\n\n\
-             [cli]\nfail_on = \"none\"\n",
-            migrations = fixture_dir().join("migrations").display(),
-            output = output_dir.display(),
-        ),
+        project.path().join("pg-migration-lint.toml"),
+        "[migrations]\npaths = [\"migrations\"]\nstrategy = \"filename_lexicographic\"\n\n\
+         [output]\nformats = [\"text\", \"sarif\"]\ndir = \"output\"\n\n\
+         [cli]\nfail_on = \"none\"\n",
     )
     .expect("write config");
 
     let output = Command::new(env!("CARGO_BIN_EXE_pg-migration-lint"))
-        .current_dir(fixture_dir())
-        .args(["--config", &config_path.to_string_lossy()])
+        .current_dir(project.path())
         .args(["--changed-files", &changed_files()])
         .output()
         .expect("run pg-migration-lint");

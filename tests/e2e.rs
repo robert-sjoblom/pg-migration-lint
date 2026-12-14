@@ -457,35 +457,61 @@ fn a_missing_migrations_path_is_reported_once() {
 }
 
 #[test]
-fn an_unwritable_report_directory_is_reported_once() {
+fn a_report_directory_that_is_a_file_is_a_configuration_error_that_names_the_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations = tmp.path().join("migrations");
     std::fs::create_dir_all(&migrations).expect("create migrations dir");
-    let report_dir_that_is_a_file = tmp.path().join("out");
-    std::fs::write(&report_dir_that_is_a_file, "").expect("write file");
+    std::fs::write(tmp.path().join("out"), "").expect("write file");
+    let config_path = write_temp_config(tmp.path(), "migrations", "out", &["sarif"], "none");
+
+    let output = run_lint_in(tmp.path(), &["--config", &config_path.to_string_lossy()]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: Configuration error: output.dir 'out' passes {}, which is not a directory. \
+             Delete or rename it, or set [output] dir to another directory of the project\n",
+            std::fs::canonicalize(tmp.path())
+                .expect("canonical tempdir")
+                .join("out")
+                .display()
+        )
+    );
+}
+
+#[test]
+fn a_report_directory_that_cannot_be_looked_at_is_reported_once_with_its_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    let name_over_the_limit_of_a_file_system = "n".repeat(300);
     let config_path = write_temp_config(
         tmp.path(),
-        &migrations.to_string_lossy(),
-        &report_dir_that_is_a_file.to_string_lossy(),
+        "migrations",
+        &name_over_the_limit_of_a_file_system,
         &["sarif"],
         "none",
     );
 
-    let output = run_lint(&["--config", &config_path.to_string_lossy()]);
+    let output = run_lint_in(tmp.path(), &["--config", &config_path.to_string_lossy()]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    let error_line = stderr
-        .lines()
-        .find(|line| {
-            line.starts_with("Error: Failed to write sarif report: IO error writing report: ")
-        })
-        .unwrap_or_else(|| panic!("no report error. stderr: {stderr}"));
-    let cause = error_line
-        .rsplit(": ")
-        .next()
-        .expect("rsplit yields at least one part");
-    assert_eq!(error_line.matches(cause).count(), 1, "stderr: {stderr}");
+    let directory = std::fs::canonicalize(tmp.path())
+        .expect("canonical tempdir")
+        .join(&name_over_the_limit_of_a_file_system);
+    let start = format!(
+        "Error: Failed to check the report directory: cannot look at '{}': ",
+        directory.display()
+    );
+    let cause = stderr
+        .strip_prefix(&start)
+        .unwrap_or_else(|| panic!("no report error. stderr: {stderr}"))
+        .trim_end();
+    assert_eq!(stderr.lines().count(), 1, "stderr: {stderr}");
+    assert_eq!(stderr.matches(cause).count(), 1, "stderr: {stderr}");
 }
 
 // ===========================================================================
@@ -508,14 +534,17 @@ fn test_sarif_output_file_created() {
 
     let changed = comma_join(&changed_migration_files("all-rules"));
 
-    let _output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-        "--format",
-        "sarif",
-    ]);
+    let _output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+            "--format",
+            "sarif",
+        ],
+    );
 
     let sarif_path = output_dir.join("findings.sarif");
     assert!(
@@ -623,7 +652,7 @@ fn lint_fixture_with_formats(
     let config_arg = config_path.to_string_lossy().to_string();
     let mut args = vec!["--config", config_arg.as_str()];
     args.extend(extra_args);
-    run_lint(&args)
+    run_lint_in(tmp, &args)
 }
 
 fn lint_clean_fixture_with_formats(
@@ -3484,12 +3513,15 @@ fn test_full_pipeline_with_findings() {
 
     let changed = comma_join(&changed_migration_files("all-rules"));
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+        ],
+    );
 
     // Exit code should be 1 (findings above INFO threshold)
     assert_eq!(
@@ -3557,12 +3589,15 @@ fn test_full_pipeline_clean_repo_no_output_content() {
     let files = all_migration_files("clean");
     let changed = comma_join(&files);
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+        ],
+    );
 
     assert_eq!(output.status.code(), Some(0));
 
@@ -3676,12 +3711,15 @@ fn test_enterprise_fixture_via_binary() {
         "critical",
     );
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--format",
-        "sarif",
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--format",
+            "sarif",
+        ],
+    );
 
     // The enterprise fixture has critical findings when all files are linted
     // (because all are "changed"), so exit 1 is expected.
@@ -3720,12 +3758,15 @@ fn test_go_migrate_fixture_via_binary() {
         "major",
     );
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--format",
-        "sarif",
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--format",
+            "sarif",
+        ],
+    );
 
     let exit_code = output.status.code().expect("exit code");
     assert!(
@@ -3757,12 +3798,15 @@ fn test_multiple_format_outputs() {
     let changed = comma_join(&changed_migration_files("all-rules"));
 
     // Do NOT pass --format so the config's default formats are used
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+        ],
+    );
 
     let exit_code = output.status.code().expect("exit code");
     assert!(
@@ -3936,12 +3980,15 @@ fn test_empty_changed_files_from_writes_empty_report() {
     let changed_file = tmp.path().join("changed.txt");
     std::fs::write(&changed_file, "").expect("write empty changed file");
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files-from",
-        &changed_file.to_string_lossy(),
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files-from",
+            &changed_file.to_string_lossy(),
+        ],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -3973,12 +4020,15 @@ fn test_empty_changed_files_writes_empty_sarif() {
         "critical",
     );
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        "",
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            "",
+        ],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -4048,12 +4098,15 @@ fail_on = "info"
 
     let changed = comma_join(&changed_migration_files("all-rules"));
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &changed,
-    ]);
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &changed,
+        ],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -4266,7 +4319,14 @@ fn a_migration_directory_above_the_working_directory_keeps_its_leading_parent_di
 
     let output = run_lint_in(
         &working_dir,
-        &["--config", "../ci/cfg.toml", "--fail-on", "none"],
+        &[
+            "--config",
+            "../ci/cfg.toml",
+            "--fail-on",
+            "none",
+            "--format",
+            "text",
+        ],
     );
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -4364,12 +4424,15 @@ fn lint_repeated_findings(tmp: &Path, extra_output_toml: &str, fail_on: &str) ->
     )
     .expect("write config");
 
-    run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        &comma_join(&changed_migration_files("repeated-findings")),
-    ])
+    run_lint_in(
+        tmp,
+        &[
+            "--config",
+            &config_path.to_string_lossy(),
+            "--changed-files",
+            &comma_join(&changed_migration_files("repeated-findings")),
+        ],
+    )
 }
 
 fn read_json_report(tmp: &Path, filename: &str) -> serde_json::Value {
@@ -6305,4 +6368,264 @@ fn line_of_an_error_that_starts_as_a_workflow_command_is_printed_as_no_command()
         ),
         "{stderr}"
     );
+}
+
+// ===========================================================================
+// The report is written only inside the project, and through no symbolic link
+// ===========================================================================
+
+/// A project with one migration in the default path, beside a directory
+/// that is not part of it and holds a report no run may reach.
+struct ProjectBesideAnotherDirectory {
+    _temp: tempfile::TempDir,
+    project: PathBuf,
+    outside: PathBuf,
+}
+
+impl ProjectBesideAnotherDirectory {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+        let project = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(project.join("db/migrations")).expect("create migrations dir");
+        std::fs::write(
+            project.join("db/migrations/V001__events.sql"),
+            TABLE_WITHOUT_PRIMARY_KEY,
+        )
+        .expect("write migration");
+        std::fs::create_dir_all(&outside).expect("create outside dir");
+        std::fs::write(outside.join("findings.sarif"), "kept").expect("write file outside");
+        Self {
+            _temp: temp,
+            project,
+            outside,
+        }
+    }
+
+    fn with_config(self, config: &str) -> Self {
+        std::fs::write(self.project.join("pg-migration-lint.toml"), config).expect("write config");
+        self
+    }
+
+    fn assert_nothing_outside_was_touched(&self) {
+        assert_eq!(entries_of(&self.outside), ["findings.sarif"]);
+        assert_eq!(
+            std::fs::read_to_string(self.outside.join("findings.sarif")).expect("file outside"),
+            "kept"
+        );
+    }
+}
+
+#[rstest::rstest]
+#[case::a_relative_path_with_parent_components("../outside")]
+#[case::an_absolute_path("/")]
+fn an_output_dir_outside_the_project_exits_2_as_a_configuration_error_before_linting(
+    #[case] dir: &str,
+) {
+    let directories = ProjectBesideAnotherDirectory::new().with_config(&format!(
+        "[output]\nformats = [\"sarif\"]\ndir = \"{dir}\"\n"
+    ));
+
+    let output = run_lint_in(&directories.project, &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.starts_with(&format!(
+            "Error: Configuration error: output.dir '{dir}' is "
+        )),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("which is outside the project") && stderr.contains("Set [output] dir to"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "stderr: {stderr}");
+    directories.assert_nothing_outside_was_touched();
+}
+
+#[test]
+fn an_output_dir_outside_the_project_is_accepted_by_a_run_that_writes_no_report_file() {
+    let directories =
+        ProjectBesideAnotherDirectory::new().with_config("[output]\ndir = \"../outside\"\n");
+
+    let output = run_lint_in(&directories.project, &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    directories.assert_nothing_outside_was_touched();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_of_the_checkout_on_the_way_to_the_default_output_dir_exits_2() {
+    let directories = ProjectBesideAnotherDirectory::new();
+    std::os::unix::fs::symlink(&directories.outside, directories.project.join("build"))
+        .expect("symlink");
+
+    let output = run_lint_in(&directories.project, &["--format", "sarif"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.ends_with(&format!(
+            "Error: Configuration error: output.dir 'build/reports/migration-lint' passes the \
+             symbolic link {}, and a report is not written through a symbolic link. Replace \
+             the link with a directory, or set [output] dir to a directory of the project that \
+             passes no link\n",
+            directories.project.join("build").display()
+        )),
+        "stderr: {stderr}"
+    );
+    directories.assert_nothing_outside_was_touched();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_file_of_the_checkout_that_is_a_symbolic_link_exits_2_and_its_target_is_kept() {
+    let directories = ProjectBesideAnotherDirectory::new()
+        .with_config("[output]\nformats = [\"sarif\"]\ndir = \"out\"\n");
+    std::fs::create_dir_all(directories.project.join("out")).expect("create out dir");
+    std::os::unix::fs::symlink(
+        directories.outside.join("findings.sarif"),
+        directories.project.join("out/findings.sarif"),
+    )
+    .expect("symlink");
+
+    let output = run_lint_in(&directories.project, &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Error: Configuration error: the report file './out/findings.sarif' is a symbolic \
+             link, and a report is not written through a symbolic link. Delete the link, or set \
+             [output] dir to another directory of the project\n"
+        ),
+        "stderr: {stderr}"
+    );
+    directories.assert_nothing_outside_was_touched();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_file_that_is_a_hard_link_exits_2_before_linting_and_the_file_keeps_its_content() {
+    let directories = ProjectBesideAnotherDirectory::new()
+        .with_config("[output]\nformats = [\"sarif\"]\ndir = \"out\"\n");
+    std::fs::create_dir_all(directories.project.join("out")).expect("create out dir");
+    std::fs::hard_link(
+        directories.outside.join("findings.sarif"),
+        directories.project.join("out/findings.sarif"),
+    )
+    .expect("hard link");
+
+    let output = run_lint_in(&directories.project, &[]);
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: Configuration error: the report file './out/findings.sarif' is a hard link: the \
+         file has other names, and writing the report would change it under each of them. \
+         Delete it, or set [output] dir to another directory of the project\n"
+    );
+    assert_eq!(output.status.code(), Some(2));
+    directories.assert_nothing_outside_was_touched();
+}
+
+#[test]
+fn an_output_dir_in_a_git_directory_exits_2_and_creates_nothing() {
+    let directories = ProjectBesideAnotherDirectory::new()
+        .with_config("[output]\nformats = [\"sarif\"]\ndir = \".git/hooks\"\n");
+
+    let output = run_lint_in(&directories.project, &[]);
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "Error: Configuration error: output.dir '.git/hooks' is {}, which is inside a .git \
+             directory. No report is written there: set [output] dir to another directory of \
+             the project\n",
+            directories.project.join(".git/hooks").display()
+        )
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        entries_of(&directories.project),
+        ["db", "pg-migration-lint.toml"]
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_writes_the_sarif_report_into_the_project() {
+    let directories = ProjectBesideAnotherDirectory::new()
+        .with_config("[migrations]\npaths = [\"db/migrations\"]\n[output]\ndir = \"reports\"\n");
+
+    let review = github_review_that_may_not_post(
+        &directories.project,
+        &[("db/migrations/V001__events.sql", "added")],
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr.contains("pg-migration-lint: wrote reports/findings.sarif\n"),
+        "stderr: {stderr}"
+    );
+    let report = std::fs::read_to_string(directories.project.join("reports/findings.sarif"))
+        .expect("read report");
+    assert!(report.contains("PGM502"), "report: {report}");
+}
+
+#[cfg(all(unix, feature = "github-review"))]
+#[rstest::rstest]
+#[case::an_output_dir_outside_the_project("../outside", None, "which is outside the project")]
+#[case::an_output_dir_that_is_a_link_of_the_checkout(
+    "reports",
+    Some(("reports", "")),
+    "passes the symbolic link"
+)]
+#[case::a_report_file_that_is_a_link_of_the_checkout(
+    ".",
+    Some(("findings.sarif", "findings.sarif")),
+    "is a symbolic link"
+)]
+#[case::an_output_dir_in_the_git_directory(".git/reports", None, "inside a .git directory")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_exits_2_without_posting_when_the_report_would_leave_the_project(
+    #[case] dir: &str,
+    #[case] link_and_its_target_outside: Option<(&str, &str)>,
+    #[case] reason: &str,
+) {
+    let directories = ProjectBesideAnotherDirectory::new().with_config(&format!(
+        "[migrations]\npaths = [\"db/migrations\"]\n[output]\ndir = \"{dir}\"\n"
+    ));
+    if let Some((link, target)) = link_and_its_target_outside {
+        std::os::unix::fs::symlink(
+            directories.outside.join(target),
+            directories.project.join(link),
+        )
+        .expect("symlink");
+    }
+
+    let review = github_review_that_may_not_post(
+        &directories.project,
+        &[("db/migrations/V001__events.sql", "added")],
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.starts_with("Error: Configuration error: ") && stderr.contains(reason),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.lines().count(),
+        1,
+        "refused before the migrations are loaded: {stderr}"
+    );
+    assert_eq!(review.comment_bodies, [] as [String; 0]);
+    directories.assert_nothing_outside_was_touched();
 }

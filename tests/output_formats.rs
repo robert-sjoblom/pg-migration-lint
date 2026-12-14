@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use pg_migration_lint::{
     Rule, RuleId,
-    output::{Reporter, SarifReporter, sarif_level},
+    output::{ReportDirectory, Reporter, SarifReporter, sarif_level},
 };
 
 use crate::common::{changed_files_for, lint_fixture};
@@ -22,7 +22,12 @@ fn test_sarif_output_valid_structure() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let reporter = SarifReporter::new();
-    reporter.emit(&findings, dir.path()).expect("emit SARIF");
+    reporter
+        .emit(
+            &findings,
+            &ReportDirectory::new(dir.path(), Some(dir.path()), None),
+        )
+        .expect("emit SARIF");
 
     let content =
         std::fs::read_to_string(dir.path().join("findings.sarif")).expect("read SARIF file");
@@ -161,7 +166,12 @@ fn test_sarif_output_round_trip_from_fixture() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let reporter = SarifReporter::new();
-    reporter.emit(&findings, dir.path()).expect("emit SARIF");
+    reporter
+        .emit(
+            &findings,
+            &ReportDirectory::new(dir.path(), Some(dir.path()), None),
+        )
+        .expect("emit SARIF");
 
     let content =
         std::fs::read_to_string(dir.path().join("findings.sarif")).expect("read SARIF file");

@@ -255,29 +255,14 @@ impl ProjectFiles {
         config_dir: Option<&Path>,
         configured_paths: &[PathBuf],
     ) -> Result<Self, RootError> {
-        let absolute = |path: &Path| {
-            lexically_normalized(
-                &working_dir.map_or_else(|| path.to_path_buf(), |dir| dir.join(path)),
-            )
-        };
+        let absolute = |path: &Path| absolute_from(working_dir, path);
         let resolved = |written: &PathBuf| {
             written
                 .is_absolute()
                 .then(|| std::fs::canonicalize(written).ok())
                 .flatten()
         };
-        let holds_the_working_dir = |config_dir: &&Path| {
-            let resolved = |path: &Path| std::fs::canonicalize(absolute(path)).ok();
-            match (working_dir.and_then(resolved), resolved(config_dir)) {
-                (Some(working_dir), Some(config_dir)) => working_dir.starts_with(config_dir),
-                _ => false,
-            }
-        };
-        let trusted_as_written: Vec<PathBuf> = working_dir
-            .into_iter()
-            .chain(config_dir.filter(holds_the_working_dir))
-            .map(absolute)
-            .collect();
+        let trusted_as_written = project_directories_as_written(working_dir, config_dir);
 
         let mut roots: Vec<PathBuf> = trusted_as_written.iter().filter_map(resolved).collect();
         let resolved_working_dir = working_dir.and_then(|dir| std::fs::canonicalize(dir).ok());
@@ -451,6 +436,34 @@ impl ProjectFiles {
     }
 }
 
+/// `path` as an absolute path without `.` and `..`, taken as relative to
+/// `working_dir`. It stays relative when it is relative and the working
+/// directory is not known. No symbolic link is resolved.
+pub(crate) fn absolute_from(working_dir: Option<&Path>, path: &Path) -> PathBuf {
+    lexically_normalized(&working_dir.map_or_else(|| path.to_path_buf(), |dir| dir.join(path)))
+}
+
+/// The directories that are the project whatever the configuration names:
+/// the working directory, then the directory of the config file when it is
+/// the working directory or holds it. Each is given by [`absolute_from`],
+/// with no symbolic link resolved.
+pub(crate) fn project_directories_as_written(
+    working_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let resolved = |path: &Path| std::fs::canonicalize(absolute_from(working_dir, path)).ok();
+    let holds_the_working_dir =
+        |config_dir: &&Path| match (working_dir.and_then(resolved), resolved(config_dir)) {
+            (Some(working_dir), Some(config_dir)) => working_dir.starts_with(config_dir),
+            _ => false,
+        };
+    working_dir
+        .into_iter()
+        .chain(config_dir.filter(holds_the_working_dir))
+        .map(|directory| absolute_from(working_dir, directory))
+        .collect()
+}
+
 /// The root that `written`, a configured path outside the working directory
 /// and a config file's directory that holds it, adds: itself with its
 /// symbolic links resolved, or none when it does not exist. `working_dir`
@@ -542,7 +555,7 @@ fn refused(path: &Path, reason: Refusal) -> ReadError {
     }
 }
 
-fn passes_a_git_directory(path: &Path) -> bool {
+pub(crate) fn passes_a_git_directory(path: &Path) -> bool {
     path.components().any(|component| {
         component
             .as_os_str()
@@ -566,14 +579,14 @@ fn is_the_same_file(_checked: &std::fs::Metadata, _opened: &std::fs::Metadata) -
 /// `None` elsewhere, and for a file that has been deleted or moved out of
 /// view since it was opened.
 #[cfg(target_os = "linux")]
-fn path_of_open_file(file: &File) -> Option<PathBuf> {
+pub(crate) fn path_of_open_file(file: &File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     let opened_at = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
     (opened_at.is_absolute() && opened_at.exists()).then_some(opened_at)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn path_of_open_file(_file: &File) -> Option<PathBuf> {
+pub(crate) fn path_of_open_file(_file: &File) -> Option<PathBuf> {
     None
 }
 

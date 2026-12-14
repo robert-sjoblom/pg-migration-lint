@@ -18,13 +18,30 @@ pub enum ReportError {
 
     #[error("Serialization error: {0}")]
     Serialization(String),
+
+    /// A step on the way to a report file failed. Like `Io`, the cause is
+    /// in `source()` and not in the message.
+    #[error("cannot {action} '{}'", crate::neutralise::path_on_one_line(.path))]
+    At {
+        /// What was being done, such as `create the directory`.
+        action: &'static str,
+        /// The directory or file it was done to.
+        path: PathBuf,
+        /// Why it failed.
+        source: std::io::Error,
+    },
+
+    /// The report directory or the report file is not one a report is
+    /// written to. See [`ReportDirectory`].
+    #[error(transparent)]
+    Refused(#[from] ReportPathRefusal),
 }
 
 /// Trait for output format reporters.
 ///
 /// Implementors provide [`render`](Reporter::render) (pure string generation) and
 /// [`filename`](Reporter::filename). The default [`emit`](Reporter::emit) handles
-/// filesystem operations so reporters don't duplicate `create_dir_all` / `fs::write`.
+/// the write through [`ReportDirectory`], so reporters do not write files themselves.
 pub trait Reporter {
     /// Render findings into a format-specific string (JSON, text, etc.).
     fn render(&self, findings: &[Finding]) -> Result<String, ReportError>;
@@ -32,37 +49,34 @@ pub trait Reporter {
     /// The output filename (e.g. `"findings.sarif"`).
     fn filename(&self) -> &str;
 
-    /// Write findings to the given output directory.
+    /// Write findings to the given report directory.
     ///
     /// The default implementation calls [`render`](Reporter::render), creates
-    /// `output_dir` if needed, and writes `<output_dir>/<filename>`.
+    /// the directory if needed, and writes its file `<filename>`.
     ///
     /// Returns the path of the file written, or `None` from a reporter that
     /// wrote no file (text on stdout).
     fn emit(
         &self,
         findings: &[Finding],
-        output_dir: &Path,
+        report_directory: &ReportDirectory,
     ) -> Result<Option<PathBuf>, ReportError> {
-        emit_to_file(self, findings, output_dir).map(Some)
+        emit_to_file(self, findings, report_directory).map(Some)
     }
 }
 
-/// Render findings via `reporter`, write the result to
-/// `output_dir/<filename>` and return that path.
+/// Render findings via `reporter`, write the result to the file
+/// `<filename>` of `report_directory` and return its path.
 ///
 /// Shared by the default [`Reporter::emit`] and [`TextReporter`]'s override,
 /// which writes a file only when it is not printing on stdout.
 pub(crate) fn emit_to_file<R: Reporter + ?Sized>(
     reporter: &R,
     findings: &[Finding],
-    output_dir: &Path,
+    report_directory: &ReportDirectory,
 ) -> Result<PathBuf, ReportError> {
     let content = reporter.render(findings)?;
-    std::fs::create_dir_all(output_dir)?;
-    let path = output_dir.join(reporter.filename());
-    std::fs::write(&path, content)?;
-    Ok(path)
+    report_directory.write(reporter.filename(), &content)
 }
 
 /// The stderr line that names a report file a run wrote. A leading `./`,
@@ -149,8 +163,11 @@ pub fn also_at_lines(anchor_line: usize, others: &[FindingLocation]) -> Option<S
 #[cfg(test)]
 pub mod test_helpers;
 
+pub mod report_directory;
 pub(crate) mod sarif;
 pub(crate) mod text;
+
+pub use report_directory::{ReportDirectory, ReportPathRefusal};
 
 // Re-exported so external consumers (the `pg-migration-lint` binary crate's
 // `github-review` subcommand) can reuse the exact severity-to-SARIF-level
@@ -160,7 +177,7 @@ pub use sarif::sarif_level;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::test_helpers::test_finding;
+    use crate::output::test_helpers::{report_directory_at, test_finding};
     use crate::parser::SourceSpan;
     use crate::rules::{Finding, FindingLocation, RuleId, Severity};
     use std::path::Path;
@@ -169,7 +186,9 @@ mod tests {
     fn emit_creates_file_on_disk() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reporter = SarifReporter;
-        let written = reporter.emit(&[test_finding()], dir.path()).expect("emit");
+        let written = reporter
+            .emit(&[test_finding()], &report_directory_at(dir.path()))
+            .expect("emit");
         let path = dir.path().join("findings.sarif");
         assert_eq!(written, Some(path.clone()));
         assert!(path.exists(), "findings.sarif should exist");
@@ -182,7 +201,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let nested = dir.path().join("a").join("b").join("c");
         let reporter = SarifReporter;
-        reporter.emit(&[test_finding()], &nested).expect("emit");
+        reporter
+            .emit(
+                &[test_finding()],
+                &ReportDirectory::new(&nested, Some(dir.path()), None),
+            )
+            .expect("emit");
         let path = nested.join("findings.sarif");
         assert!(path.exists(), "findings.sarif should exist in nested dir");
     }
@@ -199,7 +223,9 @@ mod tests {
             Path::new("a.sql"),
             &SourceSpan::at(1, 1),
         )];
-        reporter.emit(&first, dir.path()).expect("emit first");
+        reporter
+            .emit(&first, &report_directory_at(dir.path()))
+            .expect("emit first");
 
         let second = vec![Finding::new(
             RuleId::Pgm501,
@@ -208,7 +234,9 @@ mod tests {
             Path::new("b.sql"),
             &SourceSpan::at(2, 2),
         )];
-        reporter.emit(&second, dir.path()).expect("emit second");
+        reporter
+            .emit(&second, &report_directory_at(dir.path()))
+            .expect("emit second");
 
         let content = std::fs::read_to_string(dir.path().join("findings.sarif")).expect("read");
         assert!(
@@ -225,7 +253,9 @@ mod tests {
     fn text_emit_stdout_does_not_create_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reporter = TextReporter { use_stdout: true };
-        let written = reporter.emit(&[test_finding()], dir.path()).expect("emit");
+        let written = reporter
+            .emit(&[test_finding()], &report_directory_at(dir.path()))
+            .expect("emit");
         assert_eq!(written, None);
         let path = dir.path().join("findings.txt");
         assert!(
@@ -341,7 +371,12 @@ mod tests {
     fn emit_to_file_writes_text_report() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reporter = TextReporter::new(false);
-        emit_to_file(&reporter, &[test_finding()], dir.path()).expect("emit_to_file");
+        emit_to_file(
+            &reporter,
+            &[test_finding()],
+            &report_directory_at(dir.path()),
+        )
+        .expect("emit_to_file");
         let path = dir.path().join("findings.txt");
         assert!(path.exists(), "findings.txt should exist");
         let content = std::fs::read_to_string(&path).expect("read");
