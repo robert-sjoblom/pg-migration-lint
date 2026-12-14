@@ -10,7 +10,6 @@ import java.nio.file.Paths;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -429,43 +428,6 @@ class ChangelogLineNumbersTest {
         LiquibaseBridge.ChangesetEntry notes = entry(entries, "create-notes");
         assertEquals(3, notes.xml_line);
         assertEquals(5, fileLineOf(notes, "CREATE TABLE notes"));
-    }
-
-    @Test
-    void formattedSqlChangesetThatIsNotFoundInItsFileHasEveryStatementOnLineOne(
-            @TempDir Path directory) throws Exception {
-        List<LiquibaseBridge.ChangesetEntry> entries = entriesOf(directory, "notes.sql", """
-            --liquibase formatted sql
-
-            --changeset dev:create-notes logicalFilePath:recorded/elsewhere.sql
-            CREATE TABLE notes (
-                id bigint
-            );
-            CREATE INDEX notes_idx ON notes (id);
-            """);
-
-        LiquibaseBridge.ChangesetEntry notes = entry(entries, "create-notes");
-        assertEquals(1, notes.xml_line);
-        assertEquals("CREATE TABLE notes ( id bigint ); CREATE INDEX notes_idx ON notes (id);",
-            notes.sql);
-    }
-
-    @Test
-    void formattedSqlChangesetsAreReportedUnderTheLogicalFilePathOfTheHeaderLineAndNotTheirFile(
-            @TempDir Path directory) throws Exception {
-        List<LiquibaseBridge.ChangesetEntry> entries = entriesOf(directory, "notes.sql", """
-            --liquibase formatted sql logicalFilePath:recorded/elsewhere.sql
-
-            --changeset dev:create-notes
-            CREATE TABLE notes (
-                id bigint
-            );
-            """);
-
-        LiquibaseBridge.ChangesetEntry notes = entry(entries, "create-notes");
-        assertEquals("recorded/elsewhere.sql", notes.xml_file);
-        assertEquals(1, notes.xml_line);
-        assertEquals("CREATE TABLE notes ( id bigint );", notes.sql);
     }
 
     @Test

@@ -312,7 +312,7 @@ class LiquibaseBridgeTest {
     void entryWhoseFileNoSearchPathHasIsWrittenWithANullSearchPath() {
         LiquibaseBridge.ChangesetEntry entry = new LiquibaseBridge.ChangesetEntry();
         entry.changeset_id = "1";
-        entry.xml_file = "logical/name.xml";
+        entry.xml_file = "changes/001.xml";
 
         String json = LiquibaseBridge.toJson(List.of(entry), true);
 
@@ -373,7 +373,8 @@ class LiquibaseBridgeTest {
     }
 
     @Test
-    void changesetRecordedUnderALogicalFilePathHasNoSearchPath() throws Exception {
+    void changesetRecordedUnderALogicalFilePathNamesItsFileAndTheSearchPathThatHasIt()
+            throws Exception {
         String changelog = fixturePath("logical-file-path.xml");
         String searchPath = Paths.get(changelog).getParent().toString();
 
@@ -381,7 +382,8 @@ class LiquibaseBridgeTest {
             LiquibaseBridge.processChangelog(changelog, List.of(searchPath));
 
         assertEquals(1, entries.size());
-        assertEquals("logical/name.xml", entries.get(0).xml_file);
-        assertNull(entries.get(0).search_path);
+        assertEquals("logical-file-path.xml", entries.get(0).xml_file);
+        assertEquals(searchPath, entries.get(0).search_path);
+        assertEquals(9, entries.get(0).xml_line);
     }
 }

@@ -19,11 +19,11 @@ import java.util.zip.GZIPInputStream;
  * Which files the bridge reads when a changelog names them.
  *
  * A changelog may come from a pull request that is not trusted, and a path
- * in it (an include, an includeAll directory, a property file, a
- * logicalFilePath, the SQL file of a sqlFile, createProcedure or
- * createView) or a symbolic link among the changelog files can name
- * any file the process may open. A file is read only when, with its
- * symbolic links resolved, it is a regular file under one of the roots,
+ * in it (an include, an includeAll directory, a property file, the SQL
+ * file of a sqlFile, createProcedure or createView) or a symbolic link
+ * among the changelog files can name any file the process may open. A
+ * file is read only when, with its symbolic links resolved, it is a
+ * regular file under one of the roots,
  * has no `.git` directory anywhere in its path (in any letter case), is not
  * under /proc, /sys or /dev, and holds no more than the size limit. No read
  * goes past the limit and one byte, also not of the uncompressed content of
@@ -182,7 +182,7 @@ final class ProjectFiles {
             return stream.readAllBytes();
         } catch (RefusedFileException refusal) {
             System.err.println("Warning: " + refusal.getMessage()
-                + "; the lines of the changesets recorded under it are not known");
+                + "; the lines of its changesets are not known");
             return null;
         }
     }

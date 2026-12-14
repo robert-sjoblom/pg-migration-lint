@@ -88,10 +88,11 @@ import java.util.stream.Collectors;
  * directories those are the resource roots, as the classpath is when
  * Liquibase runs inside an application: the changelog is opened by its path
  * relative to the first root that contains it, and includes resolve relative
- * to the roots. Each entry's xml_file is the path Liquibase reports, which is
- * relative to a root, and its search_path is the --search-path directory the
- * file was found in, as it was given, or null when none has it (a
- * logicalFilePath). Without --search-path the output has no search_path.
+ * to the roots. Each entry's xml_file is the file its changeset is written
+ * in, as the path Liquibase read it from, which is relative to a root, and
+ * never the logicalFilePath the changeset is recorded under (see fileOf).
+ * Its search_path is the --search-path directory the file was found in, as
+ * it was given. Without --search-path the output has no search_path.
  *
  * Each entry's xml_line is the line its changeset opens on in xml_file, for
  * every changelog format, and line N of its sql stands for line
@@ -682,7 +683,7 @@ public class LiquibaseBridge {
         Map<Path, ChangelogFile> changelogFiles = new HashMap<>();
         Map<String, List<ChangeSet>> changeSetsByFile = new HashMap<>();
         for (ChangeSet changeSet : changeLog.getChangeSets()) {
-            changeSetsByFile.computeIfAbsent(changeSet.getFilePath(), file -> new ArrayList<>())
+            changeSetsByFile.computeIfAbsent(fileOf(changeSet), file -> new ArrayList<>())
                 .add(changeSet);
         }
         int skippedCount = 0;
@@ -741,10 +742,8 @@ public class LiquibaseBridge {
                     continue;
                 }
 
-                // Resolve the XML file path relative to the original changelog location,
-                // preserving the path the user provided.
-                String xmlFile = changeSet.getFilePath() != null
-                    ? changeSet.getFilePath() : changelogPath;
+                String fileOfChangeSet = fileOf(changeSet);
+                String xmlFile = fileOfChangeSet != null ? fileOfChangeSet : changelogPath;
                 String searchPath = null;
                 Path fileOnDisk = null;
                 if (searchPaths.isEmpty()) {
@@ -759,7 +758,7 @@ public class LiquibaseBridge {
 
                 UnaryOperator<String> expanded =
                     text -> withPropertiesFilledIn(text, parameters, changeSet.getChangeLog());
-                List<ChangeSet> changeSetsOfFile = changeSetsByFile.get(changeSet.getFilePath());
+                List<ChangeSet> changeSetsOfFile = changeSetsByFile.get(fileOfChangeSet);
                 PlaceInItsFile place = placeInItsFile(
                     changeSet.getId(), xmlFile, fileOnDisk, authorOf(changeSet), expanded,
                     file -> changelogFiles.computeIfAbsent(
@@ -811,7 +810,7 @@ public class LiquibaseBridge {
                 }
                 skippedCount++;
                 System.err.println("Warning: Skipped changeset '"
-                    + changeSet.getId() + "' (" + changeSet.getFilePath()
+                    + changeSet.getId() + "' (" + fileOf(changeSet)
                     + "): " + reasonOnOneLine(e));
             }
         }
@@ -936,7 +935,7 @@ public class LiquibaseBridge {
         DatabaseList.validateDefinitions(dbms, unknownNames);
         if (unknownNames.hasErrors()) {
             System.err.println("Warning: change '" + nameOf(change) + "' of changeset '"
-                + changeSet.getId() + "' (" + changeSet.getFilePath() + ") gives no SQL: its dbms \""
+                + changeSet.getId() + "' (" + fileOf(changeSet) + ") gives no SQL: its dbms \""
                 + onOneLine(dbms) + "\" holds a name that Liquibase knows no database by"
                 + " (PostgreSQL is \"postgresql\"), so its file is not read");
         }
@@ -1177,7 +1176,7 @@ public class LiquibaseBridge {
     private static void warnOfSkipped(Change change, ChangeSet changeSet, String reason) {
         System.err.println("Warning: Skipped change '" + nameOf(change)
             + "' of changeset '" + changeSet.getId() + "' ("
-            + changeSet.getFilePath() + "): " + reason);
+            + fileOf(changeSet) + "): " + reason);
     }
 
     /**
@@ -1229,6 +1228,31 @@ public class LiquibaseBridge {
         String reason = e.getMessage() == null || e.getMessage().isBlank()
             ? e.toString() : e.getMessage();
         return reason.strip().replaceAll("\\s*\\R\\s*", " ");
+    }
+
+    /**
+     * The changelog file the changeset is written in: the path Liquibase
+     * read it from, relative to a resource root, normalized as Liquibase
+     * normalizes the path it records (forward slashes, no `.` or `..`
+     * segment) and without any leading slash: Liquibase takes one off,
+     * and an include of `//db/001.sql` leaves one.
+     *
+     * ChangeSet.getFilePath() is the path the changeset is recorded under
+     * in DATABASECHANGELOG, which is another one when a logicalFilePath
+     * applies to the changeset: its own, that of its changelog, or that of
+     * a changelog that includes its changelog. No file has to be at that
+     * path, and one that names the changeset's own file may spell it as no
+     * file is opened (`classpath:db/001.xml`), so nothing is reported
+     * under it.
+     */
+    static String fileOf(ChangeSet changeSet) {
+        DatabaseChangeLog changeLog = changeSet.getChangeLog();
+        String readFrom = changeLog == null ? null : changeLog.getPhysicalFilePath();
+        if (readFrom == null) {
+            return changeSet.getFilePath();
+        }
+        String normalized = DatabaseChangeLog.normalizePath(readFrom);
+        return normalized == null ? readFrom : normalized.replaceFirst("^/+", "");
     }
 
     private static int countWithTheIdAndAuthorOf(ChangeSet changeSet, List<ChangeSet> changeSets) {
@@ -1522,11 +1546,6 @@ public class LiquibaseBridge {
      */
     private static int indexOfRootHolding(
             String file, ResourceAccessor resourceAccessor, List<Path> resourceRoots) {
-        if (!FileNameEncoding.OF_THIS_JVM.isEncodedAsUtf8(file)) {
-            // A logicalFilePath: a changelog read from a file of that name is
-            // refused. Asking the accessor for it would refuse the changelog.
-            return -1;
-        }
         try {
             List<Resource> found = resourceAccessor.getAll(file);
             if (found == null || found.isEmpty()) {

@@ -208,11 +208,12 @@ impl BridgeLoader {
     /// `--search-path <dir>` for each search path, and parses the resulting
     /// JSON array of changeset entries.
     ///
-    /// Without search paths each unit's `source_file` is the path Liquibase
-    /// reports, relative to the changelog's directory. With them it is the
-    /// file on disk: under the search path the bridge found it in, or, for a
-    /// file no search path has (a `logicalFilePath`), under the one that
-    /// contains the changelog.
+    /// Without search paths each unit's `source_file` is the file the
+    /// changeset is written in, relative to the changelog's directory. With
+    /// them it is the file on disk: under the search path the bridge found
+    /// it in, or, for a file the bridge found in none, under the one that
+    /// contains the changelog. It is never the `logicalFilePath` Liquibase
+    /// records the changeset under.
     ///
     /// # Errors
     ///
@@ -853,7 +854,7 @@ mod tests {
     const TWO_CHANGESETS_ONE_FOUND_ONE_UNDER_NO_SEARCH_PATH: &str = r#"[
         {"changeset_id": "1", "sql": "SELECT 1;", "xml_file": "db/001.sql",
          "search_path": "shared/resources"},
-        {"changeset_id": "2", "sql": "SELECT 2;", "xml_file": "logical/name.xml",
+        {"changeset_id": "2", "sql": "SELECT 2;", "xml_file": "db/002.sql",
          "search_path": null}
     ]"#;
 
@@ -889,7 +890,7 @@ mod tests {
 
         assert_eq!(
             units[1].source_file,
-            PathBuf::from("src/main/resources/logical/name.xml")
+            PathBuf::from("src/main/resources/db/002.sql")
         );
     }
 
