@@ -357,7 +357,9 @@ public class LiquibaseBridge {
      *   classes come from the loader in the Scope.
      *
      * It also lets an XML changelog name the schema of a later Liquibase
-     * (SchemasOfLaterLiquibase).
+     * (SchemasOfLaterLiquibase), and replaces Liquibase's createTable by
+     * CreateTableInColumnOrder, so that the order of a table's foreign
+     * keys does not follow the JVM.
      *
      * These are not layers over one another. Only the command of an
      * executeCommand is stopped more than once: by the setting here, by the
@@ -384,6 +386,8 @@ public class LiquibaseBridge {
                     Scope.getCurrentScope().getSingleton(ChangeFactory.class);
                 changeFactory.unregister(CustomChangeNotLoaded.NAME);
                 changeFactory.register(new CustomChangeNotLoaded());
+                changeFactory.unregister(CreateTableInColumnOrder.NAME);
+                changeFactory.register(new CreateTableInColumnOrder());
                 ParsersThatLoadNoClass.register();
                 return work.run();
             });

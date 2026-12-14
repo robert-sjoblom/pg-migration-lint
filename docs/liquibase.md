@@ -105,6 +105,8 @@ Changelogs written for Liquibase 5 are read with these limits:
 
 `liquibase update-sql` runs the Liquibase CLI you have installed, in its version.
 
+The bridge lists the foreign keys of a `createTable` in the order the changelog lists their columns. Liquibase's own order for them is arbitrary and changes with the Java version and the machine, so findings on such a table could come in a different order from one run to another.
+
 ## Which JAR is used
 
 The linter takes the path of the bridge JAR from the first of these that applies:
