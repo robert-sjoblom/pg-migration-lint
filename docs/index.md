@@ -1,6 +1,5 @@
 ---
 layout: default
-title: Home
 ---
 
 # pg-migration-lint
