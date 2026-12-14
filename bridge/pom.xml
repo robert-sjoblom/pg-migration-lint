@@ -22,7 +22,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <liquibase.version>4.33.0</liquibase.version>
         <gson.version>2.15.0</gson.version>
-        <commons-lang3.version>3.19.0</commons-lang3.version>
+        <commons-lang3.version>3.22.0</commons-lang3.version>
     </properties>
 
     <!-- Libraries that only liquibase-core pulls in, held to a version later
