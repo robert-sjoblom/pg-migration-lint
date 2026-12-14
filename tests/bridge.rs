@@ -7,7 +7,6 @@ mod tests {
 
     use pg_migration_lint::input::RawMigrationUnit;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
-    use pg_migration_lint::input::liquibase_updatesql::UpdateSqlLoader;
     use pg_migration_lint::rules::Severity;
     use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
     use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
@@ -23,13 +22,9 @@ mod tests {
         }
     }
 
-    /// Shared replay+lint logic for Liquibase loaders (bridge and update-sql).
-    ///
     /// Converts raw migration units into `MigrationUnit`s, resolves relation
     /// names against the `public` schema, replays catalog history, and runs the
     /// full rule engine on changed units.
-    /// The only difference between bridge and update-sql is HOW they produce
-    /// `raw_units`; everything after that is identical.
     fn lint_loaded_units(raw_units: Vec<RawMigrationUnit>, changed_ids: &[&str]) -> Vec<Finding> {
         let units = normalize::resolve_units(
             raw_units
@@ -244,173 +239,6 @@ mod tests {
         });
     }
 
-    fn liquibase_binary_path() -> PathBuf {
-        PathBuf::from(
-            std::env::var("PG_LINT_LIQUIBASE_PATH").unwrap_or_else(|_| "liquibase".to_string()),
-        )
-    }
-
-    fn lint_via_updatesql(changed_ids: &[&str]) -> Vec<Finding> {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-xml/changelog/master.xml");
-        let base_dir = master_xml.parent().unwrap();
-
-        let loader = UpdateSqlLoader::new(liquibase_binary_path());
-        let mut raw_units = loader
-            .load(&master_xml)
-            .expect("Failed to load via update-sql");
-        resolve_source_paths(&mut raw_units, base_dir);
-
-        lint_loaded_units(raw_units, changed_ids)
-    }
-
-    #[test]
-    fn test_updatesql_parses_all_changesets() {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-xml/changelog/master.xml");
-
-        let loader = UpdateSqlLoader::new(liquibase_binary_path());
-        let raw_units = loader
-            .load(&master_xml)
-            .expect("Failed to load via update-sql");
-
-        assert!(
-            !raw_units.is_empty(),
-            "Update-sql should produce at least one changeset"
-        );
-
-        // The fixture contains 39 changesets. update-sql may produce fewer if
-        // some changesets generate no SQL. Assert a reasonable range.
-        assert!(
-            raw_units.len() >= 30 && raw_units.len() <= 45,
-            "Expected 30-45 changesets from update-sql, got {}",
-            raw_units.len()
-        );
-    }
-
-    #[test]
-    fn test_updatesql_lint_all_findings() {
-        let mut findings = lint_via_updatesql(&[]);
-        sort_findings(&mut findings);
-
-        // NOTE: The update-sql path produces 2 extra PGM003 findings compared to
-        // the bridge snapshot. This is because update-sql cannot detect
-        // `runInTransaction="false"` from the XML -- it always assumes
-        // a changeset runs in a transaction. As a result, CONCURRENTLY-in-transaction
-        // warnings (PGM003) fire for changesets 009 and 010 that the bridge
-        // correctly suppresses (since it knows those changesets run outside a
-        // transaction).
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
-        });
-    }
-
-    #[test]
-    fn test_updatesql_lint_004_only() {
-        let mut findings = lint_via_updatesql(&[
-            "004-add-users-email-index",
-            "004-add-subscriptions-account-index",
-            "004-add-products-composite-index",
-        ]);
-        sort_findings(&mut findings);
-
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
-        });
-    }
-
-    #[test]
-    fn test_updatesql_lint_005_only() {
-        let mut findings = lint_via_updatesql(&[
-            "005-add-fk-orders-user",
-            "005-add-fk-subscriptions-account",
-            "005-add-fk-orders-account",
-        ]);
-        sort_findings(&mut findings);
-
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
-        });
-    }
-
-    #[test]
-    fn test_updatesql_lint_006_only() {
-        let mut findings =
-            lint_via_updatesql(&["006-create-event-log", "006-create-subscription-invoices"]);
-        sort_findings(&mut findings);
-
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
-        });
-    }
-
-    #[test]
-    fn test_updatesql_lint_010_only() {
-        let mut findings = lint_via_updatesql(&[
-            "010-truncate-event-log",
-            "010-drop-unused-indexes",
-            "010-drop-event-log",
-            "010-drop-index-if-exists",
-            "010-drop-table-if-exists",
-        ]);
-        sort_findings(&mut findings);
-
-        // The plain DROP INDEX / DROP TABLE should trigger PGM401
-        let pgm401_usql: Vec<_> = findings
-            .iter()
-            .filter(|f| f.rule_id.as_str() == "PGM401")
-            .collect();
-        assert_eq!(
-            pgm401_usql.len(),
-            2,
-            "Expected exactly 2 PGM401 findings (DROP INDEX + DROP TABLE without IF EXISTS).\n\
-         The IF EXISTS variants must NOT fire.\nAll findings: {:?}",
-            findings
-                .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
-                .collect::<Vec<_>>()
-        );
-
-        let pgm203_usql: Vec<_> = findings
-            .iter()
-            .filter(|f| f.rule_id.as_str() == "PGM203")
-            .collect();
-        assert_eq!(
-            pgm203_usql.len(),
-            1,
-            "Expected exactly 1 PGM203 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
-            findings
-                .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(pgm203_usql[0].severity, Severity::Major);
-
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
-        });
-    }
-
     fn lint_bridge_multi_schema(changed_ids: &[&str]) -> Vec<Finding> {
         let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/repos/liquibase-multi-schema/changelog/master.xml");
@@ -428,28 +256,6 @@ mod tests {
     #[test]
     fn test_bridge_multi_schema_all_findings() {
         let mut findings = lint_bridge_multi_schema(&[]);
-        sort_findings(&mut findings);
-        let findings = common::normalize_findings(findings, "liquibase-multi-schema");
-        insta::assert_yaml_snapshot!(findings);
-    }
-
-    fn lint_updatesql_multi_schema(changed_ids: &[&str]) -> Vec<Finding> {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-multi-schema/changelog/master.xml");
-        let base_dir = master_xml.parent().unwrap();
-
-        let loader = UpdateSqlLoader::new(liquibase_binary_path());
-        let mut raw_units = loader
-            .load(&master_xml)
-            .expect("Failed to load multi-schema via update-sql");
-        resolve_source_paths(&mut raw_units, base_dir);
-
-        lint_loaded_units(raw_units, changed_ids)
-    }
-
-    #[test]
-    fn test_updatesql_multi_schema_all_findings() {
-        let mut findings = lint_updatesql_multi_schema(&[]);
         sort_findings(&mut findings);
         let findings = common::normalize_findings(findings, "liquibase-multi-schema");
         insta::assert_yaml_snapshot!(findings);
@@ -670,15 +476,6 @@ mod tests {
         assert_units_hold_only_forward_sql(raw_units);
     }
 
-    #[test]
-    fn test_updatesql_units_hold_no_rollback_sql() {
-        let raw_units = UpdateSqlLoader::new(liquibase_binary_path())
-            .load(&rollback_fixture_changelog())
-            .expect("Failed to load rollback fixture via update-sql");
-
-        assert_units_hold_only_forward_sql(raw_units);
-    }
-
     const SEARCH_PATH_FIXTURE_FILES: [&str; 5] = [
         "shared-changelogs/db/migration/002b-create-payments.sql",
         "src/main/resources/db/changelog/db.changelog-master.yaml",
@@ -713,13 +510,6 @@ mod tests {
         format!(
             "strategy = \"bridge\"\nbridge_jar_path = {:?}\nsearch_paths = [\"src/main/resources\"]\n",
             bridge_jar_path()
-        )
-    }
-
-    fn updatesql_with_search_path() -> String {
-        format!(
-            "strategy = \"update-sql\"\nbinary_path = {:?}\nsearch_paths = [\"src/main/resources\"]\n",
-            liquibase_binary_path()
         )
     }
 
@@ -818,46 +608,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_updatesql_search_path_changed_file_under_the_resource_root_is_the_only_file_linted() {
-        let repo = copy_of_search_path_fixture_with_config(&updatesql_with_search_path());
-        let changed = "src/main/resources/db/changelog/001-create-accounts.sql";
-
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
-
-        assert_eq!(
-            reported_rules_and_files(&output),
-            [("PGM101".to_string(), changed.to_string())]
-        );
-    }
-
-    #[test]
-    fn test_updatesql_search_path_file_of_an_include_all_is_reported_by_its_path_on_disk() {
-        let repo = copy_of_search_path_fixture_with_config(&updatesql_with_search_path());
-        let changed = "src/main/resources/db/migration/003-index-invoices-account.sql";
-
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
-
-        assert_eq!(
-            reported_rules_and_files(&output),
-            [("PGM001".to_string(), changed.to_string())]
-        );
-    }
-
-    fn files_loaded_from_two_search_paths(strategy: &str) -> Vec<PathBuf> {
+    fn files_loaded_from_two_search_paths() -> Vec<PathBuf> {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/repos/liquibase-search-path");
         let config = pg_migration_lint::config::LiquibaseConfig {
             bridge_jar_path: Some(bridge_jar_path()),
-            bridge_jar_source: pg_migration_lint::config::BridgeJarSource::default(),
-            binary_path: Some(liquibase_binary_path()),
-            properties_file: None,
             search_paths: vec![
                 fixture.join("src/main/resources"),
                 fixture.join("shared-changelogs"),
             ],
-            pass_env: Vec::new(),
-            strategy: strategy.to_string(),
+            ..pg_migration_lint::config::LiquibaseConfig::default()
         };
         let master = fixture.join("src/main/resources/db/changelog/db.changelog-master.yaml");
 
@@ -883,22 +643,15 @@ mod tests {
     #[test]
     fn test_bridge_include_all_over_two_search_paths_is_merged_and_each_file_is_under_its_own() {
         assert_eq!(
-            files_loaded_from_two_search_paths("bridge"),
+            files_loaded_from_two_search_paths(),
             INCLUDE_ALL_MERGED_OVER_TWO_SEARCH_PATHS.map(PathBuf::from)
         );
     }
 
-    #[test]
-    fn test_updatesql_include_all_over_two_search_paths_is_merged_and_each_file_is_under_its_own() {
-        assert_eq!(
-            files_loaded_from_two_search_paths("update-sql"),
-            INCLUDE_ALL_MERGED_OVER_TWO_SEARCH_PATHS.map(PathBuf::from)
-        );
-    }
-
-    fn lint_with_one_file_in_both_search_paths(strategy_and_tool: &str) -> std::process::Output {
+    fn lint_with_one_file_in_both_search_paths() -> std::process::Output {
         let repo = copy_of_search_path_fixture_with_config(&format!(
-            "{strategy_and_tool}search_paths = [\"src/main/resources\", \"shared-changelogs\"]\n"
+            "bridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}",
+            bridge_jar_path()
         ));
         let duplicate = repo
             .path()
@@ -933,12 +686,12 @@ mod tests {
         );
     }
 
-    fn lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(
-        strategy_and_tool: &str,
-    ) -> std::process::Output {
+    fn lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report()
+    -> std::process::Output {
         let repo = copy_of_search_path_fixture_with_config(&format!(
-            "{strategy_and_tool}{TWO_SEARCH_PATHS}\
-             pass_env = [\"LIQUIBASE_DUPLICATE_FILE_MODE\"]\n"
+            "bridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}\
+             pass_env = [\"LIQUIBASE_DUPLICATE_FILE_MODE\"]\n",
+            bridge_jar_path()
         ));
         let duplicate = repo
             .path()
@@ -965,26 +718,8 @@ mod tests {
 
     #[test]
     fn test_bridge_duplicate_file_mode_warn_lints_the_file_of_the_first_search_path() {
-        let output = lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(&format!(
-            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-            bridge_jar_path()
-        ));
-
-        assert_eq!(
-            reported_rules_and_files(&output),
-            [(
-                "PGM101".to_string(),
-                ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH.to_string()
-            )]
-        );
-    }
-
-    #[test]
-    fn test_updatesql_duplicate_file_mode_warn_lints_the_file_of_the_first_search_path() {
-        let output = lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report(&format!(
-            "strategy = \"update-sql\"\nbinary_path = {:?}\n",
-            liquibase_binary_path()
-        ));
+        let output =
+            lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report();
 
         assert_eq!(
             reported_rules_and_files(&output),
@@ -997,10 +732,7 @@ mod tests {
 
     #[test]
     fn test_bridge_file_found_in_two_search_paths_is_refused() {
-        let output = lint_with_one_file_in_both_search_paths(&format!(
-            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-            bridge_jar_path()
-        ));
+        let output = lint_with_one_file_in_both_search_paths();
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(
@@ -1010,20 +742,6 @@ mod tests {
         assert!(
             !String::from_utf8_lossy(&output.stderr).contains("older than this release"),
             "a bridge that read the search paths is not suspected of being an older JAR: {output:?}"
-        );
-    }
-
-    #[test]
-    fn test_updatesql_file_found_in_two_search_paths_is_refused() {
-        let output = lint_with_one_file_in_both_search_paths(&format!(
-            "strategy = \"update-sql\"\nbinary_path = {:?}\n",
-            liquibase_binary_path()
-        ));
-
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("001-create-accounts.sql"),
-            "{output:?}"
         );
     }
 
@@ -1379,35 +1097,6 @@ databaseChangeLog:
         );
     }
 
-    #[test]
-    fn test_updatesql_changeset_with_a_load_data_keeps_its_create_table_and_loads_the_rows() {
-        let master = skipped_change_fixture_changelog();
-        let raw_units = UpdateSqlLoader::new(liquibase_binary_path())
-            .load(&master)
-            .expect("Failed to load via update-sql");
-
-        let unit = raw_units
-            .into_iter()
-            .find(|unit| unit.id == "create-and-load-countries")
-            .expect("create-and-load-countries is emitted by update-sql")
-            .into_migration_unit();
-
-        assert!(
-            unit.statements
-                .iter()
-                .any(|statement| matches!(statement.node, IrNode::CreateTable(_))),
-            "Got: {:#?}",
-            unit.statements
-        );
-        assert!(
-            unit.statements
-                .iter()
-                .any(|statement| matches!(statement.node, IrNode::InsertInto(_))),
-            "Got: {:#?}",
-            unit.statements
-        );
-    }
-
     const SQL_FILE_FIXTURE_FILES: [&str; 17] = [
         "master.yaml",
         "001-create-members-and-loans.xml",
@@ -1692,49 +1381,6 @@ databaseChangeLog:
         );
     }
 
-    /// The statements of each changeset, in order, as the parser reads
-    /// them, so that the two loaders are compared by what their SQL does and
-    /// not by how each lays it out.
-    fn statements_by_changeset(raw_units: Vec<RawMigrationUnit>) -> Vec<(String, Vec<String>)> {
-        let mut by_changeset: Vec<(String, Vec<String>)> = Vec::new();
-        for unit in raw_units {
-            let id = unit.id.clone();
-            let statements = unit
-                .into_migration_unit()
-                .statements
-                .into_iter()
-                .map(|statement| {
-                    format!("{:?}", statement.node)
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
-            match by_changeset.last_mut() {
-                Some((last_id, last_statements)) if *last_id == id => {
-                    last_statements.extend(statements)
-                }
-                _ => by_changeset.push((id, statements.collect())),
-            }
-        }
-        by_changeset
-    }
-
-    #[test]
-    fn test_bridge_and_updatesql_read_the_same_statements_from_sql_files() {
-        let master = sql_file_fixture_changelog();
-        let bridge = BridgeLoader::new(bridge_jar_path())
-            .load(&master)
-            .expect("Failed to load via bridge");
-        let updatesql = UpdateSqlLoader::new(liquibase_binary_path())
-            .load(&master)
-            .expect("Failed to load via update-sql");
-
-        assert_eq!(
-            statements_by_changeset(bridge),
-            statements_by_changeset(updatesql)
-        );
-    }
-
     fn repo_with_a_sql_file_under_a_second_search_path() -> tempfile::TempDir {
         let repo = tempfile::tempdir().expect("tempdir");
         let write = |file: &str, content: &str| {
@@ -1951,54 +1597,32 @@ databaseChangeLog:
         );
     }
 
-    /// A repository whose `auto` strategy has the bridge JAR and, as its
-    /// `liquibase` binary, a program that records that it was started and
-    /// reports no SQL.
-    #[cfg(unix)]
-    fn repo_with_auto_config_and_a_liquibase_that_records_its_start(
+    fn repo_with_bridge_config_and_an_xml_master(
         changelog_files: &[(&str, &str)],
     ) -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
-
         let repo = repo_with_bridge_config(changelog_files);
-        let liquibase = repo.path().join("liquibase-that-records-its-start.sh");
-        std::fs::write(
-            &liquibase,
-            "#!/bin/sh\ntouch \"$(dirname \"$0\")/liquibase-was-started\"\n",
-        )
-        .expect("write liquibase stand-in");
-        std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
-            .expect("make liquibase stand-in executable");
         std::fs::write(
             repo.path().join("pg-migration-lint.toml"),
             format!(
                 "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                 [liquibase]\nstrategy = \"auto\"\nbridge_jar_path = {:?}\nbinary_path = {:?}\n",
-                bridge_jar_path(),
-                liquibase
+                 [liquibase]\nbridge_jar_path = {:?}\n",
+                bridge_jar_path()
             ),
         )
         .expect("write config");
         repo
     }
 
-    #[cfg(unix)]
-    fn assert_refused_without_starting_liquibase(repo: &tempfile::TempDir, refusal: &str) {
+    fn assert_refused(repo: &tempfile::TempDir, refusal: &str) {
         let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(
-            !repo.path().join("liquibase-was-started").exists(),
-            "update-sql was tried: {output:?}"
-        );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(&format!("Error processing changelog: {refusal}")),
-            "{stderr}"
-        );
-        assert!(
-            stderr
-                .contains("A changelog the bridge refuses is not handed to liquibase update-sql."),
+            stderr.contains(&format!(
+                "The Liquibase bridge refused the changelog ./changelog/master.xml: \
+                 Error processing changelog: {refusal}"
+            )),
             "{stderr}"
         );
     }
@@ -2010,10 +1634,9 @@ databaseChangeLog:
     http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">
 ";
 
-    #[cfg(unix)]
     #[test]
-    fn test_auto_does_not_hand_a_changelog_with_a_class_constructing_value_to_update_sql() {
-        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
+    fn test_bridge_xml_changelog_with_a_class_constructing_value_is_refused() {
+        let repo = repo_with_bridge_config_and_an_xml_master(&[(
             "master.xml",
             &format!(
                 "{XML_CHANGELOG_HEADER}    <changeSet id=\"create-orders\" author=\"dev\">
@@ -2029,16 +1652,15 @@ databaseChangeLog:
             ),
         )]);
 
-        assert_refused_without_starting_liquibase(
+        assert_refused(
             &repo,
             "master.xml: the value 'orders!{java.lang.StringBuilder}' has the form 'text!{class}'",
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn test_auto_does_not_hand_a_changelog_with_an_include_all_filter_to_update_sql() {
-        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
+    fn test_bridge_changelog_with_an_include_all_filter_is_refused() {
+        let repo = repo_with_bridge_config_and_an_xml_master(&[(
             "master.xml",
             &format!(
                 "{XML_CHANGELOG_HEADER}    <includeAll path=\"included\" \
@@ -2063,30 +1685,10 @@ databaseChangeLog:
         )
         .expect("write included changelog");
 
-        assert_refused_without_starting_liquibase(
+        assert_refused(
             &repo,
             "the bridge does not load the class 'java.lang.StringBuilder' that an includeAll \
              names as its filter; the bridge does not read a changelog that names one",
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_auto_hands_a_changelog_the_bridge_fails_on_without_refusing_it_to_update_sql() {
-        let repo = repo_with_auto_config_and_a_liquibase_that_records_its_start(&[(
-            "master.xml",
-            &format!(
-                "{XML_CHANGELOG_HEADER}    <include file=\"missing.xml\"/>
-</databaseChangeLog>
-"
-            ),
-        )]);
-
-        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
-
-        assert!(
-            repo.path().join("liquibase-was-started").exists(),
-            "update-sql was not tried: {output:?}"
         );
     }
 
@@ -2412,7 +2014,7 @@ databaseChangeLog:
     impl ProjectBesideOtherFiles {
         const SECRET_OF_THE_OUTSIDE_FILE: &str = "secretvalue0x7";
 
-        fn with_master_changelog(strategy: &str, changes_of_the_master: &str) -> Self {
+        fn with_master_changelog(changes_of_the_master: &str) -> Self {
             let temp = tempfile::tempdir().expect("tempdir");
             let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
             let project = base.join("project");
@@ -2425,25 +2027,12 @@ databaseChangeLog:
                 outside,
             };
             files.write_changelog("changelog/master.xml", changes_of_the_master);
-            let liquibase = files.project.join("liquibase-that-records-its-start.sh");
-            std::fs::write(
-                &liquibase,
-                "#!/bin/sh\ntouch \"$(dirname \"$0\")/liquibase-was-started\"\n",
-            )
-            .expect("write liquibase stand-in");
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
-                    .expect("make liquibase stand-in executable");
-            }
             std::fs::write(
                 files.project.join("pg-migration-lint.toml"),
                 format!(
                     "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                     [liquibase]\nstrategy = \"{strategy}\"\nbridge_jar_path = {:?}\n\
-                     binary_path = {:?}\n",
-                    bridge_jar_path(),
-                    liquibase
+                     [liquibase]\nbridge_jar_path = {:?}\n",
+                    bridge_jar_path()
                 ),
             )
             .expect("write config");
@@ -2469,10 +2058,6 @@ databaseChangeLog:
 
         fn lint(&self) -> std::process::Output {
             run_lint_in(&self.project, &[])
-        }
-
-        fn liquibase_was_started(&self) -> bool {
-            self.project.join("liquibase-was-started").exists()
         }
     }
 
@@ -2510,19 +2095,12 @@ databaseChangeLog:
     }
 
     #[cfg(unix)]
-    #[rstest::rstest]
-    #[case::bridge("bridge")]
-    #[case::auto("auto")]
-    fn test_bridge_property_file_outside_the_project_is_refused_and_not_handed_to_update_sql(
-        #[case] strategy: &str,
-    ) {
-        let files = ProjectBesideOtherFiles::with_master_changelog(
-            strategy,
-            &format!(
-                "    <property file=\"../../outside/secret.properties\" \
+    #[test]
+    fn test_bridge_property_file_outside_the_project_is_refused() {
+        let files = ProjectBesideOtherFiles::with_master_changelog(&format!(
+            "    <property file=\"../../outside/secret.properties\" \
                  relativeToChangelogFile=\"true\"/>\n{TABLE_NAMED_BY_A_PROPERTY}"
-            ),
-        );
+        ));
         let secret = files.write_outside(
             "secret.properties",
             &format!(
@@ -2547,20 +2125,16 @@ databaseChangeLog:
             !printed.contains(ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE),
             "{printed}"
         );
-        assert!(!files.liquibase_was_started(), "{printed}");
     }
 
     #[cfg(unix)]
     #[test]
     fn test_bridge_property_file_beside_a_config_file_kept_outside_the_working_directory_is_refused()
      {
-        let files = ProjectBesideOtherFiles::with_master_changelog(
-            "bridge",
-            &format!(
-                "    <property file=\"../../outside/secret.properties\" \
+        let files = ProjectBesideOtherFiles::with_master_changelog(&format!(
+            "    <property file=\"../../outside/secret.properties\" \
                  relativeToChangelogFile=\"true\"/>\n{TABLE_NAMED_BY_A_PROPERTY}"
-            ),
-        );
+        ));
         let secret = files.write_outside(
             "secret.properties",
             &format!(
@@ -2603,7 +2177,6 @@ databaseChangeLog:
     #[test]
     fn test_bridge_include_that_leaves_its_directory_and_stays_in_the_project_is_linted() {
         let files = ProjectBesideOtherFiles::with_master_changelog(
-            "bridge",
             "    <include file=\"../shared/notes.xml\" relativeToChangelogFile=\"true\"/>\n",
         );
         files.write_changelog("shared/notes.xml", TABLE_WITHOUT_A_PRIMARY_KEY);
@@ -2619,7 +2192,6 @@ databaseChangeLog:
     #[test]
     fn test_bridge_included_changelog_that_is_a_link_out_of_the_project_is_refused() {
         let files = ProjectBesideOtherFiles::with_master_changelog(
-            "bridge",
             "    <include file=\"notes.xml\" relativeToChangelogFile=\"true\"/>\n",
         );
         let outside_changelog = files.write_outside(
@@ -2648,7 +2220,7 @@ databaseChangeLog:
     #[cfg(unix)]
     #[test]
     fn test_bridge_changelog_directory_written_outside_the_project_is_read_with_its_includes() {
-        let files = ProjectBesideOtherFiles::with_master_changelog("bridge", "");
+        let files = ProjectBesideOtherFiles::with_master_changelog("");
         std::fs::write(
             files.outside.join("master.xml"),
             format!(
@@ -2684,13 +2256,10 @@ databaseChangeLog:
     #[cfg(target_os = "linux")]
     #[test]
     fn test_bridge_property_file_under_proc_is_refused_by_its_place() {
-        let files = ProjectBesideOtherFiles::with_master_changelog(
-            "bridge",
-            &format!(
-                "    <property file=\"/proc/version\" relativeToChangelogFile=\"true\"/>\n\
+        let files = ProjectBesideOtherFiles::with_master_changelog(&format!(
+            "    <property file=\"/proc/version\" relativeToChangelogFile=\"true\"/>\n\
                  {TABLE_NAMED_BY_A_PROPERTY}"
-            ),
-        );
+        ));
 
         let output = files.lint();
 
@@ -2709,7 +2278,7 @@ databaseChangeLog:
     #[test]
     fn test_bridge_file_outside_the_project_named_as_logical_file_path_gives_no_lines_and_no_suppressions()
      {
-        let files = ProjectBesideOtherFiles::with_master_changelog("bridge", "");
+        let files = ProjectBesideOtherFiles::with_master_changelog("");
         let outside_file = files.write_outside(
             "notes.xml",
             "<!-- pgm-lint:suppress-file PGM502 -->\n\n\n<changeSet id=\"create-notes\" \

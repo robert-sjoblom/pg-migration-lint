@@ -161,12 +161,9 @@ with a config file that names the changelog and no JAR path:
 [migrations]
 paths = ["db/changelog/migrations.xml"]
 strategy = "liquibase"
-
-[liquibase]
-strategy = "bridge"
 ```
 
-`strategy = "bridge"` under `[liquibase]` makes a bridge that cannot run an error. With the default, `"auto"`, the linter falls back to `liquibase update-sql` when the runner has a `liquibase` binary, and the run passes without the bridge, with only a warning in the job log.
+The bridge is the only Liquibase loader, so a bridge that cannot run fails the run (exit 2), and nothing has to be set for that. The linter never starts a `liquibase` binary, and the action installs none. Without `bridge: true`, and without a `liquibase.bridge_jar_path` in the config file that names a JAR of your own, a Liquibase project fails with `Bridge JAR not found at: <path>`, followed by the advice to set `bridge: true`. The `update-sql` and `auto` strategies of 2.x were removed in 3.0: see [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
 
 How it fits together:
 
@@ -183,7 +180,7 @@ How it fits together:
           java-version: '21'
   ```
 
-  Without Java the linter stops with ``Failed to execute java: no `java` was found on PATH`` and names this fix. With `[liquibase] strategy = "auto"` it first tries the `liquibase` binary and reports both failures when that is missing too. When the binary works, the run goes on with `update-sql` and prints `Warning: the bridge JAR that PG_MIGRATION_LINT_BRIDGE_JAR names, <path>, was not used:` with the bridge's error on stderr.
+  Without Java the linter stops with ``Failed to execute java: no `java` was found on PATH`` and names this fix.
 
 - **`bridge` needs release v3.0.0 or newer**, the first with a checksum for the JAR and the first whose binary reads the variable. With `version:` set to an older release and `bridge: true` the step fails before it downloads anything. Without `bridge: true` nothing about the JAR is downloaded or checked, whatever the release.
 
@@ -204,7 +201,7 @@ The action runs on every push, and each run compares its findings with the comme
 
 The action recognises its own comments by their exact text: the way they start and the hidden HTML comment they end with. If you edit one of them, keep both, or the action no longer sees the comment as its own and posts a new one. Quoting a comment or replying to it is always safe: the action never changes a comment that only quotes one of its own.
 
-With Liquibase changelogs the line of a finding is not always the line of the changelog file, most of all with the `update-sql` strategy, so after a push that shifts a changelog file a comment can be posted again or end up on another changeset's finding.
+With Liquibase changelogs the line of a finding is not always the line of the changelog file (see [Line numbers](liquibase#line-numbers)), so after a push that shifts a changelog file a comment can be posted again or end up on another changeset's finding.
 
 ### Several jobs on one pull request
 
