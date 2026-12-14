@@ -379,7 +379,7 @@ struct ReviewStreams<'a> {
 /// the exit code `fail_on` gives the findings.
 ///
 /// A permission error (HTTP 403) from posting does not end the run, since
-/// the read-only token of a fork's pull request always causes one. The log
+/// the read-only token of a fork's pull request causes one. The log
 /// then gets a warning, each finding becomes a workflow annotation, which
 /// needs no write access, and the outputs and exit code are the ones a
 /// successful post gives.
@@ -714,10 +714,12 @@ pub fn github_path(path: &std::path::Path) -> String {
 /// HTTP status 403 -- the shape a comment-posting call takes when the
 /// token it was given lacks write access to the pull request.
 ///
-/// The overwhelmingly common cause is a fork pull request: a
-/// `pull_request`-triggered workflow run from a fork gets a read-only
-/// `GITHUB_TOKEN` no matter what the workflow's `permissions:` block asks
-/// for. [`post_review_and_conclude`] uses this to carry on without
+/// The most common cause is a fork pull request: under the `pull_request`
+/// trigger GitHub gives a run from a fork a read-only `GITHUB_TOKEN`,
+/// whatever the workflow's `permissions:` block asks for, unless a private
+/// repository is set to send write tokens to such runs. A pull request of
+/// the same repository whose workflow does not grant `pull-requests: write`
+/// and a token with too narrow a scope are answered the same way. [`post_review_and_conclude`] uses this to carry on without
 /// comments instead of failing the run.
 fn is_permission_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
@@ -751,12 +753,21 @@ const RATE_LIMIT_ERROR_HINT: &str = "Posting PR comments was refused by a GitHub
 
 /// The actionable message [`post_review_and_conclude`] logs for any other
 /// 403 from comment posting.
+///
+/// It names `pull_request_target` only to say not to use it: linting a
+/// pull request's checkout under that trigger gives a process steered by
+/// the pull request's files the base repository's token and secrets.
 const PERMISSION_ERROR_HINT: &str = "Posting PR comments failed with a permission error (HTTP 403). \
-      Check that the workflow grants 'permissions: pull-requests: write'. \
-      If this is a pull request from a fork, note that a pull_request-triggered \
-      run always receives a read-only GITHUB_TOKEN regardless of that block -- \
-      see GitHub's documentation on pull_request_target for the supported way \
-      to comment on fork pull requests";
+      For a pull request from a fork this is expected: under the pull_request \
+      trigger GitHub gives such a run a read-only GITHUB_TOKEN, whatever the workflow's \
+      'permissions:' block asks for, and the findings are still reported in the \
+      job log and, up to GitHub's limit, as annotations. \
+      Do not switch the workflow to pull_request_target to get comments: that hands \
+      a run steered by the pull request's files the base repository's token and secrets. \
+      See https://robert-sjoblom.github.io/pg-migration-lint/github-actions#pull-requests-from-forks \
+      for what to do instead. \
+      For any other pull request, check that the workflow grants \
+      'permissions: pull-requests: write'";
 
 /// Splits an `owner/repo` string (as used by [`ResolvedGithubReviewArgs::repo`])
 /// into its two halves.
@@ -1648,6 +1659,24 @@ mod tests {
             }
         }
 
+        fn sentences_naming_pull_request_target(log: &str) -> Vec<&str> {
+            log.split(". ")
+                .filter(|sentence| sentence.contains("pull_request_target"))
+                .collect()
+        }
+
+        #[test]
+        fn the_permission_hint_links_to_the_fork_section_of_the_published_docs() {
+            assert!(PERMISSION_ERROR_HINT.contains(
+                "https://robert-sjoblom.github.io/pg-migration-lint/github-actions#pull-requests-from-forks"
+            ));
+            assert!(!PERMISSION_ERROR_HINT.contains("docs.github.com"));
+            assert!(
+                PERMISSION_ERROR_HINT
+                    .contains("#pull-requests-from-forks for what to do instead. ")
+            );
+        }
+
         fn info_finding() -> Finding {
             finding_of(
                 RuleId::Pgm101,
@@ -1740,6 +1769,14 @@ mod tests {
                 conclusion
                     .log
                     .contains("no comments were posted on PR #1. Its 2 finding(s) are")
+            );
+            assert_eq!(
+                sentences_naming_pull_request_target(&conclusion.log),
+                [
+                    "Do not switch the workflow to pull_request_target to get comments: \
+                  that hands a run steered by the pull request's files the base \
+                  repository's token and secrets"
+                ]
             );
             assert_eq!(
                 conclusion.annotations,
