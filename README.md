@@ -629,3 +629,5 @@ Licensed under either of
 - MIT License ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+That is the licence of this project's own code. The `liquibase-bridge.jar` of a release also contains third-party libraries under their own licences: Liquibase 4.33.0, the last Liquibase release under the Apache License 2.0, the libraries it needs and Gson, which are under the Apache License 2.0 except `jaxb-api` (CDDL 1.1 or GPL 2 with the Classpath Exception). See [Bundled libraries](bridge/README.md#bundled-libraries).

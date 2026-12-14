@@ -451,6 +451,24 @@ class ChangelogLineNumbersTest {
     }
 
     @Test
+    void formattedSqlChangesetsAreReportedUnderTheLogicalFilePathOfTheHeaderLineAndNotTheirFile(
+            @TempDir Path directory) throws Exception {
+        List<LiquibaseBridge.ChangesetEntry> entries = entriesOf(directory, "notes.sql", """
+            --liquibase formatted sql logicalFilePath:recorded/elsewhere.sql
+
+            --changeset dev:create-notes
+            CREATE TABLE notes (
+                id bigint
+            );
+            """);
+
+        LiquibaseBridge.ChangesetEntry notes = entry(entries, "create-notes");
+        assertEquals("recorded/elsewhere.sql", notes.xml_file);
+        assertEquals(1, notes.xml_line);
+        assertEquals("CREATE TABLE notes ( id bigint );", notes.sql);
+    }
+
+    @Test
     void plainSqlFileIncludedInAChangelogKeepsTheLinesOfItsStatements(@TempDir Path directory)
             throws Exception {
         Files.writeString(directory.resolve("notes.sql"), """

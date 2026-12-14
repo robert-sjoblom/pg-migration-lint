@@ -2355,4 +2355,92 @@ mod tests {
         );
         assert!(message.ends_with(JRE_AND_SETTINGS_HINT), "{message}");
     }
+
+    fn repository_file(path: &str) -> String {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        std::fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("{} should be readable: {error}", file.display()))
+    }
+
+    /// The versions written `major.minor.patch` on the line, where `major`
+    /// is the given one: `4.33.0` and not the `4.33` of a schema name.
+    fn versions_of_major<'a>(line: &'a str, major: &str) -> Vec<&'a str> {
+        line.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .map(|token| token.trim_matches('.'))
+            .filter(|token| {
+                let parts: Vec<&str> = token.split('.').collect();
+                parts.len() == 3 && parts[0] == major && parts.iter().all(|part| !part.is_empty())
+            })
+            .collect()
+    }
+
+    /// Every version of the bundled Liquibase's major that a line about
+    /// Liquibase names, with its line number. A row of the revision history
+    /// of `SPEC.md` is left out: it says what a release bundled.
+    fn bundled_liquibase_versions_named_in(file: &str, major: &str) -> Vec<(usize, String)> {
+        repository_file(file)
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains("liquibase"))
+            .filter(|(_, line)| !(file == "SPEC.md" && line.starts_with('|')))
+            .flat_map(|(index, line)| {
+                versions_of_major(line, major)
+                    .into_iter()
+                    .map(move |version| (index + 1, version.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn versions_of_a_major_are_found_and_schema_names_and_other_majors_are_not() {
+        assert_eq!(
+            versions_of_major(
+                "Liquibase 4.33.0 (was 5.0.1), `liquibase-version: [\"4.31.1\", \"5.0.1\"]`, \
+                 dbchangelog-4.33.xsd, commons-lang3 3.17.0, (4.33.0).",
+                "4"
+            ),
+            ["4.33.0", "4.31.1", "4.33.0"]
+        );
+    }
+
+    #[test]
+    fn every_mention_of_the_liquibase_in_the_bridge_names_the_version_of_the_pom() {
+        let pom = repository_file("bridge/pom.xml");
+        let version = pom
+            .split_once("<liquibase.version>")
+            .and_then(|(_, rest)| rest.split_once("</liquibase.version>"))
+            .map(|(version, _)| version)
+            .expect("bridge/pom.xml should set liquibase.version");
+        let major = version
+            .split('.')
+            .next()
+            .expect("a version should have a major");
+
+        let mut disagreements = Vec::new();
+        for file in [
+            "README.md",
+            "SPEC.md",
+            "docs/liquibase.md",
+            "bridge/README.md",
+            "bridge/pom.xml",
+            ".github/dependabot.yml",
+            ".github/workflows/ci.yml",
+        ] {
+            let named = bundled_liquibase_versions_named_in(file, major);
+            if named.is_empty() {
+                disagreements.push(format!("{file}: names no Liquibase {major}.x.y"));
+            }
+            disagreements.extend(
+                named
+                    .into_iter()
+                    .filter(|(_, named_version)| named_version != version)
+                    .map(|(line, named_version)| format!("{file}:{line}: {named_version}")),
+            );
+        }
+
+        assert!(
+            disagreements.is_empty(),
+            "bridge/pom.xml bundles Liquibase {version}; these disagree: {disagreements:#?}"
+        );
+    }
 }

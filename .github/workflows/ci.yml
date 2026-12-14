@@ -217,9 +217,13 @@ jobs:
     needs: [test, build-bridge]
     # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
     if: github.event_name != 'schedule'
+    # The Liquibase CLI that `update-sql` runs; the bridge JAR is the same in
+    # every cell. 4.33.0 is the version the bridge bundles (bridge/pom.xml,
+    # and the CLI of Dockerfile.test), so bridge and CLI are compared at one
+    # version. 5.0.1 is the major that new installations get.
     strategy:
       matrix:
-        liquibase-version: ["4.31.1", "5.0.1"]
+        liquibase-version: ["4.33.0", "5.0.1"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
