@@ -40,9 +40,10 @@
 use anyhow::Context;
 use octocrab::Octocrab;
 use octocrab::models::CommentId;
+use pg_migration_lint::neutralise::markdown;
 use pg_migration_lint::output::{also_at_lines, sarif_level};
 use pg_migration_lint::rules::DOCS_BASE_URL;
-use pg_migration_lint::{Finding, Rule as _, RuleId};
+use pg_migration_lint::{Finding, Rule as _, RuleId, stderr_line};
 
 use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
 use super::{github_path, single_line};
@@ -334,7 +335,7 @@ pub async fn post_comments(
         Ok(()) => None,
         Err(err) => {
             let rendered = format!("{err:#}");
-            eprintln!("Warning: failed to post inline review comments on {pr}: {rendered}");
+            stderr_line!("Warning: failed to post inline review comments on {pr}: {rendered}");
             posted.inline_posted = 0;
             posted.inline_unposted = without_comment.len();
             Some(rendered)
@@ -491,7 +492,7 @@ async fn apply_to_existing_comments<'a>(
     let mut applied = AppliedPlan::default();
     let warn = |action: &str, comment_id: CommentId, error: octocrab::Error| {
         let error = anyhow::Error::new(error);
-        eprintln!(
+        stderr_line!(
             "Warning: failed to {action} inline review comment {comment_id} on {pr}: {error:#}"
         );
     };
@@ -618,7 +619,7 @@ async fn upsert_summary_comment(
             Ok(()) => deleted_duplicates += 1,
             Err(error) => {
                 failed_deletions += 1;
-                eprintln!(
+                stderr_line!(
                     "Warning: failed to delete duplicate summary comment {} on {pr}: {error:#}",
                     duplicate.id
                 );
@@ -885,14 +886,17 @@ fn summary_header(
             header,
             "> [!WARNING]\n\
              > Inline review comments could not be posted, so findings inside this \
-             pull request's diff are missing from the files view: `{quoted}`\n",
+             pull request's diff are missing from the files view: {}\n",
+            markdown::code_span(&quoted),
         );
     }
 
     header
 }
 
-/// One markdown list item per finding, each ending in a newline.
+/// One markdown list item per finding, each ending in a newline. The
+/// finding's path and message hold names from the migrations and are
+/// written as [`markdown::text`].
 fn finding_lines(findings: &[(&Finding, NotInlineReason)]) -> Vec<String> {
     findings
         .iter()
@@ -904,10 +908,10 @@ fn finding_lines(findings: &[(&Finding, NotInlineReason)]) -> Vec<String> {
                 "- **{}** `{}` {}:{}-{} -- {}{other_lines} ({})\n",
                 sarif_level(&finding.severity),
                 finding.rule_id,
-                github_path(&finding.file),
+                markdown::text(&github_path(&finding.file)),
                 finding.start_line,
                 finding.end_line,
-                finding.message,
+                markdown::text(&finding.message),
                 reason.describe(),
             )
         })

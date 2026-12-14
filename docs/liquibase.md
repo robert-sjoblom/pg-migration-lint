@@ -157,6 +157,30 @@ The limits are on the bridge, the `java` the linter starts. The linter's own wor
 
 Only that `java` is stopped. The bridge starts no program of its own (see [What the bridge runs](#what-the-bridge-runs)), so with a `java` that is the JVM nothing is left running. A `java` on `PATH` that is a wrapper script and starts the JVM without `exec` is different: stopping the wrapper leaves its JVM running. If such a wrapper exits while a process it started still holds its output, the lint fails after 5 seconds and says so, instead of waiting for that process.
 
+## What the bridge prints
+
+The linter shows what the bridge prints on stderr: after a run that succeeded as lines of its own stderr, and after a run that failed inside its error. Every such line starts with `[bridge] `:
+
+```text
+[bridge] Warning: Skipped change 'loadData' of changeset 'create-and-load-countries' (db/changelog/001-countries.xml): the bridge does not read the file data/countries.csv, so the SQL of the change is not known
+```
+
+```text
+Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed on stderr:
+[bridge] Error processing changelog: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
+[bridge] More locations can be added with the 'searchPath' parameter.
+[bridge] liquibase.exception.ChangeLogParseException: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
+[bridge] More locations can be added with the 'searchPath' parameter.
+[bridge] 	at liquibase.parser.core.xml.AbstractChangeLogParser.parse(AbstractChangeLogParser.java:25)
+[bridge] 	at com.pgmigrationlint.LiquibaseBridge.entriesOf(LiquibaseBridge.java:680)
+```
+
+That is the start of what a run prints for a master changelog that includes a file which does not exist; the rest of the Java stack trace follows, about 30 more lines, each marked the same way. When the linter has a hint of its own for the failure, such as `Hint: ${NAME} was not filled in ...`, it follows the marked lines without the mark.
+
+Much of what Liquibase prints is the changelog's to choose: a changeset id, a file name, a value it quotes. On a pull request that is the author's text, so the mark is there to tell it from the linter's own. A line that starts with `[bridge] ` was printed by the bridge, whatever it says after that; a `Hint:`, `Warning:` or `Error:` line without the mark is the linter's. In a marked line a control character is written out (`\u{1b}` for an escape character, `\r` for a carriage return; a tab is kept, as the frames of a stack trace start with one), so a changelog cannot overwrite the mark, recolour the log or hide lines, and no line can be a GitHub Actions workflow command.
+
+Before v3.0.0 these lines were printed as they came, and a failed run had the bridge's first line directly after `Bridge JAR exited with status ...: `. A script that picks `Warning: Skipped change` lines out of the linter's stderr by their start now finds them after `[bridge] `.
+
 ## Encoding and locale
 
 The bridge reads changelogs as UTF-8 and writes UTF-8, whatever the locale of the job: `LC_ALL=POSIX`, `C` or no locale at all, as in many containers, gives the same findings as a UTF-8 locale. A table named `räksmörgås` is reported as `räksmörgås`. An XML changelog that declares another encoding, and a `sqlFile` with an `encoding` attribute, are read in that encoding. A properties file is read as ISO-8859-1, as Liquibase reads one.
@@ -181,10 +205,10 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
 
 - **`executeCommand`** is never run. The change has no SQL, so it is left out, and the other changes of its changeset are read as usual.
 - **`customChange`** is left out the same way. The class it names is not loaded, so the changelog also loads when that class is not available to the bridge.
-- For each such change the bridge prints one line on stderr:
+- For each such change the bridge prints one line, which the linter shows on stderr (see [What the bridge prints](#what-the-bridge-prints)):
 
   ```text
-  Warning: Skipped change 'executeCommand' of changeset 'refresh-cache' (db/changelog/004-cache.xml): the bridge does not run commands or custom code of a changelog; the change has no SQL
+  [bridge] Warning: Skipped change 'executeCommand' of changeset 'refresh-cache' (db/changelog/004-cache.xml): the bridge does not run commands or custom code of a changelog; the change has no SQL
   ```
 
 - **`output`** prints nothing.
@@ -221,7 +245,7 @@ This is about what `${...}` is filled in with. Files are limited separately: a c
 
 - **What the child process gets.** The `java` of the bridge JAR, the only program the linter starts for Liquibase, is not started with the environment of the linter. It gets the variables a JVM needs to run, when they are set: `PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `LANG`, `LANGUAGE`, every `LC_*` variable, `TZ`, `TMPDIR`, `TEMP`, `TMP` and `HOME`, on Windows also `SystemRoot`, `USERPROFILE` and `PATHEXT`. It gets the variables `pass_env` lists. It gets nothing else: no `GITHUB_TOKEN`, no job secret, and no `LIQUIBASE_*` variable (`LIQUIBASE_COMMAND_PASSWORD`, `LIQUIBASE_LICENSE_KEY`, `LIQUIBASE_HOME`, `LIQUIBASE_DUPLICATE_FILE_MODE`) unless `pass_env` lists it. `JAVA_OPTS` is not passed either.
 - **What a changelog can read.** A `${name}` is filled in from, in this order: Liquibase's own parameters (`database.*`, `LIQUIBASE_EXECUTION_*`) and the properties the changelogs define (`<property>`, a `--property` line, a `<property file="...">`); then the variables `pass_env` lists. A changelog's own property therefore wins over a listed variable of the same name. Names are compared without regard to letter case, as Liquibase compares them. Nothing else of the environment is filled in: not the variables a JVM needs (`${HOME}`, `${PATH}`), and no Java system property (`${user.name}`, `${java.home}`, a `-D` option in `JAVA_TOOL_OPTIONS`). A `${name}` with no value stays in the SQL as it is written. Liquibase's parameters for the names of its own tables and their schema (`${database.databaseChangeLogTableName}`, `${database.databaseChangeLogLockTableName}`, `${database.liquibaseSchemaName}`) are fixed to `databasechangelog`, `databasechangeloglock` and `public`, whatever `liquibase.*` system properties or `LIQUIBASE_*` variables say.
-- **`JAVA_TOOL_OPTIONS` is printed by the JVM.** A JVM that is started with `JAVA_TOOL_OPTIONS` (or `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`) prints its content on stderr (`Picked up JAVA_TOOL_OPTIONS: ...`), and the linter forwards the bridge's stderr, so these variables should hold no secrets. No changelog has a part in that.
+- **`JAVA_TOOL_OPTIONS` is printed by the JVM.** A JVM that is started with `JAVA_TOOL_OPTIONS` (or `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`) prints its content on stderr (`Picked up JAVA_TOOL_OPTIONS: ...`), and the linter forwards the bridge's stderr (as `[bridge] Picked up JAVA_TOOL_OPTIONS: ...`), so these variables should hold no secrets. No changelog has a part in that.
 - **`pass_env` entries** are exact names of variables: letters, digits and `_`, not starting with a digit. A pattern such as `LIQUIBASE_*`, an empty entry or `NAME=value` is a config error (exit 2), and so are two entries that differ only in letter case (`region` and `REGION`), which would be one name to a changelog. A listed variable that is not set is passed to nobody and fills in nothing. A listed variable is readable by every changelog the run loads, so list only what may appear in findings.
 
 **Upgrading.** Before v3.0.0 every variable and system property was filled in. A changelog that relies on one now keeps its `${NAME}` until the config file lists `NAME` in `pass_env`, or, for a system property, until the changelog defines a property of that name. `${database.liquibaseSchemaName}`, which had no value and stayed as written, is now `public`, and `${database.databaseChangeLogTableName}` and `${database.databaseChangeLogLockTableName}` no longer follow `liquibase.*` system properties. What the run then reports:
@@ -373,7 +397,7 @@ A changelog can so tell whether a file outside the project exists, by a refusal 
 **A file that is not read** makes Liquibase fail when the changelog is applied. The bridge skips the change and says why on stderr, and the rest of the changeset is read:
 
 ```text
-Warning: Skipped change 'sqlFile' of changeset 'index-orders' (db/changelog.xml): file not found: sql/missing.sql, a path relative to the changelog file
+[bridge] Warning: Skipped change 'sqlFile' of changeset 'index-orders' (db/changelog.xml): file not found: sql/missing.sql, a path relative to the changelog file
 ```
 
 Without `relativeToChangelogFile` the reason ends with `a path under the search path`. An `encoding` that Java has no charset for gives `unknown encoding <name>`. The path and the encoding are printed as the changelog writes them; nothing read from a file is printed.
@@ -393,8 +417,8 @@ Before v3.0.0 one such change made the bridge skip its whole changeset, so a tab
 For each skipped change the bridge prints one line on stderr that names the change, its changeset and the file. At the end it prints one line with a count. The count leaves out the `executeCommand` and `customChange` changes, which have no SQL to miss:
 
 ```text
-Warning: Skipped change 'loadData' of changeset 'create-and-load-countries' (db/changelog/001-countries.xml): the bridge does not read the file data/countries.csv, so the SQL of the change is not known
-Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed. The other changes of their changesets are read as usual
+[bridge] Warning: Skipped change 'loadData' of changeset 'create-and-load-countries' (db/changelog/001-countries.xml): the bridge does not read the file data/countries.csv, so the SQL of the change is not known
+[bridge] Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed. The other changes of their changesets are read as usual
 ```
 
 | Change | What happens |

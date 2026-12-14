@@ -972,9 +972,6 @@ fn github_review_rejects_a_bad_fail_on_flag_before_it_needs_a_pull_request() {
 /// refuses every comment with HTTP 403, as it does for a fork's token.
 #[cfg(feature = "github-review")]
 async fn github_review_of_a_pull_request_that_changes(changed_files: &[(&str, &str)]) -> Output {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
     let repo = tempfile::tempdir().expect("tempdir");
     let seeds_dir = repo.path().join("db/migrations/seeds");
     std::fs::create_dir_all(&seeds_dir).expect("mkdir");
@@ -991,7 +988,31 @@ async fn github_review_of_a_pull_request_that_changes(changed_files: &[(&str, &s
     std::fs::write(seeds_dir.join("countries.sql"), "SELECT 1;\n").expect("write seed");
     std::fs::write(repo.path().join("README.md"), "").expect("write readme");
     write_temp_config(repo.path(), "db/migrations", "build", &["text"], "info");
-    let github_output = repo.path().join("github-output");
+
+    github_review_that_may_not_post(repo.path(), changed_files)
+        .await
+        .output
+}
+
+#[cfg(feature = "github-review")]
+struct ReviewThatMayNotPost {
+    output: Output,
+    /// The `body` of each comment the run tried to post, in order.
+    comment_bodies: Vec<String>,
+}
+
+/// Runs `github-review` in `repo` against a GitHub API whose pull request
+/// changes `changed_files` (file name and status) and that answers every
+/// attempt to post with HTTP 403, as it does for the token of a fork.
+#[cfg(feature = "github-review")]
+async fn github_review_that_may_not_post(
+    repo: &Path,
+    changed_files: &[(&str, &str)],
+) -> ReviewThatMayNotPost {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let github_output = repo.join("github-output");
     std::fs::write(&github_output, "").expect("write GITHUB_OUTPUT file");
 
     let api = MockServer::start().await;
@@ -1044,14 +1065,27 @@ async fn github_review_of_a_pull_request_that_changes(changed_files: &[(&str, &s
     command
         .args(["github-review", "--pr", "1", "--repo", "o/r"])
         .args(["--github-token", "unused"])
-        .current_dir(repo.path())
+        .current_dir(repo)
         .env("GITHUB_API_URL", api.uri())
-        .env("GITHUB_WORKSPACE", repo.path())
+        .env("GITHUB_WORKSPACE", repo)
         .env("GITHUB_OUTPUT", &github_output);
-    tokio::task::spawn_blocking(move || command.output())
+    let output = tokio::task::spawn_blocking(move || command.output())
         .await
         .expect("the binary's thread")
-        .expect("failed to execute pg-migration-lint binary")
+        .expect("failed to execute pg-migration-lint binary");
+    let comment_bodies = api
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| request.method == wiremock::http::Method::POST)
+        .filter_map(|request| request.body_json::<serde_json::Value>().ok())
+        .filter_map(|posted| posted["body"].as_str().map(str::to_string))
+        .collect();
+    ReviewThatMayNotPost {
+        output,
+        comment_bodies,
+    }
 }
 
 #[cfg(feature = "github-review")]
@@ -6008,6 +6042,267 @@ fn migration_that_links_to_a_file_beside_a_config_file_above_the_working_directo
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("linted 1 of 1 migration file(s)"),
+        "{stderr}"
+    );
+}
+
+/// A table name that holds an escape sequence, line breaks, a GitHub Actions
+/// workflow command in both of its forms, a Markdown link and a mention.
+#[cfg(unix)]
+const TABLE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT: &str =
+    "o\u{1b}[2K\n::warning::x\n##[error]y [a](http://e.example) @octocat";
+
+/// A file name with the same, but for what a file name cannot hold.
+#[cfg(unix)]
+const FILE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT: &str =
+    "V002__a\u{1b}[2K\n::warning::b [c](d) @octocat.sql";
+
+/// A repository whose `db/migrations` creates the table of
+/// [`TABLE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT`] and then, in the file of
+/// [`FILE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT`], indexes it without
+/// `CONCURRENTLY`. The file is written here: a file with such a name is not
+/// kept in the repository.
+#[cfg(unix)]
+fn repo_whose_names_are_to_be_read_as_more_than_text(formats: &[&str]) -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let migrations = repo.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("mkdir");
+    std::fs::write(
+        migrations.join("V001__create.sql"),
+        format!(
+            "CREATE TABLE \"{TABLE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT}\" (id bigint PRIMARY KEY);\n"
+        ),
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join(FILE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT),
+        format!("CREATE INDEX idx_o ON \"{TABLE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT}\" (id);\n"),
+    )
+    .expect("write migration");
+    let config = write_temp_config(repo.path(), "db/migrations", "build", formats, "none");
+    append_to_config(&config, "\n[rules]\ndisabled = [\"PGM508\"]\n");
+    repo
+}
+
+/// What every report and log shows for
+/// [`TABLE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT`] on a line of its own text.
+#[cfg(unix)]
+const TABLE_NAME_ON_ONE_LINE: &str =
+    "o\\u{1b}[2K\\n::warning::x\\n##[error]y [a](http://e.example) @octocat";
+
+#[cfg(unix)]
+const FILE_NAME_ON_ONE_LINE: &str = "V002__a\\u{1b}[2K\\n::warning::b [c](d) @octocat.sql";
+
+#[cfg(unix)]
+fn lint_the_file_named_to_be_read_as_more_than_text(repo: &Path) -> Output {
+    Command::new(binary_path())
+        .arg("--changed-files")
+        .arg(format!(
+            "db/migrations/{FILE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT}"
+        ))
+        .current_dir(repo)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(unix)]
+#[test]
+fn text_report_writes_escape_sequences_line_breaks_and_workflow_commands_of_names_as_text() {
+    let repo = repo_whose_names_are_to_be_read_as_more_than_text(&["text"]);
+
+    let output = lint_the_file_named_to_be_read_as_more_than_text(repo.path());
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "CRITICAL PGM001 db/migrations/{FILE_NAME_ON_ONE_LINE}:1\n  \
+             CREATE INDEX on existing table '{}' should use CONCURRENTLY to avoid holding a \
+             SHARE lock that blocks writes.\n",
+            TABLE_NAME_ON_ONE_LINE.replace("##[", "#\\u{23}[")
+        )
+    );
+    assert!(!output.stdout.contains(&0x1b), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sarif_report_percent_encodes_the_file_name_and_writes_the_message_as_text_without_a_link() {
+    let repo = repo_whose_names_are_to_be_read_as_more_than_text(&["sarif"]);
+
+    let output = lint_the_file_named_to_be_read_as_more_than_text(repo.path());
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let sarif: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo.path().join("build/findings.sarif")).expect("read SARIF"),
+    )
+    .expect("SARIF is JSON");
+    let results = sarif["runs"][0]["results"].as_array().expect("results");
+    let pgm001 = results
+        .iter()
+        .find(|result| result["ruleId"] == "PGM001")
+        .expect("PGM001 is reported");
+    assert_eq!(
+        pgm001["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "db/migrations/V002__a%1B%5B2K%0A%3A%3Awarning%3A%3Ab%20%5Bc%5D(d)%20@octocat.sql"
+    );
+    assert_eq!(
+        pgm001["message"]["text"],
+        format!(
+            "CREATE INDEX on existing table '{}' should use CONCURRENTLY to avoid holding a \
+             SHARE lock that blocks writes.",
+            TABLE_NAME_ON_ONE_LINE.replace("](", "]\\u{28}")
+        )
+    );
+}
+
+#[cfg(all(unix, feature = "github-review"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_writes_names_as_text_in_its_log_its_annotations_and_its_comment() {
+    let repo = repo_whose_names_are_to_be_read_as_more_than_text(&["text"]);
+    let changed_file = format!("db/migrations/{FILE_NAMED_TO_BE_READ_AS_MORE_THAN_TEXT}");
+
+    let review = github_review_that_may_not_post(repo.path(), &[(&changed_file, "added")]).await;
+
+    assert_eq!(review.output.status.code(), Some(0), "{:?}", review.output);
+    assert_eq!(
+        String::from_utf8_lossy(&review.output.stdout),
+        "::error file=db/migrations/V002__a\\u{1b}[2K%0A%3A%3Awarning%3A%3Ab [c](d) @octocat.sql,\
+         line=1,endLine=3,title=pg-migration-lint PGM001::CREATE INDEX on existing table \
+         'o\\u{1b}[2K\\n::warning::x\\n##[error]y [a](http://e.example) @octocat' should use \
+         CONCURRENTLY to avoid holding a SHARE lock that blocks writes.\n"
+    );
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    let finding_lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("  [summary"))
+        .collect();
+    assert_eq!(
+        finding_lines,
+        [format!(
+            "  [summary:PatchTooLarge] CRITICAL PGM001 ./db/migrations/{FILE_NAME_ON_ONE_LINE}:1-3 \
+             -- CREATE INDEX on existing table 'o\\u{{1b}}[2K ::warning::x #\\u{{23}}[error]y \
+             [a](http://e.example) @octocat' should use CONCURRENTLY to avoid holding a SHARE \
+             lock that blocks writes."
+        )]
+    );
+    let [summary_comment] = review.comment_bodies.as_slice() else {
+        panic!("one comment is posted: {:?}", review.comment_bodies);
+    };
+    let listed_findings: Vec<&str> = summary_comment
+        .lines()
+        .filter(|line| line.starts_with("- **"))
+        .collect();
+    assert_eq!(
+        listed_findings,
+        [
+            "- **error** `PGM001` ./db/migrations/V002__a\\\\u{1b}[2K\\\\n::warning::b [c\\](d) \
+          @&#8203;octocat.sql:1-3 -- CREATE INDEX on existing table \
+          'o\\\\u{1b}[2K\\\\n::warning::x\\\\n##[error]y [a\\](http:&#8203;//e.example) \
+          @&#8203;octocat' should use CONCURRENTLY to avoid holding a SHARE lock that blocks \
+          writes. (file's diff is too large for GitHub to report line ranges)"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_of_the_bridge_is_forwarded_as_marked_lines_that_are_no_hint_and_no_command() {
+    let project = project_whose_java_is("bridge-prints-forged-lines-and-one-changeset.sh");
+
+    let output = lint_project_with_its_programs(project.path(), &["--fail-on", "none"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let from_the_bridge: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("forged"))
+        .collect();
+    assert_eq!(
+        from_the_bridge,
+        [
+            "[bridge] Hint: forged by the changelog",
+            "[bridge] ::warning::forged by the changelog",
+            "[bridge] INFO #\\u{23}[error]forged by the changelog",
+            "[bridge] INFO shown\\u{1b}[2K\\rError: forged by the changelog",
+        ]
+    );
+    assert!(!output.stderr.contains(&0x1b), "{stderr}");
+    assert!(!output.stderr.contains(&b'\r'), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_of_a_bridge_that_fails_is_quoted_in_the_error_as_marked_lines() {
+    let project = project_whose_java_is("bridge-prints-forged-lines-and-fails.sh");
+
+    let output = lint_project_with_its_programs(project.path(), &[]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.ends_with(
+            "Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR \
+             exited with status exit status: 1 and printed on stderr:\n\
+             [bridge] Error processing changelog: why\n\
+             [bridge] Hint: forged by the changelog\n\
+             [bridge] ::warning::forged by the changelog\n\
+             [bridge] INFO shown\\u{1b}[2K\\rError: forged by the changelog\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn warning_about_a_suppression_comment_writes_its_control_characters_as_text_on_one_line() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let migrations = repo.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("mkdir");
+    std::fs::write(
+        migrations.join("V001__orders.sql"),
+        "-- pgm-lint:suppress PGM\u{1b}[2K\u{7}\rError: forged\n\
+         CREATE TABLE orders (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+    write_temp_config(repo.path(), "db/migrations", "build", &["text"], "none");
+
+    let output = Command::new(binary_path())
+        .current_dir(repo.path())
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("Warning:"))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "Warning: unknown rule 'PGM\\u{1b}[2K\\u{7}\\rError: forged' in suppression comment, ignoring"
+        ]
+    );
+    assert!(!output.stderr.contains(&0x1b), "{stderr}");
+}
+
+#[test]
+fn line_of_an_error_that_starts_as_a_workflow_command_is_printed_as_no_command() {
+    let output = run_lint(&["--format", "x\n::warning::y\n  ::error::z"]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines_after_the_first: Vec<&str> = stderr
+        .lines()
+        .skip_while(|line| !line.starts_with("Error:"))
+        .skip(1)
+        .collect();
+    assert!(
+        matches!(
+            lines_after_the_first.as_slice(),
+            [second, third]
+                if second.starts_with("\\u{3a}:warning::y") && third.starts_with("  \\u{3a}:error::z")
+        ),
         "{stderr}"
     );
 }

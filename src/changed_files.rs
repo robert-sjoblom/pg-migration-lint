@@ -72,22 +72,7 @@ impl UnmatchedChangedFile {
 /// break would start a line of the log, where a GitHub Actions runner reads
 /// `::command::` as a workflow command.
 fn on_one_line(file: &Path) -> String {
-    control_characters_escaped(&file.display().to_string(), &[])
-}
-
-/// `text` with each control character, and the line and paragraph separators
-/// U+2028 and U+2029, written as its escape sequence (`\n`, `\u{1b}`), but
-/// for those in `kept`, which the caller escapes in another way.
-pub fn control_characters_escaped(text: &str, kept: &[char]) -> String {
-    text.chars()
-        .flat_map(|character| {
-            let breaks_or_controls =
-                character.is_control() || matches!(character, '\u{2028}' | '\u{2029}');
-            let escaped = (breaks_or_controls && !kept.contains(&character))
-                .then(|| character.escape_default().collect::<Vec<char>>());
-            escaped.unwrap_or_else(|| vec![character])
-        })
-        .collect()
+    pg_migration_lint::neutralise::on_one_line(&file.display().to_string())
 }
 
 /// What to warn about for `entry`, a changed file that matched no migration

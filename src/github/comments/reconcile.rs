@@ -18,6 +18,7 @@
 //! same pull request and is not in the plan at all.
 
 use octocrab::models::CommentId;
+use pg_migration_lint::neutralise::markdown;
 use pg_migration_lint::output::{also_at_lines, sarif_level};
 
 use super::super::filter::InlineEntry;
@@ -171,7 +172,9 @@ fn with_line_numbers_as_placeholder(message: &str) -> String {
 /// message, its rule id, for a grouped finding a paragraph naming the lines
 /// of its other statements, and the hidden marker with the run's `scope`
 /// and the finding's key. The rule's explanation is in the summary comment,
-/// once per rule.
+/// once per rule. The message holds names from the migrations and is
+/// written as [`markdown::text`]; the key is of the message as the rule
+/// gave it.
 ///
 /// The badge is [`sarif_level`], the vocabulary of the summary comment's
 /// severity table, so the two never disagree on what counts as an error.
@@ -192,7 +195,7 @@ fn inline_comment_body_with_marker(entry: &InlineEntry, marker: &str) -> String 
     format!(
         "**{}** {} ({})\n\n{other_lines}{marker}",
         sarif_level(&finding.severity),
-        finding.message,
+        markdown::text(&finding.message),
         finding.rule_id,
     )
 }

@@ -4264,3 +4264,89 @@ mod scope_tests {
         );
     }
 }
+
+mod names_from_migrations {
+    use super::*;
+
+    const COLUMN_NAMED_AS_MARKDOWN: &str = "<img src=x> @octocat `a` [b](c) *d*\n# e";
+
+    #[test]
+    fn inline_comment_renders_a_name_that_is_markdown_as_the_text_it_is() {
+        let body = inline_comment_body(&char_column_entry(COLUMN_NAMED_AS_MARKDOWN));
+
+        assert!(
+            body.starts_with(
+                "**note** Column '\\<img src=x> @&#8203;octocat \\`a\\` [b\\](c) \\*d\\*\\\\n# e' \
+                 uses char(10) (PGM103)\n\n<!-- pg-migration-lint:inline "
+            ),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn inline_comment_of_a_name_that_is_markdown_is_still_found_as_the_comment_of_its_finding() {
+        let entry = char_column_entry(COLUMN_NAMED_AS_MARKDOWN);
+        let body = inline_comment_body(&entry);
+
+        assert_eq!(
+            InlineMarker::parse(&body).and_then(|marker| marker.key),
+            Some(finding_key(&entry))
+        );
+    }
+
+    #[test]
+    fn finding_key_is_of_the_message_as_the_rule_gave_it() {
+        let named_as_markdown = char_column_entry("*d*");
+        let named_as_its_rendering = char_column_entry("\\*d\\*");
+
+        assert_ne!(
+            finding_key(&named_as_markdown),
+            finding_key(&named_as_its_rendering)
+        );
+    }
+
+    #[test]
+    fn summary_comment_renders_a_file_name_and_a_message_that_are_markdown_as_text() {
+        let mut finding = finding(RuleId::Pgm103, Severity::Minor, "db/_a_ <b>.sql", 1, 1);
+        finding.message = format!("Column '{COLUMN_NAMED_AS_MARKDOWN}' uses char(10)");
+
+        let body = summary_comment_body(
+            &[outside_diff(finding)],
+            SeverityCounts::default(),
+            &[],
+            None,
+        );
+
+        assert_eq!(
+            finding_lines(&body),
+            [
+                "- **note** `PGM103` db/\\_a\\_ \\<b>.sql:1-1 -- Column '\\<img src=x> \
+              @&#8203;octocat \\`a\\` [b\\](c) \\*d\\*\\\\n# e' uses char(10) \
+              (outside this pull request's diff)"
+            ]
+        );
+    }
+
+    #[test]
+    fn summary_comment_quotes_an_inline_review_error_that_holds_backticks_in_one_code_span() {
+        let unposted = [create_index_entry(3)];
+
+        let body = summary_comment_body(
+            &[],
+            SeverityCounts::default(),
+            &[],
+            Some(InlineFailure {
+                error: "path `a.sql` <b>@octocat</b>\nis not in the diff",
+                unposted: &unposted.iter().collect::<Vec<_>>(),
+            }),
+        );
+
+        assert!(
+            body.contains(
+                "missing from the files view: ``path `a.sql` <b>@octocat</b> is not in the \
+                 diff``\n"
+            ),
+            "{body}"
+        );
+    }
+}

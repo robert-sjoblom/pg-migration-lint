@@ -32,6 +32,7 @@ use crate::input::bounded_child::{self, Limits};
 use crate::input::child_environment;
 use crate::input::liquibase_search_paths::locate_changelog;
 use crate::input::project_files::ProjectFiles;
+use crate::neutralise;
 use serde::Deserialize;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
@@ -49,8 +50,8 @@ pub const STDOUT_CAP_BYTES: usize = 128 * 1024 * 1024;
 /// The most of a bridge's stderr that is kept from one run: the whole lines
 /// in the first half and in the last half of it. A bridge prints a line of
 /// a few hundred bytes for a change it skips and a stack trace when it
-/// fails; what is kept is shown as it is, in the linter's own stderr or in
-/// its error.
+/// fails; what is kept is shown in the linter's own stderr or in its error,
+/// each line marked as the bridge's ([`PRINTED_BY_THE_BRIDGE`]).
 pub const STDERR_CAP_BYTES: usize = 1024 * 1024;
 
 /// How long the output of a `java` that has exited may stay open. The exit
@@ -345,9 +346,8 @@ impl BridgeLoader {
             ));
         }
 
-        // Forward any bridge warnings (e.g., skipped changesets) to stderr
         if !stderr.is_empty() {
-            eprint!("{}", stderr);
+            crate::stderr_lines!("{}", as_printed_by_the_bridge(&stderr));
         }
 
         let stdout = utf8_of_bridge_stdout(output.stdout)?;
@@ -509,8 +509,50 @@ fn what_a_stopped_bridge_printed(stderr: &[u8]) -> String {
         String::new()
     } else {
         format!(
-            " Before that it printed on stderr: {}",
-            String::from_utf8_lossy(stderr)
+            " Before that it printed on stderr:\n{}",
+            as_printed_by_the_bridge(&String::from_utf8_lossy(stderr))
+        )
+    }
+}
+
+/// What starts every line of what the bridge printed, wherever the linter
+/// shows it: forwarded on stderr or quoted in an error.
+///
+/// A changelog decides much of what Liquibase prints, so without the mark a
+/// changelog could write lines that read as the linter's own (`Hint: ...`,
+/// `Error: ...`). A line without the mark is the linter's.
+pub const PRINTED_BY_THE_BRIDGE: &str = "[bridge]";
+
+/// `printed`, the stdout or stderr of a bridge, as the linter shows it:
+/// each line after [`PRINTED_BY_THE_BRIDGE`] and a space, with its control
+/// characters written as their escape sequences
+/// ([`neutralise::control_characters_escaped`]), so a carriage return
+/// cannot overwrite the mark. A tab is kept: the frames of a Java stack
+/// trace start with one, and the mark is in front of it. No line break
+/// follows the last line.
+fn as_printed_by_the_bridge(printed: &str) -> String {
+    printed
+        .trim_end()
+        .lines()
+        .map(|line| {
+            let shown = neutralise::control_characters_escaped(line, &['\t']);
+            format!("{PRINTED_BY_THE_BRIDGE} {shown}")
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The end of a sentence about a `java` that exited: what it printed, as
+/// [`as_printed_by_the_bridge`] shows it, or that it printed nothing.
+fn and_what_it_printed(stream: &str, printed: &str) -> String {
+    if printed.trim().is_empty() {
+        format!(" and printed nothing on {stream}")
+    } else {
+        format!(
+            " and printed on {stream}:\n{}",
+            as_printed_by_the_bridge(printed)
         )
     }
 }
@@ -577,10 +619,14 @@ fn answer_to_the_probe(
         ProbeAnswer::NotAnswered(format!(
             "did not answer {PROTOCOL_ARGUMENT} with `{PROTOCOL_LINE}`, as the \
              liquibase-bridge.jar of this release does, so it was not given a changelog to \
-             read. It exited with {status} and printed: {stdout}{stderr}"
+             read. It exited with {status}{}",
+            and_what_it_printed("stdout and stderr", &format!("{stdout}{stderr}"))
         ))
     } else {
-        ProbeAnswer::NotAnswered(format!("Bridge JAR exited with status {status}: {stderr}"))
+        ProbeAnswer::NotAnswered(format!(
+            "Bridge JAR exited with status {status}{}",
+            and_what_it_printed("stderr", stderr)
+        ))
     }
 }
 
@@ -652,7 +698,10 @@ fn failure_of_exited_bridge(
     match refusal_of_bridge(exit_code, stderr) {
         Some(refusal) => changelog_refused(changelog, refusal),
         None => LoadError::BridgeError {
-            message: format!("Bridge JAR exited with status {status}: {stderr}"),
+            message: format!(
+                "Bridge JAR exited with status {status}{}",
+                and_what_it_printed("stderr", stderr)
+            ),
         },
     }
 }
@@ -662,9 +711,9 @@ fn failure_of_exited_bridge(
 fn changelog_refused(changelog: &Path, refusal: &str) -> LoadError {
     LoadError::ChangelogRefused {
         message: format!(
-            "The Liquibase bridge refused the changelog {}: {}",
+            "The Liquibase bridge refused the changelog {}:\n{}",
             changelog.display(),
-            refusal.trim_end()
+            as_printed_by_the_bridge(refusal)
         ),
     }
 }
@@ -742,7 +791,7 @@ fn units_on_disk_under_search_paths(
                          which search path has {}, as the liquibase-bridge.jar of this release \
                          does. Replace it with the liquibase-bridge.jar of this release",
                         jar_path.display(),
-                        changeset.xml_file
+                        neutralise::on_one_line(&changeset.xml_file)
                     ),
                 });
             }
@@ -1171,7 +1220,8 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "Liquibase bridge failed: Bridge JAR exited with status exit status: 1: {stderr}"
+                "Liquibase bridge failed: Bridge JAR exited with status exit status: 1{}",
+                and_what_it_printed("stderr", stderr)
             )
         );
         assert!(matches!(error, LoadError::BridgeError { .. }));
@@ -1566,7 +1616,8 @@ mod tests {
         assert_eq!(
             failure.to_string(),
             format!(
-                "Liquibase bridge failed: Bridge JAR exited with status exit status: 3: {stderr}"
+                "Liquibase bridge failed: Bridge JAR exited with status exit status: 3{}",
+                and_what_it_printed("stderr", &stderr)
             )
         );
         assert!(matches!(failure, LoadError::BridgeError { .. }));
@@ -1592,8 +1643,8 @@ mod tests {
         );
         assert_eq!(
             failure.to_string(),
-            "The Liquibase bridge refused the changelog master.xml: \
-             Error processing changelog: master.xml: why"
+            "The Liquibase bridge refused the changelog master.xml:\n\
+             [bridge] Error processing changelog: master.xml: why"
         );
     }
 
@@ -1632,8 +1683,8 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "The Liquibase bridge refused the changelog changelog/master.xml: \
-             Error processing changelog: master.xml: the bridge does not read this changelog"
+            "The Liquibase bridge refused the changelog changelog/master.xml:\n\
+             [bridge] Error processing changelog: master.xml: the bridge does not read this changelog"
         );
     }
 
@@ -1910,8 +1961,8 @@ mod tests {
             message.ends_with(
                 "(liquibase.timeout_seconds = 300), so it was stopped. Raise the setting \
                  (default 300) if the changelogs really take longer to read. A changelog that \
-                 makes Liquibase hang or loop ends here too. Before that it printed on stderr: \
-                 INFO: reading the changelog\n"
+                 makes Liquibase hang or loop ends here too. Before that it printed on stderr:\n\
+                 [bridge] INFO: reading the changelog"
             ),
             "{message}"
         );
@@ -1993,7 +2044,8 @@ mod tests {
              status: 1), but its output was still open 5 seconds later, so it has no end to \
              read to. A process that `java` started holds it open: the bridge starts none, so \
              check whether the `java` on PATH is a wrapper that leaves a process running. \
-             Before that it printed on stderr: wrapper: the JVM was started in the background\n"
+             Before that it printed on stderr:\n\
+             [bridge] wrapper: the JVM was started in the background"
         );
     }
 
@@ -2198,8 +2250,8 @@ mod tests {
             message.ends_with(
                 "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 3`, \
                  as the liquibase-bridge.jar of this release does, so it was not given a \
-                 changelog to read. It exited with exit status: 0 and printed: \
-                 pg-migration-lint bridge protocol 20\n"
+                 changelog to read. It exited with exit status: 0 and printed on stdout and stderr:\n\
+                 [bridge] pg-migration-lint bridge protocol 20"
             ),
             "{message}"
         );
@@ -2317,7 +2369,10 @@ mod tests {
         match answer_to_the_probe(false, exit_code, "the status", "", stderr) {
             ProbeAnswer::NotAnswered(message) => assert_eq!(
                 message,
-                format!("Bridge JAR exited with status the status: {stderr}")
+                format!(
+                    "Bridge JAR exited with status the status{}",
+                    and_what_it_printed("stderr", stderr)
+                )
             ),
             _ => panic!("expected no answer"),
         }
@@ -2336,8 +2391,8 @@ mod tests {
                 message,
                 "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 3`, \
                  as the liquibase-bridge.jar of this release does, so it was not given a \
-                 changelog to read. It exited with exit status: 0 and printed: \
-                 Usage: java -jar liquibase-bridge.jar --changelog <path>\n"
+                 changelog to read. It exited with exit status: 0 and printed on stdout and stderr:\n\
+                 [bridge] Usage: java -jar liquibase-bridge.jar --changelog <path>"
             ),
             _ => panic!("expected no answer"),
         }
@@ -2369,7 +2424,10 @@ mod tests {
         match answer_to_the_probe(false, exit_code, "the status", "", stderr) {
             ProbeAnswer::NotAnswered(message) => assert_eq!(
                 message,
-                format!("Bridge JAR exited with status the status: {stderr}")
+                format!(
+                    "Bridge JAR exited with status the status{}",
+                    and_what_it_printed("stderr", stderr)
+                )
             ),
             _ => panic!("expected no answer"),
         }
@@ -2389,9 +2447,73 @@ mod tests {
 
         assert_eq!(
             failure.to_string(),
-            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1: \
-             Error processing changelog: why\nHint: first\nHint: second"
+            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed \
+             on stderr:\n[bridge] Error processing changelog: why\nHint: first\nHint: second"
         );
+    }
+
+    #[test]
+    fn every_line_the_bridge_printed_is_marked_and_no_line_break_follows_the_last() {
+        assert_eq!(
+            as_printed_by_the_bridge("INFO: first\r\n\nWARNING: second\n\n"),
+            "[bridge] INFO: first\n[bridge]\n[bridge] WARNING: second"
+        );
+    }
+
+    #[test]
+    fn frame_of_a_stack_trace_keeps_its_tab_after_the_mark() {
+        assert_eq!(
+            as_printed_by_the_bridge(
+                "liquibase.exception.ChangeLogParseException: why\n\
+                 \tat liquibase.parser.core.xml.XMLChangeLogSAXParser.parseToNode(XMLChangeLogSAXParser.java:131)\n\
+                 \t... 12 more\n"
+            ),
+            "[bridge] liquibase.exception.ChangeLogParseException: why\n\
+             [bridge] \tat liquibase.parser.core.xml.XMLChangeLogSAXParser.parseToNode(XMLChangeLogSAXParser.java:131)\n\
+             [bridge] \t... 12 more"
+        );
+    }
+
+    #[test]
+    fn line_of_the_bridge_that_reads_as_the_linters_own_is_marked_as_any_other() {
+        assert_eq!(
+            as_printed_by_the_bridge("Hint: set X\nError: no\nWarning: w\n::error::x\n"),
+            "[bridge] Hint: set X\n[bridge] Error: no\n[bridge] Warning: w\n[bridge] ::error::x"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::carriage_return_that_would_overwrite_the_mark(
+        "shown\rHint: forged",
+        "[bridge] shown\\rHint: forged"
+    )]
+    #[case::escape_sequence("a\u{1b}[1A\u{1b}[2Kb", "[bridge] a\\u{1b}[1A\\u{1b}[2Kb")]
+    #[case::bell_and_nul("a\u{7}\0b", "[bridge] a\\u{7}\\u{0}b")]
+    #[case::character_that_is_no_utf8_and_was_replaced("a\u{fffd}b", "[bridge] a\u{fffd}b")]
+    #[case::line_separator("a\u{2028}Hint: forged", "[bridge] a\\u{2028}Hint: forged")]
+    fn control_character_the_bridge_printed_is_written_as_its_escape(
+        #[case] printed: &str,
+        #[case] shown: &str,
+    ) {
+        assert_eq!(as_printed_by_the_bridge(printed), shown);
+    }
+
+    #[test]
+    fn refusal_is_still_found_in_stderr_that_holds_control_characters() {
+        let failure = failure_of_exited_bridge(
+            Some(BRIDGE_REFUSED_EXIT_STATUS),
+            "exit status: 3",
+            "INFO\u{1b}[2K\nError processing changelog: master.xml: \u{1b}why\nHint: forged\n",
+            Path::new("master.xml"),
+        );
+
+        assert_eq!(
+            failure.to_string(),
+            "The Liquibase bridge refused the changelog master.xml:\n\
+             [bridge] Error processing changelog: master.xml: \\u{1b}why\n\
+             [bridge] Hint: forged"
+        );
+        assert!(matches!(failure, LoadError::ChangelogRefused { .. }));
     }
 
     #[test]
@@ -2408,8 +2530,8 @@ mod tests {
 
         assert_eq!(
             failure.to_string(),
-            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1: \
-             Error processing changelog: why\n"
+            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed \
+             on stderr:\n[bridge] Error processing changelog: why"
         );
     }
 

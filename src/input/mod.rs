@@ -3,6 +3,7 @@
 //! Supports SQL files and Liquibase XML changesets.
 
 use crate::names::ResolvedName;
+use crate::neutralise::{on_one_line, path_on_one_line};
 use crate::parser::ir::{IrNode, Located, ParseFailureExtent, QualifiedName};
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
@@ -547,7 +548,7 @@ mod tests {
 /// own message, so printing the whole chain shows the cause once.
 #[derive(Debug, Error)]
 pub enum LoadError {
-    #[error("IO error reading {path}")]
+    #[error("IO error reading {}", path_on_one_line(path))]
     Io {
         path: PathBuf,
         #[source]
@@ -560,7 +561,7 @@ pub enum LoadError {
     #[error("{0}")]
     RefusedFile(project_files::ReadError),
 
-    #[error("Parse error in {path}: {message}")]
+    #[error("Parse error in {}: {}", path_on_one_line(path), on_one_line(message))]
     Parse { path: PathBuf, message: String },
 
     #[error("Liquibase bridge failed: {message}")]

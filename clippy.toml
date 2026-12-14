@@ -1,0 +1,12 @@
+# Text from migrations is chosen by a pull request's author, so everything
+# written to stdout or stderr goes through `src/neutralise.rs`. These are
+# how code gets a handle to write there without it; the few places that
+# may are marked `#[allow(clippy::disallowed_methods)]` with the reason.
+# The tokio ones exist only with tokio's `io-std` feature, which is off,
+# hence `allow-invalid`.
+disallowed-methods = [
+    { path = "std::io::stdout", reason = "write through pg_migration_lint::neutralise (stdout_lines!, terminal::write_to_stdout)" },
+    { path = "std::io::stderr", reason = "write through pg_migration_lint::neutralise (stderr_line!, stderr_lines!)" },
+    { path = "tokio::io::stdout", allow-invalid = true, reason = "write through pg_migration_lint::neutralise (stdout_lines!, terminal::write_to_stdout)" },
+    { path = "tokio::io::stderr", allow-invalid = true, reason = "write through pg_migration_lint::neutralise (stderr_line!, stderr_lines!)" },
+]

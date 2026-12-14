@@ -3,6 +3,7 @@
 //! Generates SARIF (Static Analysis Results Interchange Format) JSON files
 //! compatible with GitHub Code Scanning. Upload via `github/codeql-action/upload-sarif@v3`.
 
+use crate::neutralise::sarif::message_text;
 use crate::output::{ReportError, Reporter, SarifReporter};
 use crate::rules::{DOCS_BASE_URL, Finding, FindingLocation, Rule, RuleId, Severity};
 use serde::Serialize;
@@ -269,8 +270,8 @@ fn results_for(finding: &Finding) -> Vec<SarifResult> {
         .filter_map(|chunk| {
             let (first, others) = chunk.split_first()?;
             let text = match super::also_at_lines(first.start_line, others) {
-                Some(also_at) => format!("{} {also_at}", first.message),
-                None => first.message.clone(),
+                Some(also_at) => format!("{} {also_at}", message_text(&first.message)),
+                None => message_text(&first.message),
             };
             Some(SarifResult {
                 rule_id: finding.rule_id.to_string(),
@@ -287,7 +288,7 @@ fn results_for(finding: &Finding) -> Vec<SarifResult> {
                             },
                         },
                         message: is_group.then(|| SarifMessage {
-                            text: location.message.clone(),
+                            text: message_text(&location.message),
                         }),
                     })
                     .collect(),
@@ -369,6 +370,38 @@ mod tests {
             .as_str()
             .expect("uri")
             .to_string()
+    }
+
+    #[test]
+    fn message_text_holds_no_link_and_no_control_character_of_a_name() {
+        let finding = Finding::new(
+            RuleId::Pgm001,
+            Severity::Critical,
+            "table '[a](https://example.com)\u{1b}[2K\u{202e}' is locked".to_string(),
+            std::path::Path::new("a.sql"),
+            &crate::parser::SourceSpan::at(1, 1),
+        );
+
+        let sarif = emit_and_parse(&[finding]);
+
+        assert_eq!(
+            sarif["runs"][0]["results"][0]["message"]["text"],
+            "table '[a]\\u{28}https://example.com)\\u{1b}[2K\\u{202e}' is locked"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::scheme("javascript:alert(1).sql", "javascript%3Aalert(1).sql")]
+    #[case::scheme_and_authority("https://example.com/a.sql", "https%3A//example.com/a.sql")]
+    #[case::query_and_fragment("a?b=c#d.sql", "a%3Fb=c%23d.sql")]
+    #[case::control_characters("a\u{1b}\n\0.sql", "a%1B%0A%00.sql")]
+    #[case::percent("a%2e%2e.sql", "a%252e%252e.sql")]
+    #[case::backslash_on_unix_is_a_separator_in_the_uri("a\\b.sql", "a/b.sql")]
+    fn uri_of_a_relative_path_is_a_relative_reference_whatever_the_file_is_named(
+        #[case] file: &str,
+        #[case] uri: &str,
+    ) {
+        assert_eq!(uri_of_finding_in(file), uri);
     }
 
     #[test]

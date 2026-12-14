@@ -1249,12 +1249,12 @@ pub fn explain_config(section: &str) -> Result<(), ConfigError> {
     if section == "all" {
         for (i, known) in CONFIG_SECTIONS.iter().enumerate() {
             if i > 0 {
-                println!();
+                crate::stdout_lines!();
             }
-            print!("{}", known.reference);
+            crate::neutralise::terminal::write_to_stdout(known.reference);
         }
     } else if let Some(known) = CONFIG_SECTIONS.iter().find(|known| known.name == section) {
-        print!("{}", known.reference);
+        crate::neutralise::terminal::write_to_stdout(known.reference);
     } else {
         return Err(ConfigError::Validation(format!(
             "unknown config section '{}'. Valid sections: {}",
