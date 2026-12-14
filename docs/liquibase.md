@@ -128,7 +128,7 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
   ```
 
   The value is judged as Liquibase would read it, with its `${...}` properties filled in. The test is on the form alone, so data of that form is refused too, though Liquibase would not convert it: any single-line value that holds `!{` and ends in `}`, such as a column `defaultValue` or an `insert` column `value` of `{"greeting":"Hi !{name}"}`, or the single-line text of a `sql` change that ends in `}`. Write such a change as a raw `sql` change whose text spans two or more lines, or in a formatted SQL changelog: a value of several lines is never refused, and formatted SQL changelogs are not affected.
-- **A changelog the bridge refuses ends the run** (exit 2), with `strategy = "bridge"` and with `"auto"` alike. The two refusals are the `text!{some.Class}` value and the `includeAll` `filter`. Under `"auto"` the changelog is not handed to `liquibase update-sql`, which would do what the bridge refused to; the error ends with `A changelog the bridge refuses is not handed to liquibase update-sql.` `"auto"` falls back to `update-sql` only when the bridge cannot run or cannot read the changelog: no Java, no JAR, an older JAR, or any other failure of the bridge.
+- **A changelog the bridge refuses ends the run** (exit 2), with `strategy = "bridge"` and with `"auto"` alike. The refusals are the `text!{some.Class}` value, the `includeAll` `filter`, and a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read)). Under `"auto"` the changelog is not handed to `liquibase update-sql`, which would do what the bridge refused to; the error ends with `A changelog the bridge refuses is not handed to liquibase update-sql.` `"auto"` falls back to `update-sql` only when the bridge cannot run or cannot read the changelog: no Java, no JAR, an older JAR, or any other failure of the bridge.
 - XML is parsed with Liquibase's `secureParsing` on. `LIQUIBASE_SECURE_PARSING`, or the system property, does not turn it off for the bridge.
 
 What a skipped change does to the database is unknown to the linter: a table that a `customChange` creates is one the linter has not seen created.
@@ -137,7 +137,7 @@ What the bridge does not control:
 
 - **The bridge JAR itself.** The linter runs the JAR the configuration names and trusts it. Before v3.0.0 the bridge ran the command of an `executeCommand` change, and Liquibase constructed the classes named by a `customChange`, an `includeAll` and a `text!{class}` value while the bridge read the changelog. The linter gives such a JAR no changelog to read (see [An older bridge JAR](#an-older-bridge-jar)), but it tells an older bridge from this release's by asking the JAR, so a file at that path that is not a bridge at all still runs: use the `liquibase-bridge.jar` of v3.0.0 or later.
 - **`strategy = "update-sql"`, and `"auto"` when it falls back.** `update-sql` hands the changelog to the Liquibase CLI, and so does `"auto"` when the bridge cannot run or fails without refusing the changelog. The CLI applies Liquibase's own rules, not the bridge's: it prints the command of an `executeCommand` as a comment without running it, and it loads and constructs the classes a changelog names. A project that lints changelogs it does not trust should set `strategy = "bridge"`, so that only the bridge ever reads them.
-- **Files outside the changelog's directory.** An `include`, `includeAll` or `<property file="...">` path may hold `..`, and Liquibase follows it: `<include file="../outside/other.xml"/>` and `<property file="../outside/secret.properties"/>` are read, with or without `relativeToChangelogFile` or `search_paths`. A file read that way is parsed as a changelog or a properties file, and what it holds can appear in the SQL of findings.
+- **Which files the Liquibase CLI reads with `update-sql`.** The limits of [Which files a changelog can read](#which-files-a-changelog-can-read) are the bridge's. The Liquibase CLI follows an `include`, `includeAll` or `<property file="...">` path wherever it leads, `..` and symbolic links included.
 - **Environment variables and Java system properties with `update-sql`.** The Liquibase CLI fills every environment variable it is started with, and every Java system property (`user.name`, `user.home`, `java.home`), into `${...}` in a changelog. The linter can only limit the variables it starts the CLI with. See [Environment variables in changelogs](#environment-variables-in-changelogs).
 
 ## Environment variables in changelogs
@@ -151,7 +151,7 @@ The linter therefore keeps the environment out of `${...}`. A changelog reads a 
 pass_env = ["DEPLOY_REGION", "TENANT"]
 ```
 
-This is about what `${...}` is filled in with, not about files. A changelog can still make Liquibase read a file outside its own directory as a properties file or a changelog (see "Files outside the changelog's directory" under [What the bridge does not control](#what-the-bridge-runs)), and where the operating system or a tool keeps environment variables in a file, that file is one a changelog can read. The linter does not limit which files a changelog reads.
+This is about what `${...}` is filled in with. Files are limited separately: with the bridge a changelog reads only regular files of the project, and nothing under `/proc`, where Linux keeps the environment of a process in a file (see [Which files a changelog can read](#which-files-a-changelog-can-read)). A file inside the project that holds environment variables, such as a `.env` file a workflow step wrote into the checkout, is still readable as a properties file.
 
 - **What the child processes get.** `java` (for the bridge JAR) and the `liquibase` binary (for `update-sql`, and for the `liquibase --version` check of `--validate-config`) are not started with the environment of the linter. They get the variables a JVM needs to run, when they are set: `PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `LANG`, `LANGUAGE`, every `LC_*` variable, `TZ`, `TMPDIR`, `TEMP`, `TMP` and `HOME`, on Windows also `SystemRoot`, `USERPROFILE` and `PATHEXT`. They get the variables `pass_env` lists. They get nothing else: no `GITHUB_TOKEN`, no job secret, and no `LIQUIBASE_*` variable (`LIQUIBASE_COMMAND_PASSWORD`, `LIQUIBASE_LICENSE_KEY`, `LIQUIBASE_HOME`, `LIQUIBASE_DUPLICATE_FILE_MODE`) unless `pass_env` lists it. `JAVA_OPTS` is not passed either.
 - **What a changelog can read with the bridge.** A `${name}` is filled in from, in this order: Liquibase's own parameters (`database.*`, `LIQUIBASE_EXECUTION_*`) and the properties the changelogs define (`<property>`, a `--property` line, a `<property file="...">`); then the variables `pass_env` lists. A changelog's own property therefore wins over a listed variable of the same name. Names are compared without regard to letter case, as Liquibase compares them. Nothing else of the environment is filled in: not the variables a JVM needs (`${HOME}`, `${PATH}`), and no Java system property (`${user.name}`, `${java.home}`, a `-D` option in `JAVA_TOOL_OPTIONS`). A `${name}` with no value stays in the SQL as it is written. Liquibase's parameters for the names of its own tables and their schema (`${database.databaseChangeLogTableName}`, `${database.databaseChangeLogLockTableName}`, `${database.liquibaseSchemaName}`) are fixed to `databasechangelog`, `databasechangeloglock` and `public`, whatever `liquibase.*` system properties or `LIQUIBASE_*` variables say.
@@ -175,7 +175,7 @@ This is about what `${...}` is filled in with, not about files. A changelog can 
 
 ### An older bridge JAR
 
-A bridge JAR from before v3.0.0 fills every environment variable and system property it is started with into changelogs, and what it prints while it reads a changelog, on stdout and on stderr, is partly the changelog's to choose. Nothing such a run prints can therefore prove which JAR ran, or be shown. The linter asks before any changelog is read: once per run it starts the JAR with the one argument `--bridge-protocol`, in the same cut-down environment. The bridge of this release reads no changelog then, prints `pg-migration-lint bridge protocol 2` on stdout and exits 0. Every older bridge exits 2 with its usage text, as it does without a `--changelog` argument. Only a JAR that gave the answer is run on a changelog. The question costs one start of the JVM, about 50 ms.
+A bridge JAR from before v3.0.0 fills every environment variable and system property it is started with into changelogs, and what it prints while it reads a changelog, on stdout and on stderr, is partly the changelog's to choose. Nothing such a run prints can therefore prove which JAR ran, or be shown. The linter asks before any changelog is read: once per run it starts the JAR with the one argument `--bridge-protocol`, in the same cut-down environment. The bridge of this release reads no changelog then, prints `pg-migration-lint bridge protocol 3` on stdout and exits 0. Every older bridge exits 2 with its usage text, as it does without a `--changelog` argument. Only a JAR that gave the answer is run on a changelog: the answer also says that the JAR limits the files a changelog reads ([Which files a changelog can read](#which-files-a-changelog-can-read)). The question costs one start of the JVM, about 50 ms.
 
 - With `strategy = "bridge"` and an older JAR the run fails (exit 2): ``The bridge JAR at <path> is older than this release of pg-migration-lint: it fills every environment variable and Java system property it is started with into ${...} in a changelog, where this release fills in only what liquibase.pass_env lists. It was not given a changelog to read. Replace it with the liquibase-bridge.jar of this release: download it from the assets of the release on GitHub, or set `bridge: true` on the GitHub Action, which installs it.``
 - With `strategy = "auto"` the run falls back to `liquibase update-sql` when that works, and prints the same text as a warning on stderr, followed by `The changelogs were loaded with liquibase update-sql instead.`
@@ -183,6 +183,74 @@ A bridge JAR from before v3.0.0 fills every environment variable and system prop
 - A JAR that neither answers nor exits with the usage of a bridge (a corrupt file, a JVM that does not start, a JAR that is something else) is reported with its exit status and what it printed, and is not called older. It read no changelog either.
 
 After the answer, a bridge whose stdout is not JSON is reported as `Failed to parse bridge JSON: ...`, with the advice to look for a JVM option that logs on stdout (`-Xlog` in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`): the bridge prints only JSON there.
+
+## Which files a changelog can read
+
+A changelog names files: `include`, `includeAll` and `<property file="...">` paths, and the `logicalFilePath` a changeset is recorded under, which the linter reads for line numbers and suppression comments. A migrations directory can hold symbolic links. In a pull request workflow such a path could name any file of the lint job, and what a changelog or a properties file holds can appear in findings and error messages.
+
+The linter and the bridge therefore read such a file only when it is a regular file of the project. With every symbolic link in its path resolved, the file must lie under one of these directories:
+
+- the working directory;
+- the directory of the config file, when it is the working directory or a directory above it (the repository root, for a linter that runs in `repo/svc`);
+- a `migrations.paths` entry (for a changelog, the directory that holds it) or a `liquibase.search_paths` entry that the config file writes as a path outside those directories, such as `../shared/db` or an absolute path elsewhere.
+
+The config file is trusted: it names these directories, the bridge JAR and the `liquibase` binary. A workflow that lints pull requests it does not trust must take the config file from a trusted place, such as the base branch, and not from the pull request. A config file that is kept anywhere else than in the working directory or above it (a second checkout of the base branch, a temporary directory) does not make its directory readable: the files beside it are refused like any other file outside the project, unless a configured path names their directory. Relative paths in such a config file are still resolved against its own directory, so it names the migrations of the checkout by absolute paths or with `..`. A config file kept in a directory above the checkout is the opposite case: that whole directory is on the list, so a link or a `..` path in a pull request can reach every file under it (a `.git` directory stays refused). Keep nothing there that a pull request should not read.
+
+A configured path that is written as one inside the working directory, or inside a config file's directory that is on the list, adds nothing to it. When a symbolic link in the repository takes it somewhere else, the files behind the link are refused: the link is content of the repository, not configuration.
+
+A configured path that is written outside them must be a path without symbolic links of the repository. With the working directory `repo/svc`, `../shared` is `repo/shared`, which a pull request can replace with a link to any directory, so a link in such a path is a configuration error (exit 2) that names the path and the link:
+
+```text
+Error: Configuration error: configured path '../shared' passes the symbolic link '/work/repo/shared', which leads to /work/repo/.git. A configured path outside the working directory may pass a symbolic link only on the way to the working directory: the link is in a directory that holds it, leads to another that holds it, and does not lie in the directory it leads to. Write the path without the link, or name the config file by its real path, or run pg-migration-lint from a directory that holds every configured path
+```
+
+The one link such a path may pass is a link of the system above the repository, through which the working directory is itself reached: `/work -> /mnt/work` when the repository is in `/mnt/work/dev/repo` and the config file writes `/work/dev/shared`. The test is made for the working directory: the directory the link is in holds it, the directory the link leads to holds it, and the link does not lie in the directory it leads to (`repo/shared -> ..` does). The directory of a config file kept elsewhere gives a link no pass. A configured path that leads into a `.git` directory or under `/proc`, `/sys` or `/dev` is a configuration error as well. `--validate-config` reports both.
+
+Two honest layouts are refused by this, each with a remedy:
+
+- **A system link that is not on the way to the working directory.** `/data -> /mnt/disk2/data` in the path `/data/shared/db`, while the repository is in `/mnt/work/dev/repo`. Write the real path of the directory in the config file: `/mnt/disk2/data/shared/db`. The same holds for a config file that is kept outside the working directory, reached through such a link (`--config /data/lint/pg-migration-lint.toml`) and names a relative path beside itself: name the config file by its real path.
+- **A link of the repository itself in a path with `..`.** `repo/shared -> libs/shared`, with `../shared` configured from the working directory `repo/svc`. The linter cannot tell this link from one a pull request added. Write the directory the link leads to (`../libs/shared`), or run the linter from the repository root, where `shared` is a path inside the project and its link is followed as long as it stays in the project.
+
+Inside those directories a file is still refused when:
+
+- a `.git` directory is anywhere in its path, in any letter case (`.GIT`, `.Git`), since some file systems ignore case. This holds for the whole path, so a project that itself lies under a directory named `.git` cannot be linted;
+- it is not a regular file: a directory, a device, a pipe, a socket, or a symbolic link that leads to no file;
+- it is larger than 64 MiB. A `.gz` changelog or properties file, which Liquibase unpacks, is also limited to 64 MiB unpacked. The limit is not configurable.
+
+Nothing under `/proc`, `/sys` or `/dev` is read, whatever the configuration says.
+
+What is allowed, then: a path with `..` that stays in the project (`<include file="../common/types.xml" relativeToChangelogFile="true"/>`), an absolute path into the project where Liquibase takes one (a `<property file>` with `relativeToChangelogFile`), and a symbolic link to a file or directory of the project.
+
+A refused file fails loudly, on one line that names the path as the changelog or the directory wrote it and gives the reason:
+
+```text
+Error processing changelog: refused to read '../../outside/secret.properties': it is /srv/outside/secret.properties, which is outside the project: a file is read only under the working directory, the directory of the config file when it holds the working directory, migrations.paths and liquibase.search_paths
+```
+
+The other reasons are `which is inside a .git directory`, `which is under /proc` (or `/sys`, `/dev`), `it is not a regular file`, `it is a symbolic link that leads to no file`, `it is larger than 64 MiB` and `it was replaced by another file while it was being opened`. The path in the message is the resolved one, so the message tells where a link leads.
+
+- **A file a changelog includes, a properties file, a file an `includeAll` finds**: the bridge refuses the changelog and the run ends with exit 2, with `strategy = "bridge"` and with `"auto"`. It is not handed to `liquibase update-sql`. An `includeAll` passes over a `.git` directory without a word; a directory it would enter through a symbolic link that leaves the project fails the run.
+- **A plain SQL migration file** (a symbolic link among the files of `migrations.paths`): the run ends with exit 2. A migration that is silently left out would change what every later file is linted against. This includes a symbolic link named `*.sql` that leads to no file, which earlier releases passed over. A `migrations.paths` directory that is itself a link out of the project is refused as a directory, and the files in it are not listed.
+- **The file a `logicalFilePath` names**: the changeset is still linted. The bridge prints `Warning: refused to read '<path>': <reason>; the lines of the changesets recorded under it are not known` and reports the changeset on line 1, and the linter prints `Warning: refused to read '<path>': <reason>; its suppression comments are not applied`. The findings of the changeset are kept.
+
+What this does not cover:
+
+- **`strategy = "update-sql"`**, and `"auto"` when it falls back: the Liquibase CLI reads whatever a changelog names. Only the linter's own reads (suppression comments, plain SQL files) are limited there.
+- **A secret inside the project.** A file under the directories above is readable as a changelog or a properties file, whatever it holds. Keep the credentials of the lint job out of the checkout; `.git/config`, where `actions/checkout` keeps its token, is covered.
+- **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that does not by the error it gets, anywhere on the machine, and a refusal names the resolved path of the file it refuses.
+- **A hard link.** A hard link to a file outside the project is a file of the project and is read. Git does not store hard links, so a pull request cannot bring one; a step of the job that creates one can.
+- **A link that moves a configured directory inside the repository.** When the working directory is two or more levels below the repository root (`repo/a/b`) and the config file names a directory outside it (`../../shared`), a pull request can make that directory a link to a directory that holds the working directory (`repo/shared -> a`). That link passes as a link of the system above the repository does, and the files of `repo/a` become readable. Such a link lies in the checkout and leads further down toward the working directory, so what becomes readable is always files of the same checkout, and `.git` stays refused. Running from the repository root, or keeping the config file there, closes this.
+- **A file that is swapped while it is read.** The linter checks the file it has opened, not only its name. The bridge checks the name again after opening, which leaves a short window; a pull request cannot change files during the run unless the job runs its code. Neither asks a file for more than the limit and one byte, whatever the file's size says.
+- **Windows** is not tested.
+
+**Upgrading.** Layouts that earlier releases read and this one refuses:
+
+- A changelog that includes a file outside the working directory where no configured path names that place. The directory of the config file counts only when it is the working directory or above it, so this includes a file beside a config file that is kept elsewhere.
+- A migrations directory with a symbolic link that leaves the project, or with a `*.sql` link that leads to no file.
+- A configured path outside the working directory, and outside a config file's directory above it, that passes a symbolic link.
+- A project that lies under a directory named `.git`.
+
+The remedy for the first three is to run the linter from a directory that holds all of the files, usually the repository root, or to keep the config file there while the linter runs below it: every file and every link target is then inside the project. Naming the directory a link leads to as one more `migrations.paths` entry is not a remedy: the files of that directory become migrations of their own, and a linked file is loaded twice. Adding it to `liquibase.search_paths` changes where Liquibase resolves every include from.
 
 ## Line numbers
 

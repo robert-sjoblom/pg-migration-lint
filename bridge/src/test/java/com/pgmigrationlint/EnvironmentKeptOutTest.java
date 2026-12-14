@@ -377,7 +377,7 @@ class EnvironmentKeptOutTest {
         }
 
         assertEquals(
-            "pg-migration-lint bridge protocol 2" + System.lineSeparator(),
+            "pg-migration-lint bridge protocol 3" + System.lineSeparator(),
             printed.toString(StandardCharsets.UTF_8));
         assertEquals("", reported.toString(StandardCharsets.UTF_8));
     }

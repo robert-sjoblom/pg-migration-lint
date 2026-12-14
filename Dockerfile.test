@@ -58,7 +58,7 @@ RUN mvn test
 # ---------------------------------------------------------------------------
 # Stage 2: Rust build, test, and lint (including bridge integration tests)
 # ---------------------------------------------------------------------------
-FROM rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 AS rust-test
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust-test
 
 # Install system dependencies required by pg_query crate (bindgen needs
 # libclang) and general Rust build tooling.
