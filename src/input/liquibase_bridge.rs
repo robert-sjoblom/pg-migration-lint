@@ -292,7 +292,7 @@ impl BridgeLoader {
             eprint!("{}", stderr);
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = utf8_of_bridge_stdout(output.stdout)?;
         let changesets = parse_bridge_changesets(&stdout)?;
         match changelog_root {
             None => Ok(changesets
@@ -520,6 +520,20 @@ fn changelog_refused(changelog: &Path, refusal: &str) -> LoadError {
 
 /// Start of the stderr line a bridge prints when it fails on a changelog.
 const BRIDGE_REPORTS_ITS_FAILURE: &str = "Error processing changelog: ";
+
+/// The bridge's stdout as text. The bridge writes UTF-8 whatever the locale
+/// of its JVM, so anything else did not come from it, and is an error rather
+/// than names with `U+FFFD` in them that no migration holds.
+fn utf8_of_bridge_stdout(stdout: Vec<u8>) -> Result<String, LoadError> {
+    String::from_utf8(stdout).map_err(|error| LoadError::BridgeError {
+        message: format!(
+            "The bridge's output is not UTF-8 ({}). The bridge writes UTF-8 under every \
+             locale, so something else wrote to its stdout: check JAVA_TOOL_OPTIONS, \
+             JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option that makes the JVM print there.",
+            error.utf8_error()
+        ),
+    })
+}
 
 fn parse_bridge_changesets(json_str: &str) -> Result<Vec<BridgeChangeset>, LoadError> {
     serde_json::from_str(json_str).map_err(|e| LoadError::BridgeError {
@@ -1738,6 +1752,33 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("older"), "{message}");
+    }
+
+    #[test]
+    fn bridge_stdout_that_is_not_utf8_is_an_error_and_no_character_is_replaced() {
+        let iso_8859_1 = b"[{\"changeset_id\": \"r\xe4ksm\xf6rg\xe5s\"}]".to_vec();
+
+        let error = utf8_of_bridge_stdout(iso_8859_1).expect_err("not UTF-8");
+
+        assert!(matches!(error, LoadError::BridgeError { .. }), "{error:?}");
+        let message = error.to_string();
+        assert!(
+            message.starts_with(
+                "Liquibase bridge failed: The bridge's output is not UTF-8 (invalid utf-8 \
+                 sequence of 1 bytes from index 20). The bridge writes UTF-8 under every locale"
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn bridge_stdout_in_utf8_is_taken_as_it_is() {
+        let stdout = "[{\"changeset_id\": \"räksmörgås-€-日本\"}]";
+
+        assert_eq!(
+            utf8_of_bridge_stdout(stdout.as_bytes().to_vec()).expect("UTF-8"),
+            stdout
+        );
     }
 
     #[rstest::rstest]

@@ -138,6 +138,24 @@ When the JAR is not at its path the run fails (exit 2) with `Bridge JAR not foun
 
 The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. It is the error of the run (exit 2): there is no other loader to fall back to.
 
+## Encoding and locale
+
+The bridge reads changelogs as UTF-8 and writes UTF-8, whatever the locale of the job: `LC_ALL=POSIX`, `C` or no locale at all, as in many containers, gives the same findings as a UTF-8 locale. A table named `räksmörgås` is reported as `räksmörgås`. An XML changelog that declares another encoding, and a `sqlFile` with an `encoding` attribute, are read in that encoding. A properties file is read as ISO-8859-1, as Liquibase reads one.
+
+A formatted SQL changelog cannot name its encoding. If yours are not UTF-8, set Liquibase's own `LIQUIBASE_FILE_ENCODING` (for example `ISO-8859-1`) for the lint step and list it in `[liquibase] pass_env`; without the `pass_env` entry the variable does not reach the bridge.
+
+File names are the one limit. On Linux the JVM takes the encoding of file names from the locale, and nothing else can set it. Under a locale that is not UTF-8, a changelog, a search path, an included file or a SQL file whose name holds a character outside ASCII cannot be opened or cannot be reported under its name, and the bridge refuses the changelog (exit 2) with the reason:
+
+```text
+Error processing changelog: refused to read 'tabeller/smörgås.xml': its name holds characters outside ASCII, and this JVM encodes file names as ANSI_X3.4-1968, not UTF-8, which the locale it runs under decides (LC_ALL, LC_CTYPE, LANG): run it under a UTF-8 locale, such as LC_ALL=C.UTF-8
+```
+
+A path given on the command line or found in a directory is not quoted, because the JVM does not have it as it is written: the message says which it is (`refused to read files: the --changelog argument holds characters outside ASCII that this JVM could not decode, and ...`, `refused to read 'alla': the name of a file under it holds characters outside ASCII, and ...`). The encoding in the message is the JVM's name for that of the locale (`ANSI_X3.4-1968` is ASCII). A file in an `includeAll` directory that Liquibase would not read as a changelog, such as a `LÄSMIG.md`, fails nothing.
+
+This also fails a run that used to pass: under a locale that is not UTF-8, a `sqlFile`, `createProcedure` or `createView` path outside ASCII was skipped with a warning, and is now refused.
+
+Set `LC_ALL=C.UTF-8` (or another UTF-8 locale) for the lint step, or keep file names in ASCII. The linter passes `LANG` and the `LC_*` variables on to the JVM and sets none itself.
+
 ## What the bridge runs
 
 The bridge reads changelogs and generates SQL. It is built to run no command and no code that a changelog names, so that linting a changelog executes nothing from it. This is what it refuses:

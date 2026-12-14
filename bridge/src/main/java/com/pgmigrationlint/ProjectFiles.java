@@ -27,7 +27,8 @@ import java.util.zip.GZIPInputStream;
  * has no `.git` directory anywhere in its path (in any letter case), is not
  * under /proc, /sys or /dev, and holds no more than the size limit. No read
  * goes past the limit and one byte, also not of the uncompressed content of
- * a `.gz` file, which Liquibase unpacks.
+ * a `.gz` file, which Liquibase unpacks. A file whose name this JVM does
+ * not encode as UTF-8 is not read either (FileNameEncoding).
  *
  * The roots are the directories given with --readable-root, which
  * pg-migration-lint works out from its configuration
@@ -55,7 +56,8 @@ final class ProjectFiles {
         NOT_A_REGULAR_FILE,
         DANGLING_SYMBOLIC_LINK,
         TOO_LARGE,
-        REPLACED_WHILE_OPENING
+        REPLACED_WHILE_OPENING,
+        NAME_NOT_ENCODED_AS_UTF_8
     }
 
     /** Thrown for a file the rules refuse; its message is one line. */
@@ -63,8 +65,24 @@ final class ProjectFiles {
         final Reason reason;
 
         RefusedFileException(String writtenAs, Reason reason, String detail) {
-            super("refused to read '" + writtenAs + "': " + detail);
+            this("refused to read '" + writtenAs + "': " + detail, reason);
+        }
+
+        private RefusedFileException(String message, Reason reason) {
+            super(message);
             this.reason = reason;
+        }
+
+        /**
+         * For an argument or the working directory, which the message does
+         * not quote: the JVM does not have the path as it was given.
+         *
+         * @param whatHoldsWhichCharacters starts with what was given
+         */
+        static RefusedFileException ofAPathGivenToTheBridge(String whatHoldsWhichCharacters) {
+            return new RefusedFileException(
+                "refused to read files: " + whatHoldsWhichCharacters,
+                Reason.NAME_NOT_ENCODED_AS_UTF_8);
         }
     }
 
@@ -160,7 +178,7 @@ final class ProjectFiles {
      * is known, only their lines are not.
      */
     byte[] readForLines(Path file) throws IOException {
-        try (InputStream stream = opened(file, file.toString())) {
+        try (InputStream stream = opened(file, shown(file))) {
             return stream.readAllBytes();
         } catch (RefusedFileException refusal) {
             System.err.println("Warning: " + refusal.getMessage()
@@ -177,21 +195,62 @@ final class ProjectFiles {
         for (Path directory : SYSTEM_DIRECTORIES) {
             if (resolved.startsWith(directory)) {
                 return new RefusedPlace(Reason.IN_A_SYSTEM_DIRECTORY,
-                    "it is " + resolved + ", which is under " + directory);
+                    "it is " + shown(resolved) + ", which is under " + directory);
             }
         }
 
         if (roots.stream().noneMatch(resolved::startsWith)) {
             return new RefusedPlace(Reason.OUTSIDE_THE_PROJECT,
-                "it is " + resolved + ", which is outside the project: a file is read only under"
+                "it is " + shown(resolved)
+                + ", which is outside the project: a file is read only under"
                 + " the working directory, the directory of the config file when it holds the working"
                 + " directory, migrations.paths and liquibase.search_paths");
         }
         if (passesAGitDirectory(resolved)) {
             return new RefusedPlace(Reason.IN_A_GIT_DIRECTORY,
-                "it is " + resolved + ", which is inside a .git directory");
+                "it is " + shown(resolved) + ", which is inside a .git directory");
         }
         return null;
+    }
+
+    /** The path for a message: never one the JVM decoded in another encoding than UTF-8. */
+    private static String shown(Path path) {
+        return FileNameEncoding.OF_THIS_JVM.shown(path.toString());
+    }
+
+    /** Whether a name the JVM read from a directory is the name the file has. */
+    boolean isANameTheJvmDecodedAsUtf8(String nameAsTheJvmReadIt) {
+        return FileNameEncoding.OF_THIS_JVM.isEncodedAsUtf8(nameAsTheJvmReadIt);
+    }
+
+    /**
+     * Fails for a name that this JVM would not turn into the file the
+     * changelog means, before a path is made of it. The refusal is kept.
+     *
+     * @param name the path as the changelog names the file
+     */
+    void requireANameTheJvmEncodesAsUtf8(String name) throws RefusedFileException {
+        String reason = FileNameEncoding.OF_THIS_JVM.refusalOfName(name, "its name");
+        if (reason != null) {
+            throw kept(new RefusedFileException(name, Reason.NAME_NOT_ENCODED_AS_UTF_8, reason));
+        }
+    }
+
+    /**
+     * Fails for a file found under a directory whose name this JVM read as
+     * other characters than it has. The refusal is kept, and names the
+     * directory as the changelog writes it, never the name the JVM read.
+     *
+     * @param nameAsTheJvmReadIt the path of the file under its resource root
+     */
+    void requireAFoundNameTheJvmDecodedAsUtf8(String nameAsTheJvmReadIt, String directory)
+            throws RefusedFileException {
+        String reason = FileNameEncoding.OF_THIS_JVM.refusalOfName(
+            nameAsTheJvmReadIt, "the name of a file under it");
+        if (reason != null) {
+            throw kept(new RefusedFileException(
+                directory, Reason.NAME_NOT_ENCODED_AS_UTF_8, reason));
+        }
     }
 
     /** Keeps the refusal of a place for firstRefusal and returns it as an exception. */

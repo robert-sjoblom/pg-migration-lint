@@ -362,17 +362,15 @@ class EnvironmentKeptOutTest {
     }
 
     @Test
-    void mainAnswersTheProtocolArgumentWithTheProtocolLineAndPrintsNothingElse() {
-        PrintStream stdout = System.out;
+    void protocolArgumentIsAnsweredWithTheProtocolLineAndNothingElseIsPrinted() {
         PrintStream stderr = System.err;
         ByteArrayOutputStream printed = new ByteArrayOutputStream();
         ByteArrayOutputStream reported = new ByteArrayOutputStream();
-        System.setOut(new PrintStream(printed, true, StandardCharsets.UTF_8));
         System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
         try {
-            LiquibaseBridge.main(new String[] {"--bridge-protocol"});
+            LiquibaseBridge.run(new String[] {"--bridge-protocol"},
+                new PrintStream(printed, true, StandardCharsets.UTF_8));
         } finally {
-            System.setOut(stdout);
             System.setErr(stderr);
         }
 

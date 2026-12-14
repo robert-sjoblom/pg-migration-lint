@@ -509,4 +509,59 @@ class FilesInTheProjectTest {
     void theSizeLimitIs64Mebibytes() {
         assertEquals(64L * 1024 * 1024, ProjectFiles.MAX_FILE_BYTES);
     }
+
+    private Path directoryIncludedWith(String name, String content) throws Exception {
+        Path included = Files.createDirectories(changelogs.resolve("included"));
+        Files.writeString(included.resolve(name), content);
+        Files.writeString(changelogs.resolve("master.xml"), ChangelogText.XML_HEADER
+            + "    <includeAll path=\"included\" relativeToChangelogFile=\"true\"/>\n"
+            + "</databaseChangeLog>\n");
+        return changelogs.resolve("master.xml");
+    }
+
+    private static final String FORMATTED_SQL =
+        "--liquibase formatted sql\n\n--changeset dev:1\nCREATE TABLE in_the_file (id bigint);\n";
+    private static final String XML = ChangelogText.XML_HEADER
+        + "    <changeSet id=\"1\" author=\"dev\"><sql>CREATE TABLE in_the_file (id bigint);</sql>"
+        + "</changeSet>\n</databaseChangeLog>\n";
+
+    private boolean liquibaseReadsFromAnIncludeAll(String name, String content) throws Exception {
+        Path master = directoryIncludedWith(name, content);
+        try {
+            return LiquibaseBridge.processChangelog(
+                    master.toString(), List.of(), Map.of(), List.of(project.toString()))
+                .stream().anyMatch(entry -> entry.sql.contains("in_the_file"));
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "a.xml", "a.XML", "a.myxml", "axml", "aXML", "b.yaml", "b.Yml", "c.json", "c.JSON"})
+    void fileThatLiquibaseReadsFromAnIncludeAllByItsNameIsOneAnIncludeAllReads(String name)
+            throws Exception {
+        assertTrue(liquibaseReadsFromAnIncludeAll(name, name.toLowerCase().endsWith("xml")
+            ? XML : "not a changelog of that format: {"));
+        assertTrue(ProjectResourceAccessor.isReadByAnIncludeAll(name));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"d.sql", "d.SQL"})
+    void formattedSqlThatLiquibaseReadsFromAnIncludeAllIsOneAnIncludeAllReads(String name)
+            throws Exception {
+        assertTrue(liquibaseReadsFromAnIncludeAll(name, FORMATTED_SQL));
+        assertTrue(ProjectResourceAccessor.isReadByAnIncludeAll(name));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "README.md", "notes.txt", "LICENSE", "d.sql.bak", "a.xml.gz", "sql", "dsql", "d.pgsql",
+        "yaml", "ayml", "json", ".xmlx"})
+    void fileThatLiquibasePassesOverInAnIncludeAllIsNotOneAnIncludeAllReads(String name)
+            throws Exception {
+        assertEquals(false, liquibaseReadsFromAnIncludeAll(name, FORMATTED_SQL));
+        assertEquals(false, liquibaseReadsFromAnIncludeAll(name, XML));
+        assertEquals(false, ProjectResourceAccessor.isReadByAnIncludeAll(name));
+    }
 }
