@@ -3,6 +3,7 @@
 //! Reads pg-migration-lint.toml configuration files.
 
 use crate::input::TransactionMode;
+use crate::input::project_files::{ProjectFiles, RootError};
 use crate::rules::{Finding, Severity, WrittenRuleId};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -242,6 +243,11 @@ pub struct Config {
 
     #[serde(default)]
     pub rules: RulesConfig,
+
+    /// The directory of the config file this was loaded from, as the path
+    /// of the file was given. `None` for a configuration without a file.
+    #[serde(skip)]
+    pub config_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1082,6 +1088,72 @@ impl Config {
         Self::from_file_with_installed_bridge_jar(path, std::env::var_os(BRIDGE_JAR_ENV))
     }
 
+    /// The files a run with this configuration reads when a changelog or a
+    /// migrations directory names them (see [`ProjectFiles`]): those under
+    /// the working directory, the directory of the config file when it
+    /// holds the working directory, and the configured paths that are
+    /// written outside both. The configured paths
+    /// are `migrations.paths` (with the Liquibase strategy, the directory
+    /// of each changelog, which Liquibase resolves includes against) and
+    /// `liquibase.search_paths`.
+    ///
+    /// # Errors
+    ///
+    /// [`RootError`] for a configured path that is not accepted as a
+    /// directory to read from: one written outside the working directory,
+    /// and outside a config file's directory that holds it, that passes a
+    /// symbolic link of the project, or that is in a `.git` directory or under `/proc`, `/sys`
+    /// or `/dev`.
+    pub fn project_files(&self) -> Result<ProjectFiles, RootError> {
+        ProjectFiles::from_working_dir(self.config_dir.as_deref(), &self.configured_paths())
+            .map_err(|error| self.naming_the_path_as_the_config_file_writes_it(error))
+    }
+
+    /// [`Config::project_files`] of a run from `working_dir`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Config::project_files`].
+    pub fn project_files_from(&self, working_dir: &Path) -> Result<ProjectFiles, RootError> {
+        ProjectFiles::new(
+            working_dir,
+            self.config_dir.as_deref(),
+            &self.configured_paths(),
+        )
+        .map_err(|error| self.naming_the_path_as_the_config_file_writes_it(error))
+    }
+
+    /// A relative path of the config file is held joined to the directory
+    /// of the file ([`Config::resolve_paths`]); the error names it without.
+    fn naming_the_path_as_the_config_file_writes_it(&self, error: RootError) -> RootError {
+        error.naming_its_path(|path| {
+            self.config_dir
+                .as_deref()
+                .and_then(|config_dir| path.strip_prefix(config_dir).ok())
+                .unwrap_or(path)
+                .to_path_buf()
+        })
+    }
+
+    fn configured_paths(&self) -> Vec<PathBuf> {
+        let liquibase = self.migrations.strategy == "liquibase";
+        self.migrations
+            .paths
+            .iter()
+            .map(|path| match path.parent() {
+                Some(directory) if liquibase => directory.to_path_buf(),
+                _ => path.clone(),
+            })
+            .chain(
+                liquibase
+                    .then_some(&self.liquibase.search_paths)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            )
+            .collect()
+    }
+
     /// The configuration of a run without a config file: the defaults, with
     /// the path in the environment variable [`BRIDGE_JAR_ENV`], when it is
     /// set, as `liquibase.bridge_jar_path`.
@@ -1106,6 +1178,7 @@ impl Config {
             _ => Path::new("."),
         };
         config.resolve_paths(config_dir);
+        config.config_dir = Some(config_dir.to_path_buf());
         config.use_installed_bridge_jar(installed_bridge_jar);
 
         Ok(config)
@@ -1697,6 +1770,7 @@ mod tests {
                 enabled: vec![],
                 removed: vec![],
             },
+            config_dir: None,
         };
         let serialized = toml::Table::try_from(&every_field_set).unwrap();
 
@@ -2714,5 +2788,151 @@ mod tests {
                 "explain_config({section:?}) should return Ok",
             );
         }
+    }
+
+    /// A working directory, a directory for the config file and a
+    /// directory that neither holds, side by side.
+    struct DirectoriesSideBySide {
+        _temp: tempfile::TempDir,
+        working_dir: PathBuf,
+        config_dir: PathBuf,
+        elsewhere: PathBuf,
+    }
+
+    impl DirectoriesSideBySide {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().expect("temp dir");
+            let base = std::fs::canonicalize(temp.path()).expect("canonical temp dir");
+            let directories = Self {
+                _temp: temp,
+                working_dir: base.join("work"),
+                config_dir: base.join("conf"),
+                elsewhere: base.join("elsewhere"),
+            };
+            for directory in [
+                &directories.working_dir,
+                &directories.config_dir,
+                &directories.elsewhere,
+            ] {
+                std::fs::create_dir_all(directory.join("db")).expect("create directory");
+            }
+            directories
+        }
+    }
+
+    #[test]
+    fn project_files_have_no_root_in_the_directory_of_a_config_file_beside_the_working_directory() {
+        let directories = DirectoriesSideBySide::new();
+        let config = Config {
+            config_dir: Some(directories.config_dir.clone()),
+            ..Config::default()
+        };
+
+        let files = config
+            .project_files_from(&directories.working_dir)
+            .expect("roots");
+
+        assert_eq!(files.roots(), [directories.working_dir]);
+    }
+
+    #[test]
+    fn project_files_have_the_directory_of_a_config_file_above_the_working_directory_as_a_root() {
+        let directories = DirectoriesSideBySide::new();
+        let working_dir = directories.config_dir.join("db");
+        let config = Config {
+            config_dir: Some(directories.config_dir.clone()),
+            ..Config::default()
+        };
+
+        let files = config.project_files_from(&working_dir).expect("roots");
+
+        assert_eq!(files.roots(), [directories.config_dir, working_dir]);
+    }
+
+    #[test]
+    fn project_files_have_a_migrations_path_beside_a_config_file_kept_elsewhere_as_a_root() {
+        let directories = DirectoriesSideBySide::new();
+        let mut config = Config {
+            config_dir: Some(directories.config_dir.clone()),
+            ..Config::default()
+        };
+        config.migrations.paths = vec![directories.config_dir.join("db")];
+
+        let files = config
+            .project_files_from(&directories.working_dir)
+            .expect("roots");
+
+        assert_eq!(
+            files.roots(),
+            [directories.config_dir.join("db"), directories.working_dir]
+        );
+    }
+
+    #[test]
+    fn project_files_have_a_plain_sql_migrations_path_written_elsewhere_as_a_root() {
+        let directories = DirectoriesSideBySide::new();
+        let mut config = Config::default();
+        config.migrations.paths = vec![directories.elsewhere.join("db")];
+        config.liquibase.search_paths = vec![directories.config_dir.clone()];
+
+        let files = config
+            .project_files_from(&directories.working_dir)
+            .expect("roots");
+
+        assert_eq!(
+            files.roots(),
+            [directories.elsewhere.join("db"), directories.working_dir]
+        );
+    }
+
+    #[test]
+    fn project_files_have_the_directory_of_a_changelog_and_the_search_paths_written_elsewhere_as_roots()
+     {
+        let directories = DirectoriesSideBySide::new();
+        let mut config = Config::default();
+        config.migrations.strategy = "liquibase".to_string();
+        config.migrations.paths = vec![directories.elsewhere.join("db/master.xml")];
+        config.liquibase.search_paths = vec![directories.config_dir.join("db")];
+
+        let files = config
+            .project_files_from(&directories.working_dir)
+            .expect("roots");
+
+        assert_eq!(
+            files.roots(),
+            [
+                directories.config_dir.join("db"),
+                directories.elsewhere.join("db"),
+                directories.working_dir
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_files_error_names_a_relative_path_as_the_config_file_writes_it() {
+        let directories = DirectoriesSideBySide::new();
+        std::os::unix::fs::symlink(
+            &directories.elsewhere,
+            directories.working_dir.join("linked"),
+        )
+        .expect("symlink");
+        let mut config = Config {
+            config_dir: Some(directories.config_dir.clone()),
+            ..Config::default()
+        };
+        config.migrations.paths = vec![PathBuf::from("../work/linked/db")];
+        config.resolve_paths(&directories.config_dir);
+
+        let error = config
+            .project_files_from(&directories.working_dir.join("db"))
+            .expect_err("a link in a configured path");
+
+        assert!(
+            error
+                .to_string()
+                .starts_with("configured path '../work/linked/db' passes the symbolic link"),
+            "{error}"
+        );
     }
 }

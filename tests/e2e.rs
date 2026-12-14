@@ -4858,7 +4858,7 @@ fn project_whose_java_records_its_environment(pass_env: &str) -> tempfile::TempD
         "#!/bin/sh\n\
          case \"$*\" in *--bridge-protocol*) record=protocol ;; *) record=changelog ;; esac\n\
          env | sed 's/=.*//' > \"$(dirname \"$0\")/../started-with/$record\"\n\
-         case $record in protocol) echo 'pg-migration-lint bridge protocol 2' ;; *) echo '[]' ;; esac\n",
+         case $record in protocol) echo 'pg-migration-lint bridge protocol 3' ;; *) echo '[]' ;; esac\n",
     )
     .expect("write java script");
     std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
@@ -5146,4 +5146,694 @@ fn suppress_comment_above_a_statement_of_a_plain_sql_file_written_as_a_changelog
     );
 
     assert_eq!(pgm001_lines(&output), [4], "{output:?}");
+}
+
+/// A project directory with one migration, beside a directory that is not
+/// part of it. The linter runs in the project, where its config file is.
+#[cfg(unix)]
+struct ProjectBesideOtherFiles {
+    _temp: tempfile::TempDir,
+    project: PathBuf,
+    outside: PathBuf,
+}
+
+#[cfg(unix)]
+impl ProjectBesideOtherFiles {
+    const UNINDEXED_TABLE: &str = "CREATE TABLE notes (id bigint PRIMARY KEY, title text);\n";
+    const INDEX_WITHOUT_CONCURRENTLY: &str = "CREATE INDEX notes_title_idx ON notes (title);\n";
+
+    fn with_migrations_path(migrations_path: &str) -> Self {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+        let project = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(project.join("migrations")).expect("create migrations");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::write(
+            project.join("migrations/V001__notes.sql"),
+            Self::UNINDEXED_TABLE,
+        )
+        .expect("write V001");
+        std::fs::write(
+            project.join("pg-migration-lint.toml"),
+            format!("[migrations]\npaths = [\"{migrations_path}\"]\n"),
+        )
+        .expect("write config");
+        Self {
+            _temp: temp,
+            project,
+            outside,
+        }
+    }
+
+    fn new() -> Self {
+        Self::with_migrations_path("migrations")
+    }
+
+    fn link(&self, link: &str, target: &Path) {
+        std::os::unix::fs::symlink(target, self.project.join(link)).expect("symlink");
+    }
+
+    fn lint(&self) -> Output {
+        Command::new(binary_path())
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(&self.project)
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+}
+
+#[cfg(unix)]
+fn assert_run_fails_refusing(output: &Output, refusal: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr.lines().any(|line| line.ends_with(refusal)),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_file_that_is_a_link_to_a_file_outside_the_project_fails_the_run() {
+    let repo = ProjectBesideOtherFiles::new();
+    let secret = repo.outside.join("secret.sql");
+    std::fs::write(&secret, ProjectBesideOtherFiles::INDEX_WITHOUT_CONCURRENTLY)
+        .expect("write secret");
+    repo.link("migrations/V002__index.sql", &secret);
+
+    let output = repo.lint();
+
+    assert_run_fails_refusing(
+        &output,
+        &format!(
+            "refused to read './migrations/V002__index.sql': it is {}, which is outside the \
+             project: a file is read only under the working directory, the directory of the \
+             config file when it holds the working directory, migrations.paths and \
+             liquibase.search_paths",
+            secret.display()
+        ),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_file_that_is_a_link_to_a_file_of_the_project_is_linted() {
+    let repo = ProjectBesideOtherFiles::new();
+    std::fs::create_dir(repo.project.join("shared")).expect("create shared");
+    std::fs::write(
+        repo.project.join("shared/index.sql"),
+        ProjectBesideOtherFiles::INDEX_WITHOUT_CONCURRENTLY,
+    )
+    .expect("write shared");
+    repo.link(
+        "migrations/V002__index.sql",
+        Path::new("../shared/index.sql"),
+    );
+
+    let output = repo.lint();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("linted 2 of 2 migration file(s)"),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_that_is_a_link_to_a_directory_of_the_project_is_linted() {
+    let repo = ProjectBesideOtherFiles::with_migrations_path("linked-migrations");
+    repo.link("linked-migrations", Path::new("migrations"));
+
+    let output = repo.lint();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("linted 1 of 1 migration file(s)"),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_in_the_project_that_is_a_link_to_a_directory_outside_fails_the_run_without_naming_its_files()
+ {
+    let repo = ProjectBesideOtherFiles::with_migrations_path("linked-migrations");
+    std::fs::write(
+        repo.outside.join("V001__secret.sql"),
+        ProjectBesideOtherFiles::UNINDEXED_TABLE,
+    )
+    .expect("write outside");
+    repo.link("linked-migrations", &repo.outside);
+
+    let output = repo.lint();
+
+    assert_run_fails_refusing(
+        &output,
+        &format!(
+            "refused to read './linked-migrations': it is {}, which is outside the project: a \
+             file is read only under the working directory, the directory of the config file when it \
+             holds the working directory, migrations.paths and liquibase.search_paths",
+            repo.outside.display()
+        ),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("V001__secret"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_written_as_a_directory_outside_the_project_is_linted() {
+    let repo = ProjectBesideOtherFiles::with_migrations_path("../outside");
+    std::fs::write(
+        repo.outside.join("V001__notes.sql"),
+        ProjectBesideOtherFiles::UNINDEXED_TABLE,
+    )
+    .expect("write outside");
+
+    let output = repo.lint();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("linted 1 of 1 migration file(s)"),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_file_that_is_a_link_into_the_git_directory_fails_the_run() {
+    let repo = ProjectBesideOtherFiles::new();
+    std::fs::create_dir(repo.project.join(".git")).expect("create .git");
+    std::fs::write(repo.project.join(".git/config"), "[credential]\n").expect("write .git/config");
+    repo.link("migrations/V002__config.sql", Path::new("../.git/config"));
+
+    let output = repo.lint();
+
+    assert_run_fails_refusing(
+        &output,
+        &format!(
+            "refused to read './migrations/V002__config.sql': it is {}, which is inside a .git \
+             directory",
+            repo.project.join(".git/config").display()
+        ),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_file_that_is_a_link_to_no_file_fails_the_run() {
+    let repo = ProjectBesideOtherFiles::new();
+    repo.link("migrations/V002__gone.sql", Path::new("no-such-file.sql"));
+
+    let output = repo.lint();
+
+    assert_run_fails_refusing(
+        &output,
+        "refused to read './migrations/V002__gone.sql': it is a symbolic link that leads to no file",
+    );
+}
+
+/// A project whose `java` stands in for the bridge and reports one changeset
+/// with the given `xml_file`, which is where the linter then looks for
+/// suppression comments.
+#[cfg(unix)]
+fn project_whose_bridge_reports_a_changeset_of(xml_file: &str) -> ProjectBesideOtherFiles {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = ProjectBesideOtherFiles::new();
+    std::fs::write(repo.project.join("changelog.xml"), "<databaseChangeLog/>\n")
+        .expect("write changelog");
+    std::fs::write(repo.project.join("liquibase-bridge.jar"), "").expect("write JAR");
+    std::fs::create_dir(repo.project.join("bin")).expect("create the PATH directory");
+    let java = repo.project.join("bin/java");
+    std::fs::write(
+        &java,
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;; \
+             *) echo '[{{\"changeset_id\": \"index\", \"sql\": \"CREATE INDEX notes_title_idx ON \
+             notes (title);\", \"xml_file\": \"{xml_file}\"}}]' ;; esac\n"
+        ),
+    )
+    .expect("write java script");
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+        .expect("make java script executable");
+    std::fs::write(
+        repo.project.join("pg-migration-lint.toml"),
+        "[migrations]\npaths = [\"changelog.xml\"]\nstrategy = \"liquibase\"\n\n\
+         [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n",
+    )
+    .expect("write config");
+    repo
+}
+
+#[cfg(unix)]
+fn lint_with_the_stand_in_for_java(repo: &ProjectBesideOtherFiles) -> Output {
+    let path = std::env::join_paths(std::iter::once(repo.project.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("join PATH");
+    Command::new(binary_path())
+        .args(["--format", "text", "--fail-on", "none"])
+        .current_dir(&repo.project)
+        .env("PATH", path)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(unix)]
+#[test]
+fn suppression_comments_are_not_read_from_a_file_outside_the_project_that_a_changeset_is_recorded_under()
+ {
+    let repo = project_whose_bridge_reports_a_changeset_of("../outside/recorded.sql");
+    std::fs::write(
+        repo.outside.join("recorded.sql"),
+        "-- pgm-lint:suppress-file PGM001\n",
+    )
+    .expect("write the file outside");
+
+    let output = lint_with_the_stand_in_for_java(&repo);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(" PGM001 "),
+        "{output:?}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "Warning: refused to read './../outside/recorded.sql': it is {}, which is outside \
+             the project: a file is read only under the working directory, the directory of the config file when it holds the working directory, migrations.paths and liquibase.search_paths; its suppression \
+             comments are not applied\n",
+            repo.outside.join("recorded.sql").display()
+        )),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn suppression_comments_are_read_from_a_file_of_the_project_that_a_changeset_is_recorded_under() {
+    let repo = project_whose_bridge_reports_a_changeset_of("changes/recorded.sql");
+    std::fs::create_dir(repo.project.join("changes")).expect("create changes");
+    std::fs::write(
+        repo.project.join("changes/recorded.sql"),
+        "-- pgm-lint:suppress-file PGM001\n",
+    )
+    .expect("write the recorded file");
+
+    let output = lint_with_the_stand_in_for_java(&repo);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(" PGM001 "),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bridge_is_given_the_working_directory_as_a_readable_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = project_whose_bridge_reports_a_changeset_of("changelog.xml");
+    let java = repo.project.join("bin/java");
+    std::fs::write(
+        &java,
+        "#!/bin/sh\n\
+         case \"$*\" in *--bridge-protocol*) echo 'pg-migration-lint bridge protocol 3' ;; \
+         *) echo \"$*\" > \"$(dirname \"$0\")/../arguments\"; echo '[]' ;; esac\n",
+    )
+    .expect("write java script");
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+        .expect("make java script executable");
+
+    let output = lint_with_the_stand_in_for_java(&repo);
+
+    let arguments =
+        std::fs::read_to_string(repo.project.join("arguments")).expect("the bridge was run");
+    assert!(
+        arguments.trim_end().ends_with(&format!(
+            "--changelog ./changelog.xml --readable-root {}",
+            repo.project.display()
+        )),
+        "{arguments} {output:?}"
+    );
+}
+
+/// A checkout `repo` that is linted from its directory `repo/svc`, where the
+/// config file is, beside a directory that is not part of the checkout. The
+/// checkout holds a `.git/config` with a credential.
+#[cfg(unix)]
+struct CheckoutLintedFromAServiceDirectory {
+    _temp: tempfile::TempDir,
+    repo: PathBuf,
+    outside: PathBuf,
+}
+
+#[cfg(unix)]
+impl CheckoutLintedFromAServiceDirectory {
+    const CREDENTIAL: &str = "credentialvalue0x9";
+
+    fn with_config(config: &str) -> Self {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(repo.join("svc/migrations")).expect("create migrations");
+        std::fs::create_dir_all(repo.join(".git")).expect("create .git");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::write(
+            repo.join(".git/config"),
+            format!("CREATE TABLE {} (id bigint);\n", Self::CREDENTIAL),
+        )
+        .expect("write .git/config");
+        std::fs::write(
+            repo.join("svc/migrations/V001__notes.sql"),
+            ProjectBesideOtherFiles::UNINDEXED_TABLE,
+        )
+        .expect("write V001");
+        std::fs::write(repo.join("svc/pg-migration-lint.toml"), config).expect("write config");
+        Self {
+            _temp: temp,
+            repo,
+            outside,
+        }
+    }
+
+    fn link(&self, link_in_the_checkout: &str, target: &str) {
+        std::os::unix::fs::symlink(target, self.repo.join(link_in_the_checkout)).expect("symlink");
+    }
+
+    fn lint_with(&self, arguments: &[&str]) -> Output {
+        Command::new(binary_path())
+            .args(arguments)
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(self.repo.join("svc"))
+            .output()
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    fn lint(&self) -> Output {
+        self.lint_with(&[])
+    }
+
+    fn link_error(&self, link_in_the_checkout: &str, target: &std::path::Path) -> String {
+        format!(
+            "passes the symbolic link '{}', which leads to {}.",
+            self.repo.join(link_in_the_checkout).display(),
+            target.display()
+        )
+    }
+}
+
+#[cfg(unix)]
+fn assert_run_fails_on_the_configuration(output: &Output, error: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr.lines().any(|line| line
+            .starts_with("Error: Configuration error: configured path '")
+            && line.contains(error)),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{output:?}");
+    assert!(
+        !stderr.contains(CheckoutLintedFromAServiceDirectory::CREDENTIAL),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_written_outside_the_working_directory_that_became_a_link_to_the_git_directory_fails_the_run()
+ {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config(
+        "[migrations]\npaths = [\"migrations\", \"../shared\"]\n",
+    );
+    checkout.link("shared", ".git");
+    checkout.link("svc/migrations/V002__x.sql", "../../.git/config");
+
+    let output = checkout.lint();
+
+    assert_run_fails_on_the_configuration(
+        &output,
+        &checkout.link_error("shared", &checkout.repo.join(".git")),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Error: Configuration error: configured path '../shared' passes the"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn link_of_the_checkout_that_leads_above_a_config_file_kept_outside_the_checkout_fails_the_run() {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config("");
+    let config_dir = checkout.outside.join("conf");
+    std::fs::create_dir_all(checkout.outside.join("secrets")).expect("create secrets");
+    std::fs::create_dir_all(&config_dir).expect("create config dir");
+    std::fs::write(
+        checkout.outside.join("secrets/V002__secret.sql"),
+        format!(
+            "CREATE TABLE {} (id bigint);\n",
+            CheckoutLintedFromAServiceDirectory::CREDENTIAL
+        ),
+    )
+    .expect("write secret");
+    std::fs::write(
+        config_dir.join("pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [{:?}, {:?}]\n",
+            checkout.repo.join("svc/migrations"),
+            checkout.repo.join("shared/secrets")
+        ),
+    )
+    .expect("write config");
+    checkout.link("shared", "../outside");
+
+    let output = checkout.lint_with(&["--config", "../../outside/conf/pg-migration-lint.toml"]);
+
+    assert_run_fails_on_the_configuration(
+        &output,
+        &checkout.link_error("shared", &checkout.outside),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_written_outside_the_working_directory_that_became_a_link_out_of_the_checkout_fails_the_run()
+ {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config(
+        "[migrations]\npaths = [\"migrations\", \"../shared\"]\n",
+    );
+    std::fs::write(
+        checkout.outside.join("V002__secret.sql"),
+        format!(
+            "CREATE TABLE {} (id bigint);\n",
+            CheckoutLintedFromAServiceDirectory::CREDENTIAL
+        ),
+    )
+    .expect("write outside");
+    checkout.link("shared", "../outside");
+
+    let output = checkout.lint();
+
+    assert_run_fails_on_the_configuration(
+        &output,
+        &checkout.link_error("shared", &checkout.outside),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn absolute_migrations_path_into_the_checkout_that_became_a_link_fails_the_run() {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config("");
+    std::fs::write(
+        checkout.repo.join("svc/pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [\"migrations\", {:?}]\n",
+            checkout.repo.join("shared")
+        ),
+    )
+    .expect("write config");
+    checkout.link("shared", ".git");
+
+    let output = checkout.lint();
+
+    assert_run_fails_on_the_configuration(
+        &output,
+        &checkout.link_error("shared", &checkout.repo.join(".git")),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migrations_path_written_outside_the_working_directory_that_is_a_directory_of_the_checkout_is_linted()
+ {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config(
+        "[migrations]\npaths = [\"migrations\", \"../shared\"]\n",
+    );
+    std::fs::create_dir(checkout.repo.join("shared")).expect("create shared");
+    std::fs::write(
+        checkout.repo.join("shared/V002__index.sql"),
+        ProjectBesideOtherFiles::INDEX_WITHOUT_CONCURRENTLY,
+    )
+    .expect("write V002");
+
+    let output = checkout.lint();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("linted 2 of 2 migration file(s)"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn search_path_written_outside_the_working_directory_that_became_a_link_fails_the_run_before_the_bridge_is_started()
+ {
+    use std::os::unix::fs::PermissionsExt;
+
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config(
+        "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+         [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n\
+         search_paths = [\"changelog\", \"../shared\", \"../shared2\"]\n",
+    );
+    let service = checkout.repo.join("svc");
+    std::fs::create_dir_all(service.join("changelog")).expect("create changelog dir");
+    std::fs::write(
+        service.join("changelog/master.xml"),
+        "<databaseChangeLog/>\n",
+    )
+    .expect("write changelog");
+    std::fs::write(service.join("liquibase-bridge.jar"), "").expect("write JAR");
+    std::fs::create_dir(service.join("bin")).expect("create the PATH directory");
+    let java = service.join("bin/java");
+    std::fs::write(
+        &java,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/../java-was-started\"\n\
+         echo 'pg-migration-lint bridge protocol 3'\n",
+    )
+    .expect("write java script");
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+        .expect("make java script executable");
+    checkout.link("shared", ".git");
+    checkout.link("shared2", "../outside");
+    let path = std::env::join_paths(std::iter::once(service.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("join PATH");
+
+    let output = Command::new(binary_path())
+        .args(["--format", "text", "--fail-on", "none"])
+        .current_dir(&service)
+        .env("PATH", path)
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    assert_run_fails_on_the_configuration(
+        &output,
+        &checkout.link_error("shared", &checkout.repo.join(".git")),
+    );
+    assert!(!service.join("java-was-started").exists(), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_config_reports_a_configured_path_that_passes_a_link_of_the_checkout() {
+    let checkout = CheckoutLintedFromAServiceDirectory::with_config(
+        "[migrations]\npaths = [\"migrations\", \"../shared\"]\n",
+    );
+    checkout.link("shared", "../outside");
+
+    let output = checkout.lint_with(&["--validate-config"]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&checkout.link_error("shared", &checkout.outside)),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_that_links_to_a_file_beside_a_config_file_kept_outside_the_working_directory_fails_the_run()
+ {
+    let repo = ProjectBesideOtherFiles::new();
+    let secret = repo.outside.join("secret.sql");
+    std::fs::write(&secret, ProjectBesideOtherFiles::INDEX_WITHOUT_CONCURRENTLY)
+        .expect("write secret");
+    std::fs::write(
+        repo.outside.join("pg-migration-lint.toml"),
+        format!(
+            "[migrations]\npaths = [{:?}]\n",
+            repo.project.join("migrations")
+        ),
+    )
+    .expect("write config");
+    repo.link("migrations/V002__index.sql", &secret);
+
+    let output = Command::new(binary_path())
+        .args(["--config", "../outside/pg-migration-lint.toml"])
+        .args(["--format", "text", "--fail-on", "none"])
+        .current_dir(&repo.project)
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    assert_run_fails_refusing(
+        &output,
+        &format!(
+            "refused to read '{}': it is {}, which is outside the project: a file is read only \
+             under the working directory, the directory of the config file when it holds the \
+             working directory, migrations.paths and liquibase.search_paths",
+            repo.project.join("migrations/V002__index.sql").display(),
+            secret.display()
+        ),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_that_links_to_a_file_beside_a_config_file_above_the_working_directory_is_linted() {
+    let repo = ProjectBesideOtherFiles::new();
+    let service = repo.project.join("svc");
+    std::fs::create_dir_all(service.join("migrations")).expect("create migrations");
+    std::fs::create_dir(repo.project.join("shared")).expect("create shared");
+    std::fs::write(
+        repo.project.join("shared/notes.sql"),
+        ProjectBesideOtherFiles::UNINDEXED_TABLE,
+    )
+    .expect("write the linked file");
+    std::os::unix::fs::symlink(
+        "../../shared/notes.sql",
+        service.join("migrations/V001__notes.sql"),
+    )
+    .expect("symlink");
+    std::fs::write(
+        repo.project.join("pg-migration-lint.toml"),
+        "[migrations]\npaths = [\"svc/migrations\"]\n",
+    )
+    .expect("write config");
+
+    let output = Command::new(binary_path())
+        .args(["--config", "../pg-migration-lint.toml"])
+        .args(["--format", "text", "--fail-on", "none"])
+        .current_dir(&service)
+        .output()
+        .expect("failed to execute pg-migration-lint binary");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("linted 1 of 1 migration file(s)"),
+        "{stderr}"
+    );
 }

@@ -166,14 +166,28 @@ final class ChangelogFile {
         return name.endsWith(".yaml") || name.endsWith(".yml") || name.endsWith(".json");
     }
 
+    /** The file, read as one whose directory is all a changelog may read. */
     static ChangelogFile read(Path file) {
+        return read(file, ProjectFiles.under(List.of(file.toAbsolutePath().getParent())));
+    }
+
+    /**
+     * The file and where its changesets stand in it. A file that does not
+     * exist, cannot be read or is refused by the rules for which files are
+     * read has no lines and no changesets.
+     */
+    static ChangelogFile read(Path file, ProjectFiles files) {
         String name = file.getFileName().toString();
         boolean isFormattedSql = isFormattedSql(name);
         if (!isOfAFormatReadForLines(name)) {
             return new ChangelogFile(List.of(), new ArrayList<>());
         }
         try {
-            String text = textOf(file);
+            byte[] bytes = files.readForLines(file);
+            if (bytes == null) {
+                return new ChangelogFile(List.of(), new ArrayList<>());
+            }
+            String text = textOf(bytes);
             List<String> lines = text.lines().toList();
             List<ChangesetLines> changesets = isFormattedSql
                 ? formattedSqlChangesets(lines)
@@ -188,8 +202,7 @@ final class ChangelogFile {
      * A file that is not UTF-8 is read as ISO-8859-1, which maps every byte
      * to a character and keeps the lines where they are.
      */
-    private static String textOf(Path file) throws IOException {
-        byte[] bytes = Files.readAllBytes(file);
+    static String textOf(byte[] bytes) {
         try {
             return StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
