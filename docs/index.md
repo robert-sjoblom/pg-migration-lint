@@ -12,6 +12,7 @@ Static analysis for PostgreSQL migration files. Catches unsafe DDL, type anti-pa
 - [GitHub Actions Integration](github-actions) -- the GitHub Action for PR review comments, and SARIF upload to Code Scanning
 - [Liquibase Support](liquibase) -- bridge JAR configuration
 - [Security Model](security) -- what linting runs and reads, what is trusted, and how to lint pull requests from forks
+- [Upgrading to 3.0](upgrading-to-3) -- what breaks when you come from 2.x, and what to change
 - [GitHub Repository](https://github.com/robert-sjoblom/pg-migration-lint)
 
 ## Installation
