@@ -218,7 +218,7 @@ public class LiquibaseBridge {
     }
 
     /** Thrown for the class an includeAll names as its filter; its message is one line. */
-    static final class FilterClassNotLoadedException extends ClassNotFoundException {
+    static final class FilterClassNotLoadedException extends Exception {
         FilterClassNotLoadedException(String className) {
             super("the bridge does not load the class '" + className + "' that an includeAll"
                 + " names as its filter; the bridge does not read a changelog that names one");
@@ -350,17 +350,23 @@ public class LiquibaseBridge {
      * - no change is told to execute;
      * - Liquibase's customChange, which constructs the class the changelog
      *   names while it is parsed, is replaced by CustomChangeNotLoaded;
-     * - the thread's context class loader, by which Liquibase loads the
-     *   class an includeAll names as its filter or resourceComparator, loads
-     *   no class. Liquibase's own classes come from the loader in the Scope.
+     * - Liquibase's XML, YAML and JSON parsers are replaced by
+     *   ParsersThatLoadNoClass, which take the class an includeAll names as
+     *   its filter or resourceComparator out of the changelog;
+     * - the thread's context class loader loads no class. Liquibase's own
+     *   classes come from the loader in the Scope.
+     *
+     * It also lets an XML changelog name the schema of a later Liquibase
+     * (SchemasOfLaterLiquibase).
      *
      * These are not layers over one another. Only the command of an
      * executeCommand is stopped more than once: by the setting here, by the
      * logging executor (generateSqlAsUpdateSqlDoes) and by isNeverRun, each
      * enough alone. The class of a customChange is kept from being
      * constructed by the stand-in alone, the class of an includeAll by the
-     * class loader alone, and the class of a `text!{class}` value by
-     * RefusingChangeLogParameters alone.
+     * parsers alone (Liquibase 4 loads it with Class.forName, which does not
+     * ask the context class loader), and the class of a `text!{class}` value
+     * by RefusingChangeLogParameters alone.
      */
     static <T> T withNothingRun(Scope.ScopedRunnerWithReturn<T> work) throws Exception {
         Thread thread = Thread.currentThread();
@@ -369,6 +375,8 @@ public class LiquibaseBridge {
         settings.put(GlobalConfiguration.SECURE_PARSING.getKey(), Boolean.TRUE);
         settings.put(Change.SHOULD_EXECUTE, Boolean.FALSE);
         settings.put(Scope.Attr.classLoader.name(), Scope.getCurrentScope().getClassLoader());
+        settings.put(Scope.Attr.resourceAccessor.name(),
+            new SchemasOfLaterLiquibase(Scope.getCurrentScope().getResourceAccessor()));
         thread.setContextClassLoader(new ResourcesOnly(classLoader));
         try {
             return Scope.child(settings, () -> {
@@ -376,6 +384,7 @@ public class LiquibaseBridge {
                     Scope.getCurrentScope().getSingleton(ChangeFactory.class);
                 changeFactory.unregister(CustomChangeNotLoaded.NAME);
                 changeFactory.register(new CustomChangeNotLoaded());
+                ParsersThatLoadNoClass.register();
                 return work.run();
             });
         } finally {
@@ -394,28 +403,8 @@ public class LiquibaseBridge {
 
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (isAskedBy("determineResourceComparator")) {
-                System.err.println("Warning: the bridge does not load the class '" + name
-                    + "' that an includeAll names as its resourceComparator; the files are"
-                    + " read in Liquibase's standard order");
-            } else if (isAskedBy("handleIncludeAll")) {
-                throw new FilterClassNotLoadedException(name);
-            }
             throw new ClassNotFoundException(
                 name + " (the bridge loads no class that a changelog names)");
-        }
-
-        /**
-         * Whether the named method of DatabaseChangeLog is what asks for the
-         * class: the innermost of its methods on the stack, as the files of
-         * an includeAll are parsed under handleIncludeAll too.
-         */
-        private static boolean isAskedBy(String methodOfDatabaseChangeLog) {
-            return StackWalker.getInstance().walk(frames -> frames
-                .filter(frame -> DatabaseChangeLog.class.getName().equals(frame.getClassName()))
-                .findFirst()
-                .map(frame -> methodOfDatabaseChangeLog.equals(frame.getMethodName()))
-                .orElse(false));
         }
     }
 

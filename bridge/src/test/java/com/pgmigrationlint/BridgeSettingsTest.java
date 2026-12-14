@@ -8,15 +8,20 @@ import liquibase.database.Database;
 import liquibase.executor.Executor;
 import liquibase.executor.ExecutorService;
 import liquibase.executor.LoggingExecutor;
+import liquibase.parser.ChangeLogParser;
+import liquibase.parser.ChangeLogParserFactory;
 import liquibase.resource.DirectoryResourceAccessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The settings the bridge works under cannot be loosened from outside it. */
@@ -62,5 +67,51 @@ class BridgeSettingsTest {
                 .create("customChange"));
 
         assertEquals(CustomChangeNotLoaded.class, customChange.getClass());
+    }
+
+    private static Class<?> parserOf(String changelog) throws Exception {
+        ChangeLogParser parser = LiquibaseBridge.withNothingRun(
+            () -> ChangeLogParserFactory.getInstance().getParser(changelog, null));
+        return parser.getClass();
+    }
+
+    @Test
+    void xmlYamlAndJsonChangelogsAreParsedByTheParsersThatLoadNoClassOfAnIncludeAll()
+            throws Exception {
+        assertEquals(ParsersThatLoadNoClass.Xml.class, parserOf("changelog.xml"));
+        assertEquals(ParsersThatLoadNoClass.Yaml.class, parserOf("changelog.yaml"));
+        assertEquals(ParsersThatLoadNoClass.Yaml.class, parserOf("changelog.yml"));
+        assertEquals(ParsersThatLoadNoClass.Json.class, parserOf("changelog.json"));
+    }
+
+    @Test
+    void noParserOfLiquibaseThatLoadsTheClassOfAnIncludeAllIsLeftRegistered() throws Exception {
+        List<String> parsers = LiquibaseBridge.withNothingRun(
+            () -> ChangeLogParserFactory.getInstance().getParsers().stream()
+                .map(parser -> parser.getClass().getName())
+                .sorted()
+                .toList());
+
+        assertEquals(
+            List.of(
+                "com.pgmigrationlint.ParsersThatLoadNoClass$Json",
+                "com.pgmigrationlint.ParsersThatLoadNoClass$Xml",
+                "com.pgmigrationlint.ParsersThatLoadNoClass$Yaml",
+                "liquibase.parser.core.formattedsql.FormattedSqlChangeLogParser",
+                "liquibase.parser.core.sql.SqlChangeLogParser"),
+            parsers);
+    }
+
+    @Test
+    void contextClassLoaderLoadsNoClassAndStillServesResources() throws Exception {
+        ClassLoader contextClassLoader = LiquibaseBridge.withNothingRun(
+            () -> Thread.currentThread().getContextClassLoader());
+
+        assertThrows(ClassNotFoundException.class,
+            () -> contextClassLoader.loadClass(ConstructionRecorder.class.getName()));
+        assertThrows(ClassNotFoundException.class,
+            () -> Class.forName("java.lang.String", true, contextClassLoader));
+        assertNotNull(contextClassLoader.getResource(
+            "www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd"));
     }
 }

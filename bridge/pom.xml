@@ -20,11 +20,28 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <liquibase.version>5.0.1</liquibase.version>
+        <liquibase.version>4.33.0</liquibase.version>
         <gson.version>2.15.0</gson.version>
+        <commons-lang3.version>3.19.0</commons-lang3.version>
     </properties>
 
+    <!-- Libraries that only liquibase-core pulls in, held to a version later
+         than the one it asks for because that one has a published advisory.
+         commons-lang3: Liquibase 4.33.0 asks for 3.17.0 (CVE-2025-48924,
+         fixed in 3.18.0). -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-lang3</artifactId>
+                <version>${commons-lang3.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
+        <!-- The 4.x line, which is under the Apache License 2.0. Liquibase 5
+             is under the Functional Source License and is not bundled. -->
         <dependency>
             <groupId>org.liquibase</groupId>
             <artifactId>liquibase-core</artifactId>

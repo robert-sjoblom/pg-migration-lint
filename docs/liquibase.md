@@ -83,12 +83,27 @@ Limitation: an include written with a `classpath:` prefix (`file: classpath:db/c
 
 The tool uses a two-tier approach for Liquibase XML processing (JRE required):
 
-1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Requires a JRE. Where the JAR comes from depends on how you run the linter:
+1. **Bridge JAR (preferred)** -- A small Java CLI that embeds Liquibase to extract exact changeset-to-SQL-to-line mappings. Requires a JRE. It bundles Liquibase 4.33.0, see [The Liquibase in the bridge](#the-liquibase-in-the-bridge). Where the JAR comes from depends on how you run the linter:
 
    - **With the GitHub Action**, set its `bridge: true` input. The action installs the JAR of the same release as the binary, verified against its SHA-256, and the linter uses it. The workflow has no download step and the config file needs no `bridge_jar_path`. See [Liquibase changelogs](github-actions#liquibase-changelogs).
    - **Anywhere else**, download `liquibase-bridge.jar` from the [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) your binary came from and place it at the configured `bridge_jar_path`. From v3.0.0 on a release also has `liquibase-bridge.jar.sha256`: run `sha256sum -c liquibase-bridge.jar.sha256` next to the JAR to check the download.
 
 2. **`liquibase update-sql` (secondary)** -- If the bridge JAR is unavailable but the Liquibase binary is on the PATH, the tool invokes `liquibase update-sql` for less structured but functional output.
+
+## The Liquibase in the bridge
+
+The bridge JAR bundles Liquibase 4.33.0 and reads your changelogs as that version does, whatever version of Liquibase applies them to your databases. 4.33.0 is the last release under the Apache License 2.0; Liquibase 5.0 and later are under the Functional Source License, and the JAR does not contain them. The other libraries in the JAR are the ones Liquibase 4.33.0 needs and Gson, all under the Apache License 2.0 except `jaxb-api`, which is under CDDL 1.1 or GPL 2 with the Classpath Exception.
+
+Changelogs written for Liquibase 5 are read with these limits:
+
+- **An XML changelog that names a later schema**, such as `dbchangelog-5.0.xsd`, is checked against the schema of 4.33.0. The bridge prints `Warning: a changelog names the schema dbchangelog-5.0.xsd, which the Liquibase in the bridge (4.33.0) does not have; the changelog is checked against the schema of that Liquibase`. `dbchangelog-latest.xsd` is the schema of 4.33.0 too, without a warning.
+- **An element or attribute only the 5.0 schema has**, such as `failOnError` on `modifyChangeSets`, fails the bridge with the XML parser's error. YAML and JSON changelogs have no schema, and `failOnError` is accepted there.
+- **A formatted SQL changelog with a second `--liquibase formatted sql` line** fails with `Duplicate formatted SQL header at line <n>`. Liquibase 5 reads that line as a comment.
+- **`logicalFilePath:` on the `--liquibase formatted sql` line** is honoured, as it is on a `--changeset` line. The changesets of the file are reported under that path, with their findings on line 1, and when you change such a file it is not linted: the linter prints the warning that no changeset was loaded from it (see the [notes](#notes)). Liquibase 5.0.1 ignored the attribute on that line.
+- **The formatted SQL directives of Liquibase 5** (`--include file:`, `--includeAll`, `--tagDatabase:`, `--rollbackSqlFile`) are plain comments to 4.33.0. The files they name are not read and not linted, and nothing is printed about it. Include such files from an XML, YAML or JSON changelog to have them linted.
+- **An unknown change in another XML namespace** that has no attributes and no children, such as `<ext:foo/>`, is passed over without a message. Liquibase 5 fails with `Unknown change type`.
+
+`liquibase update-sql` runs the Liquibase CLI you have installed, in its version.
 
 ## Which JAR is used
 
@@ -120,7 +135,7 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
 
 - **`output`** prints nothing.
 - **Preconditions** (`sqlCheck`, `customPrecondition` and the others) are read and never evaluated. Every changeset is linted, whatever its preconditions say.
-- **`includeAll`** with a `resourceComparator` reads the files in Liquibase's standard order: the class is not loaded, and the bridge prints `Warning: the bridge does not load the class '<class>' that an includeAll names as its resourceComparator; the files are read in Liquibase's standard order`. With a `filter` the run fails, as the bridge cannot apply the filter: `Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
+- **`includeAll`** with a `resourceComparator` reads the files in Liquibase's standard order: the class is not loaded, and the bridge prints `Warning: the bridge does not load the class '<class>' that an includeAll names as its resourceComparator; the files are read in Liquibase's standard order`. In an XML changelog both messages name the class as the file writes it, a `${...}` not filled in. With a `filter` (or `resourceFilter`) the run fails, as the bridge cannot apply the filter: `Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
 - **A value of the form `text!{some.Class}`** anywhere in an XML, YAML or JSON changelog fails the run. Liquibase would construct an object of that class from such a value; the form belongs to its snapshot files, and a changelog has no use for it. The error names the file and the value:
 
   ```text
@@ -375,7 +390,7 @@ With `liquibase update-sql` the lines of findings are counted from each changese
 
 > **Note:** Rollback SQL is never linted. Both strategies read only the SQL a changeset runs on `update`: the contents of `<rollback>` blocks, and the rollback Liquibase derives for changes like `createTable`, never reach the linter or its schema model. The filename rule that makes the SQL loader ignore down migrations (`.down.sql`) is not applied to Liquibase changelogs or to the files they include.
 
-> **Note:** A changed changelog that no changeset was loaded from is not linted. When such a file exists, lies under the master changelog's directory and holds a changeset, the linter prints `Warning: changed file '...' is under the changelog directory but no changeset was loaded from it` on stderr. The usual causes are a new changelog file that no changelog includes yet, and a `logicalFilePath` that makes Liquibase record the changesets under a path other than the file's. A changelog that only includes other files gets no warning.
+> **Note:** A changed changelog that no changeset was loaded from is not linted. When such a file exists, lies under the master changelog's directory and holds a changeset, the linter prints `Warning: changed file '...' is under the changelog directory but no changeset was loaded from it` on stderr. The usual causes are a new changelog file that no changelog includes yet, and a `logicalFilePath` that makes Liquibase record the changesets under a path other than the file's: on `databaseChangeLog`, on a changeset, or on the `--liquibase formatted sql` line of a formatted SQL changelog. A changelog that only includes other files gets no warning.
 
 > **Note:** With `strategy = "auto"`, when both the bridge JAR and `update-sql` fail, the error lists what each of them reported, with a loader's output indented under its name. The hint to check the JRE, `bridge_jar_path` and `binary_path` is printed only when neither `java` nor `liquibase` could be run; once one of them ran, what it reported is the cause.
 

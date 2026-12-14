@@ -24,13 +24,14 @@ updates:
       prefix: "ci"
 
   # The bridge JAR. Watched: the dependencies and the plugins that
-  # bridge/pom.xml itself declares. Not watched: every library that only
-  # liquibase-core pulls in (SnakeYAML, opencsv, the Apache Commons libraries
-  # and others), although the JAR bundles them: Dependabot reads the POM and
-  # does not run Maven.
+  # bridge/pom.xml itself declares, among them the libraries it holds to a
+  # version in dependencyManagement (commons-lang3). Not watched: every other
+  # library that only liquibase-core pulls in (SnakeYAML, opencsv, the other
+  # Apache Commons libraries, jaxb-api), although the JAR bundles them:
+  # Dependabot reads the POM and does not run Maven.
   # Liquibase 5 and later are ignored, because 5.0 left the Apache-2.0
-  # licence and the bridge is to bundle the 4.x line. The ignore holds back
-  # security updates to a Liquibase 5 version as well.
+  # licence and the bridge bundles the 4.x line, now Liquibase 4.33.0. The
+  # ignore holds back security updates to a Liquibase 5 version as well.
   - package-ecosystem: maven
     directory: /bridge
     schedule:
