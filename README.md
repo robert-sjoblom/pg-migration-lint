@@ -576,6 +576,8 @@ When `--changed-files` is omitted, all migration files are linted. A changed fil
 
 Without `--format` and without `[output] formats` in the config file, the findings are printed on stdout as text and no report file is written. `--format sarif`, or `"sarif"` in `[output] formats`, writes `findings.sarif` to `[output] dir` and prints `pg-migration-lint: wrote <path>` on stderr. The counts (`linted N of M migration file(s)`, `N finding(s)`) and all warnings go to stderr, so stdout holds nothing but the findings.
 
+Names, file names and SQL from the migrations are printed as text only. A control character in one is written as its escape sequence (`\u{1b}` for an escape character, `\n` for a line break), so a migration cannot recolour or hide lines of a terminal or a CI log, and no line of the output can be a GitHub Actions workflow command (`::error::`) that the linter did not mean. In pull request comments such text is escaped so that it renders as it is written, not as Markdown. With Liquibase, every line the bridge printed is shown after `[bridge] `, so it cannot pass for a line of the linter. Output for ordinary names is unchanged.
+
 When `--format` is provided, it overrides the `[output].formats` setting from the config file with a single format. To produce multiple formats in one run, use the config file.
 
 `[output] formats` and `--format` apply to the plain lint run only. `github-review` has no `--format` and does not act on `[output] formats`: it always writes the SARIF report to `[output] dir`, names it on stderr with the same `wrote` line, and prints no text report, as its findings go to the pull request.

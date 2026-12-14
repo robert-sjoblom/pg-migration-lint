@@ -23,8 +23,9 @@ pub mod filter;
 
 use anyhow::Context;
 use pg_migration_lint::config::FailOn;
+use pg_migration_lint::neutralise::{on_one_line, terminal, workflow_command};
 use pg_migration_lint::output::{Reporter, SarifReporter, report_written_notice};
-use pg_migration_lint::{Config, Finding};
+use pg_migration_lint::{Config, Finding, stderr_line};
 
 use crate::GithubReviewArgs;
 
@@ -245,7 +246,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         &paths,
     )?;
     if let Some(warning) = &run_scope.warning {
-        eprintln!("{warning}");
+        stderr_line!("{warning}");
     }
     let comment_scope = run_scope.scope;
 
@@ -271,7 +272,17 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let history = crate::load_migrations(&config)?;
     let (mut all_findings, unmatched_files) =
         crate::lint_history_listing_unmatched_files(history, &config, Some(&changed_files));
-    write_unmatched_file_annotations(&unmatched_files, &mut std::io::stdout());
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only workflow commands are written here: their path, title and message go through neutralise::workflow_command, and the rest is fixed text and line numbers"
+    )]
+    let mut annotations = std::io::stdout();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "post_review_and_conclude writes the finding lines and the cannot-post warning through neutralise::terminal; its four status lines hold fixed text, the pull request number and counts only"
+    )]
+    let mut log = std::io::stderr();
+    write_unmatched_file_annotations(&unmatched_files, &mut annotations);
 
     // Must route findings against `hunks` before `crate::normalize_report_paths`
     // runs below -- `hunks`' keys are never stripped.
@@ -284,7 +295,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     crate::normalize_report_paths(&mut all_findings, &config);
     write_sarif_report(&all_findings, &config)?;
 
-    eprintln!(
+    stderr_line!(
         "github-review: PR #{} ({owner}/{repo}), comment scope '{}' -- {} changed file(s), \
           {} finding(s) ({} inline-eligible, {} summary-only); severities: {} error, \
           {} warning, {} note; rules: [{}]",
@@ -327,8 +338,8 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         },
         fail_on,
         &mut ReviewStreams {
-            log: &mut std::io::stderr(),
-            annotations: &mut std::io::stdout(),
+            log: &mut log,
+            annotations: &mut annotations,
         },
         write_outputs,
     )
@@ -387,7 +398,7 @@ async fn post_review_and_conclude(
     write_outputs: impl FnOnce(i32, usize) -> anyhow::Result<()>,
 ) -> anyhow::Result<i32> {
     for line in routing_log_lines(findings.inline, findings.summary) {
-        let _ = writeln!(streams.log, "{line}");
+        let _ = writeln!(streams.log, "{}", terminal::line(&line));
     }
 
     let posted = comments::post_comments(
@@ -443,8 +454,7 @@ async fn post_review_and_conclude(
                     written.inline_removed,
                 )
             };
-            let _ = writeln!(
-                streams.log,
+            let warning = format!(
                 "Warning: {}.\n\
                  Warning: {what_was_posted}. Its {} finding(s) are the \
                  [inline] and [summary] lines above and annotations on this workflow run; \
@@ -457,6 +467,7 @@ async fn post_review_and_conclude(
                 findings.all.len(),
                 single_line(&format!("{:#}", failure.error)),
             );
+            let _ = writeln!(streams.log, "{}", terminal::lines(&warning));
             for annotation in
                 workflow_annotations(findings.inline, findings.summary, findings.paths)
             {
@@ -497,6 +508,11 @@ fn workflow_annotations(
     inline_annotations.chain(summary_annotations).collect()
 }
 
+/// The annotation of one finding. Its message is one line, as everywhere
+/// else: a line break in it, which only a name from a migration can bring,
+/// is written `\n`. Encoded as `%0A` the runner would show it as a line
+/// break, and the next line of the annotation would start with text of the
+/// migration.
 fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> String {
     let command = match pg_migration_lint::output::sarif_level(&finding.severity) {
         "note" => "notice",
@@ -508,17 +524,11 @@ fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> Stri
             .unwrap_or_default();
     format!(
         "::{command} file={},line={},endLine={},title={}::{}",
-        escape_workflow_command(path, WorkflowCommandPart::Property),
+        workflow_command::property(path),
         finding.start_line,
         finding.end_line,
-        escape_workflow_command(
-            &format!("pg-migration-lint {}", finding.rule_id),
-            WorkflowCommandPart::Property
-        ),
-        escape_workflow_command(
-            &format!("{}{other_lines}", finding.message),
-            WorkflowCommandPart::Message
-        ),
+        workflow_command::property(&format!("pg-migration-lint {}", finding.rule_id)),
+        workflow_command::message(&on_one_line(&format!("{}{other_lines}", finding.message))),
     )
 }
 
@@ -549,12 +559,12 @@ fn write_unmatched_file_annotations(
 ///
 /// A control character in the file's path is written as in the message
 /// (`\u{1b}`), but for the carriage return and line feed, which
-/// [`escape_workflow_command`] percent-encodes.
+/// [`workflow_command`] percent-encodes.
 fn unmatched_file_annotations(
     unmatched_files: &[crate::changed_files::UnmatchedChangedFile],
 ) -> Vec<String> {
     const TITLE: &str = "pg-migration-lint: file not linted";
-    let title = escape_workflow_command(TITLE, WorkflowCommandPart::Property);
+    let title = workflow_command::property(TITLE);
     let annotated = if unmatched_files.len() > MAX_UNMATCHED_FILE_ANNOTATIONS {
         MAX_UNMATCHED_FILE_ANNOTATIONS - 1
     } else {
@@ -565,14 +575,8 @@ fn unmatched_file_annotations(
     let of_each_file = annotated.iter().map(|unmatched| {
         format!(
             "::warning file={},title={title}::{}",
-            escape_workflow_command(
-                &crate::changed_files::control_characters_escaped(
-                    &github_path(unmatched.file()),
-                    &['\r', '\n']
-                ),
-                WorkflowCommandPart::Property
-            ),
-            escape_workflow_command(unmatched.message(), WorkflowCommandPart::Message),
+            workflow_command::property(&github_path(unmatched.file())),
+            workflow_command::message(unmatched.message()),
         )
     });
     let of_the_others = (!others.is_empty()).then(|| {
@@ -585,29 +589,6 @@ fn unmatched_file_annotations(
     of_each_file.chain(of_the_others).collect()
 }
 
-/// The part of a workflow command a text is written into, which decides
-/// what [`escape_workflow_command`] escapes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkflowCommandPart {
-    /// A `key=value` property value, such as `file` or `title`.
-    Property,
-    /// The message after the closing `::`.
-    Message,
-}
-
-/// Escapes `text` for a GitHub workflow command: `%`, `\r` and `\n`
-/// everywhere, and in a property value also `:` and `,`, which end it.
-fn escape_workflow_command(text: &str, part: WorkflowCommandPart) -> String {
-    let escaped = text
-        .replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A");
-    match part {
-        WorkflowCommandPart::Message => escaped,
-        WorkflowCommandPart::Property => escaped.replace(':', "%3A").replace(',', "%2C"),
-    }
-}
-
 /// Writes the SARIF report to `[output] dir`, for consumers that upload it
 /// to GitHub Code Scanning, and names the file on stderr. It is written on
 /// every run: `[output] formats` applies to the plain lint run only, and the
@@ -617,7 +598,7 @@ fn write_sarif_report(findings: &[Finding], config: &Config) -> anyhow::Result<(
         .emit(findings, &config.output.dir)
         .context("Failed to write SARIF report")?;
     if let Some(path) = written {
-        eprintln!("{}", report_written_notice(&path));
+        stderr_line!("{}", report_written_notice(&path));
     }
     Ok(())
 }
@@ -1105,7 +1086,7 @@ mod tests {
     #[test]
     fn workflow_command_message_escapes_percent_and_line_breaks_only() {
         assert_eq!(
-            escape_workflow_command("50% of rows: a, b\r\nnext", WorkflowCommandPart::Message),
+            workflow_command::message("50% of rows: a, b\r\nnext"),
             "50%25 of rows: a, b%0D%0Anext"
         );
     }
@@ -1113,7 +1094,7 @@ mod tests {
     #[test]
     fn workflow_command_property_also_escapes_colons_and_commas() {
         assert_eq!(
-            escape_workflow_command("db/a,b:c%.sql\n", WorkflowCommandPart::Property),
+            workflow_command::property("db/a,b:c%.sql\n"),
             "db/a%2Cb%3Ac%25.sql%0A"
         );
     }
@@ -1285,9 +1266,9 @@ mod tests {
 
     #[test]
     fn workflow_command_escaping_leaves_plain_text_alone() {
-        for part in [WorkflowCommandPart::Message, WorkflowCommandPart::Property] {
+        for encoded in [workflow_command::message, workflow_command::property] {
             assert_eq!(
-                escape_workflow_command("db/migrations/V1__init.sql", part),
+                encoded("db/migrations/V1__init.sql"),
                 "db/migrations/V1__init.sql"
             );
         }
@@ -1390,14 +1371,14 @@ mod tests {
             RuleId::Pgm001,
             Severity::Critical,
             "db/a,b.sql",
-            "100% of 'orders': locked\nsecond line",
+            "100% of 'orders': locked\n::warning::second line",
         ))];
 
         assert_eq!(
             workflow_annotations(&[], &summary, &paths),
             [
                 "::error file=db/a%2Cb.sql,line=3,endLine=4,title=pg-migration-lint PGM001::\
-                 100%25 of 'orders': locked%0Asecond line"
+                 100%25 of 'orders': locked\\n::warning::second line"
             ]
         );
     }

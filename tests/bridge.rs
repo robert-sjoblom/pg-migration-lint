@@ -1231,7 +1231,7 @@ databaseChangeLog:
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.lines().any(|line| line
-                == "Warning: Skipped change 'loadData' of changeset 'reload-and-index-countries' \
+                == "[bridge] Warning: Skipped change 'loadData' of changeset 'reload-and-index-countries' \
                     (001-regions.yaml): the bridge does not read the file data/countries.csv, \
                     so the SQL of the change is not known"),
             "{stderr}"
@@ -1694,7 +1694,7 @@ databaseChangeLog:
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.lines().any(|line| line
-                == "Warning: Skipped change 'executeCommand' of changeset \
+                == "[bridge] Warning: Skipped change 'executeCommand' of changeset \
                     'create-orders-and-run-a-command' (master.yaml): the bridge does not run \
                     commands or custom code of a changelog; the change has no SQL"),
             "{stderr}"
@@ -1761,8 +1761,8 @@ databaseChangeLog:
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains(&format!(
-                "The Liquibase bridge refused the changelog ./changelog/master.xml: \
-                 Error processing changelog: {refusal}"
+                "The Liquibase bridge refused the changelog ./changelog/master.xml:\n\
+                 [bridge] Error processing changelog: {refusal}"
             )),
             "{stderr}"
         );
@@ -1935,7 +1935,7 @@ databaseChangeLog:
         written.extend(
             String::from_utf8_lossy(&output.stderr)
                 .lines()
-                .filter(|line| !line.starts_with("Picked up JAVA_TOOL_OPTIONS:"))
+                .filter(|line| !line.starts_with("[bridge] Picked up JAVA_TOOL_OPTIONS:"))
                 .map(|line| format!("{line}\n")),
         );
         if let Ok(reports) = std::fs::read_dir(repo.join("reports")) {
@@ -1988,8 +1988,8 @@ databaseChangeLog:
         assert_eq!(
             warnings,
             [
-                "Warning: the changelog reads ${pgml.test.signing.key}, which was not filled \
-                 in: the bridge fills in no Java system property. Define \
+                "[bridge] Warning: the changelog reads ${pgml.test.signing.key}, which was not \
+                 filled in: the bridge fills in no Java system property. Define \
                  'pgml.test.signing.key' as a property of the changelog",
                 "Warning: changeset 'create-${JAVA_TOOL_OPTIONS}-${PGML_TEST_DEPLOY_TOKEN}' \
                  (./changelog/master.xml) holds ${PGML_TEST_DEPLOY_TOKEN}, which was not filled \

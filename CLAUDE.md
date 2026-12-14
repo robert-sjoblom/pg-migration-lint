@@ -322,6 +322,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 ## Important Constraints
 
 - No `unwrap()` or `expect()` in library code - use `thiserror` for error handling
+- Names, file names, SQL and bridge output come from the pull request's author. Write them only through `src/neutralise.rs`: `stderr_line!` (one message, one line), `stderr_lines!` / `stdout_lines!` (text whose line breaks are ours), `markdown::text` / `markdown::code_span` in comment bodies, `workflow_command::message` / `property` in annotations, `sarif::message_text`. Clippy enforces part of this: `println!`/`eprintln!` are denied in the library and the binary, and `std::io::stdout()`/`std::io::stderr()` are disallowed everywhere (`clippy.toml`) but at the sites with an `#[allow]` and a reason. It does not check that a comment body, an annotation or a SARIF message used its sink's function, nor that a value with a line break was put on one line before going into text that keeps line breaks; that is on you and the sink tests. Never neutralise a finding's message before it is grouped or hashed
 - All public functions require doc comments
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `is_prefix()`)
 - `pg_query` uses libpg_query bindings - use the pg_query_spike.rs test file to figure out the AST.

@@ -119,7 +119,7 @@ pub enum Refusal {
 pub enum ReadError {
     /// The rules refused the file. The message is one line that names the
     /// path as it was given and the reason.
-    #[error("refused to read '{}': {reason}", .path.display())]
+    #[error("refused to read '{}': {reason}", crate::neutralise::path_on_one_line(.path))]
     Refused {
         /// The path as it was given.
         path: PathBuf,

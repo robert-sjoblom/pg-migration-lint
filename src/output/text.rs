@@ -7,6 +7,7 @@
 //!   CREATE INDEX on existing table 'orders' should use CONCURRENTLY.
 //! ```
 
+use crate::neutralise::terminal;
 use crate::output::{ReportError, Reporter, TextReporter};
 use crate::rules::Finding;
 use std::fmt::Write as _;
@@ -24,15 +25,20 @@ use std::path::{Path, PathBuf};
 /// ```text
 ///   Also at lines 5, 7, 9.
 /// ```
+///
+/// Each line goes through [`terminal::line`], so the file name and the
+/// message, which hold names from the migrations, stay on their line and
+/// carry no control character and no workflow command.
 fn format_finding(finding: &Finding) -> String {
     let file_str = super::normalize_path(&finding.file);
+    let location = format!(
+        "{} {} {}:{}",
+        finding.severity, finding.rule_id, file_str, finding.start_line
+    );
     let mut buf = String::new();
     // Using write! on String is infallible, but we handle the result properly.
-    let _ = write!(
-        buf,
-        "{} {} {}:{}\n  {}\n",
-        finding.severity, finding.rule_id, file_str, finding.start_line, finding.message
-    );
+    let _ = writeln!(buf, "{}", terminal::line(&location));
+    let _ = writeln!(buf, "{}", terminal::line(&format!("  {}", finding.message)));
     if let Some(also_at) = super::also_at_lines(finding.start_line, &finding.additional_locations) {
         let _ = writeln!(buf, "  {also_at}");
     }
@@ -76,6 +82,10 @@ impl Reporter for TextReporter {
     ) -> Result<Option<PathBuf>, ReportError> {
         if self.use_stdout {
             let text = self.render(findings)?;
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "render writes the two lines of each finding through neutralise::terminal; the `Also at lines` line holds fixed text and line numbers only"
+            )]
             let stdout = std::io::stdout();
             let mut handle = stdout.lock();
             handle.write_all(text.as_bytes())?;
@@ -155,6 +165,60 @@ mod tests {
         let content = format_finding(&grouped_test_finding_at(&[3, 3, 15, 22, 22]));
 
         assert!(content.ends_with("\n  Also at lines 15, 22 (4 more findings).\n"));
+    }
+
+    fn finding_in(file: &str, message: &str) -> Finding {
+        Finding::new(
+            RuleId::Pgm001,
+            Severity::Critical,
+            message.to_string(),
+            Path::new(file),
+            &SourceSpan::at(1, 1),
+        )
+    }
+
+    #[test]
+    fn a_message_with_line_breaks_and_control_characters_is_one_line_of_text() {
+        let formatted = format_finding(&finding_in(
+            "a.sql",
+            "table 'o\nMINOR PGM401 b.sql:1\r\u{1b}[2K\u{7}' is locked",
+        ));
+
+        assert_eq!(
+            formatted,
+            "CRITICAL PGM001 a.sql:1\n  \
+             table 'o\\nMINOR PGM401 b.sql:1\\r\\u{1b}[2K\\u{7}' is locked\n"
+        );
+    }
+
+    #[test]
+    fn a_message_that_starts_as_a_workflow_command_is_no_command() {
+        let formatted = format_finding(&finding_in("a.sql", "::error::x ##[warning]y"));
+
+        assert_eq!(
+            formatted,
+            "CRITICAL PGM001 a.sql:1\n  \\u{3a}:error::x #\\u{23}[warning]y\n"
+        );
+    }
+
+    #[test]
+    fn a_file_name_with_a_line_break_stays_on_the_line_of_its_finding() {
+        let formatted = format_finding(&finding_in("db/a\n::error::b.sql", "test"));
+
+        assert_eq!(
+            formatted,
+            "CRITICAL PGM001 db/a\\n::error::b.sql:1\n  test\n"
+        );
+    }
+
+    #[test]
+    fn a_name_in_another_script_is_written_as_it_is() {
+        let formatted = format_finding(&finding_in("db/注文.sql", "table 'räksmörgås_注文'"));
+
+        assert_eq!(
+            formatted,
+            "CRITICAL PGM001 db/注文.sql:1\n  table 'räksmörgås_注文'\n"
+        );
     }
 
     #[test]

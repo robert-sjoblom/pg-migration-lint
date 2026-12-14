@@ -179,15 +179,7 @@ fn why_not_filled_in(variable: &str) -> String {
 /// escape sequence (`\n`, `\u{2028}`), as the warning for a changed file
 /// that matched no migration writes them.
 fn on_one_line(text: &str) -> String {
-    text.chars()
-        .flat_map(|character| {
-            let breaks_or_controls =
-                character.is_control() || matches!(character, '\u{2028}' | '\u{2029}');
-            let escaped =
-                breaks_or_controls.then(|| character.escape_default().collect::<Vec<char>>());
-            escaped.unwrap_or_else(|| vec![character])
-        })
-        .collect()
+    crate::neutralise::on_one_line(text)
 }
 
 /// One hint for each variable in `environment_names` that `text` names as
@@ -262,7 +254,7 @@ fn unfilled_variable_warnings(
 /// Prints [`unfilled_variable_warnings`] for the linter's own environment.
 pub(super) fn warn_of_unfilled_variables(units: &[RawMigrationUnit], pass_env: &[String]) {
     for warning in unfilled_variable_warnings(units, &names_of_the_environment(), pass_env) {
-        eprintln!("{warning}");
+        crate::stderr_line!("{warning}");
     }
 }
 

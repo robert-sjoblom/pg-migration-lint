@@ -448,7 +448,9 @@ fn rules_written_in(rules_str: &str, comment_kind: &str) -> Vec<RuleId> {
                 Ok(WrittenRuleId::Existing(rule_id)) => Some(rule_id),
                 Ok(WrittenRuleId::Removed(_)) => None,
                 Err(_) => {
-                    eprintln!("Warning: unknown rule '{rule_id}' in {comment_kind}, ignoring");
+                    crate::stderr_line!(
+                        "Warning: unknown rule '{rule_id}' in {comment_kind}, ignoring"
+                    );
                     None
                 }
             }

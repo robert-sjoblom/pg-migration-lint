@@ -11,6 +11,8 @@
 //! contains it is skipped without a warning, neither linted nor replayed
 //! (<https://github.com/robert-sjoblom/pg-migration-lint/issues/352>).
 
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +48,7 @@ use pg_migration_lint::rules::{Rule, RuleId, WrittenRuleId};
 use pg_migration_lint::rules::{dedup_findings, group_repeated_findings};
 use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
 use pg_migration_lint::{Config, Finding, LintPipeline};
+use pg_migration_lint::{stderr_line, stderr_lines, stdout_lines};
 
 /// Default config file name used when --config is not explicitly provided.
 const DEFAULT_CONFIG_FILE: &str = "pg-migration-lint.toml";
@@ -184,7 +187,7 @@ fn main() {
         let exit_code = match run_github_review(gh_args) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("Error: {}", format!("{err:#}").trim_end());
+                stderr_lines!("Error: {}", format!("{err:#}").trim_end());
                 2
             }
         };
@@ -199,7 +202,7 @@ fn main() {
             // exit 0 is implicit
         }
         Err(err) => {
-            eprintln!("Error: {}", format!("{err:#}").trim_end());
+            stderr_lines!("Error: {}", format!("{err:#}").trim_end());
             std::process::exit(2);
         }
     }
@@ -291,11 +294,11 @@ fn run(args: Args) -> Result<bool> {
             .emit(&all_findings, &config.output.dir)
             .context(format!("Failed to write {} report", format.name()))?;
         if let Some(path) = written {
-            eprintln!("{}", report_written_notice(&path));
+            stderr_line!("{}", report_written_notice(&path));
         }
     }
 
-    eprintln!("pg-migration-lint: {} finding(s)", all_findings.len());
+    stderr_line!("pg-migration-lint: {} finding(s)", all_findings.len());
 
     Ok(fail_on.is_reached_by(&all_findings))
 }
@@ -383,7 +386,7 @@ fn lint_history_listing_unmatched_files(
     changed_files: Option<&[PathBuf]>,
 ) -> (Vec<Finding>, Vec<UnmatchedChangedFile>) {
     let run = lint_history_counting_files(history, config, changed_files);
-    eprintln!("{}", run.linted_files.summary());
+    stderr_line!("{}", run.linted_files.summary());
     (run.findings, run.unmatched_changed_files)
 }
 
@@ -426,7 +429,7 @@ fn lint_history_counting_files(
     let lint_all = changed_files.is_none();
     let working_dir = std::env::current_dir().ok();
     let project_files = config.project_files().unwrap_or_else(|error| {
-        eprintln!("Warning: {error}; no suppression comment is read");
+        stderr_line!("Warning: {error}; no suppression comment is read");
         ProjectFiles::none()
     });
 
@@ -498,7 +501,7 @@ fn lint_history_counting_files(
             let source = match project_files.read_to_string(&unit.source_file) {
                 Ok(s) => s,
                 Err(ReadError::Io(e)) => {
-                    eprintln!(
+                    stderr_line!(
                         "Warning: could not read '{}' for suppression comments: {}",
                         unit.source_file.display(),
                         e
@@ -506,7 +509,7 @@ fn lint_history_counting_files(
                     String::new()
                 }
                 Err(refusal @ ReadError::Refused { .. }) => {
-                    eprintln!("Warning: {refusal}; its suppression comments are not applied");
+                    stderr_line!("Warning: {refusal}; its suppression comments are not applied");
                     String::new()
                 }
             };
@@ -527,7 +530,7 @@ fn lint_history_counting_files(
                 config.output.strip_prefix.as_deref(),
             );
             if let Some(warning) = unit.parse_failure_warning(&displayed_file) {
-                eprintln!("{warning}");
+                stderr_line!("{warning}");
             }
             pipeline.replay(unit);
         }
@@ -546,7 +549,7 @@ fn lint_history_counting_files(
                 &project_files,
             )
         {
-            eprintln!("{}", unmatched.stderr_warning());
+            stderr_line!("{}", unmatched.stderr_warning());
             unmatched_changed_files.push(unmatched);
         }
     }
@@ -556,7 +559,7 @@ fn lint_history_counting_files(
     if !lint_all {
         for (file, count) in &changed_units_per_file {
             if *count >= MULTI_CHANGESET_THRESHOLD {
-                eprintln!(
+                stderr_line!(
                     "Warning: {} changesets from '{}' matched as changed. \
                      If this is a single-file changelog, findings may include \
                      historical changesets. Consider using <include> with one \
@@ -666,7 +669,7 @@ fn load_config(config_path: &Option<PathBuf>) -> Result<pg_migration_lint::Confi
             if default_path.exists() {
                 read_config_file(&default_path)
             } else {
-                eprintln!(
+                stderr_line!(
                     "Warning: Config file {} not found, using defaults",
                     default_path.display()
                 );
@@ -680,7 +683,7 @@ fn read_config_file(path: &PathBuf) -> Result<pg_migration_lint::Config> {
     let config = pg_migration_lint::Config::from_file(path)
         .with_context(|| format!("Failed to load configuration from {}", path.display()))?;
     for removed in &config.rules.removed {
-        eprintln!("{}", removed.warning());
+        stderr_line!("{}", removed.warning());
     }
     Ok(config)
 }
@@ -692,12 +695,12 @@ fn explain_rule(rule_id: &str) -> Result<()> {
         Err(_) => anyhow::bail!("Unknown rule: {}", rule_id),
     };
 
-    println!("Rule: {}", parsed);
-    println!("Severity: {}", parsed.default_severity());
-    println!("Enabled by default: {}", parsed.default_enabled());
-    println!("Description: {}", parsed.description());
-    println!();
-    print!("{}", parsed.explain());
+    stdout_lines!("Rule: {}", parsed);
+    stdout_lines!("Severity: {}", parsed.default_severity());
+    stdout_lines!("Enabled by default: {}", parsed.default_enabled());
+    stdout_lines!("Description: {}", parsed.description());
+    stdout_lines!();
+    pg_migration_lint::neutralise::terminal::write_to_stdout(parsed.explain());
 
     Ok(())
 }
@@ -723,7 +726,7 @@ fn list_rules(filter: RuleListFilter, config: Option<&pg_migration_lint::Config>
         if !included {
             continue;
         }
-        println!(
+        stdout_lines!(
             "{:<6}  {:<8}  {:<8}  {}",
             id.as_str(),
             id.default_severity(),
@@ -772,7 +775,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     match config.migrations.strategy.as_str() {
         "liquibase" => {
-            eprintln!("pg-migration-lint: using liquibase strategy (bridge JAR)");
+            stderr_line!("pg-migration-lint: using liquibase strategy (bridge JAR)");
             let raw_units = load_liquibase_reading(
                 &config.liquibase,
                 &config.migrations.paths,
@@ -788,7 +791,7 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
             Ok(MigrationHistory { units })
         }
         "filename_lexicographic" => {
-            eprintln!("pg-migration-lint: using filename_lexicographic strategy");
+            stderr_line!("pg-migration-lint: using filename_lexicographic strategy");
             let loader = SqlLoader::new(config.migrations.plain_sql_transaction_mode()?)
                 .reading(project_files_of(config)?);
             let history = loader
@@ -822,20 +825,20 @@ fn project_files_of(config: &Config) -> Result<ProjectFiles> {
 /// Returns an error (exit 2) when a migrations path or the bridge JAR is
 /// missing.
 fn print_config_validation(config: &Config) -> Result<bool> {
-    println!("pg-migration-lint: configuration validation");
-    println!("  strategy: {}", config.migrations.strategy);
+    stdout_lines!("pg-migration-lint: configuration validation");
+    stdout_lines!("  strategy: {}", config.migrations.strategy);
     let mut errors = Vec::new();
 
     if config.migrations.paths.is_empty() {
-        println!("  migrations paths: none configured");
+        stdout_lines!("  migrations paths: none configured");
     }
     let needs_changelog_files = config.migrations.strategy == "liquibase";
     for path in &config.migrations.paths {
         if !path.exists() {
-            println!("  migrations path: NOT found ({})", path.display());
+            stdout_lines!("  migrations path: NOT found ({})", path.display());
             errors.push(format!("migrations path not found: {}", path.display()));
         } else if needs_changelog_files && path.is_dir() {
-            println!(
+            stdout_lines!(
                 "  migrations path: NOT a changelog file ({})",
                 path.display()
             );
@@ -844,34 +847,34 @@ fn print_config_validation(config: &Config) -> Result<bool> {
                 path.display()
             ));
         } else {
-            println!("  migrations path: found ({})", path.display());
+            stdout_lines!("  migrations path: found ({})", path.display());
         }
     }
     if needs_changelog_files {
         check_liquibase_search_paths(config, &mut errors);
     }
     if let Err(error) = config.project_files() {
-        println!("  configured paths: NOT accepted as directories to read from");
+        stdout_lines!("  configured paths: NOT accepted as directories to read from");
         errors.push(error.to_string());
     }
 
     if config.migrations.strategy == "liquibase" {
         check_bridge_jar(&config.liquibase, &mut errors);
     } else {
-        println!(
+        stdout_lines!(
             "\n  No Liquibase checks needed for strategy \"{}\".",
             config.migrations.strategy
         );
     }
 
-    println!();
+    stdout_lines!();
     if errors.is_empty() {
-        println!("Validation passed.");
+        stdout_lines!("Validation passed.");
         return Ok(false);
     }
 
     for err in &errors {
-        eprintln!("Error: {err}");
+        stderr_lines!("Error: {err}");
     }
     anyhow::bail!(
         "configuration validation failed with {} error(s)",
@@ -891,9 +894,9 @@ fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
     let mut every_root_is_usable = true;
     for root in search_paths {
         match unusable_search_path(root) {
-            None => println!("  liquibase search path: found ({})", root.display()),
+            None => stdout_lines!("  liquibase search path: found ({})", root.display()),
             Some(message) => {
-                println!("  liquibase search path: NOT usable ({})", root.display());
+                stdout_lines!("  liquibase search path: NOT usable ({})", root.display());
                 errors.push(message);
                 every_root_is_usable = false;
             }
@@ -905,7 +908,7 @@ fn check_liquibase_search_paths(config: &Config, errors: &mut Vec<String>) {
 
     for changelog in config.migrations.paths.iter().filter(|path| path.is_file()) {
         if let Err(LoadError::Config { message }) = locate_changelog(changelog, search_paths) {
-            println!(
+            stdout_lines!(
                 "  migrations path: NOT under a liquibase search path ({})",
                 changelog.display()
             );
@@ -922,10 +925,10 @@ fn check_bridge_jar(lb: &pg_migration_lint::config::LiquibaseConfig, errors: &mu
 
     match lb.bridge_jar_path {
         Some(ref path) if path.exists() => {
-            println!("  bridge JAR: found ({}; {jar_source})", path.display());
+            stdout_lines!("  bridge JAR: found ({}; {jar_source})", path.display());
         }
         Some(ref path) => {
-            println!("  bridge JAR: NOT found ({}; {jar_source})", path.display());
+            stdout_lines!("  bridge JAR: NOT found ({}; {jar_source})", path.display());
             errors.push(format!(
                 "bridge JAR not found: {} ({jar_source}). {}",
                 path.display(),
@@ -933,7 +936,7 @@ fn check_bridge_jar(lb: &pg_migration_lint::config::LiquibaseConfig, errors: &mu
             ));
         }
         None => {
-            println!("  bridge JAR: not configured");
+            stdout_lines!("  bridge JAR: not configured");
             errors.push(format!(
                 "liquibase.bridge_jar_path is not set, and the bridge JAR is the only Liquibase \
                  loader. {HOW_TO_GET_THE_BRIDGE_JAR}"
