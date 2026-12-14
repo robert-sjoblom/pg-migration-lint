@@ -238,14 +238,21 @@ mod bridge {
     }
 
     #[test]
-    fn a_sql_file_change_is_skipped_by_the_bridge_so_its_create_index_without_concurrently_gets_no_finding()
-     {
-        let emitted = load_changesets()
-            .iter()
-            .any(|changeset| changeset.id == "021-index-members-email");
+    fn a_create_index_without_concurrently_in_a_sql_file_is_reported_on_its_line_of_that_file() {
+        let changelogs_of_the_sql_file: Vec<Option<PathBuf>> = load_changesets()
+            .into_iter()
+            .filter(|changeset| changeset.id == "021-index-members-email")
+            .map(|changeset| changeset.changelog_file)
+            .collect();
 
-        assert!(!emitted);
-        assert_eq!(reported("021-index-members-email.xml"), []);
+        assert_eq!(
+            changelogs_of_the_sql_file,
+            [Some(changelog_dir().join("021-index-members-email.xml"))]
+        );
+        assert_eq!(
+            reported("sql/index_members_email.sql"),
+            [(RuleId::Pgm001, 1), (RuleId::Pgm402, 1)]
+        );
     }
 
     #[test]

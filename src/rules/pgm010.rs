@@ -328,6 +328,7 @@ mod tests {
             }],
             source_file: PathBuf::from("migrations/001.sql"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         apply(&mut catalog, &unit);
@@ -390,6 +391,7 @@ mod tests {
             }],
             source_file: PathBuf::from("migrations/001.sql"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         apply(&mut catalog, &unit);

@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - include:
+      file: 001-create-members-and-loans.xml
+  - include:
+      file: 002-index-members.xml
+  - include:
+      file: 003-reports.yaml
+  - include:
+      file: 004-index-loans.xml
+  - include:
+      file: 005-reservations-and-fines.xml

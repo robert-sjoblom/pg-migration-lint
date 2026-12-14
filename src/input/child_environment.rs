@@ -386,6 +386,7 @@ mod tests {
             sql: sql.to_string(),
             source_file: PathBuf::from("db/changelog/001.xml"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }

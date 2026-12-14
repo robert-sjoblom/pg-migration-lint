@@ -35,6 +35,7 @@ use pg_migration_lint::config::{
 };
 use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
+use pg_migration_lint::input::MigrationUnit;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase_reading;
 use pg_migration_lint::input::liquibase_search_paths::{
     locate_changelog, unusable_by_update_sql, unusable_search_path,
@@ -443,25 +444,24 @@ fn lint_history_counting_files(
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
     let migration_files: HashSet<&PathBuf> = units.iter().map(|unit| &unit.source_file).collect();
 
-    for (index, unit) in units.iter().enumerate() {
-        // Determine if this unit is in the changed set.
-        // Try canonicalized comparison first, then fall back to direct and ends_with matching.
-        let is_changed = if lint_all {
-            true
-        } else {
-            // Normalize both the canonicalized and raw forms of
-            // `unit.source_file` the same way `changed_files_set` was built
-            // above -- a leading `./` (e.g. from the default bare-filename
-            // config lookup) must never be the reason a real match is
-            // missed, in either the exact-match or suffix-match branches.
-            let canonical = paths::without_curdir_components(
-                &std::fs::canonicalize(&unit.source_file)
-                    .unwrap_or_else(|_| unit.source_file.clone()),
-            );
-            let raw = paths::without_curdir_components(&unit.source_file);
-            let matching_changed_files: Vec<&PathBuf> = changed_files_set
-                .iter()
-                .filter(|cf| {
+    // Normalize both the canonicalized and raw forms of a unit's file the
+    // same way `changed_files_set` was built above -- a leading `./` (e.g.
+    // from the default bare-filename config lookup) must never be the reason
+    // a real match is missed, in either the exact-match or suffix-match
+    // branches.
+    //
+    // A unit whose SQL is in a file of its own (a Liquibase `sqlFile`) is
+    // changed when that file is, and when the changelog that names it is: a
+    // new changeset may run a file that was there before.
+    let changed_files_matching = |unit: &MigrationUnit| -> Vec<&PathBuf> {
+        std::iter::once(&unit.source_file)
+            .chain(&unit.changelog_file)
+            .flat_map(|file_of_unit| {
+                let canonical = paths::without_curdir_components(
+                    &std::fs::canonicalize(file_of_unit).unwrap_or_else(|_| file_of_unit.clone()),
+                );
+                let raw = paths::without_curdir_components(file_of_unit);
+                changed_files_set.iter().filter(move |cf| {
                     **cf == canonical
                         || **cf == raw
                         // Only allow suffix matching when the shorter path includes a directory
@@ -469,11 +469,24 @@ fn lint_history_counting_files(
                         || (cf.ends_with(&raw) && raw.components().count() > 1)
                         || (raw.ends_with(cf) && cf.components().count() > 1)
                 })
-                .collect();
-            let is_changed = !matching_changed_files.is_empty();
-            matched_changed_files.extend(matching_changed_files);
-            is_changed
-        };
+            })
+            .collect()
+    };
+    let units_in_a_changed_file: Vec<bool> = units
+        .iter()
+        .map(|unit| {
+            lint_all || {
+                let matching_changed_files = changed_files_matching(unit);
+                let is_changed = !matching_changed_files.is_empty();
+                matched_changed_files.extend(matching_changed_files);
+                is_changed
+            }
+        })
+        .collect();
+    let changed_units = changed_with_the_rest_of_their_changeset(&units, &units_in_a_changed_file);
+
+    for (index, unit) in units.iter().enumerate() {
+        let is_changed = changed_units[index];
 
         if is_changed {
             *changed_units_per_file
@@ -567,6 +580,31 @@ fn lint_history_counting_files(
         linted_files,
         unmatched_changed_files,
     }
+}
+
+/// Which units are linted: every unit that is in a changed file
+/// (`in_a_changed_file`, one flag per unit), and every other part of a
+/// Liquibase changeset that has such a unit
+/// ([`MigrationUnit::is_part_of_the_changeset_of`]).
+///
+/// A changeset is one transaction and is edited as a whole, but the bridge
+/// gives it one unit per file its SQL is written in. Were only the part in
+/// the changed SQL file linted, a table the changeset creates in the changelog
+/// would not count as created in the change, and an index the SQL file builds
+/// on it would be reported as one on an existing table.
+fn changed_with_the_rest_of_their_changeset(
+    units: &[MigrationUnit],
+    in_a_changed_file: &[bool],
+) -> Vec<bool> {
+    let mut changed = Vec::with_capacity(units.len());
+    for changeset in units.chunk_by(|unit, next| unit.is_part_of_the_changeset_of(next)) {
+        let flags_of_changeset = changed.len()..changed.len() + changeset.len();
+        let any_part_is_changed = in_a_changed_file
+            .get(flags_of_changeset)
+            .is_some_and(|flags| flags.contains(&true));
+        changed.extend(std::iter::repeat_n(any_part_is_changed, changeset.len()));
+    }
+    changed
 }
 
 /// How many migration files a run linted, out of those it loaded. Files are
@@ -1066,6 +1104,7 @@ mod repeated_findings_tests {
             statements: vec![statement],
             source_file: PathBuf::from(source_file),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
@@ -1143,6 +1182,7 @@ mod repeated_findings_tests {
                     ],
                     source_file: PathBuf::from("V002.sql"),
                     source_line_offset: 1,
+                    changelog_file: None,
                     transaction_mode: TransactionMode::OneTransactionPerFile,
                 },
             ],
@@ -1562,6 +1602,7 @@ mod strip_prefix_hunk_routing_tests {
                 statements: vec![statement],
                 source_file: PathBuf::from(source_file),
                 source_line_offset: 1,
+                changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
             }],
         }
@@ -1605,6 +1646,136 @@ mod strip_prefix_hunk_routing_tests {
             ]
         );
         assert_eq!(run.unmatched_changed_files, []);
+    }
+
+    fn history_of_a_sql_file_named_by_a_changelog() -> MigrationHistory {
+        let mut history =
+            history_of_units_from(&["db/changelog/001-create.xml", "db/changelog/sql/events.sql"]);
+        history.units[1].changelog_file = Some(PathBuf::from("db/changelog/002-events.xml"));
+        history
+    }
+
+    #[rstest::rstest]
+    #[case::the_sql_file("db/changelog/sql/events.sql")]
+    #[case::the_changelog_that_names_it("db/changelog/002-events.xml")]
+    #[case::the_changelog_from_a_directory_above("repo/db/changelog/002-events.xml")]
+    fn a_unit_of_a_sql_file_is_linted_when_that_file_or_its_changelog_is_changed(
+        #[case] changed: &str,
+    ) {
+        let changed_files = vec![PathBuf::from(changed)];
+
+        let run = lint_history_counting_files(
+            history_of_a_sql_file_named_by_a_changelog(),
+            &Config::default(),
+            Some(&changed_files),
+        );
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            ["db/changelog/sql/events.sql"]
+        );
+        assert_eq!(run.unmatched_changed_files, []);
+        assert_eq!(
+            run.linted_files,
+            LintedFiles {
+                linted: 1,
+                loaded: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_unit_of_a_sql_file_is_not_linted_when_another_changelog_is_changed() {
+        let changed_files = vec![PathBuf::from("db/changelog/001-create.xml")];
+
+        let run = lint_history_counting_files(
+            history_of_a_sql_file_named_by_a_changelog(),
+            &Config::default(),
+            Some(&changed_files),
+        );
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            ["db/changelog/001-create.xml"]
+        );
+    }
+
+    fn history_of_a_changeset_written_in_its_changelog_and_a_sql_file_then_a_second_changeset()
+    -> MigrationHistory {
+        let mut history = history_of_units_from(&[
+            "db/changelog/002-events.xml",
+            "db/changelog/sql/events.sql",
+            "db/changelog/002-events.xml",
+        ]);
+        history.units[1].changelog_file = Some(PathBuf::from("db/changelog/002-events.xml"));
+        history.units[2].id = "002-later-changeset".to_string();
+        history
+    }
+
+    fn lines_with_a_timestamp_finding(findings: &[Finding]) -> Vec<(&str, usize)> {
+        let mut places: Vec<(&str, usize)> = findings
+            .iter()
+            .filter(|finding| finding.rule_id == RuleId::Pgm101)
+            .filter_map(|finding| Some((finding.file.to_str()?, finding.start_line)))
+            .collect();
+        places.sort_unstable();
+        places
+    }
+
+    #[test]
+    fn a_changed_sql_file_has_every_part_of_the_changeset_that_runs_it_linted_and_no_other_changeset()
+     {
+        let mut history =
+            history_of_a_changeset_written_in_its_changelog_and_a_sql_file_then_a_second_changeset(
+            );
+        history.units[2].statements[0].span = pg_migration_lint::parser::SourceSpan::at(9, 9);
+        let changed_files = vec![PathBuf::from("db/changelog/sql/events.sql")];
+
+        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            lines_with_a_timestamp_finding(&run.findings),
+            [
+                ("db/changelog/002-events.xml", 1),
+                ("db/changelog/sql/events.sql", 1)
+            ]
+        );
+        assert_eq!(run.unmatched_changed_files, []);
+    }
+
+    #[test]
+    fn a_changed_changelog_has_all_its_changesets_linted_with_the_sql_files_they_run() {
+        let mut history =
+            history_of_a_changeset_written_in_its_changelog_and_a_sql_file_then_a_second_changeset(
+            );
+        history.units[2].statements[0].span = pg_migration_lint::parser::SourceSpan::at(9, 9);
+        let changed_files = vec![PathBuf::from("db/changelog/002-events.xml")];
+
+        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            lines_with_a_timestamp_finding(&run.findings),
+            [
+                ("db/changelog/002-events.xml", 1),
+                ("db/changelog/002-events.xml", 9),
+                ("db/changelog/sql/events.sql", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_sql_file_does_not_have_a_changeset_of_the_same_id_in_another_changelog_linted() {
+        let mut history =
+            history_of_units_from(&["db/changelog/001-create.xml", "db/changelog/sql/events.sql"]);
+        history.units[1].changelog_file = Some(PathBuf::from("db/changelog/002-events.xml"));
+        let changed_files = vec![PathBuf::from("db/changelog/sql/events.sql")];
+
+        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            ["db/changelog/sql/events.sql"]
+        );
     }
 
     #[test]

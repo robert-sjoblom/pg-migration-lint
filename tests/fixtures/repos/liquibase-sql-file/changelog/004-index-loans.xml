@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <changeSet id="index-loans-member" author="alice" runInTransaction="false">
+        <sqlFile path="sql/004-index-loans-member.sql" relativeToChangelogFile="true"/>
+    </changeSet>
+
+    <changeSet id="index-loans-due-on" author="alice">
+        <sqlFile path="sql/004-index-loans-due-on.sql" relativeToChangelogFile="true"/>
+        <sqlFile path="sql/004-index-loans-due-on.oracle.sql" relativeToChangelogFile="true"
+                 dbms="oracle"/>
+    </changeSet>
+
+</databaseChangeLog>

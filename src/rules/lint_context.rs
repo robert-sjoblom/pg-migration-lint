@@ -42,12 +42,14 @@ pub struct LintContext<'a> {
     /// The source file being linted.
     pub file: &'a Path,
 
-    /// The rest of the unit's source file. `None` when the unit is the last
-    /// of its file, as every plain SQL file's only unit is.
+    /// The rest of the unit's migration file
+    /// ([`MigrationUnit::migration_file`]: the changelog, for a unit whose SQL
+    /// a changelog reads from a file of its own). `None` when the unit is the
+    /// last of its file, as every plain SQL file's only unit is.
     pub rest_of_file: Option<RestOfFile<'a>>,
 }
 
-/// What follows a unit in its source file: the units after it in the
+/// What follows a unit in its migration file: the units after it in the
 /// history, up to the last one from the same file, and the place the catalog
 /// at the end of the file is kept once a rule has asked for it
 /// ([`LintContext::catalog_at_end_of_file`]).

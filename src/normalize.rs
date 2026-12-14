@@ -36,6 +36,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         statements,
         source_file,
         source_line_offset,
+        changelog_file,
         transaction_mode,
     } = unit;
     let mut session = SessionNames::new(default_schema);
@@ -50,6 +51,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
             .collect(),
         source_file,
         source_line_offset,
+        changelog_file,
         transaction_mode,
     }
 }
@@ -528,6 +530,7 @@ mod tests {
                 .collect(),
             source_file: PathBuf::from(format!("{id}.sql")),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
@@ -645,6 +648,7 @@ mod tests {
                 statements: crate::parser::pg_query::parse_sql(sql),
                 source_file: PathBuf::from(format!("{i:03}.sql")),
                 source_line_offset: 1,
+                changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
             })
             .collect();
@@ -915,6 +919,7 @@ mod tests {
             }],
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 12,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneStatementAtATime,
         };
 

@@ -139,6 +139,7 @@ mod tests {
             sql: "SELECT 1;".to_string(),
             source_file: PathBuf::from(source_file),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
