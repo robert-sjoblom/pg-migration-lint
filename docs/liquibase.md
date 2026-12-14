@@ -5,7 +5,7 @@ title: Liquibase Support
 
 # Liquibase Support
 
-If your migrations are managed by Liquibase XML changelogs, set the strategy in your config file:
+If your migrations are managed by Liquibase changelogs, set the strategy in your config file:
 
 ```toml
 [migrations]
@@ -399,7 +399,7 @@ Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed. The
 
 | Change | What happens |
 |--------|--------------|
-| `loadData`, `loadUpdateData` | Always skipped, whether the CSV file exists or not: the bridge does not read it. The rows are not seen as `INSERT` statements, so PGM301 does not report them. |
+| `loadData`, `loadUpdateData` | Always skipped, whether the CSV file exists or not: the bridge does not read it. The rows are not seen as `INSERT` statements. |
 | `sqlFile`, and `createProcedure` or `createView` with `path` | Read, see [SQL in a file of its own](#sql-in-a-file-of-its-own). Skipped only when the file does not exist or Liquibase cannot read it. |
 | `stop` | Always skipped. The changes before and after it in the changeset, and the changesets after it, are read, though Liquibase would stop there. |
 | `executeCommand`, `customChange` | Always skipped: the bridge never runs them. See [What the bridge runs](#what-the-bridge-runs). |
