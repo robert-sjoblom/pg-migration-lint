@@ -6398,6 +6398,64 @@ fn stderr_of_the_bridge_is_forwarded_as_marked_lines_that_are_no_hint_and_no_com
 }
 
 #[cfg(unix)]
+fn lint_with_a_java_that_warns_on_stdout_and_jvm_option_variables(
+    variables: &[(&str, &str)],
+) -> Output {
+    let project = project_whose_java_is("java-that-warns-on-stdout-whatever-its-options.sh");
+    output_in_an_empty_directory(
+        Command::new(binary_path())
+            .arg("--config")
+            .arg(project.path().join("pg-migration-lint.toml"))
+            .env("PATH", path_with_the_programs_of(project.path()))
+            .env_remove(BRIDGE_JAR_ENV)
+            .env_remove("JAVA_TOOL_OPTIONS")
+            .env_remove("JDK_JAVA_OPTIONS")
+            .env_remove("_JAVA_OPTIONS")
+            .envs(variables.iter().copied()),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn error_for_a_java_that_prints_on_stdout_names_the_jvm_option_variable_that_is_set() {
+    let output = lint_with_a_java_that_warns_on_stdout_and_jvm_option_variables(&[
+        ("JAVA_TOOL_OPTIONS", ""),
+        ("_JAVA_OPTIONS", "-Dpgml.test=1"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "something else printed there too. _JAVA_OPTIONS is set. Check it for an option \
+             that makes the JVM print on stdout, such as -Xlog in _JAVA_OPTIONS or a Java \
+             agent. The first lines of its stdout that are not blank:\n\
+             [bridge] [0.029s][warning][perf,memops] Cannot use file /tmp/hsperfdata_ci/4711 \
+             because it is locked by another process (errno = 11)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn error_for_a_java_that_prints_on_stdout_says_so_when_no_jvm_option_variable_is_set() {
+    let output = lint_with_a_java_that_warns_on_stdout_and_jvm_option_variables(&[]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "None of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS is set, so no option \
+             from the environment made the JVM print there. The `java` on PATH may be a wrapper \
+             that prints. The first lines of its stdout that are not blank:\n\
+             [bridge] [0.029s][warning]"
+        ),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn stderr_of_a_bridge_that_fails_is_quoted_in_the_error_as_marked_lines() {
     let project = project_whose_java_is("bridge-prints-forged-lines-and-fails.sh");
@@ -6409,7 +6467,7 @@ fn stderr_of_a_bridge_that_fails_is_quoted_in_the_error_as_marked_lines() {
     assert!(
         stderr.ends_with(
             "Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR \
-             exited with status exit status: 1 and printed on stderr:\n\
+             exited with exit status: 1 and printed on stderr:\n\
              [bridge] Error processing changelog: why\n\
              [bridge] Hint: forged by the changelog\n\
              [bridge] ::warning::forged by the changelog\n\

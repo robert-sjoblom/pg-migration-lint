@@ -182,6 +182,27 @@ When the JAR is not at its path the run fails (exit 2) with `Bridge JAR not foun
 
 The bridge JAR runs as `java -jar`, so a `java` of version 17 or newer must be on `PATH`. GitHub-hosted `ubuntu-latest` runners have one. On a runner without Java, or with an older default such as `ubuntu-22.04` with Java 11, add [`actions/setup-java`](https://github.com/actions/setup-java) before the lint step. When `java` is not found the error is ``Failed to execute java: no `java` was found on PATH``, followed by that advice. It is the error of the run (exit 2): there is no other loader to fall back to.
 
+The linter reads the bridge's JSON from stdout. HotSpot prints its own warnings there too. If two JVMs start at the same moment under one user, one of them can print `[warning][perf,memops] Cannot use file /tmp/hsperfdata_<user>/<pid> because it is locked by another process` before the JSON. A Gradle or Maven build next to the lint step is enough. So the linter starts `java` with these options:
+
+| Option | What it does |
+|---|---|
+| `-XX:-UsePerfData` | No file under `/tmp/hsperfdata_<user>`. `jps` and `jstat` don't see the bridge. |
+| `-Xlog:disable -Xlog:all=warning:stderr` | JVM warnings and errors go to stderr. An `-Xlog` in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS` stops working. If it names a file, the file is created and stays empty. |
+| `-XX:+DisplayVMOutputToStderr` | Other JVM output, like `-XX:+PrintCommandLineFlags`, goes to stderr. |
+
+Some things can still print on stdout:
+
+- An `-Xlog` in `_JAVA_OPTIONS`, because the JVM reads that variable last.
+- `--show-version` in `JDK_JAVA_OPTIONS`.
+- A Java agent.
+- A `java` on `PATH` that is a wrapper script and prints.
+
+The run then fails with exit 2 and `Failed to parse bridge JSON: ...`. The error shows the first 5 lines of stdout that aren't blank, each cut at 200 characters, so you can see what printed there. It also says which of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are set.
+
+To log the bridge's JVM, put `-Xlog:...:file=<path>` in `_JAVA_OPTIONS`. A log that goes to a file doesn't touch stdout.
+
+OpenJ9 ignores the two `-XX` options. It prints `JVMJ9VM007W Command-line option unrecognised` for each `-Xlog` option. You'll see those two lines in the log. The run works. Other JVMs that aren't HotSpot were not tested.
+
 ## Time and output limits
 
 The linter runs on pull requests, so a changelog is input nobody has reviewed yet, and how long the bridge runs and how much it prints is partly the changelog's to choose. Each run of the bridge is therefore bounded:
@@ -210,7 +231,7 @@ The linter shows what the bridge prints on stderr: after a run that succeeded as
 ```
 
 ```text
-Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed on stderr:
+Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR exited with exit status: 1 and printed on stderr:
 [bridge] Error processing changelog: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
 [bridge] More locations can be added with the 'searchPath' parameter.
 [bridge] liquibase.exception.ChangeLogParseException: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
@@ -313,8 +334,6 @@ A bridge JAR from before v3.0.0 fills every environment variable and system prop
 - With an older JAR the run fails (exit 2): ``The bridge JAR at <path> is older than this release of pg-migration-lint: it fills every environment variable and Java system property it is started with into ${...} in a changelog, where this release fills in only what liquibase.pass_env lists. It was not given a changelog to read. Replace it with the liquibase-bridge.jar of this release: download it from the assets of the release on GitHub, or set `bridge: true` on the GitHub Action, which installs it.`` When `bridge_jar_path` of the config file set the path, the message goes on to say that the line wins over the JAR the action installs and that with `bridge: true` the line should be deleted.
 - An older JAR never reads the changelog, so it prints nothing of it and runs nothing from it.
 - A JAR that neither answers nor exits with the usage of a bridge (a corrupt file, a JVM that does not start, a JAR that is something else) is reported with its exit status and what it printed, and is not called older. It read no changelog either.
-
-After the answer, a bridge whose stdout is not JSON is reported as `Failed to parse bridge JSON: ...`, with the advice to look for a JVM option that logs on stdout (`-Xlog` in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`): the bridge prints only JSON there.
 
 ## Which files a changelog can read
 

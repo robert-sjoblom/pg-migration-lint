@@ -1,0 +1,39 @@
+#!/bin/sh
+# A `java` to put first on PATH, on Linux: it starts the next `java` on PATH
+# as a JVM that finds its hsperfdata file locked.
+#
+# HotSpot keeps its performance counters in /tmp/hsperfdata_<user>/<pid> and
+# locks that file. Of two JVMs of one user that start at the same moment,
+# one can find its file locked, and prints a warning about it on stdout.
+# Here that happens every time: this shell locks the file of its own
+# pid and then becomes the JVM, which inherits the descriptor that holds the
+# lock and cannot lock the file through a descriptor of its own.
+#
+# The lock is waited for, up to 10 seconds: a JVM of the same user that
+# starts beside this one looks through the directory for files of processes
+# that are gone, and holds each file's lock for an instant while it looks.
+# Needs the `flock` of util-linux: the one in BusyBox has no -w.
+#
+# Each start leaves the empty file /tmp/hsperfdata_<user>/<pid> behind.
+# Nothing here can take it away: once the lock is held this shell is
+# replaced by the JVM, and a JVM that could not lock its file does not
+# remove it. A later JVM of the user that keeps performance data removes
+# the files of processes that are gone when it starts.
+failed() {
+  echo "$0: $1" >&2
+  exit 1
+}
+own_directory=$(dirname "$0")
+path_after_this_directory=${PATH#"$own_directory:"}
+if [ "$path_after_this_directory" = "$PATH" ]; then
+  failed "PATH does not start with $own_directory, so the next java on it cannot be told from this one"
+fi
+PATH=$path_after_this_directory
+user=$(id -un) || failed "id -un did not name the user"
+hsperfdata_directory="/tmp/hsperfdata_$user"
+mkdir -p "$hsperfdata_directory" || failed "could not create $hsperfdata_directory"
+hsperfdata_file="$hsperfdata_directory/$$"
+: >> "$hsperfdata_file" || failed "could not create $hsperfdata_file"
+exec 9>> "$hsperfdata_file"
+flock -x -w 10 9 || failed "could not lock $hsperfdata_file within 10 seconds (flock exited with $?)"
+exec java "$@"
