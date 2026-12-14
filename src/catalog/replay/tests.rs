@@ -3822,3 +3822,44 @@ fn test_rename_column_renames_it_in_a_partial_index_predicate() {
     assert!(index.depends_on_column("doubled"));
     assert!(!index.depends_on_column("old_total"));
 }
+
+fn catalogs_visited_by_map_with_state_before(catalog: &Catalog, sql: &str) -> Vec<*const Catalog> {
+    let units = steps_from_sql(&[sql], TEST_DEFAULT_SCHEMA);
+    let statements = units.first().map_or(&[][..], |unit| &unit.statements[..]);
+    map_with_state_before(catalog, statements, |state, _| std::ptr::from_ref(state))
+}
+
+#[test]
+fn map_with_state_before_visits_nothing_for_no_statements() {
+    let catalog = replay_sql(&["CREATE TABLE orders (id bigint PRIMARY KEY);"]);
+
+    let visited = catalogs_visited_by_map_with_state_before(&catalog, "");
+
+    assert_eq!(visited, []);
+}
+
+#[test]
+fn map_with_state_before_gives_a_single_statement_the_catalog_itself() {
+    let catalog = replay_sql(&["CREATE TABLE orders (id bigint PRIMARY KEY);"]);
+
+    let visited = catalogs_visited_by_map_with_state_before(
+        &catalog,
+        "ALTER TABLE orders ADD COLUMN note text;",
+    );
+
+    assert_eq!(visited, [std::ptr::from_ref(&catalog)]);
+}
+
+#[test]
+fn map_with_state_before_gives_several_statements_a_copy_of_the_catalog() {
+    let catalog = replay_sql(&["CREATE TABLE orders (id bigint PRIMARY KEY);"]);
+
+    let visited = catalogs_visited_by_map_with_state_before(
+        &catalog,
+        "ALTER TABLE orders ADD COLUMN note text; ALTER TABLE orders DROP COLUMN note;",
+    );
+
+    assert_eq!(visited.len(), 2);
+    assert!(!visited.contains(&std::ptr::from_ref(&catalog)));
+    assert!(catalog.table("orders").get_column("note").is_none());
+}

@@ -1,8 +1,8 @@
 //! Lint pipeline — extracts the shared replay-and-lint loop body.
 //!
 //! The [`LintPipeline`] struct encapsulates the single-pass replay strategy:
-//! catalog state, table-creation tracking, and the clone → replay → lint
-//! sequence that was previously duplicated across `main.rs` and integration tests.
+//! catalog state, table-creation tracking, and the replay → lint sequence
+//! that was previously duplicated across `main.rs` and integration tests.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -19,14 +19,26 @@ use crate::rules::{Finding, LintContext, RestOfFile, Rule, RuleId};
 ///
 /// Callers feed migration units one at a time via [`replay`] (non-changed)
 /// or [`lint`] (changed). The pipeline owns the catalog and the
-/// `tables_created_in_change` set, handling the clone-replay-track
-/// sequence internally. Every unit is a forward migration: the loaders never
+/// `tables_created_in_change` set, handling the replay-track sequence
+/// internally. Every unit is a forward migration: the loaders never
 /// produce a unit for a down migration (`input::sql::SqlLoader::load`).
 ///
 /// [`replay`]: LintPipeline::replay
 /// [`lint`]: LintPipeline::lint
 pub struct LintPipeline {
     catalog: Catalog,
+    /// A second catalog in the state of `catalog`, for the next linted unit
+    /// to use as its `catalog_before` while `catalog` moves on to
+    /// `catalog_after`. Copying `catalog` for every linted unit instead
+    /// costs the size of the catalog each time, which makes a run that lints
+    /// a whole history quadratic in its length.
+    ///
+    /// [`lint`](LintPipeline::lint) leaves it here, brought up to date with
+    /// the unit it linted. [`replay`](LintPipeline::replay) discards it
+    /// instead of applying its unit twice, so units that are only replayed
+    /// cost what they would without it, and the first unit linted after them
+    /// copies `catalog` once.
+    catalog_before_next_unit: Option<Catalog>,
     tables_created_in_change: HashSet<RelationName>,
     /// For each migration file ([`MigrationUnit::migration_file`]) of the
     /// history [`lint`](LintPipeline::lint) was given, how many units follow
@@ -48,6 +60,7 @@ impl LintPipeline {
     pub fn new() -> Self {
         Self {
             catalog: Catalog::new(),
+            catalog_before_next_unit: None,
             tables_created_in_change: HashSet::new(),
             units_after_last_of_file: HashMap::new(),
             end_of_file_catalogs: HashMap::new(),
@@ -60,6 +73,7 @@ impl LintPipeline {
     /// units see the correct schema state, without the temporary tables the
     /// unit created.
     pub fn replay(&mut self, unit: &MigrationUnit) {
+        self.catalog_before_next_unit = None;
         replay::apply(&mut self.catalog, unit);
     }
 
@@ -112,7 +126,10 @@ impl LintPipeline {
             )
         };
 
-        let catalog_before = self.catalog.clone();
+        let mut catalog_before = self
+            .catalog_before_next_unit
+            .take()
+            .unwrap_or_else(|| self.catalog.clone());
         replay::apply_statements(&mut self.catalog, unit);
         self.tables_created_in_change
             .extend(tables_created_by(unit, &catalog_before).cloned());
@@ -135,6 +152,8 @@ impl LintPipeline {
         let renamed = names_given_to_created_tables(unit, &self.tables_created_in_change);
         self.tables_created_in_change.extend(renamed);
         replay::end_session(&mut self.catalog);
+        replay::apply_without_warnings(&mut catalog_before, unit);
+        self.catalog_before_next_unit = Some(catalog_before);
 
         findings
     }
@@ -793,5 +812,380 @@ mod tests {
         lint_with_pgm501(&mut pipeline, &units, 0);
 
         assert_eq!(files_with_an_end_of_file_catalog(&pipeline), ["orders.xml"]);
+    }
+
+    const CREATE_TEMPORARY_STAGING: &str = "CREATE TEMPORARY TABLE staging (id bigint);
+         CREATE INDEX idx_staging_id ON staging (id);";
+
+    #[test]
+    fn linting_a_unit_keeps_a_second_catalog_in_the_state_of_the_catalog_for_the_next_unit() {
+        let mut pipeline = pipeline_with_users_linted();
+
+        pipeline.lint(
+            &unit("V002__index_users_email.sql", INDEX_USERS_EMAIL),
+            &[],
+            &[],
+        );
+
+        let catalog_before_next_unit = pipeline
+            .catalog_before_next_unit
+            .as_ref()
+            .expect("kept by lint");
+        catalog_before_next_unit.assert_index_owner("idx_users_email", "users");
+        catalog_before_next_unit.assert_same_state_as(&pipeline.catalog);
+    }
+
+    #[test]
+    fn the_catalog_kept_for_the_next_unit_has_none_of_the_linted_units_temporary_tables() {
+        let mut pipeline = pipeline_with_users_replayed();
+
+        pipeline.lint(&unit("V002__stage.sql", CREATE_TEMPORARY_STAGING), &[], &[]);
+
+        let catalog_before_next_unit = pipeline
+            .catalog_before_next_unit
+            .as_ref()
+            .expect("kept by lint");
+        catalog_before_next_unit.assert_no_table("pg_temp.staging");
+        catalog_before_next_unit.assert_same_state_as(&pipeline.catalog);
+    }
+
+    #[test]
+    fn replaying_a_unit_discards_the_catalog_kept_for_the_next_unit() {
+        let mut pipeline = pipeline_with_users_linted();
+
+        pipeline.replay(&unit("V002__index_users_email.sql", INDEX_USERS_EMAIL));
+
+        assert!(pipeline.catalog_before_next_unit.is_none());
+    }
+
+    #[test]
+    fn a_unit_linted_after_a_replayed_one_is_judged_against_the_replayed_units_tables() {
+        let mut pipeline = pipeline_with_users_linted();
+        pipeline.replay(&unit(
+            "V002__create_orders.sql",
+            "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint);",
+        ));
+
+        let findings = pipeline.lint(
+            &unit(
+                "V003__index_orders_user_id.sql",
+                "CREATE INDEX idx_orders_user_id ON orders (user_id);",
+            ),
+            &[],
+            &[RuleId::Pgm001],
+        );
+
+        assert_eq!(rule_ids(&findings), [RuleId::Pgm001]);
+    }
+
+    mod catalog_before_matches_a_copy_of_the_catalog {
+        use super::*;
+        use crate::input::sql::SqlLoader;
+
+        /// Which units of a history are linted; the rest are replayed.
+        #[derive(Debug, Clone, Copy)]
+        enum Linted {
+            Every,
+            EveryNth { nth: usize, offset: usize },
+            From { fraction_of_eighths: usize },
+            Until { fraction_of_eighths: usize },
+            LastOnly,
+            Scattered { seed: usize },
+        }
+
+        impl Linted {
+            const SELECTIONS: [Linted; 13] = [
+                Linted::Every,
+                Linted::EveryNth { nth: 2, offset: 0 },
+                Linted::EveryNth { nth: 2, offset: 1 },
+                Linted::EveryNth { nth: 3, offset: 1 },
+                Linted::From {
+                    fraction_of_eighths: 4,
+                },
+                Linted::From {
+                    fraction_of_eighths: 7,
+                },
+                Linted::Until {
+                    fraction_of_eighths: 4,
+                },
+                Linted::Until {
+                    fraction_of_eighths: 1,
+                },
+                Linted::LastOnly,
+                Linted::Scattered { seed: 1 },
+                Linted::Scattered { seed: 2 },
+                Linted::Scattered { seed: 3 },
+                Linted::Scattered { seed: 4 },
+            ];
+
+            fn holds(self, index: usize, unit_count: usize) -> bool {
+                match self {
+                    Linted::Every => true,
+                    Linted::EveryNth { nth, offset } => index % nth == offset,
+                    Linted::From {
+                        fraction_of_eighths,
+                    } => index >= unit_count * fraction_of_eighths / 8,
+                    Linted::Until {
+                        fraction_of_eighths,
+                    } => index <= unit_count * fraction_of_eighths / 8,
+                    Linted::LastOnly => index + 1 == unit_count,
+                    Linted::Scattered { seed } => {
+                        let mixed = (index + 1)
+                            .wrapping_mul(0x9E37_79B9)
+                            .wrapping_add(seed.wrapping_mul(0x85EB_CA6B));
+                        (mixed >> 7) % 3 == 0
+                    }
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum CatalogBefore {
+            KeptFromThePreviousUnit,
+            CopiedForEveryUnit,
+        }
+
+        struct Outcome {
+            findings_per_linted_unit: Vec<String>,
+            catalog: Catalog,
+            tables_created_in_change: HashSet<RelationName>,
+        }
+
+        fn run(units: &[MigrationUnit], linted: Linted, catalog_before: CatalogBefore) -> Outcome {
+            let every_rule: Vec<RuleId> = RuleId::lint_rules().collect();
+            let mut pipeline = LintPipeline::new();
+            let mut findings_per_linted_unit = Vec::new();
+            for (index, unit) in units.iter().enumerate() {
+                if !linted.holds(index, units.len()) {
+                    pipeline.replay(unit);
+                    continue;
+                }
+                if catalog_before == CatalogBefore::CopiedForEveryUnit {
+                    pipeline.catalog_before_next_unit = None;
+                }
+                let findings = pipeline.lint(unit, &units[index + 1..], &every_rule);
+                findings_per_linted_unit.push(format!("{}: {findings:#?}", unit.id));
+                pipeline
+                    .catalog_before_next_unit
+                    .as_ref()
+                    .expect("kept by lint")
+                    .assert_same_state_as(&pipeline.catalog);
+            }
+            Outcome {
+                findings_per_linted_unit,
+                catalog: pipeline.catalog,
+                tables_created_in_change: pipeline.tables_created_in_change,
+            }
+        }
+
+        /// Panics unless each selection of `units` gets the same findings, in
+        /// the same order, and leaves the same catalog whether the pipeline
+        /// keeps `catalog_before` from the previous unit or copies the
+        /// catalog for every linted unit. Returns how many units were linted
+        /// over all selections.
+        fn assert_same_findings_either_way(history: &str, units: &[MigrationUnit]) -> usize {
+            let mut linted_units = 0;
+            for linted in Linted::SELECTIONS {
+                let kept = run(units, linted, CatalogBefore::KeptFromThePreviousUnit);
+                let copied = run(units, linted, CatalogBefore::CopiedForEveryUnit);
+
+                assert_eq!(
+                    kept.findings_per_linted_unit, copied.findings_per_linted_unit,
+                    "{history} with {linted:?} linted"
+                );
+                kept.catalog.assert_same_state_as(&copied.catalog);
+                assert_eq!(
+                    kept.tables_created_in_change, copied.tables_created_in_change,
+                    "{history} with {linted:?} linted"
+                );
+                linted_units += kept.findings_per_linted_unit.len();
+            }
+            linted_units
+        }
+
+        fn fixture_repos() -> Vec<PathBuf> {
+            let repos = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
+            let mut repos: Vec<PathBuf> = std::fs::read_dir(&repos)
+                .expect("the fixture repos directory")
+                .map(|entry| entry.expect("a fixture repo").path())
+                .collect();
+            repos.sort();
+            repos
+        }
+
+        fn is_liquibase_repo(repo: &Path) -> bool {
+            repo.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("liquibase-"))
+        }
+
+        #[test]
+        fn in_every_sql_fixture_repo() {
+            let sql_repos: Vec<PathBuf> = fixture_repos()
+                .into_iter()
+                .filter(|repo| !is_liquibase_repo(repo))
+                .collect();
+            assert!(sql_repos.len() >= 18, "{sql_repos:?}");
+
+            for repo in sql_repos {
+                let history = SqlLoader::default()
+                    .load(&[repo.join("migrations")])
+                    .unwrap_or_else(|error| panic!("{}: {error}", repo.display()));
+                let units = resolve_units(history.units, TEST_DEFAULT_SCHEMA);
+                assert!(!units.is_empty(), "{}", repo.display());
+
+                let linted_units =
+                    assert_same_findings_either_way(&repo.display().to_string(), &units);
+
+                assert!(linted_units >= units.len(), "{}", repo.display());
+            }
+        }
+
+        fn history_of_temporary_tables_renames_drops_and_a_changelog_of_several_units()
+        -> Vec<MigrationUnit> {
+            vec![
+                unit("V001__create_users.sql", CREATE_USERS),
+                unit("V002__stage.sql", CREATE_TEMPORARY_STAGING),
+                unit(
+                    "V003__stage_again.sql",
+                    "CREATE TEMPORARY TABLE staging (id bigint, email text);
+                     INSERT INTO users SELECT id, email FROM staging;
+                     DROP TABLE staging;",
+                ),
+                unit(
+                    "V004__customers_orders_and_invoices.sql",
+                    CUSTOMERS_ORDERS_AND_INVOICES,
+                ),
+                unit("orders.xml", ADD_ORDERS_CUSTOMER_FK),
+                unit("invoices.xml", ADD_INVOICES_CUSTOMER_FK),
+                unit("orders.xml", ADD_ORDERS_BILLED_TO_FK),
+                unit("V005__create_users_again.sql", CREATE_USERS),
+                unit("orders.xml", INDEX_ORDERS_CUSTOMER_ID),
+                unit(
+                    "V006__rename_and_index.sql",
+                    "ALTER TABLE users RENAME TO accounts;
+                     CREATE INDEX idx_accounts_email ON accounts (email);
+                     ALTER TABLE accounts DROP COLUMN email;",
+                ),
+                unit(
+                    "V007__replace_invoices.sql",
+                    "DROP TABLE invoices;
+                     CREATE TABLE invoices (id bigint, customer_id bigint REFERENCES customers (id));
+                     ALTER TABLE invoices ADD PRIMARY KEY (id);",
+                ),
+                unit("V008__index_users_email.sql", INDEX_USERS_EMAIL),
+                unit("V009__drop_accounts.sql", "DROP TABLE accounts;"),
+                unit("V010__create_users.sql", CREATE_USERS),
+                unit("V011__index_users_email.sql", INDEX_USERS_EMAIL),
+            ]
+        }
+
+        #[test]
+        fn in_a_history_of_temporary_tables_renames_drops_and_a_changelog_of_several_units() {
+            let units =
+                history_of_temporary_tables_renames_drops_and_a_changelog_of_several_units();
+
+            let linted_units = assert_same_findings_either_way("the history", &units);
+
+            assert!(linted_units >= units.len());
+        }
+
+        #[test]
+        fn the_histories_compared_lint_and_replay_units_in_turn_and_in_runs() {
+            let unit_count = 12;
+            let patterns: Vec<String> = Linted::SELECTIONS
+                .iter()
+                .map(|linted| {
+                    (0..unit_count)
+                        .map(|index| {
+                            if linted.holds(index, unit_count) {
+                                'L'
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+
+            insta::assert_debug_snapshot!(patterns);
+        }
+
+        /// The Liquibase fixture repos, read through the bridge JAR. The
+        /// module is named `bridge` because the CI job that has the JAR
+        /// selects its tests by that word in the test path.
+        #[cfg(feature = "bridge-tests")]
+        mod bridge {
+            use super::*;
+            use crate::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
+
+            fn bridge_jar_path() -> PathBuf {
+                std::env::var("BRIDGE_JAR_PATH").map_or_else(
+                    |_| {
+                        Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("bridge/target/liquibase-bridge-1.0.0.jar")
+                    },
+                    PathBuf::from,
+                )
+            }
+
+            /// The master changelog of `repo`, and the search path its
+            /// includes are written relative to when that is not the
+            /// changelog's own directory.
+            fn master_changelog(repo: &Path) -> (PathBuf, Option<PathBuf>) {
+                let in_changelog_dir = ["master.xml", "master.yaml"]
+                    .into_iter()
+                    .map(|master| repo.join("changelog").join(master))
+                    .find(|master| master.is_file());
+                match in_changelog_dir {
+                    Some(master) => (master, None),
+                    None => {
+                        let resources = repo.join("src/main/resources");
+                        (
+                            resources.join("db/changelog/db.changelog-master.yaml"),
+                            Some(resources),
+                        )
+                    }
+                }
+            }
+
+            #[test]
+            fn in_every_liquibase_fixture_repo() {
+                let liquibase_repos: Vec<PathBuf> = fixture_repos()
+                    .into_iter()
+                    .filter(|repo| is_liquibase_repo(repo))
+                    .collect();
+                assert!(liquibase_repos.len() >= 9, "{liquibase_repos:?}");
+
+                for repo in liquibase_repos {
+                    let (master, search_path) = master_changelog(&repo);
+                    let found_by_search_path = search_path.is_some();
+                    let loader = BridgeLoader::with_search_paths(
+                        bridge_jar_path(),
+                        search_path.into_iter().collect(),
+                    );
+                    let mut raw_units = loader
+                        .load(&master)
+                        .unwrap_or_else(|error| panic!("{}: {error}", master.display()));
+                    if !found_by_search_path {
+                        let base_dir = master.parent().expect("a changelog in a directory");
+                        resolve_source_paths(&mut raw_units, base_dir);
+                    }
+                    let units = resolve_units(
+                        raw_units
+                            .into_iter()
+                            .map(|raw_unit| raw_unit.into_migration_unit())
+                            .collect(),
+                        TEST_DEFAULT_SCHEMA,
+                    );
+                    assert!(!units.is_empty(), "{}", repo.display());
+
+                    let linted_units =
+                        assert_same_findings_either_way(&repo.display().to_string(), &units);
+
+                    assert!(linted_units >= units.len(), "{}", repo.display());
+                }
+            }
+        }
     }
 }

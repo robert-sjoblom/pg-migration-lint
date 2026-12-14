@@ -1,0 +1,19 @@
+---
+source: src/pipeline.rs
+expression: patterns
+---
+[
+    "LLLLLLLLLLLL",
+    "L.L.L.L.L.L.",
+    ".L.L.L.L.L.L",
+    ".L..L..L..L.",
+    "......LLLLLL",
+    "..........LL",
+    "LLLLLLL.....",
+    "LL..........",
+    "...........L",
+    "....LLL....L",
+    "..LLL....LL.",
+    ".LL....LLL..",
+    "L....LLL....",
+]

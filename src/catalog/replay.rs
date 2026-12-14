@@ -24,6 +24,15 @@ pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit) {
     end_session(catalog);
 }
 
+/// [`apply`] with its warnings dropped, for a second replay of a unit whose
+/// first replay reports them.
+pub(crate) fn apply_without_warnings(catalog: &mut Catalog, unit: &MigrationUnit) {
+    for located in &unit.statements {
+        let _warning = apply_node(catalog, &located.node);
+    }
+    end_session(catalog);
+}
+
 /// Apply a single migration unit's IR nodes to mutate the catalog, leaving
 /// its session open: the temporary tables it created are still there, as
 /// the unit's last statement leaves them.
@@ -479,10 +488,7 @@ pub(crate) fn created_index_names(
 pub(crate) fn catalog_after_units(catalog: &Catalog, units: &[MigrationUnit]) -> Catalog {
     let mut replayed = catalog.clone();
     for unit in units {
-        for located in &unit.statements {
-            let _warning = apply_node(&mut replayed, &located.node);
-        }
-        end_session(&mut replayed);
+        apply_without_warnings(&mut replayed, unit);
     }
     replayed
 }
@@ -491,12 +497,17 @@ pub(crate) fn catalog_after_units(catalog: &Catalog, units: &[MigrationUnit]) ->
 /// `catalog` with the statements before it replayed on top, as the
 /// pipeline's replay of the unit leaves it at that point. The replay runs on
 /// a copy of `catalog`, and its warnings are dropped: the pipeline's own
-/// replay of the same statements reports them.
+/// replay of the same statements reports them. A single statement has
+/// nothing before it and gets `catalog` itself; no copy is made for it,
+/// nor for no statements.
 pub(crate) fn map_with_state_before<'s, T>(
     catalog: &Catalog,
     statements: &'s [Located<IrNode>],
     mut visit: impl FnMut(&Catalog, &'s Located<IrNode>) -> T,
 ) -> Vec<T> {
+    if statements.len() <= 1 {
+        return statements.iter().map(|only| visit(catalog, only)).collect();
+    }
     let mut replayed = catalog.clone();
     statements
         .iter()

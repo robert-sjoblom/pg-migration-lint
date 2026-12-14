@@ -59,7 +59,7 @@ where
     };
 
     let mut created_by_unit = TablesCreatedByUnit::default();
-    let mut findings_of = |state: &Catalog, stmt: &Located<IrNode>| {
+    let findings_of = |state: &Catalog, stmt: &Located<IrNode>| {
         let findings = match column_drops(&stmt.node) {
             Some(at) if !created_by_unit.contains(at.name.relation()) => {
                 findings_for_column_drops(state, at, stmt, ctx, &mut check)
@@ -70,13 +70,10 @@ where
         findings
     };
 
-    match up_to_last_column_drop {
-        [only] => findings_of(ctx.catalog_before, only),
-        several => map_with_state_before(ctx.catalog_before, several, findings_of)
-            .into_iter()
-            .flatten()
-            .collect(),
-    }
+    map_with_state_before(ctx.catalog_before, up_to_last_column_drop, findings_of)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The `ALTER TABLE` of `node` when it has a `DROP COLUMN` subcommand.
