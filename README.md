@@ -153,6 +153,16 @@ For Liquibase changelogs, set `bridge: true` (action code and release v3.0.0 or 
           fail-on: major
 ```
 
+The config file is `pg-migration-lint.toml` at the root of the repository. It only needs the master changelog:
+
+```toml
+[migrations]
+paths = ["db/changelog/migrations.xml"]
+strategy = "liquibase"
+```
+
+The [Liquibase quick start](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#quick-start) has the Spring Boot layout and what you need without the action.
+
 ### Outputs
 
 | Output | Description |
@@ -303,8 +313,9 @@ transaction_mode = "one_query_per_file"
 # Default: the path in the environment variable PG_MIGRATION_LINT_BRIDGE_JAR
 # when it is set and not empty (the GitHub Action sets it with `bridge: true`),
 # otherwise "tools/liquibase-bridge.jar". A path written here always wins,
-# so with `bridge: true` on the GitHub Action delete this line.
-bridge_jar_path = "tools/liquibase-bridge.jar"
+# so leave it out with `bridge: true` on the GitHub Action. Set it only when
+# you keep the bridge somewhere else.
+# bridge_jar_path = "tools/liquibase-bridge.jar"
 
 # Resource roots of the changelogs, for includes written relative to the
 # classpath (the Spring Boot layout): a master at

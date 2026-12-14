@@ -2,7 +2,8 @@
 #
 # Liquibase manages its own execution order and idempotency via DATABASECHANGELOG,
 # so the 4xx idempotency-guard rules (IF EXISTS / IF NOT EXISTS) produce false
-# positives on the SQL that Liquibase generates. This config disables them.
+# positives on the SQL that Liquibase generates. They're opt-in and this
+# config leaves them off.
 #
 # Copy this file to your project root as pg-migration-lint.toml, then adjust
 # paths and options for your layout.
@@ -21,9 +22,13 @@ default_schema = "public"
 [liquibase]
 # The bridge JAR reads the changelogs: exact changeset-to-SQL mapping with
 # line numbers. It is the only Liquibase loader and needs a java of version
-# 17 or newer on PATH. With `bridge: true` the GitHub Action installs the JAR:
-# delete this line then, because a path written here wins over that JAR.
-bridge_jar_path = "tools/liquibase-bridge.jar"
+# 17 or newer on PATH. With `bridge: true` the GitHub Action installs the
+# bridge and the linter finds it. Without the Action, put the bridge at
+# tools/liquibase-bridge.jar next to this file.
+# Uncomment only if you keep the bridge at another path. Don't uncomment it
+# with `bridge: true`. A path written here wins over the bridge the Action
+# installs.
+# bridge_jar_path = "tools/liquibase-bridge.jar"
 
 # Uncomment when changelog includes are written relative to the classpath
 # (the Spring Boot layout), and point `paths` above at the real master, e.g.
@@ -61,7 +66,7 @@ dir = "build/reports/migration-lint"
 
 [cli]
 # Exit non-zero when any finding is CRITICAL.
-# Set to "none" to always exit 0.
+# Set to "none" to exit 0 whatever the findings.
 fail_on = "critical"
 
 [rules]

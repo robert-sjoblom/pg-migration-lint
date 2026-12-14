@@ -161,13 +161,7 @@ jobs:
           fail-on: major
 ```
 
-with a config file that names the changelog and no JAR path:
-
-```toml
-[migrations]
-paths = ["db/changelog/migrations.xml"]
-strategy = "liquibase"
-```
+The config file is `pg-migration-lint.toml` at the root of the repository. It only needs the master changelog. The [Liquibase quick start](liquibase#quick-start) has the file and the Spring Boot layout.
 
 The bridge is the only Liquibase loader, so a bridge that cannot run fails the run (exit 2), and nothing has to be set for that. The linter never starts a `liquibase` binary, and the action installs none. Without `bridge: true`, and without a `liquibase.bridge_jar_path` in the config file that names a JAR of your own, a Liquibase project fails with `Bridge JAR not found at: <path>`, followed by the advice to set `bridge: true`. The `update-sql` and `auto` strategies of 2.x were removed in 3.0: see [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
 
