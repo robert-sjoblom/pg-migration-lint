@@ -1876,7 +1876,7 @@ databaseChangeLog:
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "pg-migration-lint bridge protocol 2\n"
+            "pg-migration-lint bridge protocol 3\n"
         );
         assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     }
@@ -1932,6 +1932,430 @@ databaseChangeLog:
             String::from_utf8_lossy(&output.stderr)
                 .contains("Error: unknown argument '--resource-root'"),
             "{output:?}"
+        );
+    }
+
+    /// A project directory with a bridge config (`master.xml` in
+    /// `changelog/`), beside a directory that is not part of it.
+    #[cfg(unix)]
+    struct ProjectBesideOtherFiles {
+        _temp: tempfile::TempDir,
+        project: PathBuf,
+        outside: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl ProjectBesideOtherFiles {
+        const SECRET_OF_THE_OUTSIDE_FILE: &str = "secretvalue0x7";
+
+        fn with_master_changelog(strategy: &str, changes_of_the_master: &str) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+            let project = base.join("project");
+            let outside = base.join("outside");
+            std::fs::create_dir_all(project.join("changelog")).expect("create changelog dir");
+            std::fs::create_dir_all(&outside).expect("create outside dir");
+            let files = Self {
+                _temp: temp,
+                project,
+                outside,
+            };
+            files.write_changelog("changelog/master.xml", changes_of_the_master);
+            let liquibase = files.project.join("liquibase-that-records-its-start.sh");
+            std::fs::write(
+                &liquibase,
+                "#!/bin/sh\ntouch \"$(dirname \"$0\")/liquibase-was-started\"\n",
+            )
+            .expect("write liquibase stand-in");
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&liquibase, std::fs::Permissions::from_mode(0o755))
+                    .expect("make liquibase stand-in executable");
+            }
+            std::fs::write(
+                files.project.join("pg-migration-lint.toml"),
+                format!(
+                    "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+                     [liquibase]\nstrategy = \"{strategy}\"\nbridge_jar_path = {:?}\n\
+                     binary_path = {:?}\n",
+                    bridge_jar_path(),
+                    liquibase
+                ),
+            )
+            .expect("write config");
+            files
+        }
+
+        fn write_changelog(&self, path_in_the_project: &str, changes: &str) {
+            let file = self.project.join(path_in_the_project);
+            std::fs::create_dir_all(file.parent().expect("changelog has a parent"))
+                .expect("create changelog dir");
+            std::fs::write(
+                file,
+                format!("{XML_CHANGELOG_HEADER}{changes}</databaseChangeLog>\n"),
+            )
+            .expect("write changelog");
+        }
+
+        fn write_outside(&self, name: &str, content: &str) -> PathBuf {
+            let file = self.outside.join(name);
+            std::fs::write(&file, content).expect("write outside file");
+            file
+        }
+
+        fn lint(&self) -> std::process::Output {
+            run_lint_in(&self.project, &[])
+        }
+
+        fn liquibase_was_started(&self) -> bool {
+            self.project.join("liquibase-was-started").exists()
+        }
+    }
+
+    const TABLE_NAMED_BY_A_PROPERTY: &str = "    <changeSet id=\"create-notes\" author=\"dev\">
+        <createTable tableName=\"notes_${suffix}\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+";
+
+    const TABLE_WITHOUT_A_PRIMARY_KEY: &str = "    <changeSet id=\"create-notes\" author=\"dev\">
+        <createTable tableName=\"notes\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+";
+
+    #[cfg(unix)]
+    fn outside_the_project(file: &std::path::Path) -> String {
+        format!(
+            "it is {}, which is outside the project: a file is read only under the working \
+             directory, the directory of the config file when it holds the working \
+             directory, migrations.paths and liquibase.search_paths",
+            file.display()
+        )
+    }
+
+    #[cfg(unix)]
+    fn everything_printed_by(output: &std::process::Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    #[case::bridge("bridge")]
+    #[case::auto("auto")]
+    fn test_bridge_property_file_outside_the_project_is_refused_and_not_handed_to_update_sql(
+        #[case] strategy: &str,
+    ) {
+        let files = ProjectBesideOtherFiles::with_master_changelog(
+            strategy,
+            &format!(
+                "    <property file=\"../../outside/secret.properties\" \
+                 relativeToChangelogFile=\"true\"/>\n{TABLE_NAMED_BY_A_PROPERTY}"
+            ),
+        );
+        let secret = files.write_outside(
+            "secret.properties",
+            &format!(
+                "suffix={}\n",
+                ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE
+            ),
+        );
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(&format!(
+                "Error processing changelog: refused to read \
+                 '../../outside/secret.properties': {}",
+                outside_the_project(&secret)
+            )),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE),
+            "{printed}"
+        );
+        assert!(!files.liquibase_was_started(), "{printed}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_property_file_beside_a_config_file_kept_outside_the_working_directory_is_refused()
+     {
+        let files = ProjectBesideOtherFiles::with_master_changelog(
+            "bridge",
+            &format!(
+                "    <property file=\"../../outside/secret.properties\" \
+                 relativeToChangelogFile=\"true\"/>\n{TABLE_NAMED_BY_A_PROPERTY}"
+            ),
+        );
+        let secret = files.write_outside(
+            "secret.properties",
+            &format!(
+                "suffix={}\n",
+                ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE
+            ),
+        );
+        files.write_outside(
+            "pg-migration-lint.toml",
+            &format!(
+                "[migrations]\npaths = [{:?}]\nstrategy = \"liquibase\"\n\n\
+                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+                files.project.join("changelog/master.xml"),
+                bridge_jar_path()
+            ),
+        );
+
+        let output = run_lint_in(
+            &files.project,
+            &["--config", "../outside/pg-migration-lint.toml"],
+        );
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(&format!(
+                "Error processing changelog: refused to read \
+                 '../../outside/secret.properties': {}",
+                outside_the_project(&secret)
+            )),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE),
+            "{printed}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_include_that_leaves_its_directory_and_stays_in_the_project_is_linted() {
+        let files = ProjectBesideOtherFiles::with_master_changelog(
+            "bridge",
+            "    <include file=\"../shared/notes.xml\" relativeToChangelogFile=\"true\"/>\n",
+        );
+        files.write_changelog("shared/notes.xml", TABLE_WITHOUT_A_PRIMARY_KEY);
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(printed.contains("PGM502 shared/notes.xml:"), "{printed}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_included_changelog_that_is_a_link_out_of_the_project_is_refused() {
+        let files = ProjectBesideOtherFiles::with_master_changelog(
+            "bridge",
+            "    <include file=\"notes.xml\" relativeToChangelogFile=\"true\"/>\n",
+        );
+        let outside_changelog = files.write_outside(
+            "notes.xml",
+            &format!("{XML_CHANGELOG_HEADER}{TABLE_WITHOUT_A_PRIMARY_KEY}</databaseChangeLog>\n"),
+        );
+        std::os::unix::fs::symlink(
+            &outside_changelog,
+            files.project.join("changelog/notes.xml"),
+        )
+        .expect("symlink");
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(&format!(
+                "refused to read 'notes.xml': {}",
+                outside_the_project(&outside_changelog)
+            )),
+            "{printed}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_changelog_directory_written_outside_the_project_is_read_with_its_includes() {
+        let files = ProjectBesideOtherFiles::with_master_changelog("bridge", "");
+        std::fs::write(
+            files.outside.join("master.xml"),
+            format!(
+                "{XML_CHANGELOG_HEADER}    <include file=\"notes.xml\" \
+                 relativeToChangelogFile=\"true\"/>\n</databaseChangeLog>\n"
+            ),
+        )
+        .expect("write outside master");
+        files.write_outside(
+            "notes.xml",
+            &format!("{XML_CHANGELOG_HEADER}{TABLE_WITHOUT_A_PRIMARY_KEY}</databaseChangeLog>\n"),
+        );
+        std::fs::write(
+            files.project.join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\npaths = [\"../outside/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains("PGM502 ../outside/notes.xml:"),
+            "{printed}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bridge_property_file_under_proc_is_refused_by_its_place() {
+        let files = ProjectBesideOtherFiles::with_master_changelog(
+            "bridge",
+            &format!(
+                "    <property file=\"/proc/version\" relativeToChangelogFile=\"true\"/>\n\
+                 {TABLE_NAMED_BY_A_PROPERTY}"
+            ),
+        );
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(
+                "Error processing changelog: refused to read '/proc/version': it is \
+                 /proc/version, which is under /proc"
+            ),
+            "{printed}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_file_outside_the_project_named_as_logical_file_path_gives_no_lines_and_no_suppressions()
+     {
+        let files = ProjectBesideOtherFiles::with_master_changelog("bridge", "");
+        let outside_file = files.write_outside(
+            "notes.xml",
+            "<!-- pgm-lint:suppress-file PGM502 -->\n\n\n<changeSet id=\"create-notes\" \
+             author=\"dev\">\n",
+        );
+        files.write_changelog(
+            "changelog/master.xml",
+            "\n\n\n\n    <changeSet id=\"create-notes\" author=\"dev\" \
+             logicalFilePath=\"../../outside/notes.xml\">
+        <createTable tableName=\"notes\">
+            <column name=\"id\" type=\"bigint\"/>
+        </createTable>
+    </changeSet>
+",
+        );
+
+        let output = files.lint();
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = outside_the_project(&outside_file);
+        assert!(
+            stdout.contains("PGM502 ../outside/notes.xml:1\n"),
+            "{stdout}{stderr}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("Warning: refused to read '")
+                    && line.ends_with(&format!(
+                        "{reason}; the lines of the changesets recorded under it are not known"
+                    ))),
+            "{stderr}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("Warning: refused to read '")
+                    && line.ends_with(&format!(
+                        "{reason}; its suppression comments are not applied"
+                    ))),
+            "{stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bridge_search_paths_outside_the_working_directory_that_became_links_fail_the_run_and_show_no_file()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+        let repo = base.join("repo");
+        let service = repo.join("svc");
+        std::fs::create_dir_all(service.join("changelog")).expect("create changelog dir");
+        std::fs::create_dir_all(repo.join(".git")).expect("create .git");
+        std::fs::create_dir_all(base.join("outside")).expect("create outside");
+        std::fs::write(
+            repo.join(".git/config"),
+            format!(
+                "suffix={}\n",
+                ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE
+            ),
+        )
+        .expect("write .git/config");
+        std::fs::write(
+            base.join("outside/other"),
+            format!(
+                "suffix={}\n",
+                ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE
+            ),
+        )
+        .expect("write outside file");
+        std::fs::write(
+            service.join("changelog/master.xml"),
+            format!(
+                "{XML_CHANGELOG_HEADER}    <property file=\"config\"/>\n\
+                 {TABLE_NAMED_BY_A_PROPERTY}</databaseChangeLog>\n"
+            ),
+        )
+        .expect("write changelog");
+        std::fs::write(
+            service.join("pg-migration-lint.toml"),
+            format!(
+                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n\
+                 search_paths = [\"changelog\", \"../shared\", \"../shared2\"]\n",
+                bridge_jar_path()
+            ),
+        )
+        .expect("write config");
+        std::os::unix::fs::symlink(".git", repo.join("shared")).expect("symlink");
+        std::os::unix::fs::symlink("../outside", repo.join("shared2")).expect("symlink");
+
+        let output = run_lint_in(&service, &[]);
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let printed = everything_printed_by(&output);
+        assert!(
+            printed.contains(&format!(
+                "Configuration error: configured path '../shared' passes the symbolic link \
+                 '{}', which leads to {}.",
+                repo.join("shared").display(),
+                repo.join(".git").display()
+            )),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE),
+            "{printed}"
         );
     }
 }
