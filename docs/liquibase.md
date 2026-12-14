@@ -75,7 +75,18 @@ search_paths = ["src/main/resources"]
 
 You need the setting when an `include` or `includeAll` path only exists under some parent directory of the master changelog. Includes marked `relativeToChangelogFile: true` resolve either way. The path of a `sqlFile` change, and of a `createProcedure` or `createView` written with `path`, is resolved the same way: against the roots, or beside the changelog with `relativeToChangelogFile` (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
 
-Limitation: an include written with a `classpath:` prefix (`file: classpath:db/changelog/001.sql`) is not found, with `search_paths` set or not. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time.
+**Paths written with a `classpath:` prefix.** The bridge reads directories and does not resolve the `classpath:` or `classpath*:` prefix, with `search_paths` set or not. Write the path without the prefix (`file: db/changelog/001.sql`), which Liquibase resolves the same way at run time, and name its resource root in `search_paths` when that is not the directory of the master changelog.
+
+- An `include` or `includeAll` path written with the prefix ends the run (exit 2). The error names the changelog that holds the path and what to write:
+
+  ```text
+  [bridge] Error processing changelog: db/changelog/master.yaml: the path 'classpath:db/changelog/001.sql' was not found: the bridge does not resolve the classpath: prefix. Write the path without the prefix, 'db/changelog/001.sql', which Liquibase resolves the same way at run time. If the path is relative to a resource root that is not the directory of the master changelog, name that root in [liquibase] search_paths
+  ```
+
+  For a path marked `relativeToChangelogFile` the error ends at `at run time`, without the sentence about `search_paths`. A `<property file="...">` path gets the same error, unless it is marked `relativeToChangelogFile`, which fails with Liquibase's own message.
+- A `sqlFile` path written with the prefix, or the `path` of a `createProcedure` or `createView`, is not found either. The change is skipped with a warning that says the same, and its SQL is not linted (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
+- In one place the prefix loads: `classpath:` or `classpath:/` (not `classpath*:`) on an `include` or `includeAll` marked `relativeToChangelogFile: true`, in a changelog that lies directly in a resource root. Liquibase drops the prefix there itself. Other spellings fail in practice; one with `..` directly after the prefix (`classpath:/../db/001.sql`) can load, because Liquibase normalizes the path before it looks.
+- A `migrations.paths` entry is a path to a file on disk and takes no prefix.
 
 ## The bridge JAR
 
@@ -221,7 +232,7 @@ The bridge reads changelogs and generates SQL. It is built to run no command and
   ```
 
   The value is judged as Liquibase would read it, with its `${...}` properties filled in. The test is on the form alone, so data of that form is refused too, though Liquibase would not convert it: any single-line value that holds `!{` and ends in `}`, such as a column `defaultValue` or an `insert` column `value` of `{"greeting":"Hi !{name}"}`, or the single-line text of a `sql` change that ends in `}`. Write such a change as a raw `sql` change whose text spans two or more lines, or in a formatted SQL changelog: a value of several lines is never refused, and formatted SQL changelogs are not affected.
-- **A changelog the bridge refuses ends the run** (exit 2). The refusals are the `text!{some.Class}` value, the `includeAll` `filter`, and a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read)). The error starts with `The Liquibase bridge refused the changelog <path>:`.
+- **A changelog the bridge refuses ends the run** (exit 2). The refusals are the `text!{some.Class}` value, the `includeAll` `filter`, a path written with a `classpath:` prefix that was not found (see [Where includes are resolved from](#where-includes-are-resolved-from)), and a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read)). The error starts with `The Liquibase bridge refused the changelog <path>:`.
 - XML is parsed with Liquibase's `secureParsing` on. `LIQUIBASE_SECURE_PARSING`, or the system property, does not turn it off for the bridge.
 
 What a skipped change does to the database is unknown to the linter: a table that a `customChange` creates is one the linter has not seen created.
@@ -400,7 +411,7 @@ A changelog can so tell whether a file outside the project exists, by a refusal 
 [bridge] Warning: Skipped change 'sqlFile' of changeset 'index-orders' (db/changelog.xml): file not found: sql/missing.sql, a path relative to the changelog file
 ```
 
-Without `relativeToChangelogFile` the reason ends with `a path under the search path`. An `encoding` that Java has no charset for gives `unknown encoding <name>`. The path and the encoding are printed as the changelog writes them; nothing read from a file is printed.
+Without `relativeToChangelogFile` the reason ends with `a path under the search path`. For a path written with a `classpath:` prefix it goes on to say that the bridge does not resolve the prefix, and which path to write. An `encoding` that Java has no charset for gives `unknown encoding <name>`. The path and the encoding are printed as the changelog writes them; nothing read from a file is printed.
 
 **A file of comments alone**, `--` or `/* */`, has no statement and is not linted.
 

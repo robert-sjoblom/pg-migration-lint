@@ -267,13 +267,15 @@ public class LiquibaseBridge {
     /**
      * Why the bridge refused the changelog, on one line, when the failure is
      * such a refusal, also one that Liquibase's exceptions wrap: a value of
-     * the form `text!{class}`, the filter class of an includeAll, or a file
+     * the form `text!{class}`, the filter class of an includeAll, a path with
+     * the `classpath:` prefix that was not found (ClasspathPrefix), or a file
      * that is not read (ProjectFiles). Null for every other failure.
      */
     static String refusalIn(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof RefusingChangeLogParameters.RefusedValueException
                     || cause instanceof FilterClassNotLoadedException
+                    || cause instanceof ClasspathPrefix.NotResolvedException
                     || cause instanceof ProjectFiles.RefusedFileException) {
                 return cause.getMessage();
             }
@@ -542,7 +544,9 @@ public class LiquibaseBridge {
      * The entries of the changelog, or the first refusal of a file when
      * there was one: Liquibase turns a failed read into "file not found"
      * or "no parser" in places, and a file that was refused must fail the
-     * run under its own name.
+     * run under its own name. It also comes before the advice about a path
+     * with the `classpath:` prefix, which is about a file that is merely
+     * missing.
      */
     private static List<ChangesetEntry> entriesOf(
             String changelogPath, List<String> searchPaths, Map<String, String> passedVariables,
@@ -560,7 +564,8 @@ public class LiquibaseBridge {
         try {
             entries = entriesOf(changelogPath, searchPaths, passedVariables, files);
         } catch (Exception e) {
-            if (files.firstRefusal() != null && refusalIn(e) == null) {
+            if (files.firstRefusal() != null && (refusalIn(e) == null
+                    || causeOfType(e, ClasspathPrefix.NotResolvedException.class) != null)) {
                 files.firstRefusal().addSuppressed(e);
                 throw files.firstRefusal();
             }
@@ -1199,7 +1204,9 @@ public class LiquibaseBridge {
                 || causeOfType(failure, NoSuchFileException.class) != null) {
             return "file not found: " + path + (isRelativeToTheChangelogFile(change)
                 ? ", a path relative to the changelog file"
-                : ", a path under the search path");
+                : ", a path under the search path")
+                + (ClasspathPrefix.of(path) == null
+                    ? "" : "; " + ClasspathPrefix.whatToWriteInsteadOf(path));
         }
         Throwable firstCause = firstCauseOf(failure);
         return "the file " + path + " could not be read: "
@@ -1216,7 +1223,7 @@ public class LiquibaseBridge {
         return null;
     }
 
-    private static Throwable firstCauseOf(Throwable failure) {
+    static Throwable firstCauseOf(Throwable failure) {
         Throwable cause = failure;
         while (cause.getCause() != null && cause.getCause() != cause) {
             cause = cause.getCause();
@@ -1414,7 +1421,7 @@ public class LiquibaseBridge {
      * a `--` comment keeps its lines, as the comment would take in what
      * follows it.
      */
-    private static String onOneLine(String statement) {
+    static String onOneLine(String statement) {
         return statement.contains("--") ? statement : statement.replaceAll("\\s*\\R\\s*", " ");
     }
 
@@ -1566,13 +1573,14 @@ public class LiquibaseBridge {
     private static ResourceAccessor resourceAccessorOver(
             List<Path> resourceRoots, ProjectFiles files) throws IOException {
         if (resourceRoots.size() == 1) {
-            return new ProjectResourceAccessor(resourceRoots.get(0), files);
+            return new ClasspathPrefix.Lookups(
+                new ProjectResourceAccessor(resourceRoots.get(0), files));
         }
         List<ResourceAccessor> accessors = new ArrayList<>();
         for (Path root : resourceRoots) {
             accessors.add(new ProjectResourceAccessor(root, files));
         }
-        return new CompositeResourceAccessor(accessors);
+        return new ClasspathPrefix.Lookups(new CompositeResourceAccessor(accessors));
     }
 
     /**
