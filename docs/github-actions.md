@@ -227,6 +227,16 @@ jobs:
           working-directory: services/${{ matrix.service }}
 ```
 
+Each job lints the changed migrations under its own `working-directory`. A change to `services/orders/db/migrations/V002__index.sql` doesn't lint `services/billing/db/migrations/V002__index.sql`.
+
+The repository root is the directory with `.git` that holds the pull request's files. The action looks for it from the `working-directory` up to the workspace. After a plain `actions/checkout` that's the workspace. With `path:` it's the checkout directory. A submodule that the pull request adds is never the root.
+
+Don't run a job with a `working-directory` inside a submodule or a nested clone. If that directory holds every path the pull request lists, it is taken for the root. The job then has the scope `.`, lints its own file for the root's path, and shares the root job's comments. If you must run one there, set `comment-scope`.
+
+A checkout without `.git` works too, but use one with `.git`, which the default `actions/checkout` gives you. Without `.git` the root is the highest directory up to the workspace that holds a file of the pull request, and it has to hold them all. Otherwise the root falls back to the workspace. With a checkout in a `path:` directory, that run warns, lints nothing and changes its scope. A pull request author can cause it. A listed file that is missing on disk does it. So does a file the pull request adds under the checkout directory's name, like `main` for `path: main`.
+
+In a checkout with `.git`, a pull request can't move the root for a job that doesn't run inside a submodule or a nested clone. That doesn't protect a workflow that runs from the pull request's own workflow file, where `working-directory` is the author's to change. See [What decides what runs](security#what-decides-what-runs).
+
 Every comment the action writes carries a scope in its hidden marker, and a run compares, edits and deletes only the comments of its own scope. Each job therefore keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
 
 The scope is where the job lints, relative to the repository root:
@@ -234,7 +244,7 @@ The scope is where the job lints, relative to the repository root:
 - the `config-path` file, when the input is set, for example `services/billing/ci/lint.toml`;
 - the `working-directory` otherwise, for example `services/billing`, or `.` for the repository root. A `config-path` that names `pg-migration-lint.toml` in the working directory, the file the tool reads anyway, counts as not set.
 
-It does not depend on the job's name, the run or the runner, so it is the same on every push. The summary comment of every scope but `.` names its scope in the title, as in ``## pg-migration-lint (`services/billing`)``.
+It does not depend on the job's name, the run or the runner. In a checkout with `.git` it is the same on every push. The summary comment of every scope but `.` names its scope in the title, as in ``## pg-migration-lint (`services/billing`)``.
 
 Two jobs that have the same `working-directory` and `config-path` have the same scope and would remove each other's comments. That happens with a matrix whose legs differ in something else only, since GitHub gives the legs of a matrix one job id and the action does not look at it. Give each leg a scope of its own:
 
@@ -267,7 +277,7 @@ Down migrations are files whose name ends in `.down.sql`, in any letter case. Th
 
 ### Changed files that are not linted
 
-The action passes every changed file of the pull request to the linter, which lints the ones that are loaded migrations. A changed file that is not one and looks like a migration gets a `Warning: changed file '...'` line in the job log and a warning annotation on the file, which shows on the workflow run and in the pull request's changed files: a `.sql` file under `migrations.paths` that was not loaded, or with Liquibase a changelog with changesets, under the master changelog's directory, that no changeset was loaded from. Other files get no warning. Only `.sql` files directly in a migrations directory are loaded, so `.sql` files kept in a subdirectory of one (seeds, test data) get the warning when a pull request changes them. A file that the pull request deletes gets no warning, and neither does the old path of a renamed file. A run makes at most four of these annotations: when more than four files get the warning, the first three are annotated and a fourth annotation says how many more there are; the job log has the warning of every file. The warning does not change the exit code.
+The action passes every changed file of the pull request to the linter, which lints the ones that are loaded migrations. Another service's file gets no warning. A changed file that is not one and looks like a migration gets a `Warning: changed file '...'` line in the job log and a warning annotation on the file, which shows on the workflow run and in the pull request's changed files: a `.sql` file under `migrations.paths` that was not loaded, or with Liquibase a changelog with changesets, under the master changelog's directory, that no changeset was loaded from. Other files get no warning. Only `.sql` files directly in a migrations directory are loaded, so `.sql` files kept in a subdirectory of one (seeds, test data) get the warning when a pull request changes them. A file that the pull request deletes gets no warning, and neither does the old path of a renamed file. A run makes at most four of these annotations: when more than four files get the warning, the first three are annotated and a fourth annotation says how many more there are. The job log has the warning of every such file. A changed file with no file at its path, whose path ends like a migration's path, gets a warning too. The job log has the first 5 of those and a count of the rest. The warning does not change the exit code.
 
 ### Pull requests from forks
 
@@ -408,7 +418,7 @@ jobs:
 
 - **`permissions:`** -- `security-events: write` is required to upload SARIF to Code Scanning, and `upload-sarif` needs `actions: read` in a private repository. A `permissions:` block sets every scope it does not list to `none`, so `contents: read` has to be listed for `actions/checkout` to read a private repository.
 
-- **List changed migration files** -- Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
+- **List changed migration files** -- Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. The paths start at the repository root. The same list works when the `Run linter` step has a `working-directory:`. Only that service's files are linted. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
 
 - **No workflow expressions inside `run:`** -- File names come from the pull request, and a `${{ }}` expression is pasted into the script before the shell runs it, so a file named with `$(...)` would run as a command. That is why the base branch reaches the script through `env:` and the file list through `--changed-files-from`.
 

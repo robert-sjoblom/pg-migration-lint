@@ -28,6 +28,7 @@ use pg_migration_lint::output::{ReportDirectory, Reporter, SarifReporter, report
 use pg_migration_lint::{Finding, stderr_line};
 
 use crate::GithubReviewArgs;
+use crate::paths::RunDirectories;
 
 /// [`GithubReviewArgs`] after applying every environment-variable fallback.
 ///
@@ -239,7 +240,33 @@ fn build_api_client(
 pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let resolved = ResolvedGithubReviewArgs::resolve(args)?;
     let (owner, repo) = split_owner_repo(&resolved.repo)?;
-    let paths = filter::PathNormalizer::from_env();
+    // A `--comment-scope` that is too long ends the run before any request.
+    // The scope the run uses is worked out below, once the pull request's
+    // files have shown where the repository root is.
+    let directories_before_any_request = RunDirectories::from_env();
+    comments::CommentScope::of_run(
+        resolved.comment_scope.as_deref(),
+        resolved.config.as_deref(),
+        &filter::PathNormalizer::of(&directories_before_any_request),
+    )?;
+
+    let octocrab = build_api_client(
+        resolved.github_token.clone(),
+        resolved.api_base_url.as_deref(),
+    )?;
+
+    let (changed_files, hunks) =
+        files::fetch_changed_files_and_hunks(&octocrab, owner, repo, resolved.pr).await?;
+
+    let by_files = RunDirectories::from_env_for_pull_request(&changed_files);
+    if let Some(warning) = files_under_no_one_directory_warning(&by_files) {
+        stderr_line!("{warning}");
+    }
+    let directories = by_files.directories;
+    if let Some(notice) = repository_root_notice(&directories_before_any_request, &directories) {
+        stderr_line!("{notice}");
+    }
+    let paths = filter::PathNormalizer::of(&directories);
     let run_scope = comments::CommentScope::of_run(
         resolved.comment_scope.as_deref(),
         resolved.config.as_deref(),
@@ -249,14 +276,6 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         stderr_line!("{warning}");
     }
     let comment_scope = run_scope.scope;
-
-    let octocrab = build_api_client(
-        resolved.github_token.clone(),
-        resolved.api_base_url.as_deref(),
-    )?;
-
-    let (changed_files, hunks) =
-        files::fetch_changed_files_and_hunks(&octocrab, owner, repo, resolved.pr).await?;
 
     // Needed as `create_review`'s `commit_id` when posting inline comments.
     let pull_request = octocrab
@@ -274,8 +293,9 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         .check(&[SarifReporter::new().filename()])
         .map_err(|error| crate::report_failure(error, "Failed to check the report directory"))?;
     let history = crate::load_migrations(&config)?;
+    let changed = crate::changed_files::ChangedFiles::of_pull_request(&changed_files, &directories);
     let (mut all_findings, unmatched_files) =
-        crate::lint_history_listing_unmatched_files(history, &config, Some(&changed_files));
+        crate::lint_history_listing_unmatched_files(history, &config, &directories, Some(&changed));
     #[allow(
         clippy::disallowed_methods,
         reason = "only workflow commands are written here: their path, title and message go through neutralise::workflow_command, and the rest is fixed text and line numbers"
@@ -296,7 +316,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
 
     // `strip_prefix` is applied now, for report display, since routing is
     // already decided.
-    crate::normalize_report_paths(&mut all_findings, &config);
+    crate::normalize_report_paths(&mut all_findings, &config, &directories);
     write_sarif_report(&all_findings, &report_directory)?;
 
     stderr_line!(
@@ -488,6 +508,48 @@ async fn post_review_and_conclude(
     Ok(exit_code)
 }
 
+/// The stderr line for a run whose repository root is where the pull
+/// request's files are and not where `.git` or `$GITHUB_WORKSPACE` put it,
+/// since the default comment scope and the paths of the comments follow the
+/// root.
+fn repository_root_notice(marked: &RunDirectories, by_files: &RunDirectories) -> Option<String> {
+    let root = by_files.repository_root()?;
+    let marked_root = marked.repository_root()?;
+    (root != marked_root).then(|| {
+        format!(
+            "pg-migration-lint: the repository root is '{}', which holds every file of the \
+             pull request; '{}', which .git or GITHUB_WORKSPACE names, does not",
+            on_one_line(&root.display().to_string()),
+            on_one_line(&marked_root.display().to_string()),
+        )
+    })
+}
+
+/// The warning for a pull request whose files say nothing certain about the
+/// repository root, where no `.git` does either
+/// ([`RunDirectories::from_env_for_pull_request`]).
+fn files_under_no_one_directory_warning(
+    by_files: &crate::paths::PullRequestDirectories,
+) -> Option<String> {
+    let highest = by_files
+        .highest_directory_with_some_of_the_files
+        .as_deref()?;
+    let root = match by_files.directories.repository_root() {
+        Some(root) => format!(
+            "It is taken to be '{}'.",
+            on_one_line(&root.display().to_string())
+        ),
+        None => "No repository root is known.".to_string(),
+    };
+    Some(format!(
+        "Warning: the files of the pull request do not show where the repository root is. \
+         '{}' is the highest directory that holds one of them and it does not hold them all. \
+         {root} A file of the pull request that is not at its path from the repository root is \
+         not linted.",
+        on_one_line(&highest.display().to_string()),
+    ))
+}
+
 /// One GitHub workflow command per finding that annotates its lines on the
 /// workflow run, at the level its SARIF level maps to.
 ///
@@ -586,7 +648,8 @@ fn unmatched_file_annotations(
     let of_the_others = (!others.is_empty()).then(|| {
         format!(
             "::warning title={title}::{} more changed files look like migrations and were \
-             not linted, see the job log",
+             not linted. The job log names them, or the first 5 of those that are at no path \
+             the linter looked at",
             others.len()
         )
     });
@@ -1127,7 +1190,10 @@ mod tests {
             .iter()
             .map(|name| {
                 crate::changed_files::unmatched_changed_file(
-                    &std::path::Path::new("db/migrations").join(name),
+                    &crate::changed_files::ChangedFile::of_a_pull_request_in(
+                        repo.path(),
+                        &std::path::Path::new("db/migrations").join(name),
+                    ),
                     &migrations,
                     &[],
                     &pg_migration_lint::input::project_files::ProjectFiles::from_working_dir(
@@ -1270,7 +1336,8 @@ mod tests {
         assert_eq!(
             annotations[3],
             "::warning title=pg-migration-lint%3A file not linted::4 more changed files look \
-             like migrations and were not linted, see the job log"
+             like migrations and were not linted. The job log names them, or the first 5 of \
+             those that are at no path the linter looked at"
         );
     }
 

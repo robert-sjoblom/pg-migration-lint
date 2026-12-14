@@ -64,6 +64,8 @@ You'll also get findings 2.x never gave you:
 - A statement that fails to parse in a changed file is [PGM902](rules#pgm902), Critical. 2.x skipped the whole file and said nothing. 3.0 lints the other statements in the file, so they can get findings too.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
 
+A changed file picks a migration by its full path. 2.x also picked every migration whose path ended the same way, so a job in `services/a` linted its own `db/migrations/V002__index.sql` when `services/b/db/migrations/V002__index.sql` changed. If your `--changed-files` list isn't relative to the working directory or the repository root, a warning names the migration and says what to write.
+
 And some findings go away:
 
 - [PGM108](rules#pgm108) (`varchar(n)`) is off by default. Write `enabled = ["PGM108"]` under `[rules]` if you want it.

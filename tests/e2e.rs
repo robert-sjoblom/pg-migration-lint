@@ -1042,6 +1042,8 @@ struct ReviewThatMayNotPost {
     output: Output,
     /// The `body` of each comment the run tried to post, in order.
     comment_bodies: Vec<String>,
+    /// Method and path of each request that edits or deletes a comment.
+    comment_edits_and_deletions: Vec<String>,
 }
 
 /// Runs `github-review` in `repo` against a GitHub API whose pull request
@@ -1051,6 +1053,88 @@ struct ReviewThatMayNotPost {
 async fn github_review_that_may_not_post(
     repo: &Path,
     changed_files: &[(&str, &str)],
+) -> ReviewThatMayNotPost {
+    github_review_that_may_not_post_from(repo, repo, changed_files).await
+}
+
+/// [`github_review_that_may_not_post`] started in `working_dir`, a directory
+/// of the checkout at `repo`, as the Action does with `working-directory`.
+#[cfg(feature = "github-review")]
+async fn github_review_that_may_not_post_from(
+    working_dir: &Path,
+    repo: &Path,
+    changed_files: &[(&str, &str)],
+) -> ReviewThatMayNotPost {
+    github_review_of_a_pull_request_with_issue_comments(
+        working_dir,
+        repo,
+        changed_files,
+        serde_json::json!([]),
+    )
+    .await
+}
+
+/// A new temporary directory for a test of a run that must find no `.git`:
+/// the linter looks for one in every directory above its working
+/// directory, so the test's result depends on where the directory is.
+///
+/// # Panics
+///
+/// When a directory above the new one holds `.git`, with what to do.
+#[cfg(feature = "github-review")]
+fn temporary_directory_with_no_git_above_it() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let canonical = directory.path().canonicalize().expect("canonical path");
+    let checkout_above = canonical
+        .ancestors()
+        .find(|above| above.join(".git").symlink_metadata().is_ok());
+    if let Some(checkout_above) = checkout_above {
+        panic!(
+            "this test needs a temporary directory with no .git in any directory above it, \
+             because the linter takes the nearest .git for the repository root. '{}' has '{}' \
+             above it. TMPDIR is {}: set it to a directory outside every git checkout.",
+            canonical.display(),
+            checkout_above.join(".git").display(),
+            std::env::var("TMPDIR").map_or("not set".to_string(), |tmpdir| format!("'{tmpdir}'")),
+        );
+    }
+    directory
+}
+
+/// Where `$GITHUB_WORKSPACE` points for a `github-review` run in a test.
+#[cfg(feature = "github-review")]
+#[derive(Clone, Copy)]
+enum GithubWorkspace {
+    TheRepository,
+    NotSet,
+}
+
+/// [`github_review_that_may_not_post_from`] for a pull request that already
+/// has `issue_comments`.
+#[cfg(feature = "github-review")]
+async fn github_review_of_a_pull_request_with_issue_comments(
+    working_dir: &Path,
+    repo: &Path,
+    changed_files: &[(&str, &str)],
+    issue_comments: serde_json::Value,
+) -> ReviewThatMayNotPost {
+    github_review_with(
+        working_dir,
+        repo,
+        changed_files,
+        issue_comments,
+        GithubWorkspace::TheRepository,
+    )
+    .await
+}
+
+#[cfg(feature = "github-review")]
+async fn github_review_with(
+    working_dir: &Path,
+    repo: &Path,
+    changed_files: &[(&str, &str)],
+    issue_comments: serde_json::Value,
+    github_workspace: GithubWorkspace,
 ) -> ReviewThatMayNotPost {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1084,7 +1168,7 @@ async fn github_review_that_may_not_post(
         ("/repos/o/r/pulls/1/files", serde_json::json!(files)),
         ("/repos/o/r/pulls/1", pull_request),
         ("/repos/o/r/pulls/1/comments", serde_json::json!([])),
-        ("/repos/o/r/issues/1/comments", serde_json::json!([])),
+        ("/repos/o/r/issues/1/comments", issue_comments),
     ] {
         Mock::given(method("GET"))
             .and(path(listing))
@@ -1108,26 +1192,36 @@ async fn github_review_that_may_not_post(
     command
         .args(["github-review", "--pr", "1", "--repo", "o/r"])
         .args(["--github-token", "unused"])
-        .current_dir(repo)
+        .current_dir(working_dir)
         .env("GITHUB_API_URL", api.uri())
-        .env("GITHUB_WORKSPACE", repo)
         .env("GITHUB_OUTPUT", &github_output);
+    match github_workspace {
+        GithubWorkspace::TheRepository => command.env("GITHUB_WORKSPACE", repo),
+        GithubWorkspace::NotSet => command.env_remove("GITHUB_WORKSPACE"),
+    };
     let output = tokio::task::spawn_blocking(move || command.output())
         .await
         .expect("the binary's thread")
         .expect("failed to execute pg-migration-lint binary");
-    let comment_bodies = api
-        .received_requests()
-        .await
-        .unwrap_or_default()
+    let requests = api.received_requests().await.unwrap_or_default();
+    let comment_bodies = requests
         .iter()
         .filter(|request| request.method == wiremock::http::Method::POST)
         .filter_map(|request| request.body_json::<serde_json::Value>().ok())
         .filter_map(|posted| posted["body"].as_str().map(str::to_string))
         .collect();
+    let comment_edits_and_deletions = requests
+        .iter()
+        .filter(|request| {
+            request.method == wiremock::http::Method::PATCH
+                || request.method == wiremock::http::Method::DELETE
+        })
+        .map(|request| format!("{} {}", request.method, request.url.path()))
+        .collect();
     ReviewThatMayNotPost {
         output,
         comment_bodies,
+        comment_edits_and_deletions,
     }
 }
 
@@ -1202,6 +1296,688 @@ async fn github_review_of_a_pull_request_that_only_removes_a_migration_prints_no
     assert_eq!(
         unmatched_changed_file_warnings(&output),
         Vec::<String>::new()
+    );
+}
+
+#[cfg(feature = "github-review")]
+async fn github_review_of_service_a_in_a_monorepo_whose_pull_request_changes(
+    changed_file: &str,
+) -> Output {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let service = repo.path().join("services/a");
+    write_temp_config(&service, "db/migrations", "build", &["text"], "info");
+
+    github_review_that_may_not_post_from(&service, repo.path(), &[(changed_file, "added")])
+        .await
+        .output
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_service_directory_lints_no_file_for_a_sibling_services_file_of_the_same_name()
+ {
+    let output = github_review_of_service_a_in_a_monorepo_whose_pull_request_changes(
+        "services/b/db/migrations/V002__index.sql",
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        Vec::<String>::new()
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_service_directory_lints_the_services_own_changed_file() {
+    let output = github_review_of_service_a_in_a_monorepo_whose_pull_request_changes(
+        "services/a/db/migrations/V002__index.sql",
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "::error file=services/a/db/migrations/V002__index.sql,line=1,endLine=1,\
+         title=pg-migration-lint PGM001::CREATE INDEX on existing table 'orders' should use \
+         CONCURRENTLY to avoid holding a SHARE lock that blocks writes.\n"
+    );
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 1 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_service_directory_does_not_lint_its_file_for_the_same_path_at_the_repository_root()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    write_orders_migrations_with_an_index_finding(repo.path());
+    let service = repo.path().join("services/a");
+    write_temp_config(&service, "db/migrations", "build", &["text"], "info");
+
+    let output = github_review_that_may_not_post_from(
+        &service,
+        repo.path(),
+        &[("db/migrations/V002__index.sql", "modified")],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+const INDEX_FINDING_ANNOTATION_OF_SERVICE_A: &str = "::error file=services/a/db/migrations/V002__index.sql,line=1,endLine=1,\
+     title=pg-migration-lint PGM001::CREATE INDEX on existing table 'orders' should use \
+     CONCURRENTLY to avoid holding a SHARE lock that blocks writes.\n";
+
+#[cfg(feature = "github-review")]
+fn comment_scope_of(stderr: &str) -> Option<&str> {
+    let (_, after) = stderr.split_once("comment scope '")?;
+    after.split_once('\'').map(|(scope, _)| scope)
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_at_the_root_of_a_checkout_without_git_below_the_github_workspace_lints_the_changed_file()
+ {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let checkout = workspace.path().join("main");
+    write_orders_migrations_with_an_index_finding(&checkout);
+
+    let output = github_review_that_may_not_post_from(
+        &checkout,
+        workspace.path(),
+        &[("db/migrations/V002__index.sql", "modified")],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "::error file=db/migrations/V002__index.sql,line=1,endLine=1,\
+         title=pg-migration-lint PGM001::CREATE INDEX on existing table 'orders' should use \
+         CONCURRENTLY to avoid holding a SHARE lock that blocks writes.\n"
+    );
+    assert_eq!(comment_scope_of(&stderr), Some("."), "stderr: {stderr}");
+    let notice = format!(
+        "pg-migration-lint: the repository root is '{}', which holds every file of the pull \
+         request; '{}', which .git or GITHUB_WORKSPACE names, does not",
+        canonical(&checkout),
+        canonical(workspace.path())
+    );
+    assert!(
+        stderr.lines().any(|line| line == notice),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_service_of_a_checkout_without_git_below_the_github_workspace_lints_the_changed_file()
+ {
+    let workspace = workspace_with_a_gitless_checkout_in_main();
+
+    let output = github_review_that_may_not_post_from(
+        &workspace.path().join("main/services/a"),
+        workspace.path(),
+        &[
+            ("services/a/db/migrations/V002__index.sql", "modified"),
+            ("services/b/db/migrations/V002__index.sql", "modified"),
+        ],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        INDEX_FINDING_ANNOTATION_OF_SERVICE_A
+    );
+    assert_eq!(
+        comment_scope_of(&stderr),
+        Some("services/a"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[rstest::rstest]
+#[case::a_directory(false)]
+#[case::a_file(true)]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_service_directory_that_holds_a_git_entry_of_its_own_lints_the_changed_file_under_the_services_scope(
+    #[case] git_entry_is_a_file: bool,
+) {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let service = repo.path().join("services/a");
+    if git_entry_is_a_file {
+        std::fs::write(service.join(".git"), "gitdir: ../../.git/modules/a\n").expect("write");
+    } else {
+        std::fs::create_dir(service.join(".git")).expect("create .git");
+    }
+
+    let output = github_review_that_may_not_post_from(
+        &service,
+        repo.path(),
+        &[("services/a/db/migrations/V002__index.sql", "modified")],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        INDEX_FINDING_ANNOTATION_OF_SERVICE_A
+    );
+    assert_eq!(
+        comment_scope_of(&stderr),
+        Some("services/a"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+fn summary_comment_of_the_scope_of_a_run_at_the_repository_root() -> serde_json::Value {
+    let user = serde_json::json!({
+        "login": "github-actions[bot]",
+        "id": 1,
+        "node_id": "n",
+        "avatar_url": "https://example.com/a",
+        "gravatar_id": "",
+        "url": "https://example.com/u",
+        "html_url": "https://example.com/u",
+        "followers_url": "https://example.com/u/followers",
+        "following_url": "https://example.com/u/following",
+        "gists_url": "https://example.com/u/gists",
+        "starred_url": "https://example.com/u/starred",
+        "subscriptions_url": "https://example.com/u/subscriptions",
+        "organizations_url": "https://example.com/u/orgs",
+        "repos_url": "https://example.com/u/repos",
+        "events_url": "https://example.com/u/events",
+        "received_events_url": "https://example.com/u/received_events",
+        "type": "Bot",
+        "site_admin": false,
+        "name": null,
+        "patch_url": null,
+    });
+    serde_json::json!([{
+        "id": 7,
+        "node_id": "n",
+        "url": "https://example.com/c",
+        "html_url": "https://example.com/c",
+        "body": "## pg-migration-lint\n\n1 finding\n\n<!-- pg-migration-lint:summary scope=. -->",
+        "user": user,
+        "created_at": "2024-01-01T00:00:00Z",
+    }])
+}
+
+/// The monorepo with a pull request's files in it that mirror the
+/// repository under `services/a`: a bad migration of service a, a harmless
+/// file at the same path below `services/a`, and paths that are a symbolic
+/// link at the root and a regular file below `services/a`. Returns the
+/// pull request's files.
+#[cfg(feature = "github-review")]
+fn write_a_pull_request_that_mirrors_the_repository_under_service_a(
+    repo: &Path,
+) -> Vec<(&'static str, &'static str)> {
+    let service = repo.join("services/a");
+    let mirror = service.join("services/a");
+    std::fs::create_dir_all(mirror.join("db/migrations")).expect("create mirror");
+    std::fs::write(
+        service.join("db/migrations/V003__bad.sql"),
+        "CREATE INDEX idx_orders_id_customer ON orders (id, customer_id);\n",
+    )
+    .expect("write migration");
+    std::fs::write(mirror.join("db/migrations/V003__bad.sql"), "SELECT 1;\n").expect("write");
+    std::os::unix::fs::symlink("../../services", mirror.join("services")).expect("symlink");
+    std::os::unix::fs::symlink("services", repo.join("x")).expect("symlink");
+    std::fs::write(service.join("x"), "").expect("write");
+    std::fs::write(mirror.join("x"), "").expect("write");
+    vec![
+        ("services/a/db/migrations/V003__bad.sql", "added"),
+        ("services/a/services/a/db/migrations/V003__bad.sql", "added"),
+        ("services/a/services/a/services", "added"),
+        ("services/a/services/a/x", "added"),
+        ("services/a/x", "added"),
+        ("x", "added"),
+    ]
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_lints_a_bad_migration_of_a_pull_request_that_mirrors_the_repository_under_the_working_directory()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_files =
+        write_a_pull_request_that_mirrors_the_repository_under_service_a(repo.path());
+
+    let review = github_review_of_a_pull_request_with_issue_comments(
+        &repo.path().join("services/a"),
+        repo.path(),
+        &changed_files,
+        summary_comment_of_the_scope_of_a_run_at_the_repository_root(),
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    let stdout = String::from_utf8_lossy(&review.output.stdout);
+    assert_eq!(review.output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stdout.contains(
+            "::error file=services/a/db/migrations/V003__bad.sql,line=1,endLine=1,\
+             title=pg-migration-lint PGM001::"
+        ),
+        "stdout: {stdout}"
+    );
+    assert_eq!(
+        comment_scope_of(&stderr),
+        Some("services/a"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(review.comment_edits_and_deletions, Vec::<String>::new());
+}
+
+/// The monorepo with a pull request's files in it that add a submodule at
+/// `services/a`, which mirrors the pull request's paths, and a bad migration
+/// at the repository root. `actions/checkout` with `submodules: true` leaves
+/// a `.git` file in the submodule. Returns the pull request's files.
+#[cfg(feature = "github-review")]
+fn write_a_pull_request_that_adds_a_submodule_at_service_a_which_mirrors_its_paths(
+    repo: &Path,
+) -> Vec<(&'static str, &'static str)> {
+    let service = repo.join("services/a");
+    write_orders_migrations_with_an_index_finding(repo);
+    std::fs::write(repo.join(".gitmodules"), "").expect("write");
+    std::fs::write(
+        repo.join("db/migrations/V005__rootbad.sql"),
+        "CREATE INDEX idx_orders_id_customer ON orders (id, customer_id);\n",
+    )
+    .expect("write migration");
+    std::fs::write(service.join(".git"), "gitdir: ../../.git/modules/a\n").expect("write");
+    std::fs::write(service.join(".gitmodules"), "").expect("write");
+    std::fs::create_dir_all(service.join("services/a")).expect("create mirror");
+    std::fs::write(
+        service.join("db/migrations/V005__rootbad.sql"),
+        "SELECT 1;\n",
+    )
+    .expect("write");
+    vec![
+        (".gitmodules", "added"),
+        ("services/a", "added"),
+        ("db/migrations/V005__rootbad.sql", "added"),
+    ]
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_submodule_that_the_pull_request_adds_keeps_the_scope_of_the_directory_and_lints_no_file_of_the_submodule()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_files =
+        write_a_pull_request_that_adds_a_submodule_at_service_a_which_mirrors_its_paths(
+            repo.path(),
+        );
+
+    let review = github_review_of_a_pull_request_with_issue_comments(
+        &repo.path().join("services/a"),
+        repo.path(),
+        &changed_files,
+        summary_comment_of_the_scope_of_a_run_at_the_repository_root(),
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        comment_scope_of(&stderr),
+        Some("services/a"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 3 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(review.comment_edits_and_deletions, Vec::<String>::new());
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_at_the_root_of_a_pull_request_that_adds_a_submodule_lints_the_root_migration()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_files =
+        write_a_pull_request_that_adds_a_submodule_at_service_a_which_mirrors_its_paths(
+            repo.path(),
+        );
+
+    let output = github_review_that_may_not_post_from(repo.path(), repo.path(), &changed_files)
+        .await
+        .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stdout.contains("::error file=db/migrations/V005__rootbad.sql,line=1,endLine=1,"),
+        "stdout: {stdout}"
+    );
+    assert_eq!(comment_scope_of(&stderr), Some("."), "stderr: {stderr}");
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_without_git_lints_the_root_migration_though_a_listed_file_is_only_under_the_working_directory()
+ {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    write_two_services_with_the_same_migration_file_names(workspace.path());
+    let service = workspace.path().join("services/a");
+    std::fs::create_dir_all(service.join("services/a/db/migrations")).expect("create mirror");
+    std::fs::write(service.join("services/a/db/migrations/V002__index.sql"), "").expect("write");
+    std::fs::write(service.join("ghost"), "").expect("write");
+
+    let output = github_review_that_may_not_post_from(
+        &service,
+        workspace.path(),
+        &[
+            ("services/a/db/migrations/V002__index.sql", "modified"),
+            ("ghost", "added"),
+        ],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        INDEX_FINDING_ANNOTATION_OF_SERVICE_A
+    );
+    assert_eq!(
+        comment_scope_of(&stderr),
+        Some("services/a"),
+        "stderr: {stderr}"
+    );
+    let warning = format!(
+        "Warning: the files of the pull request do not show where the repository root is. \
+         '{root}' is the highest directory that holds one of them and it does not hold them \
+         all. It is taken to be '{root}'. A file of the pull request that is not at its path \
+         from the repository root is not linted.",
+        root = canonical(workspace.path())
+    );
+    assert!(
+        stderr.lines().any(|line| line == warning),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_in_a_checkout_without_git_below_the_workspace_warns_and_lints_nothing_when_a_listed_file_is_missing()
+ {
+    let workspace = workspace_with_a_gitless_checkout_in_main();
+    let changed_file = "services/a/db/migrations/V002__index.sql";
+
+    let output = github_review_that_may_not_post_from(
+        &workspace.path().join("main/services/a"),
+        workspace.path(),
+        &[(changed_file, "modified"), ("not/checked/out", "added")],
+    )
+    .await
+    .output;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let root_warning = format!(
+        "Warning: the files of the pull request do not show where the repository root is. \
+         '{}' is the highest directory that holds one of them and it does not hold them all. \
+         It is taken to be '{}'. A file of the pull request that is not at its path from the \
+         repository root is not linted.",
+        canonical(&workspace.path().join("main")),
+        canonical(workspace.path())
+    );
+    assert!(
+        stderr.lines().any(|line| line == root_warning),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!(
+            "Warning: changed file '{changed_file}' matches no migration, so it was not linted. \
+             No file is at that path from the repository root '{}'. The migration \
+             'db/migrations/V002__index.sql' ends the same way. If that is the file, the linter \
+             did not find the pull request's files on disk. Run github-review in a checkout of \
+             the pull request.",
+            canonical(workspace.path())
+        )]
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_without_git_and_github_workspace_lints_at_the_root_of_the_tree() {
+    let tree = temporary_directory_with_no_git_above_it();
+    write_orders_migrations_with_an_index_finding(tree.path());
+
+    let review = github_review_with(
+        tree.path(),
+        tree.path(),
+        &[("db/migrations/V002__index.sql", "modified")],
+        serde_json::json!([]),
+        GithubWorkspace::NotSet,
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 1 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_without_git_and_github_workspace_in_a_subdirectory_knows_no_root_and_lints_nothing()
+ {
+    let tree = temporary_directory_with_no_git_above_it();
+    write_two_services_with_the_same_migration_file_names(tree.path());
+    let changed_file = "services/a/db/migrations/V002__index.sql";
+
+    let review = github_review_with(
+        &tree.path().join("services/a"),
+        tree.path(),
+        &[(changed_file, "modified")],
+        serde_json::json!([]),
+        GithubWorkspace::NotSet,
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(&review.output),
+        [format!(
+            "Warning: changed file '{changed_file}' matches no migration, so it was not linted. \
+             No repository root is known to take that path from. The migration \
+             'db/migrations/V002__index.sql' ends the same way. If that is the file, the linter \
+             did not find the pull request's files on disk. Run github-review in a checkout of \
+             the pull request."
+        )]
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_without_git_and_github_workspace_looks_for_no_listed_path_above_the_working_directory()
+ {
+    let tree = temporary_directory_with_no_git_above_it();
+    write_orders_migrations_with_an_index_finding(tree.path());
+
+    let review = github_review_with(
+        tree.path(),
+        tree.path(),
+        &[
+            ("db/migrations/V002__index.sql", "modified"),
+            ("etc/hostname", "added"),
+        ],
+        serde_json::json!([]),
+        GithubWorkspace::NotSet,
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(review.output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(comment_scope_of(&stderr), Some("."), "stderr: {stderr}");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    let warning = format!(
+        "Warning: the files of the pull request do not show where the repository root is. \
+         '{}' is the highest directory that holds one of them and it does not hold them all. \
+         No repository root is known. A file of the pull request that is not at its path from \
+         the repository root is not linted.",
+        canonical(tree.path())
+    );
+    assert!(
+        stderr.lines().any(|line| line == warning),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_at_the_repository_root_edits_or_deletes_the_summary_comment_of_its_scope() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    write_orders_migrations_with_an_index_finding(repo.path());
+
+    let review = github_review_of_a_pull_request_with_issue_comments(
+        repo.path(),
+        repo.path(),
+        &[("README.md", "modified")],
+        summary_comment_of_the_scope_of_a_run_at_the_repository_root(),
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&review.output.stderr);
+    assert_eq!(comment_scope_of(&stderr), Some("."), "stderr: {stderr}");
+    assert_eq!(
+        review.comment_edits_and_deletions.len(),
+        1,
+        "stderr: {stderr}"
+    );
+    assert!(
+        review.comment_edits_and_deletions[0].ends_with(" /repos/o/r/issues/comments/7"),
+        "{:?}",
+        review.comment_edits_and_deletions
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_keeps_its_scope_over_pushes_that_list_a_root_directory_which_is_a_file_under_the_working_directory()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    std::fs::create_dir(repo.path().join("tools")).expect("create tools");
+    std::fs::write(repo.path().join("tools/README.md"), "").expect("write");
+    std::fs::write(repo.path().join("services/a/tools"), "").expect("write");
+    let service = repo.path().join("services/a");
+    let migration = ("services/a/db/migrations/V002__index.sql", "modified");
+    let submodule = ("tools", "modified");
+    let pushes: [&[(&str, &str)]; 3] = [&[migration], &[migration, submodule], &[submodule]];
+
+    let mut exit_codes_and_scopes = Vec::new();
+    for changed_files in pushes {
+        let output = github_review_that_may_not_post_from(&service, repo.path(), changed_files)
+            .await
+            .output;
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        exit_codes_and_scopes.push((
+            output.status.code(),
+            comment_scope_of(&stderr).map(str::to_string),
+        ));
+    }
+
+    let scope = Some("services/a".to_string());
+    assert_eq!(
+        exit_codes_and_scopes,
+        [
+            (Some(1), scope.clone()),
+            (Some(1), scope.clone()),
+            (Some(0), scope)
+        ]
+    );
+}
+
+#[cfg(feature = "github-review")]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_review_whose_pull_request_files_are_nowhere_at_or_above_the_working_directory_annotates_the_one_that_ends_like_a_migration()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_file = "backend/services/a/db/migrations/V002__index.sql";
+
+    let output = github_review_that_may_not_post_from(
+        &repo.path().join("services/a"),
+        repo.path(),
+        &[
+            (changed_file, "modified"),
+            ("backend/README.md", "modified"),
+        ],
+    )
+    .await
+    .output;
+
+    let message = format!(
+        "changed file '{changed_file}' matches no migration, so it was not linted. No file is \
+         at that path from the repository root '{}'. The migration \
+         'db/migrations/V002__index.sql' ends the same way. If that is the file, the linter \
+         did not find the pull request's files on disk. Run github-review in a checkout of \
+         the pull request.",
+        canonical(repo.path())
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "::warning file={changed_file},title=pg-migration-lint%3A file not linted::{message}\n"
+        )
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!("Warning: {message}")]
     );
 }
 
@@ -3953,74 +4729,455 @@ fn test_multiple_format_outputs() {
 }
 
 // ===========================================================================
-// Changed-file path matching tests (exercise suffix matching in main.rs)
+// Changed-file path matching tests
 // ===========================================================================
 
-#[test]
-fn test_changed_files_relative_path_suffix_matching() {
-    // Exercise the suffix-matching fallback in changed-file detection (main.rs lines 155-159).
-    //
-    // The config points to an absolute path for the migrations directory, so the
-    // migration unit's source_file is absolute. We pass a RELATIVE path via
-    // --changed-files that does NOT exist on disk (so canonicalize fails) but IS
-    // a component-wise suffix of the absolute source_file path.
-    //
-    // This kills mutants:
-    //   - `||` -> `&&` on the second disjunction
-    //   - `>` -> `==` or `<` on cf.components().count() > 1
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let migrations_dir = fixture_path("all-rules").join("migrations");
-    let output_dir = tmp.path().join("output");
+const INDEX_WITHOUT_CONCURRENTLY_FINDING: &str = "CRITICAL PGM001 db/migrations/V002__index.sql:1\n  \
+     CREATE INDEX on existing table 'orders' should use CONCURRENTLY to avoid holding a SHARE \
+     lock that blocks writes.\n";
 
-    let config_path = write_temp_config(
-        tmp.path(),
-        &migrations_dir.to_string_lossy(),
-        &output_dir.to_string_lossy(),
+/// A checkout with the services `a` and `b`, whose migration files have the
+/// same names and the same content. `V002__index.sql` has a PGM001 finding.
+fn monorepo_of_two_services_with_the_same_migration_file_names() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(repo.path().join(".git")).expect("create .git");
+    write_two_services_with_the_same_migration_file_names(repo.path());
+    repo
+}
+
+/// The services `a` and `b` under `root/services`, without a `.git`.
+fn write_two_services_with_the_same_migration_file_names(root: &Path) {
+    for service in ["a", "b"] {
+        write_orders_migrations_with_an_index_finding(&root.join("services").join(service));
+    }
+}
+
+/// `db/migrations` under `project`: `V001__orders.sql`, and `V002__index.sql`
+/// with a PGM001 finding.
+fn write_orders_migrations_with_an_index_finding(project: &Path) {
+    let migrations = project.join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("V001__orders.sql"),
+        "CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("V002__index.sql"),
+        "CREATE INDEX idx_orders_customer ON orders (customer_id);\n",
+    )
+    .expect("write migration");
+}
+
+/// The warning for `changed_file`, at whose path no file is `where_no_file_is`
+/// and that ends like service a's index migration.
+fn warning_that_the_path_ends_like_the_index_migration(
+    changed_file: &str,
+    where_no_file_is: &str,
+) -> String {
+    format!(
+        "Warning: changed file '{changed_file}' matches no migration, so it was not linted. \
+         No file is at that path{where_no_file_is}. The migration \
+         'db/migrations/V002__index.sql' ends the same way. If you meant it, write \
+         'db/migrations/V002__index.sql' or its absolute path. A deleted file needs no \
+         linting."
+    )
+}
+
+fn assert_no_file_was_linted_and_the_only_warning_is(output: &Output, warning: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(unmatched_changed_file_warnings(output), [warning]);
+}
+
+fn canonical(path: &Path) -> String {
+    path.canonicalize()
+        .expect("canonical path")
+        .display()
+        .to_string()
+}
+
+#[test]
+fn a_root_relative_path_behind_a_dot_slash_is_not_linted_and_says_what_to_write() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_file = "./services/a/db/migrations/V002__index.sql";
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", changed_file]);
+
+    assert_no_file_was_linted_and_the_only_warning_is(
+        &output,
+        &warning_that_the_path_ends_like_the_index_migration(
+            changed_file,
+            &format!(
+                " from the working directory '{}'",
+                canonical(&repo.path().join("services/a"))
+            ),
+        ),
+    );
+}
+
+#[test]
+fn an_absolute_path_of_another_machine_is_not_linted_and_says_what_to_write() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_file = "/builds/ci/repo/services/a/db/migrations/V002__index.sql";
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", changed_file]);
+
+    assert_no_file_was_linted_and_the_only_warning_is(
+        &output,
+        &warning_that_the_path_ends_like_the_index_migration(changed_file, ""),
+    );
+}
+
+#[rstest::rstest]
+#[case::a_directory_misspelt_above_the_migrations_directory(
+    "services/A/db/migrations/V002__index.sql"
+)]
+#[case::a_bare_file_name("V002__index.sql")]
+fn a_path_where_no_file_is_from_either_directory_is_not_linted_and_says_what_to_write(
+    #[case] changed_file: &str,
+) {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", changed_file]);
+
+    assert_no_file_was_linted_and_the_only_warning_is(
+        &output,
+        &warning_that_the_path_ends_like_the_index_migration(
+            changed_file,
+            &format!(
+                " from the working directory '{}' or the repository root '{}'",
+                canonical(&repo.path().join("services/a")),
+                canonical(repo.path())
+            ),
+        ),
+    );
+}
+
+#[test]
+fn only_the_first_five_paths_where_no_file_is_get_a_warning_line_and_the_rest_are_counted() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_files: Vec<String> = (1..=7)
+        .map(|n| format!("services/A{n}/db/migrations/V002__index.sql"))
+        .collect();
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", &changed_files.join(",")]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warned: Vec<String> = unmatched_changed_file_warnings(&output)
+        .iter()
+        .filter_map(|warning| warning.split('\'').nth(1).map(str::to_string))
+        .collect();
+    assert_eq!(warned, changed_files[..5]);
+    let other_warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("more changed file(s)"))
+        .collect();
+    assert_eq!(
+        other_warnings,
+        ["Warning: 2 more changed file(s) match no migration in the same way and were not linted."]
+    );
+}
+
+/// A workspace whose checkout, the two services, is in `main` and has no
+/// `.git`, as `actions/checkout` with `path: main` leaves it when it
+/// downloads the files without git.
+fn workspace_with_a_gitless_checkout_in_main() -> tempfile::TempDir {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    write_two_services_with_the_same_migration_file_names(&workspace.path().join("main"));
+    workspace
+}
+
+fn lint_in_with_github_workspace(dir: &Path, github_workspace: &Path, args: &[&str]) -> Output {
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(dir)
+        .env("GITHUB_WORKSPACE", github_workspace)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[test]
+fn a_root_relative_path_under_a_github_workspace_above_the_checkout_is_not_linted_and_names_the_root_it_was_taken_from()
+ {
+    let workspace = workspace_with_a_gitless_checkout_in_main();
+    let service = workspace.path().join("main/services/a");
+    let changed_file = "services/a/db/migrations/V002__index.sql";
+
+    let output = lint_in_with_github_workspace(
+        &service,
+        workspace.path(),
+        &["--changed-files", changed_file],
+    );
+
+    assert_no_file_was_linted_and_the_only_warning_is(
+        &output,
+        &warning_that_the_path_ends_like_the_index_migration(
+            changed_file,
+            &format!(
+                " from the working directory '{}' or the repository root '{}'",
+                canonical(&service),
+                canonical(workspace.path())
+            ),
+        ),
+    );
+}
+
+#[test]
+fn in_a_tree_without_git_the_github_workspace_is_the_root_that_a_relative_path_is_taken_from() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    write_two_services_with_the_same_migration_file_names(workspace.path());
+
+    let output = lint_in_with_github_workspace(
+        &workspace.path().join("services/a"),
+        workspace.path(),
+        &[
+            "--changed-files",
+            "services/a/db/migrations/V002__index.sql,services/b/db/migrations/V002__index.sql",
+        ],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn a_root_relative_path_whose_file_is_only_under_the_working_directory_lints_that_file_without_a_warning()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let root_migrations = repo.path().join("db/migrations");
+    std::fs::create_dir_all(&root_migrations).expect("create migrations dir");
+    std::fs::write(root_migrations.join("V001__orders.sql"), "SELECT 1;\n").expect("write file");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files", "db/migrations/V002__index.sql"],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        Vec::<String>::new()
+    );
+}
+
+/// Runs the binary in `dir`, which is in a checkout: the nearest `.git` at or
+/// above it marks the repository root, whatever the test run's own
+/// environment says.
+fn run_lint_in_a_checkout(dir: &Path, args: &[&str]) -> Output {
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GITHUB_WORKSPACE")
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+fn lint_service_a_of(repo: &Path, args: &[&str]) -> Output {
+    run_lint_in_a_checkout(&repo.join("services/a"), args)
+}
+
+fn assert_no_file_of_service_a_was_linted(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        unmatched_changed_file_warnings(output),
+        Vec::<String>::new()
+    );
+}
+
+fn assert_only_the_index_migration_of_service_a_was_linted(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        INDEX_WITHOUT_CONCURRENTLY_FINDING
+    );
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 1 of 2 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[rstest::rstest]
+#[case::relative_to_the_repository_root("services/b/db/migrations/V002__index.sql")]
+#[case::through_the_parent_directory("../b/db/migrations/V002__index.sql")]
+fn a_changed_file_of_a_sibling_service_with_the_same_name_lints_no_file_of_this_service(
+    #[case] changed_file: &str,
+) {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", changed_file]);
+
+    assert_no_file_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn an_absolute_changed_file_of_a_sibling_service_lints_no_file_of_this_service() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_file = repo.path().join("services/b/db/migrations/V002__index.sql");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files", &changed_file.to_string_lossy()],
+    );
+
+    assert_no_file_of_service_a_was_linted(&output);
+}
+
+#[rstest::rstest]
+#[case::relative_to_the_repository_root("services/a/db/migrations/V002__index.sql")]
+#[case::relative_to_the_working_directory("db/migrations/V002__index.sql")]
+#[case::with_a_leading_dot_slash("./db/migrations/V002__index.sql")]
+#[case::through_the_parent_directory("../a/db/./migrations/../migrations/V002__index.sql")]
+fn a_changed_file_of_this_service_is_linted_however_its_path_is_written(
+    #[case] changed_file: &str,
+) {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+
+    let output = lint_service_a_of(repo.path(), &["--changed-files", changed_file]);
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn an_absolute_changed_file_of_this_service_is_linted() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let changed_file = repo.path().join("services/a/db/migrations/V002__index.sql");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files", &changed_file.to_string_lossy()],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn a_changed_files_list_of_the_whole_monorepo_lints_only_the_files_of_this_service() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let list = repo.path().join("changed.txt");
+    std::fs::write(
+        &list,
+        "README.md\n\
+         services/a/db/migrations/V002__index.sql\n\
+         services/b/db/migrations/V001__orders.sql\n\
+         services/b/db/migrations/V002__index.sql\n",
+    )
+    .expect("write list");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files-from", &list.to_string_lossy()],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn a_changed_file_in_the_wrong_letter_case_is_not_linted_and_warned_about() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &[
+            "--changed-files",
+            "services/a/db/migrations/v002__INDEX.sql",
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [
+            "Warning: changed file 'services/a/db/migrations/v002__INDEX.sql' is under \
+             migrations.paths but is not a loaded migration, so it was not linted. Check the \
+             spelling and letter case of its path; only .sql files directly in a \
+             migrations.paths directory are loaded. A deleted file needs no linting."
+        ]
+    );
+}
+
+#[test]
+fn a_changed_file_that_names_a_file_under_the_working_directory_and_one_under_the_repository_root_lints_what_is_loaded_and_warns()
+ {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let root_migrations = repo.path().join("db/migrations");
+    std::fs::create_dir_all(&root_migrations).expect("create migrations dir");
+    std::fs::write(root_migrations.join("V002__index.sql"), "SELECT 1;\n").expect("write file");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files", "db/migrations/V002__index.sql"],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+    let root = repo.path().canonicalize().expect("canonical root");
+    assert_eq!(
+        unmatched_changed_file_warnings(&output),
+        [format!(
+            "Warning: changed file 'db/migrations/V002__index.sql' names two files: \
+             '{working_dir_file}' from the working directory and '{root_file}' from the \
+             repository root. Each of them that is a loaded migration was linted. To name \
+             one, write its absolute path, or start the path with './' for the file under \
+             the working directory.",
+            working_dir_file = root
+                .join("services/a/db/migrations/V002__index.sql")
+                .display(),
+            root_file = root.join("db/migrations/V002__index.sql").display(),
+        )]
+    );
+}
+
+#[test]
+fn a_changed_file_that_is_only_the_end_of_a_migrations_path_is_not_linted_and_says_what_to_write() {
+    let checkout = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(checkout.path().join(".git")).expect("create .git");
+    write_temp_config(
+        checkout.path(),
+        &fixture_path("all-rules")
+            .join("migrations")
+            .to_string_lossy(),
+        "output",
         &["text"],
         "info",
     );
+    let changed_file = "all-rules/migrations/V002__violations.sql";
+    let migration = fixture_path("all-rules").join("migrations/V002__violations.sql");
 
-    // Use a relative path that is a suffix of the absolute source_file path.
-    // The path has 4 components (> 1), enabling the suffix match.
-    let relative_changed = "repos/all-rules/migrations/V002__violations.sql";
+    let output = run_lint_in_a_checkout(checkout.path(), &["--changed-files", changed_file]);
 
-    let output = run_lint(&[
-        "--config",
-        &config_path.to_string_lossy(),
-        "--changed-files",
-        relative_changed,
-        "--format",
-        "text",
-    ]);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-
-    // The suffix match should find V002__violations.sql, which contains PGM001
-    // (CREATE INDEX without CONCURRENTLY on existing table).
-    assert!(
-        stdout.contains("PGM001"),
-        "Suffix-matched file should produce PGM001 finding. stdout: {}\nstderr: {}",
-        stdout,
-        stderr
-    );
-
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Should exit 1 when suffix-matched file has findings above threshold. stderr: {}",
-        stderr
+        unmatched_changed_file_warnings(&output),
+        [format!(
+            "Warning: changed file '{changed_file}' matches no migration, so it was not \
+             linted. No file is at that path from the working directory '{checkout}'. The \
+             migration '{migration}' ends the same way. If you meant it, write \
+             '{migration}'. A deleted file needs no linting.",
+            checkout = canonical(checkout.path()),
+            migration = migration.display(),
+        )]
     );
 }
 
 #[test]
 fn test_changed_files_bare_filename_does_not_match() {
-    // Verify that a bare filename (single path component) does NOT trigger
-    // the suffix matching fallback. The guard `cf.components().count() > 1`
-    // on line 159 of main.rs should prevent bare filenames from matching
-    // across directories.
-    //
-    // This kills the `> 1` -> `>= 1` mutant
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -4033,10 +5190,6 @@ fn test_changed_files_bare_filename_does_not_match() {
         "info",
     );
 
-    // Pass ONLY a bare filename with no directory components.
-    // "V002__violations.sql" has 1 component, so components().count() > 1 is false,
-    // and the suffix match should NOT fire even though the absolute source_file
-    // ends with this filename.
     let bare_filename = "V002__violations.sql";
 
     let output = run_lint(&[
@@ -4055,7 +5208,7 @@ fn test_changed_files_bare_filename_does_not_match() {
     // V002 contains PGM001 -- if it matched, we would see it.
     assert!(
         !stdout.contains("PGM001"),
-        "Bare filename should NOT match via suffix. Expected no PGM001 finding.\nstdout: {}\nstderr: {}",
+        "Bare filename should NOT match. Expected no PGM001 finding.\nstdout: {}\nstderr: {}",
         stdout,
         stderr
     );
@@ -5314,6 +6467,87 @@ fn project_whose_java_is(stand_in: &str) -> tempfile::TempDir {
     )
     .expect("write config");
     tmp
+}
+
+/// A checkout whose services `a` and `b` each have a Liquibase changelog at
+/// `db/master.xml`, and a `java` for `PATH` whose bridge reports one
+/// changeset of `master.xml`, a table without a primary key.
+#[cfg(unix)]
+fn monorepo_of_two_liquibase_services_with_the_same_changelog_name() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(repo.path().join(".git")).expect("create .git");
+    std::fs::create_dir(repo.path().join("bin")).expect("create bin dir");
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/liquibase-bin/bridge-prints-one-changeset.sh"),
+        repo.path().join("bin/java"),
+    )
+    .expect("link the stand-in for java");
+    for service in ["a", "b"] {
+        let service = repo.path().join("services").join(service);
+        std::fs::create_dir_all(service.join("db")).expect("create changelog dir");
+        std::fs::write(service.join("db/master.xml"), "<databaseChangeLog/>\n")
+            .expect("write changelog");
+        std::fs::write(service.join("liquibase-bridge.jar"), "").expect("write JAR");
+        std::fs::write(
+            service.join("pg-migration-lint.toml"),
+            "[migrations]\npaths = [\"db/master.xml\"]\nstrategy = \"liquibase\"\n\n\
+             [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = \"liquibase-bridge.jar\"\n",
+        )
+        .expect("write config");
+    }
+    repo
+}
+
+#[cfg(unix)]
+fn lint_liquibase_service_a_of(repo: &Path, changed_file: &str) -> Output {
+    Command::new(binary_path())
+        .args(["--changed-files", changed_file])
+        .current_dir(repo.join("services/a"))
+        .env("PATH", path_with_the_programs_of(repo))
+        .env_remove("GITHUB_WORKSPACE")
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::relative_to_the_repository_root("services/a/db/master.xml")]
+#[case::relative_to_the_working_directory("db/master.xml")]
+fn a_changed_changelog_of_this_liquibase_service_is_linted(#[case] changed_file: &str) {
+    let repo = monorepo_of_two_liquibase_services_with_the_same_changelog_name();
+
+    let output = lint_liquibase_service_a_of(repo.path(), changed_file);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "MAJOR PGM502 db/master.xml:1\n  Table 'orders' has no primary key.\n"
+    );
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 1 of 1 migration file(s)"],
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_changelog_of_a_sibling_liquibase_service_with_the_same_name_lints_no_changelog_of_this_service()
+ {
+    let repo = monorepo_of_two_liquibase_services_with_the_same_changelog_name();
+
+    let output = lint_liquibase_service_a_of(repo.path(), "services/b/db/master.xml");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        ["pg-migration-lint: linted 0 of 1 migration file(s)"],
+        "stderr: {stderr}"
+    );
 }
 
 #[cfg(unix)]
