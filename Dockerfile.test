@@ -23,7 +23,10 @@
 # ---------------------------------------------------------------------------
 # Stage 1: Build the Liquibase bridge JAR and run Java tests
 # ---------------------------------------------------------------------------
-FROM maven:3.9-eclipse-temurin-21 AS bridge-build
+# The same image as the build stage of bridge/Dockerfile, which the release
+# build uses: scripts/tests/test-release-scripts.sh fails when the two
+# differ. See "Moving the Maven image" in RELEASING.md.
+FROM maven:3.9.16-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS bridge-build
 
 WORKDIR /build/bridge
 
@@ -55,7 +58,7 @@ RUN mvn test
 # ---------------------------------------------------------------------------
 # Stage 2: Rust build, test, and lint (including bridge integration tests)
 # ---------------------------------------------------------------------------
-FROM rust:1.93-bookworm AS rust-test
+FROM rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 AS rust-test
 
 # Install system dependencies required by pg_query crate (bindgen needs
 # libclang) and general Rust build tooling.
@@ -71,15 +74,6 @@ RUN rustup component add clippy && \
     default-jre-headless \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Liquibase CLI (pinned version) for update-sql E2E tests
-ARG LIQUIBASE_VERSION=5.0.1
-RUN wget -q -O /tmp/liquibase.tar.gz \
-    "https://github.com/liquibase/liquibase/releases/download/v${LIQUIBASE_VERSION}/liquibase-${LIQUIBASE_VERSION}.tar.gz" && \
-    mkdir -p /opt/liquibase && \
-    tar -xzf /tmp/liquibase.tar.gz -C /opt/liquibase && \
-    ln -s /opt/liquibase/liquibase /usr/local/bin/liquibase && \
-    rm /tmp/liquibase.tar.gz
-
 WORKDIR /app
 
 # -- Layer 1: Cache Rust dependencies --
@@ -92,6 +86,20 @@ RUN mkdir -p src && \
     echo 'pub fn _stub() {}' > src/lib.rs && \
     echo 'fn main() {}' > src/main.rs && \
     cargo fetch
+
+# -- Liquibase CLI for the update-sql E2E tests --
+# In the version the bridge bundles: bridge/pom.xml is the one place that
+# names it. After the dependency layer, so that a change to the POM does not
+# fetch the crates again.
+COPY bridge/pom.xml bridge/pom.xml
+RUN LIQUIBASE_VERSION="$(sed -n 's:.*<liquibase.version>\(.*\)</liquibase.version>.*:\1:p' bridge/pom.xml)" && \
+    test -n "$LIQUIBASE_VERSION" && \
+    wget -q -O /tmp/liquibase.tar.gz \
+    "https://github.com/liquibase/liquibase/releases/download/v${LIQUIBASE_VERSION}/liquibase-${LIQUIBASE_VERSION}.tar.gz" && \
+    mkdir -p /opt/liquibase && \
+    tar -xzf /tmp/liquibase.tar.gz -C /opt/liquibase && \
+    ln -s /opt/liquibase/liquibase /usr/local/bin/liquibase && \
+    rm /tmp/liquibase.tar.gz
 
 # -- Layer 2: Copy the whole project --
 # Tests read files from all over the repository: `include_str!` of the README,

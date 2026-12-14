@@ -70,6 +70,13 @@
 #  17. refuse-rerun.sh passes the first attempt of a run and fails every
 #      later one, and sets the status of the release pull request's head to
 #      failure only when its checksums name the run that was run again.
+#  18. bridge-build-image.sh prints the image of a Dockerfile's `build`
+#      stage only when it is an official image pinned by digest, there is
+#      one such stage, and every line that starts a stage is one the script
+#      can read; it refuses a Dockerfile with continued lines,
+#      here-documents, a syntax or escape directive or bytes outside ASCII;
+#      the repository's bridge/Dockerfile passes, and Dockerfile.test builds
+#      the bridge in the same image.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -2072,6 +2079,164 @@ new_sandbox
 SCENARIO_RUN_ATTEMPT=3 run_release_script refuse-rerun.sh
 assert_exit nonzero "fails"
 assert_contains "$SANDBOX/stderr.log" "This is attempt 3 of workflow run $BUILD_RUN_ID," "says which attempt of which run it is"
+
+PINNED_MAVEN_IMAGE="maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..64})"
+readonly PINNED_MAVEN_IMAGE
+OTHER_PINNED_IMAGE="gradle:9.1.0-jdk21@sha256:$(printf 'b%.0s' {1..64})"
+readonly OTHER_PINNED_IMAGE
+
+# Writes a Dockerfile into a new sandbox. Each argument is a printf format:
+# write `\n` after a line that is to end, `\r\n` for a DOS line ending.
+new_dockerfile() {
+  local line_format
+  new_sandbox
+  : > "$SANDBOX/Dockerfile"
+  for line_format in "$@"; do
+    # The format is the scenario's own text, escapes included.
+    # shellcheck disable=SC2059
+    printf "$line_format" >> "$SANDBOX/Dockerfile"
+  done
+}
+
+assert_prints_the_pinned_image() {
+  run_release_script bridge-build-image.sh "$SANDBOX/Dockerfile"
+  assert_exit 0 "exits 0"
+  assert_equal "$(cat "$SANDBOX/stdout.log")" "$PINNED_MAVEN_IMAGE" "prints the image of the build stage and nothing else"
+}
+
+assert_prints_no_image_and_says() {
+  run_release_script bridge-build-image.sh "$SANDBOX/Dockerfile"
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$SANDBOX/stdout.log")" "" "prints no image"
+  assert_contains "$SANDBOX/stderr.log" "$1" "says why"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was built." "says nothing was built"
+}
+
+echo
+echo "Scenario JA: bridge-build-image.sh when the build stage is pinned by digest"
+new_dockerfile '# Stage 1\n' "FROM $PINNED_MAVEN_IMAGE AS build\n" 'RUN mvn package\n' 'FROM eclipse-temurin:21-jre-alpine\n' 'COPY --from=build /build/target/a.jar /app/a.jar\n'
+assert_prints_the_pinned_image
+
+echo
+echo "Scenario JB: bridge-build-image.sh when the lines end in a carriage return and a line feed"
+new_dockerfile '# Stage 1\r\n' "FROM $PINNED_MAVEN_IMAGE AS build\r\n" 'RUN mvn package\r\n'
+assert_prints_the_pinned_image
+
+echo
+echo "Scenario JC: bridge-build-image.sh when the build stage is the last line and has no line ending"
+new_dockerfile "FROM $OTHER_PINNED_IMAGE AS tools\n" "FROM $PINNED_MAVEN_IMAGE AS build"
+assert_prints_the_pinned_image
+
+echo
+echo "Scenario JD: bridge-build-image.sh when the stage name is written BUILD"
+new_dockerfile "FROM $PINNED_MAVEN_IMAGE AS BUILD\n"
+assert_prints_the_pinned_image
+
+echo
+echo "Scenario JE: bridge-build-image.sh when comments and other instructions hold the form of a build stage"
+new_dockerfile "# FROM $OTHER_PINNED_IMAGE AS build\n" "FROM $PINNED_MAVEN_IMAGE AS build\n" "RUN echo FROM $OTHER_PINNED_IMAGE AS build\n" "LABEL note=\"FROM $OTHER_PINNED_IMAGE AS build\"\n"
+assert_prints_the_pinned_image
+
+while IFS='|' read -r unpinned_case unpinned_image; do
+  echo
+  echo "Scenario JF: bridge-build-image.sh when the build stage names $unpinned_case"
+  new_dockerfile "FROM ${unpinned_image//%/%%} AS build\n"
+  assert_prints_no_image_and_says "names the image $unpinned_image, which is not of the form NAME:TAG@sha256:DIGEST"
+done <<CASES
+a tag without a digest|maven:3.9.16-eclipse-temurin-21
+a digest without a tag|maven@sha256:$(printf 'a%.0s' {1..64})
+a digest that is too short|maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..63})
+a digest that is too long|maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..65})
+a digest in upper-case hex|maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'A%.0s' {1..64})
+a digest of another algorithm|maven:3.9.16-eclipse-temurin-21@sha512:$(printf 'a%.0s' {1..64})
+a build argument|\${MAVEN_IMAGE}
+an image with an option after it|$PINNED_MAVEN_IMAGE;--privileged
+an option before the image|-v/:/x,$PINNED_MAVEN_IMAGE
+an image name with a capital|Maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..64})
+an image of another registry|registry.example.invalid/maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..64})
+an image of a registry with a port|localhost:5000/maven:3.9.16@sha256:$(printf 'a%.0s' {1..64})
+an image of a Docker Hub user|someone/maven:3.9.16-eclipse-temurin-21@sha256:$(printf 'a%.0s' {1..64})
+CASES
+
+echo
+echo "Scenario JG: bridge-build-image.sh when no stage is named build"
+new_dockerfile "FROM $PINNED_MAVEN_IMAGE AS builder\n" "FROM $PINNED_MAVEN_IMAGE\n"
+assert_prints_no_image_and_says "has 0 stages named 'build'"
+
+while IFS='|' read -r duplicate_case first_name second_name; do
+  echo
+  echo "Scenario JH: bridge-build-image.sh when two stages are named build, $duplicate_case"
+  new_dockerfile "FROM $OTHER_PINNED_IMAGE AS $first_name\n" "FROM $PINNED_MAVEN_IMAGE AS $second_name\n"
+  assert_prints_no_image_and_says "has 2 stages named 'build'"
+done <<'CASES'
+both in lower case|build|build
+the first in capitals|BUILD|build
+the second in mixed case|build|Build
+CASES
+
+while IFS='|' read -r unread_case unread_line; do
+  echo
+  echo "Scenario JI: bridge-build-image.sh when a stage starts on a line written $unread_case"
+  new_dockerfile "FROM $PINNED_MAVEN_IMAGE AS build\n" "${unread_line}\n"
+  assert_prints_no_image_and_says "Line 2 of $SANDBOX/Dockerfile starts a stage and is not written 'FROM <image>' or 'FROM <image> AS <name>'"
+done <<CASES
+with a lower-case from|from $OTHER_PINNED_IMAGE AS build
+with a mixed-case From|From $OTHER_PINNED_IMAGE AS build
+with a lower-case as|FROM $OTHER_PINNED_IMAGE as build
+after a space|  FROM $OTHER_PINNED_IMAGE AS build
+after a tab|\tFROM $OTHER_PINNED_IMAGE AS build
+with a tab between its words|FROM\t$OTHER_PINNED_IMAGE AS build
+with a platform|FROM --platform=linux/amd64 $OTHER_PINNED_IMAGE AS build
+with a comment after it|FROM $OTHER_PINNED_IMAGE AS build # the build stage
+with a space at its end|FROM $OTHER_PINNED_IMAGE AS build 
+without an image|FROM
+CASES
+
+echo
+echo "Scenario JJ: bridge-build-image.sh when a here-document holds a line in the form of a build stage"
+new_dockerfile "FROM $OTHER_PINNED_IMAGE AS Build\n" 'RUN <<EOF\n' "FROM $PINNED_MAVEN_IMAGE AS build\n" 'EOF\n'
+assert_prints_no_image_and_says "Line 2 of $SANDBOX/Dockerfile holds '<<'"
+
+while IFS='|' read -r continued_case continued_line; do
+  echo
+  echo "Scenario JK: bridge-build-image.sh when a line $continued_case"
+  new_dockerfile "${continued_line}\n" "FROM $PINNED_MAVEN_IMAGE AS build\n"
+  assert_prints_no_image_and_says "Line 1 of $SANDBOX/Dockerfile ends in a backslash"
+done <<'CASES'
+ends in a backslash|RUN echo \\
+ends in a backslash and a space|RUN echo \\ 
+CASES
+
+while IFS='|' read -r directive_case directive_line; do
+  echo
+  echo "Scenario JL: bridge-build-image.sh when the Dockerfile has $directive_case"
+  new_dockerfile "${directive_line}\n" "FROM $PINNED_MAVEN_IMAGE AS build\n"
+  assert_prints_no_image_and_says "Line 1 of $SANDBOX/Dockerfile is a syntax or escape directive"
+done <<'CASES'
+an escape directive|# escape=`
+a syntax directive|#syntax = example.invalid/frontend
+CASES
+
+echo
+echo "Scenario JM: bridge-build-image.sh when the Dockerfile starts with a byte order mark"
+new_dockerfile '\357\273\277' "FROM $OTHER_PINNED_IMAGE AS build\n" "FROM $PINNED_MAVEN_IMAGE AS build\n"
+assert_prints_no_image_and_says "Line 1 of $SANDBOX/Dockerfile holds a byte that is not printable ASCII or a tab"
+
+echo
+echo "Scenario JN: bridge-build-image.sh when the Dockerfile does not exist"
+new_sandbox
+run_release_script bridge-build-image.sh "$SANDBOX/Dockerfile"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "There is no file $SANDBOX/Dockerfile" "names the missing file"
+
+echo
+echo "Scenario JO: bridge-build-image.sh for the repository's bridge/Dockerfile"
+new_sandbox
+run_release_script bridge-build-image.sh "$repo_root/bridge/Dockerfile"
+assert_exit 0 "exits 0"
+release_bridge_image="$(cat "$SANDBOX/stdout.log")"
+test_bridge_image="$(sed -n 's/^FROM \([^ ]*\) AS bridge-build$/\1/p' "$repo_root/Dockerfile.test")"
+assert_equal "$test_bridge_image" "$release_bridge_image" "Dockerfile.test builds the bridge in the image of the release build"
 
 echo
 if [[ "$failures" -eq 0 ]]; then

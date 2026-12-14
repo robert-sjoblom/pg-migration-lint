@@ -13,6 +13,7 @@ pub mod child_environment;
 pub mod liquibase_bridge;
 pub mod liquibase_search_paths;
 pub mod liquibase_updatesql;
+pub mod project_files;
 pub mod sql;
 
 /// The text of a source file without the UTF-8 byte order mark that some
@@ -507,6 +508,12 @@ pub enum LoadError {
         source: std::io::Error,
     },
 
+    /// The rules for which files are read refused the file
+    /// ([`project_files::ProjectFiles`]). The message is the refusal's one
+    /// line, which names the path and the reason.
+    #[error("{0}")]
+    RefusedFile(project_files::ReadError),
+
     #[error("Parse error in {path}: {message}")]
     Parse { path: PathBuf, message: String },
 
@@ -533,4 +540,27 @@ pub enum LoadError {
     /// other loader is tried on it. `message` is the whole error.
     #[error("{message}")]
     ChangelogRefused { message: String },
+}
+
+impl From<project_files::RootError> for LoadError {
+    fn from(error: project_files::RootError) -> Self {
+        Self::Config {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl LoadError {
+    /// The load error for `path` that [`project_files::ProjectFiles`] did
+    /// not read: [`LoadError::RefusedFile`] for a refusal,
+    /// [`LoadError::Io`] for a failed read.
+    pub fn reading(path: &Path, error: project_files::ReadError) -> Self {
+        match error {
+            project_files::ReadError::Io(source) => Self::Io {
+                path: path.to_path_buf(),
+                source,
+            },
+            refusal @ project_files::ReadError::Refused { .. } => Self::RefusedFile(refusal),
+        }
+    }
 }

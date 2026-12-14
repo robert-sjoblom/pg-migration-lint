@@ -4,6 +4,7 @@
 //! pg_query parser, and returns parser-form `MigrationUnit`s, which
 //! `normalize::resolve_units` prepares for catalog replay and linting.
 
+use crate::input::project_files::ProjectFiles;
 use crate::input::{
     LoadError, MigrationHistory, MigrationUnit, TransactionMode, without_byte_order_mark,
 };
@@ -21,14 +22,38 @@ use std::path::{Path, PathBuf};
 /// Down migrations are ignored: a file whose name ends in `.down.sql`, in
 /// any letter case, is never loaded, so nothing after the loader knows it
 /// exists.
+///
+/// Every file is read through [`ProjectFiles`]: a migration file that is a
+/// symbolic link to a file outside the project, a file over the size limit
+/// or anything that is not a regular file fails the load, so that no
+/// migration is left out without a word.
 pub struct SqlLoader {
     transaction_mode: TransactionMode,
+    files: Option<ProjectFiles>,
 }
 
 impl SqlLoader {
     /// Create a new `SqlLoader` whose units all get `transaction_mode`.
     pub fn new(transaction_mode: TransactionMode) -> Self {
-        Self { transaction_mode }
+        Self {
+            transaction_mode,
+            files: None,
+        }
+    }
+
+    /// The loader reading only what `files` allows. Without this the roots
+    /// are the working directory and the paths given to
+    /// [`load`](Self::load).
+    pub fn reading(mut self, files: ProjectFiles) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    fn files_for(&self, paths: &[PathBuf]) -> Result<ProjectFiles, LoadError> {
+        match &self.files {
+            Some(files) => Ok(files.clone()),
+            None => Ok(ProjectFiles::from_working_dir(None, paths)?),
+        }
     }
 
     /// Load migrations from the given paths.
@@ -42,10 +67,14 @@ impl SqlLoader {
     /// migrations (also one given as a direct path), sorts the rest, and
     /// returns the complete migration history.
     pub fn load(&self, paths: &[PathBuf]) -> Result<MigrationHistory, LoadError> {
+        let files = self.files_for(paths)?;
         let mut sql_files: Vec<PathBuf> = Vec::new();
 
         for path in paths {
             if path.is_dir() {
+                files
+                    .check_directory(path)
+                    .map_err(|error| LoadError::reading(path, error))?;
                 let entries = collect_sql_files(path)?;
                 sql_files.extend(entries);
             } else if path.is_file() {
@@ -67,7 +96,7 @@ impl SqlLoader {
 
         let mut units = Vec::new();
         for file in &sql_files {
-            let unit = self.load_file(file)?;
+            let unit = self.load_file_reading(file, &files)?;
             units.push(unit);
         }
 
@@ -80,11 +109,23 @@ impl SqlLoader {
     /// wrapped in a `MigrationUnit` with metadata derived from the filename.
     /// A UTF-8 byte order mark at the start of the file is skipped. The
     /// filename is not inspected: `load` is what leaves down migrations out.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::RefusedFile`] when [`ProjectFiles`] refuses the file,
+    /// [`LoadError::Io`] when it cannot be read.
     pub fn load_file(&self, path: &Path) -> Result<MigrationUnit<QualifiedName>, LoadError> {
-        let source = std::fs::read_to_string(path).map_err(|e| LoadError::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
+        self.load_file_reading(path, &self.files_for(&[path.to_path_buf()])?)
+    }
+
+    fn load_file_reading(
+        &self,
+        path: &Path,
+        files: &ProjectFiles,
+    ) -> Result<MigrationUnit<QualifiedName>, LoadError> {
+        let source = files
+            .read_to_string(path)
+            .map_err(|error| LoadError::reading(path, error))?;
 
         let statements = parse_sql(without_byte_order_mark(&source));
 
@@ -105,14 +146,14 @@ impl SqlLoader {
 
 impl Default for SqlLoader {
     fn default() -> Self {
-        Self {
-            transaction_mode: TransactionMode::DEFAULT_FOR_PLAIN_SQL,
-        }
+        Self::new(TransactionMode::DEFAULT_FOR_PLAIN_SQL)
     }
 }
 
-/// Collect the `.sql` files of a directory that are not down migrations
-/// (non-recursive).
+/// Collect the `.sql` entries of a directory that are not down migrations
+/// (non-recursive). A subdirectory is left out. Everything else is
+/// collected, also what is no regular file (a dangling symbolic link, a
+/// FIFO), so that reading it fails the load instead of leaving it out.
 fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
     let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io {
         path: dir.to_path_buf(),
@@ -128,7 +169,7 @@ fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
         })?;
 
         let path = entry.path();
-        if path.is_file() && is_forward_migration_file(&path) {
+        if is_forward_migration_file(&path) && !path.is_dir() {
             files.push(path);
         }
     }
@@ -650,5 +691,65 @@ mod tests {
         let files = collect_sql_files(dir.path()).expect("collect failed");
         assert_eq!(files.len(), 1);
         assert!(files[0].to_string_lossy().contains("migration.sql"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn migration_file_that_is_a_link_to_no_file_fails_the_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("V001__users.sql"), "SELECT 1;").expect("write");
+        std::os::unix::fs::symlink("no-such-file.sql", dir.path().join("V002__gone.sql"))
+            .expect("symlink");
+
+        let error = SqlLoader::default()
+            .load(&[dir.path().to_path_buf()])
+            .expect_err("a migration that cannot be read");
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "refused to read '{}': it is a symbolic link that leads to no file",
+                dir.path().join("V002__gone.sql").display()
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_file_that_is_a_link_to_a_file_outside_the_project_fails_the_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(project.join("migrations")).expect("create project");
+        fs::create_dir_all(&outside).expect("create outside");
+        fs::write(outside.join("secret.sql"), "SELECT 1;").expect("write");
+        std::os::unix::fs::symlink(
+            outside.join("secret.sql"),
+            project.join("migrations/V001__linked.sql"),
+        )
+        .expect("symlink");
+
+        let error = SqlLoader::default()
+            .reading(ProjectFiles::new(&project, None, &[]).expect("roots"))
+            .load(&[project.join("migrations")])
+            .expect_err("a migration outside the project");
+
+        assert!(matches!(error, LoadError::RefusedFile(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("which is outside the project"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn directory_named_like_a_migration_is_left_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("V001__users.sql"), "SELECT 1;").expect("write");
+        fs::create_dir(dir.path().join("archive.sql")).expect("create dir");
+
+        let history = SqlLoader::default()
+            .load(&[dir.path().to_path_buf()])
+            .expect("load");
+
+        assert_eq!(history.units.len(), 1);
     }
 }

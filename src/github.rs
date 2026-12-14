@@ -1131,6 +1131,11 @@ mod tests {
                     &std::path::Path::new("db/migrations").join(name),
                     &migrations,
                     &[],
+                    &pg_migration_lint::input::project_files::ProjectFiles::from_working_dir(
+                        None,
+                        &[repo.path().to_path_buf()],
+                    )
+                    .expect("roots"),
                 )
                 .expect("an .sql file under the migrations path")
             })

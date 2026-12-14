@@ -23,6 +23,65 @@ updates:
     commit-message:
       prefix: "ci"
 
+  # The bridge JAR. Watched: the dependencies and the plugins that
+  # bridge/pom.xml itself declares. Not watched: every library that only
+  # liquibase-core pulls in (SnakeYAML, opencsv, the Apache Commons libraries
+  # and others), although the JAR bundles them: Dependabot reads the POM and
+  # does not run Maven.
+  # Liquibase 5 and later are ignored, because 5.0 left the Apache-2.0
+  # licence and the bridge is to bundle the 4.x line. The ignore holds back
+  # security updates to a Liquibase 5 version as well.
+  - package-ecosystem: maven
+    directory: /bridge
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "org.liquibase:liquibase-core"
+        versions: ["[5,)"]
+    commit-message:
+      prefix: "deps"
+
+  # The images of Dockerfile.test and bridge/Dockerfile, each pinned as
+  # tag@sha256:digest. The build stage of bridge/Dockerfile is the image the
+  # release's bridge JAR is built in (scripts/release/bridge-build-image.sh).
+  #
+  # maven: no new tag is ever proposed; the tag is moved by hand, as
+  # RELEASING.md describes. Dependabot reads the Java version in
+  # `3.9.16-eclipse-temurin-21` as a build number of Maven 3.9.16, so every
+  # tag with a later Java version counts as newer, and ignoring only the
+  # major would leave those. The three update types together cover every
+  # version above the current one and leave the current tag itself, which
+  # is all a new digest for the same tag needs. Whether Dependabot proposes
+  # such a digest is not known; if it does, grouping by dependency name
+  # moves both files in one pull request, and
+  # scripts/tests/test-release-scripts.sh fails when they differ.
+  # eclipse-temurin: no new Java major, which is changed by hand.
+  # rust: no ignore. A newer tag of the same form can be proposed, once it
+  # is past the cooldown and Dependabot does not take it for a pre-release.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /bridge
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      container-images:
+        group-by: dependency-name
+    ignore:
+      - dependency-name: maven
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "ci"
+
   # PostgreSQL images for the verify suite and the catalog generators. Every
   # service is pinned to a minor so a point release is a reviewable PR. Only
   # point releases: the matrix tracks supported PostgreSQL majors and is
