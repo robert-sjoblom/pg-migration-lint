@@ -246,6 +246,7 @@ pub fn parse_updatesql_output(output: &str) -> Result<Vec<RawMigrationUnit>, Loa
                 sql,
                 source_file: PathBuf::from(cs.source_file),
                 source_line_offset: 1,
+                changelog_file: None,
                 // update-sql doesn't reliably expose this
                 transaction_mode: TransactionMode::OneTransactionPerFile,
             }

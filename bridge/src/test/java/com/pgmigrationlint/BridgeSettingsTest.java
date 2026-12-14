@@ -10,11 +10,14 @@ import liquibase.executor.ExecutorService;
 import liquibase.executor.LoggingExecutor;
 import liquibase.parser.ChangeLogParser;
 import liquibase.parser.ChangeLogParserFactory;
+import liquibase.plugin.AbstractPluginFactory;
 import liquibase.resource.DirectoryResourceAccessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,6 +70,34 @@ class BridgeSettingsTest {
                 .create("customChange"));
 
         assertEquals(CustomChangeNotLoaded.class, customChange.getClass());
+    }
+
+    @Test
+    void createTableIsTheOneThatListsForeignKeysInColumnOrder() throws Exception {
+        Change createTable = LiquibaseBridge.withNothingRun(
+            () -> Scope.getCurrentScope().getSingleton(ChangeFactory.class)
+                .create("createTable"));
+
+        assertEquals(CreateTableInColumnOrder.class, createTable.getClass());
+    }
+
+    @Test
+    void liquibasesOwnCreateTableIsNotLeftRegistered() throws Exception {
+        List<String> registered = LiquibaseBridge.withNothingRun(() -> {
+            ChangeFactory changeFactory = Scope.getCurrentScope().getSingleton(ChangeFactory.class);
+            Method allRegistered =
+                AbstractPluginFactory.class.getDeclaredMethod("findAllInstances");
+            allRegistered.setAccessible(true);
+            Collection<?> changes = (Collection<?>) allRegistered.invoke(changeFactory);
+            return changes.stream()
+                .map(Change.class::cast)
+                .filter(change -> changeFactory.getChangeMetaData(change).getName()
+                    .equals("createTable"))
+                .map(change -> change.getClass().getName())
+                .toList();
+        });
+
+        assertEquals(List.of("com.pgmigrationlint.CreateTableInColumnOrder"), registered);
     }
 
     private static Class<?> parserOf(String changelog) throws Exception {

@@ -24,6 +24,7 @@ fn make_unit(nodes: Vec<IrNode<QualifiedName>>) -> MigrationUnit {
             .collect(),
         source_file: PathBuf::from("test.sql"),
         source_line_offset: 1,
+        changelog_file: None,
         transaction_mode: TransactionMode::OneTransactionPerFile,
     }
 }
@@ -39,6 +40,7 @@ fn steps_from_sql(sql_steps: &[&str], default_schema: &str) -> Vec<MigrationUnit
             statements: crate::parser::pg_query::parse_sql(sql),
             source_file: PathBuf::from(format!("step_{i}.sql")),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         })
         .collect();

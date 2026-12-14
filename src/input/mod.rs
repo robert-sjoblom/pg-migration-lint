@@ -136,6 +136,16 @@ pub struct MigrationUnit<N = ResolvedName> {
     /// For raw SQL files this is 1. For Liquibase XML, it's the <changeSet> line.
     pub source_line_offset: usize,
 
+    /// The Liquibase changelog file whose changeset names `source_file`,
+    /// when the unit's SQL is in a file of its own: the file of a `sqlFile`
+    /// change, or of a `createProcedure` or `createView` written with
+    /// `path` (bridge only). The unit is linted when either file is a
+    /// changed file, and it counts as a unit of the changelog wherever units
+    /// of one file are judged together ([`MigrationUnit::migration_file`]).
+    /// `None` for every other unit, whose changeset, if it has one, is
+    /// written in `source_file`.
+    pub changelog_file: Option<PathBuf>,
+
     /// How this unit's statements reach PostgreSQL.
     /// Liquibase: derived from the changeset's runInTransaction attribute.
     /// Plain SQL files: `[migrations] transaction_mode`.
@@ -143,6 +153,30 @@ pub struct MigrationUnit<N = ResolvedName> {
 }
 
 impl<N> MigrationUnit<N> {
+    /// The file of the migration history the unit is part of: the changelog
+    /// that names its SQL file (`changelog_file`), else `source_file`.
+    ///
+    /// Units are "of the same file" when this is the same, which is what
+    /// decides where a file's history ends (PGM501 judges a foreign key
+    /// there) and which units make up one changeset. Findings are still
+    /// reported in `source_file`.
+    pub fn migration_file(&self) -> &Path {
+        self.changelog_file.as_deref().unwrap_or(&self.source_file)
+    }
+
+    /// Whether `self` and `other`, units that follow one another in the
+    /// history, are parts of one Liquibase changeset: the bridge gives each
+    /// part the changeset's id, and both are of the same changelog. A
+    /// changeset has several parts when it runs SQL from a file of its own
+    /// (`changelog_file`) next to other changes.
+    ///
+    /// The author is not compared, as a unit does not keep it. Two
+    /// changesets written one after the other in one changelog with the same
+    /// id and different authors count as one.
+    pub fn is_part_of_the_changeset_of(&self, other: &Self) -> bool {
+        self.id == other.id && self.migration_file() == other.migration_file()
+    }
+
     /// The stderr warning for a unit that is replayed without being linted
     /// and holds a statement that fails to parse, or `None` when every
     /// statement parsed. `displayed_file` is the unit's source file as the
@@ -209,6 +243,14 @@ pub struct RawMigrationUnit {
     /// Line offset in the source file where this unit starts.
     pub source_line_offset: usize,
 
+    /// The Liquibase changelog file whose changeset names `source_file`,
+    /// when the unit's SQL is in a file of its own: the file of a `sqlFile`
+    /// change, or of a `createProcedure` or `createView` written with
+    /// `path` (bridge only). The unit is linted when either file is a
+    /// changed file. `None` for every other unit, whose changeset, if it has
+    /// one, is written in `source_file`.
+    pub changelog_file: Option<PathBuf>,
+
     /// How this unit's statements reach PostgreSQL.
     pub transaction_mode: TransactionMode,
 }
@@ -240,6 +282,7 @@ impl RawMigrationUnit {
             statements,
             source_file: self.source_file,
             source_line_offset: self.source_line_offset,
+            changelog_file: self.changelog_file,
             transaction_mode: self.transaction_mode,
         }
     }
@@ -255,6 +298,7 @@ mod tests {
             sql: sql.to_string(),
             source_file: PathBuf::from("migrations/V002__notes.sql"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneQueryPerFile,
         }
         .into_migration_unit()
@@ -357,6 +401,7 @@ mod tests {
             sql: sql.to_string(),
             source_file: PathBuf::from("test.sql"),
             source_line_offset: offset,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }
     }
@@ -485,6 +530,7 @@ mod tests {
             sql: "SELECT 1;".to_string(),
             source_file: PathBuf::from("db/changelog.xml"),
             source_line_offset: 7,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneStatementAtATime,
         };
         let unit = raw.into_migration_unit();

@@ -89,6 +89,42 @@ struct BridgeChangeset {
     xml_line: usize,
     #[serde(default = "default_run_in_transaction")]
     run_in_transaction: bool,
+    /// The file Liquibase read `sql` from, when that is not the changelog:
+    /// the file of a `sqlFile` change, or of a `createProcedure` or
+    /// `createView` written with `path`. A path under a resource root, as
+    /// `xml_file` is, or an absolute path when no root holds the file. Line
+    /// N of `sql` is then line N of this file, and `xml_file` and `xml_line`
+    /// only say where the changeset is.
+    #[serde(default)]
+    sql_file: Option<String>,
+    /// The search path `sql_file` was found in, read as `search_path` is.
+    #[serde(default, deserialize_with = "present")]
+    sql_file_search_path: Option<Option<String>>,
+}
+
+/// Where [`unit_as_reported`] finds the files a bridge entry names.
+enum ReportedUnder<'a> {
+    /// No search paths: every path is as the bridge reports it, for
+    /// [`resolve_source_paths`] to place under the changelog's directory.
+    TheChangelogDirectory,
+    /// Search paths: each file is under the one the bridge names for it, or
+    /// under `changelog_root` when it says that none has the file.
+    SearchPaths { changelog_root: &'a Path },
+}
+
+fn under_its_root(
+    file: String,
+    search_path: Option<Option<String>>,
+    roots: &ReportedUnder,
+) -> PathBuf {
+    let file = PathBuf::from(file);
+    match roots {
+        ReportedUnder::SearchPaths { changelog_root } if file.is_relative() => search_path
+            .flatten()
+            .map_or_else(|| changelog_root.to_path_buf(), PathBuf::from)
+            .join(file),
+        _ => file,
+    }
 }
 
 fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -266,7 +302,10 @@ impl BridgeLoader {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let changesets = parse_bridge_changesets(&stdout)?;
         match changelog_root {
-            None => Ok(changesets.into_iter().map(unit_as_reported).collect()),
+            None => Ok(changesets
+                .into_iter()
+                .map(|changeset| unit_as_reported(changeset, &ReportedUnder::TheChangelogDirectory))
+                .collect()),
             Some(changelog_root) => {
                 units_on_disk_under_search_paths(changesets, &changelog_root, &self.jar_path)
             }
@@ -556,13 +595,30 @@ fn parse_bridge_changesets(json_str: &str) -> Result<Vec<BridgeChangeset>, LoadE
     })
 }
 
-fn unit_as_reported(changeset: BridgeChangeset) -> RawMigrationUnit {
-    RawMigrationUnit {
-        id: changeset.changeset_id,
-        sql: changeset.sql,
-        source_file: PathBuf::from(changeset.xml_file),
-        source_line_offset: changeset.xml_line,
-        transaction_mode: TransactionMode::from_run_in_transaction(changeset.run_in_transaction),
+/// The unit of one bridge entry. An entry whose SQL is in a file of its own
+/// (`sql_file`) is reported against that file, whose lines the lines of its
+/// `sql` are, and keeps the changelog that names the file in
+/// `changelog_file`.
+fn unit_as_reported(changeset: BridgeChangeset, roots: &ReportedUnder) -> RawMigrationUnit {
+    let changelog = under_its_root(changeset.xml_file, changeset.search_path, roots);
+    let transaction_mode = TransactionMode::from_run_in_transaction(changeset.run_in_transaction);
+    match changeset.sql_file {
+        Some(sql_file) => RawMigrationUnit {
+            id: changeset.changeset_id,
+            sql: changeset.sql,
+            source_file: under_its_root(sql_file, changeset.sql_file_search_path, roots),
+            source_line_offset: 1,
+            changelog_file: Some(changelog),
+            transaction_mode,
+        },
+        None => RawMigrationUnit {
+            id: changeset.changeset_id,
+            sql: changeset.sql,
+            source_file: changelog,
+            source_line_offset: changeset.xml_line,
+            changelog_file: None,
+            transaction_mode,
+        },
     }
 }
 
@@ -577,27 +633,22 @@ fn units_on_disk_under_search_paths(
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
     changesets
         .into_iter()
-        .map(|mut changeset| {
-            let root = match changeset.search_path.take() {
-                Some(Some(found_in)) => PathBuf::from(found_in),
-                Some(None) => changelog_root.to_path_buf(),
-                None => {
-                    return Err(LoadError::OlderBridgeJar {
-                        message: format!(
-                            "Configuration error: liquibase.search_paths is set, but the bridge \
+        .map(|changeset| {
+            if changeset.search_path.is_none() {
+                return Err(LoadError::OlderBridgeJar {
+                    message: format!(
+                        "Configuration error: liquibase.search_paths is set, but the bridge \
                              JAR at {} does not report search paths: it is older than this \
                              release of pg-migration-lint and ignored them. Replace it with the \
                              liquibase-bridge.jar of this release",
-                            jar_path.display()
-                        ),
-                    });
-                }
-            };
-            let mut unit = unit_as_reported(changeset);
-            if unit.source_file.is_relative() {
-                unit.source_file = root.join(&unit.source_file);
+                        jar_path.display()
+                    ),
+                });
             }
-            Ok(unit)
+            Ok(unit_as_reported(
+                changeset,
+                &ReportedUnder::SearchPaths { changelog_root },
+            ))
         })
         .collect()
 }
@@ -609,13 +660,14 @@ fn units_on_disk_under_search_paths(
 pub fn parse_bridge_json(json_str: &str) -> Result<Vec<RawMigrationUnit>, LoadError> {
     Ok(parse_bridge_changesets(json_str)?
         .into_iter()
-        .map(unit_as_reported)
+        .map(|changeset| unit_as_reported(changeset, &ReportedUnder::TheChangelogDirectory))
         .collect())
 }
 
-/// Resolve relative `source_file` paths in migration units against a base directory.
+/// Resolve relative `source_file` and `changelog_file` paths in migration units against a
+/// base directory.
 ///
-/// The bridge JAR and `update-sql` strategies return `source_file` paths relative to the
+/// The bridge JAR and `update-sql` strategies return paths relative to the
 /// changelog's parent directory. This function joins those relative paths with `base_dir`
 /// so that downstream code (suppression reading, output) can find the actual files.
 /// Absolute paths are left unchanged.
@@ -623,6 +675,11 @@ pub fn resolve_source_paths(units: &mut [RawMigrationUnit], base_dir: &Path) {
     for unit in units {
         if unit.source_file.is_relative() {
             unit.source_file = base_dir.join(&unit.source_file);
+        }
+        if let Some(changelog) = &mut unit.changelog_file
+            && changelog.is_relative()
+        {
+            *changelog = base_dir.join(&*changelog);
         }
     }
 }
@@ -1102,6 +1159,99 @@ mod tests {
         );
     }
 
+    const ENTRY_OF_A_SQL_FILE: &str = r#"[
+        {"sql_file": "sql/index.sql", "changeset_id": "index", "author": "dev",
+         "sql": "\n\nCREATE INDEX i ON t (c);", "xml_file": "changes/002.xml", "xml_line": 7,
+         "run_in_transaction": false}
+    ]"#;
+
+    #[test]
+    fn unit_of_a_sql_file_reports_that_file_from_its_first_line_and_keeps_the_changelog() {
+        let units = parse_bridge_json(ENTRY_OF_A_SQL_FILE).expect("bridge json");
+
+        assert_eq!(units[0].source_file, PathBuf::from("sql/index.sql"));
+        assert_eq!(units[0].source_line_offset, 1);
+        assert_eq!(
+            units[0].changelog_file,
+            Some(PathBuf::from("changes/002.xml"))
+        );
+        assert_eq!(
+            units[0].transaction_mode,
+            TransactionMode::OneStatementAtATime
+        );
+    }
+
+    #[test]
+    fn statement_of_a_sql_file_is_on_its_line_of_that_file_whatever_the_line_of_the_changeset() {
+        let unit = parse_bridge_json(ENTRY_OF_A_SQL_FILE)
+            .expect("bridge json")
+            .remove(0)
+            .into_migration_unit();
+
+        assert_eq!(unit.statements[0].span.start_line, 3);
+    }
+
+    #[test]
+    fn unit_of_a_changelog_names_no_changelog_file() {
+        let units = parse_bridge_json(
+            r#"[{"changeset_id": "1", "sql": "SELECT 1;", "xml_file": "changes/001.xml"}]"#,
+        )
+        .expect("bridge json");
+
+        assert_eq!(units[0].changelog_file, None);
+    }
+
+    #[test]
+    fn sql_file_and_its_changelog_are_both_placed_under_the_directory_of_the_master_changelog() {
+        let mut units = parse_bridge_json(ENTRY_OF_A_SQL_FILE).expect("bridge json");
+
+        resolve_source_paths(&mut units, Path::new("db/changelog"));
+
+        assert_eq!(
+            units[0].source_file,
+            PathBuf::from("db/changelog/sql/index.sql")
+        );
+        assert_eq!(
+            units[0].changelog_file,
+            Some(PathBuf::from("db/changelog/changes/002.xml"))
+        );
+    }
+
+    #[test]
+    fn sql_file_and_its_changelog_are_each_under_the_search_path_the_bridge_names_for_it() {
+        let changesets = parse_bridge_changesets(
+            r#"[
+            {"sql_file": "db/sql/index.sql", "sql_file_search_path": "shared",
+             "changeset_id": "1", "sql": "SELECT 1;", "xml_file": "db/changelog/002.xml",
+             "search_path": "src/main/resources"},
+            {"sql_file": "/work/repo/sql/index.sql", "sql_file_search_path": null,
+             "changeset_id": "2", "sql": "SELECT 2;", "xml_file": "db/changelog/002.xml",
+             "search_path": "src/main/resources"}
+        ]"#,
+        )
+        .expect("bridge json");
+
+        let units = units_on_disk_under_search_paths(
+            changesets,
+            Path::new("src/main/resources"),
+            Path::new("bridge.jar"),
+        )
+        .expect("every entry names its search path");
+
+        let files: Vec<(&Path, Option<&Path>)> = units
+            .iter()
+            .map(|unit| (unit.source_file.as_path(), unit.changelog_file.as_deref()))
+            .collect();
+        let changelog = Path::new("src/main/resources/db/changelog/002.xml");
+        assert_eq!(
+            files,
+            [
+                (Path::new("shared/db/sql/index.sql"), Some(changelog)),
+                (Path::new("/work/repo/sql/index.sql"), Some(changelog)),
+            ]
+        );
+    }
+
     const STDERR_OF_A_BRIDGE_WITHOUT_SEARCH_PATHS: &str = "INFO: Reading resource: master.yaml\n\
          Error processing changelog: db/changelog/001.sql does not exist\n\
          liquibase.exception.ChangeLogParseException: db/changelog/001.sql does not exist\n";
@@ -1424,6 +1574,7 @@ mod tests {
                 sql: "SELECT 1;".into(),
                 source_file: PathBuf::from("migrations/foo.xml"),
                 source_line_offset: 1,
+                changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
             },
             RawMigrationUnit {
@@ -1431,6 +1582,7 @@ mod tests {
                 sql: "SELECT 2;".into(),
                 source_file: PathBuf::from("/absolute/bar.xml"),
                 source_line_offset: 1,
+                changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
             },
         ];
@@ -1450,6 +1602,7 @@ mod tests {
             sql: "SELECT 1;".into(),
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }];
         // Empty base dir (changelog at repo root) should leave path unchanged
@@ -1464,6 +1617,7 @@ mod tests {
             sql: "SELECT 1;".into(),
             source_file: PathBuf::from("foo.xml"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         }];
         resolve_source_paths(&mut units, Path::new("."));
@@ -1717,6 +1871,7 @@ mod tests {
             sql: "SELECT 1;".to_string(),
             source_file: PathBuf::from("master.xml"),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::from_run_in_transaction(true),
         }]
     }

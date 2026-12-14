@@ -139,6 +139,7 @@ impl SqlLoader {
             statements,
             source_file: path.to_path_buf(),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: self.transaction_mode,
         })
     }

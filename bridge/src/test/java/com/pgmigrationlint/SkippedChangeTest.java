@@ -174,8 +174,8 @@ class SkippedChangeTest {
     }
 
     @Test
-    void sqlFileIsSkippedWithTheBridgesOwnReasonWhetherItsFileExistsOrNot(@TempDir Path directory)
-            throws Exception {
+    void sqlFileThatDoesNotExistIsSkippedWithLiquibasesReasonAndTheOneThatExistsIsEmitted(
+            @TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("here.sql"), "CREATE INDEX i ON countries (code);\n");
 
         Run run = runXml(directory,
@@ -187,22 +187,24 @@ class SkippedChangeTest {
             + "        <sqlFile path=\"not-here.sql\"/>\n"
             + "    </changeSet>\n");
 
-        assertOnlyTheTableIsCreated(run);
         assertEquals(
-            List.of(
-                "Warning: Skipped change 'sqlFile' of changeset 'create-and-run-files'"
-                    + " (changelog.xml): the bridge does not read the file here.sql,"
-                    + " so the SQL of the change is not known",
-                "Warning: Skipped change 'sqlFile' of changeset 'create-and-run-files'"
-                    + " (changelog.xml): the bridge does not read the file not-here.sql,"
-                    + " so the SQL of the change is not known",
-                "Warning: 2 change(s) were skipped; their SQL is neither linted nor replayed."
-                    + " The other changes of their changesets are read as usual"),
-            run.stderr.lines().toList());
+            List.of("CREATE TABLE countries (code VARCHAR(2));",
+                "CREATE INDEX i ON countries (code);"),
+            run.entries.stream().map(entry -> entry.sql).toList());
+        List<String> lines = run.stderr.lines().toList();
+        assertEquals(2, lines.size(), run.stderr);
+        assertEquals(
+            "Warning: Skipped change 'sqlFile' of changeset 'create-and-run-files'"
+                + " (changelog.xml): file not found: not-here.sql, a path under the search path",
+            lines.get(0));
+        assertEquals(
+            "Warning: 1 change(s) were skipped; their SQL is neither linted nor replayed."
+                + " The other changes of their changesets are read as usual",
+            lines.get(1));
     }
 
     @Test
-    void createViewAndCreateProcedureWrittenWithAPathAreSkippedAndInlineOnesAreEmitted(
+    void createViewAndCreateProcedureWhoseFileDoesNotExistAreSkippedAndTheOthersAreEmitted(
             @TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("view.sql"), "SELECT code FROM countries\n");
 
@@ -210,14 +212,20 @@ class SkippedChangeTest {
             "    <changeSet id=\"views-and-functions\" author=\"alice\">\n"
             + "        <createView viewName=\"from_file\" path=\"view.sql\"/>\n"
             + "        <createProcedure path=\"function.sql\"/>\n"
+            + "        <createView viewName=\"no_file\" path=\"no-view.sql\"/>\n"
             + "        <createView viewName=\"inline\">SELECT code FROM countries</createView>\n"
             + "    </changeSet>\n");
 
-        assertEquals(1, run.entries.size(), run.stderr);
-        assertEquals("CREATE VIEW inline AS SELECT code FROM countries;", run.entries.get(0).sql);
-        assertEquals(1, linesNaming(run.stderr, "Skipped change 'createView'").size(), run.stderr);
-        assertEquals(1,
-            linesNaming(run.stderr, "Skipped change 'createProcedure'").size(), run.stderr);
+        assertEquals(
+            List.of("CREATE VIEW from_file AS SELECT code FROM countries;",
+                "CREATE VIEW inline AS SELECT code FROM countries;"),
+            run.entries.stream().map(entry -> entry.sql.strip()).toList());
+        assertEquals(1, linesNaming(run.stderr, "Skipped change 'createView' of changeset"
+            + " 'views-and-functions' (changelog.xml): file not found: no-view.sql,").size(),
+            run.stderr);
+        assertEquals(1, linesNaming(run.stderr, "Skipped change 'createProcedure' of changeset"
+            + " 'views-and-functions' (changelog.xml): file not found: function.sql,").size(),
+            run.stderr);
         assertEquals(1, linesNaming(run.stderr, "2 change(s) were skipped").size(), run.stderr);
     }
 

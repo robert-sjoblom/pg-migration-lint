@@ -28,13 +28,14 @@ use crate::rules::{Finding, LintContext, RestOfFile, Rule, RuleId};
 pub struct LintPipeline {
     catalog: Catalog,
     tables_created_in_change: HashSet<RelationName>,
-    /// For each source file of the history [`lint`](LintPipeline::lint) was
-    /// given, how many units follow the file's last unit. Built on the first
+    /// For each migration file ([`MigrationUnit::migration_file`]) of the
+    /// history [`lint`](LintPipeline::lint) was given, how many units follow
+    /// the file's last unit. Built on the first
     /// call from its `later_units`, so finding the rest of a unit's file
     /// costs one lookup however long the history is, and nothing is scanned
     /// for a file of one unit.
     units_after_last_of_file: HashMap<PathBuf, usize>,
-    /// The catalog at the end of each source file the pipeline is inside
+    /// The catalog at the end of each migration file the pipeline is inside
     /// ([`LintContext::catalog_at_end_of_file`]), filled by the first rule
     /// that asks. It is the same for every unit of the file, so the file's
     /// later units read it instead of replaying the rest of the file again,
@@ -77,9 +78,12 @@ impl LintPipeline {
     ///
     /// `later_units` are the units that follow `unit` in the history, changed
     /// or not: every unit of the history after it, the same history on each
-    /// call. The rules get those up to the last one from `unit`'s source file
-    /// ([`LintContext::rest_of_file`]), to judge what holds once the file is
-    /// done. They are replayed on a copy of the catalog, and only when a rule
+    /// call. The rules get those up to the last one from `unit`'s migration
+    /// file ([`LintContext::rest_of_file`]), to judge what holds once the file
+    /// is done. A unit whose SQL a Liquibase changelog reads from a file of
+    /// its own is a unit of that changelog here
+    /// ([`MigrationUnit::migration_file`]): the changelog is what a later
+    /// changeset is added to, whichever file holds its SQL. They are replayed on a copy of the catalog, and only when a rule
     /// asks. The result is kept for the file's later units, which is correct
     /// only because the pipeline is given every unit of the history in
     /// order, by this method or by [`replay`](LintPipeline::replay): then the
@@ -93,9 +97,9 @@ impl LintPipeline {
     ) -> Vec<Finding> {
         let rest_of_file = self.rest_of_file(unit, later_units);
         let files_with_later_units = &self.units_after_last_of_file;
-        self.end_of_file_catalogs.retain(|source_file, _| {
+        self.end_of_file_catalogs.retain(|migration_file, _| {
             files_with_later_units
-                .get(source_file)
+                .get(migration_file)
                 .is_some_and(|after_last| *after_last < later_units.len())
         });
         let catalog_at_end_of_file: Option<&OnceCell<Catalog>> = if rest_of_file.is_empty() {
@@ -103,7 +107,7 @@ impl LintPipeline {
         } else {
             Some(
                 self.end_of_file_catalogs
-                    .entry(unit.source_file.clone())
+                    .entry(unit.migration_file().to_path_buf())
                     .or_default(),
             )
         };
@@ -135,7 +139,7 @@ impl LintPipeline {
         findings
     }
 
-    /// The units of `later_units` up to the last one from `unit`'s source
+    /// The units of `later_units` up to the last one from `unit`'s migration
     /// file. Empty when none of them is from that file.
     ///
     /// The file's last unit is looked up by how many units follow it, which
@@ -149,7 +153,7 @@ impl LintPipeline {
     ) -> &'u [MigrationUnit] {
         let units_left = |counted: &HashMap<PathBuf, usize>| {
             counted
-                .get(&unit.source_file)
+                .get(unit.migration_file())
                 .and_then(|after_last| later_units.len().checked_sub(*after_last))
         };
         let units_left = units_left(&self.units_after_last_of_file).unwrap_or_else(|| {
@@ -160,16 +164,16 @@ impl LintPipeline {
         debug_assert!(
             rest_of_file
                 .last()
-                .is_none_or(|last| last.source_file == unit.source_file),
+                .is_none_or(|last| last.migration_file() == unit.migration_file()),
             "the rest of {} ends with a unit of another file: was the pipeline given every unit \
              of the history in order?",
-            unit.source_file.display()
+            unit.migration_file().display()
         );
         rest_of_file
     }
 }
 
-/// For the source file of `unit` and of each of `later_units`, the units
+/// For the migration file of `unit` and of each of `later_units`, the units
 /// that follow it in order, how many units follow the file's last unit.
 fn units_after_last_of_each_file(
     unit: &MigrationUnit,
@@ -177,12 +181,12 @@ fn units_after_last_of_each_file(
 ) -> HashMap<PathBuf, usize> {
     let mut after_last = HashMap::new();
     for (units_after, later) in later_units.iter().rev().enumerate() {
-        if !after_last.contains_key(&later.source_file) {
-            after_last.insert(later.source_file.clone(), units_after);
+        if !after_last.contains_key(later.migration_file()) {
+            after_last.insert(later.migration_file().to_path_buf(), units_after);
         }
     }
     after_last
-        .entry(unit.source_file.clone())
+        .entry(unit.migration_file().to_path_buf())
         .or_insert(later_units.len());
     after_last
 }
@@ -294,6 +298,7 @@ mod tests {
             statements: parse_sql(sql),
             source_file: PathBuf::from(file),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         resolve_units(vec![parsed], TEST_DEFAULT_SCHEMA)
@@ -712,5 +717,81 @@ mod tests {
         let reported = lint_with_pgm501(&mut pipeline, &units, 0);
 
         assert_eq!(reported, []);
+    }
+
+    fn unit_of_sql_file(changelog: &str, sql_file: &str, sql: &str) -> MigrationUnit {
+        MigrationUnit {
+            changelog_file: Some(PathBuf::from(changelog)),
+            ..unit(sql_file, sql)
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::each_in_a_sql_file_of_its_own(
+        unit_of_sql_file("orders.xml", "sql/orders-keys.sql", ADD_ORDERS_CUSTOMER_FK),
+        unit_of_sql_file("orders.xml", "sql/orders-indexes.sql", INDEX_ORDERS_CUSTOMER_ID)
+    )]
+    #[case::the_key_in_the_changelog_and_the_index_in_a_sql_file(
+        unit("orders.xml", ADD_ORDERS_CUSTOMER_FK),
+        unit_of_sql_file("orders.xml", "sql/orders-indexes.sql", INDEX_ORDERS_CUSTOMER_ID)
+    )]
+    #[case::the_key_in_a_sql_file_and_the_index_in_the_changelog(
+        unit_of_sql_file("orders.xml", "sql/orders-keys.sql", ADD_ORDERS_CUSTOMER_FK),
+        unit("orders.xml", INDEX_ORDERS_CUSTOMER_ID)
+    )]
+    fn a_foreign_key_is_covered_by_an_index_later_in_its_changelog_whichever_file_holds_the_sql_of_either(
+        #[case] adds_the_key: MigrationUnit,
+        #[case] indexes_it: MigrationUnit,
+    ) {
+        let units = [adds_the_key, indexes_it];
+        let mut pipeline = pipeline_with_customers_orders_and_invoices_replayed();
+
+        let reported = lint_with_pgm501(&mut pipeline, &units, 0);
+
+        assert_eq!(reported, []);
+    }
+
+    #[test]
+    fn a_foreign_key_in_a_sql_file_is_not_covered_by_an_index_that_a_later_changelog_creates() {
+        let units = [
+            unit_of_sql_file("orders.xml", "sql/orders-keys.sql", ADD_ORDERS_CUSTOMER_FK),
+            unit_of_sql_file(
+                "orders-indexes.xml",
+                "sql/orders-indexes.sql",
+                INDEX_ORDERS_CUSTOMER_ID,
+            ),
+        ];
+        let mut pipeline = pipeline_with_customers_orders_and_invoices_replayed();
+
+        let reported = lint_with_pgm501(&mut pipeline, &units, 0);
+
+        assert_eq!(reported, [RuleId::Pgm501]);
+    }
+
+    #[test]
+    fn a_sql_file_that_two_changelogs_run_does_not_make_them_one_file() {
+        let units = [
+            unit_of_sql_file("orders.xml", "sql/shared.sql", ADD_ORDERS_CUSTOMER_FK),
+            unit_of_sql_file("later.xml", "sql/shared.sql", INDEX_ORDERS_CUSTOMER_ID),
+        ];
+        let mut pipeline = pipeline_with_customers_orders_and_invoices_replayed();
+
+        let reported = lint_with_pgm501(&mut pipeline, &units, 0);
+
+        assert_eq!(reported, [RuleId::Pgm501]);
+    }
+
+    #[test]
+    fn the_end_of_file_catalog_of_a_unit_of_a_sql_file_is_kept_under_its_changelog() {
+        let units = [
+            unit_of_sql_file("orders.xml", "sql/orders-keys.sql", ADD_ORDERS_CUSTOMER_FK),
+            unit("notes.xml", "CREATE TABLE notes (id bigint PRIMARY KEY);"),
+            unit("orders.xml", INDEX_ORDERS_CUSTOMER_ID),
+        ];
+        let mut pipeline = pipeline_with_customers_orders_and_invoices_replayed();
+
+        lint_with_pgm501(&mut pipeline, &units, 0);
+
+        assert_eq!(files_with_an_end_of_file_catalog(&pipeline), ["orders.xml"]);
     }
 }

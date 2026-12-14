@@ -501,6 +501,10 @@ A directive reaches over blank lines and comment lines (`--` lines and, in YAML,
 
 `pgm-lint:suppress` in these formats needs the bridge JAR of v3.0.0 or later, which reports where each changeset and statement stands in the file. An older JAR is refused before it reads a changelog. With the `update-sql` strategy the lines of findings are counted from each changeset, not from the start of the file, so a `-- pgm-lint:suppress` comment is matched against the wrong line (it covers a finding only where the two happen to agree, as it always has there) and a `#` comment covers nothing: use `pgm-lint:suppress-file`. See [Liquibase Support](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) for the line each format reports.
 
+### SQL files that a Liquibase changeset runs
+
+With the bridge JAR, the statements of a `sqlFile` change, and of a `createProcedure` or `createView` change written with `path`, are linted and reported in the SQL file, on its lines. Suppress them there, as in a plain SQL file: `-- pgm-lint:suppress PGM001` above the statement, or `-- pgm-lint:suppress-file PGM001`. A comment in the changelog does not cover them. Such a file is linted when it or the changelog that names it is among the changed files, together with the rest of the changeset that runs it. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#sql-in-a-file-of-its-own).
+
 ## CLI Reference
 
 ```

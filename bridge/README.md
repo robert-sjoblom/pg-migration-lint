@@ -27,7 +27,23 @@ The bridge takes a Liquibase changelog XML file as input, iterates through all c
 
 A formatted SQL, YAML or JSON changeset the bridge does not find in its file has `xml_line` 1 and every statement on line 1 of `sql`, and the bridge counts it in one warning on stderr. An XML changeset it does not find has `xml_line` 1 and one statement per line.
 
-A change whose SQL the bridge does not have is left out alone, and the other changes of its changeset are emitted on their lines. That is a change whose SQL or rows are in a file, which the bridge does not read (`loadData`, `loadUpdateData`, `sqlFile`, and `createProcedure` and `createView` with `path`), a change for which Liquibase throws (`stop`, for one), and a change the bridge never runs (`executeCommand`, `customChange`, see below). For each the bridge prints one line on stderr, `Warning: Skipped change 'loadData' of changeset '<id>' (<file>): <reason>`, and a last line that counts the changes of the first two kinds, not those it never runs. A change without SQL, such as `output`, gets no line. A changeset left without SQL has no entry.
+A `sqlFile` change, and a `createProcedure` or `createView` change written with `path`, has its SQL in a file of its own. The bridge has Liquibase read that file, through the same resource accessor and under the same rules as every other file a changelog names (see below), so `relativeToChangelogFile`, `splitStatements`, `endDelimiter`, `stripComments`, `encoding` and `${property}` substitution are Liquibase's. A change whose `dbms` leaves PostgreSQL out has no SQL and its file is not opened; when that `dbms` holds a name Liquibase knows no database by (`pg`), the bridge says so on stderr. A statement of comments alone is left out. Each such change is an entry of its own, in the order Liquibase runs the changes of the changeset, and only such an entry has these keys:
+
+```json
+  {
+    "sql_file": "db/sql/20240316-index-orders.sql",
+    "changeset_id": "20240316-1",
+    "author": "dev",
+    "sql": "\n\nCREATE INDEX orders_status_idx ON orders (status);",
+    "xml_file": "db/changelog/20240316-index-orders.xml",
+    "xml_line": 7,
+    "run_in_transaction": true
+  }
+```
+
+`sql_file` is the file's path under the resource root that holds it, or its absolute path when no root does, and with `--search-path` the entry also has `sql_file_search_path`, the root it was found in. Line N of `sql` is line N of `sql_file`: each statement is on the line it starts on, without the comment lines above it. `xml_file` and `xml_line` still say where the changeset is. The changes of the changeset that are written in the changelog are in entries before and after it, on the lines they would have without it. For a changelog without these changes the output is byte for byte what it was before the bridge read them.
+
+A change whose SQL the bridge does not have is left out alone, and the other changes of its changeset are emitted on their lines. That is a change whose rows are in a CSV file, which the bridge does not read (`loadData`, `loadUpdateData`), a change for which Liquibase throws (`stop`, for one, and a `sqlFile` whose file is not found, with the reason `file not found: <path>, ...`, or whose `encoding` Java does not have, `unknown encoding <name>`), and a change the bridge never runs (`executeCommand`, `customChange`, see below). For each the bridge prints one line on stderr, `Warning: Skipped change 'loadData' of changeset '<id>' (<file>): <reason>`, and a last line that counts the changes of the first two kinds, not those it never runs. A change without SQL, such as `output`, gets no line. A changeset left without SQL has no entry.
 
 The Rust side (`src/input/liquibase_bridge.rs`) parses this JSON and feeds the SQL into the standard linting pipeline.
 
@@ -153,6 +169,8 @@ An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`d
 2. Parses the changelog XML using Liquibase's own parser, which resolves `<include>` directives and preconditions.
 3. For each changeset, calls `generateStatements()` on every change and converts them to SQL using Liquibase's SQL generator for PostgreSQL.
 4. Outputs the results as a JSON array where each entry contains the changeset ID, author, generated SQL, source file path, and transaction mode.
+
+Liquibase lists the foreign keys of a `createTable` in the order of a hash set, which changes with the machine and the Java version, so the bridge registers a `createTable` of its own (`CreateTableInColumnOrder`) that lists them in the order of their columns.
 
 ## Requirements
 

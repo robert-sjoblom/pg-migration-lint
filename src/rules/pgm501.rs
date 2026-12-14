@@ -2176,6 +2176,7 @@ mod tests {
             statements: normalized(parse_sql(sql)),
             source_file: PathBuf::from(source_file),
             source_line_offset: 1,
+            changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         let mut pipeline = LintPipeline::new();
