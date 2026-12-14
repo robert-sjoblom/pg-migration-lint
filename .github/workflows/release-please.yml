@@ -238,7 +238,7 @@ jobs:
         run: ../tools/scripts/release/verify-release-files.sh "$GITHUB_WORKSPACE/release-files"
 
       - name: Upload assets to release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.release-tag.outputs.tag_name }}
           fail_on_unmatched_files: true
