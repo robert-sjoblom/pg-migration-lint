@@ -6,10 +6,10 @@
 //! them all), so only an entry that plausibly is a migration is warned
 //! about: see [`unmatched_changed_file_warning`].
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pg_migration_lint::config::MigrationsConfig;
+use pg_migration_lint::input::project_files::ProjectFiles;
 use pg_migration_lint::input::sql::is_forward_migration_file;
 
 const LIQUIBASE_CHANGELOG_EXTENSIONS: [&str; 5] = ["xml", "yaml", "yml", "json", "sql"];
@@ -110,6 +110,7 @@ pub fn unmatched_changed_file(
     entry: &Path,
     migrations: &MigrationsConfig,
     liquibase_search_paths: &[PathBuf],
+    files: &ProjectFiles,
 ) -> Option<UnmatchedChangedFile> {
     let liquibase = migrations.strategy == "liquibase";
     let under_search_paths = liquibase && !liquibase_search_paths.is_empty();
@@ -146,7 +147,7 @@ pub fn unmatched_changed_file(
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     });
-    (has_changelog_extension && opens_a_changeset(&file)).then(|| {
+    (has_changelog_extension && opens_a_changeset(&file, files)).then(|| {
         let scope = if under_search_paths {
             "liquibase.search_paths"
         } else {
@@ -163,22 +164,19 @@ pub fn unmatched_changed_file(
 }
 
 /// Whether one of [`CHANGESET_MARKERS`] is in the first
-/// [`CHANGESET_SEARCH_BYTES`] of `file`. Only a regular file is opened, a
-/// symlink to one included; a directory, FIFO or device, and a file that
-/// cannot be read, opens no changeset.
-fn opens_a_changeset(file: &Path) -> bool {
-    if !std::fs::metadata(file).is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    let mut start = Vec::new();
-    let read = std::fs::File::open(file)
-        .and_then(|opened| opened.take(CHANGESET_SEARCH_BYTES).read_to_end(&mut start));
-    read.is_ok() && {
-        let start = String::from_utf8_lossy(&start).to_lowercase();
-        CHANGESET_MARKERS
-            .iter()
-            .any(|marker| start.contains(marker))
-    }
+/// [`CHANGESET_SEARCH_BYTES`] of `file`. Only a file that `files` allows is
+/// opened: a regular file of the project, a symlink to one included. A
+/// directory, FIFO or device, a link to a file outside the project and a
+/// file that cannot be read open no changeset.
+fn opens_a_changeset(file: &Path, files: &ProjectFiles) -> bool {
+    files
+        .read_start(file, CHANGESET_SEARCH_BYTES)
+        .is_ok_and(|start| {
+            let start = String::from_utf8_lossy(&start).to_lowercase();
+            CHANGESET_MARKERS
+                .iter()
+                .any(|marker| start.contains(marker))
+        })
 }
 
 /// Where `entry` is inside `dir`, an absolute canonical directory, or `None`
@@ -204,6 +202,10 @@ mod tests {
 
     struct Repo {
         root: tempfile::TempDir,
+    }
+
+    fn files_under(root: &Path) -> ProjectFiles {
+        ProjectFiles::from_working_dir(None, &[root.to_path_buf()]).expect("roots")
     }
 
     impl Repo {
@@ -256,7 +258,7 @@ mod tests {
             let mut migrations = pg_migration_lint::Config::default().migrations;
             migrations.strategy = strategy.to_string();
             migrations.paths = vec![self.root.path().join(path)];
-            unmatched_changed_file(entry, &migrations, &[])
+            unmatched_changed_file(entry, &migrations, &[], &files_under(self.root.path()))
                 .map(|unmatched| unmatched.stderr_warning())
         }
 
@@ -296,8 +298,13 @@ mod tests {
             .iter()
             .map(|root| repo.root.path().join(root))
             .collect();
-        unmatched_changed_file(&repo.root.path().join(entry), &migrations, &search_paths)
-            .map(|unmatched| unmatched.stderr_warning())
+        unmatched_changed_file(
+            &repo.root.path().join(entry),
+            &migrations,
+            &search_paths,
+            &files_under(repo.root.path()),
+        )
+        .map(|unmatched| unmatched.stderr_warning())
     }
 
     #[test]
@@ -454,6 +461,7 @@ mod tests {
                 migrations
             },
             &[],
+            &files_under(repo.root.path()),
         )
         .expect("an .sql file under the migrations path");
 
@@ -501,5 +509,52 @@ mod tests {
     #[case::outside_the_masters_directory("db/queries/report.sql")]
     fn other_files_get_no_warning_with_liquibase(#[case] entry: &str) {
         assert_eq!(Repo::liquibase().liquibase_warning(entry), None);
+    }
+    #[cfg(unix)]
+    #[rstest]
+    #[case::project_is_the_repository("repo", None)]
+    #[case::project_holds_the_linked_file(
+        "",
+        Some("under the changelog directory but no changeset was loaded from it")
+    )]
+    fn a_link_to_a_changelog_is_opened_only_when_the_changelog_is_in_the_project(
+        #[case] project: &str,
+        #[case] warning: Option<&str>,
+    ) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(directory.path()).expect("canonical tempdir");
+        let changesets = base.join("repo/db/changelog/changesets");
+        std::fs::create_dir_all(&changesets).expect("mkdir");
+        std::fs::create_dir_all(base.join("outside")).expect("mkdir");
+        std::fs::write(
+            base.join("repo/db/changelog/master.xml"),
+            "<databaseChangeLog/>",
+        )
+        .expect("write");
+        std::fs::write(base.join("outside/other.sql"), "--changeset a:9\n").expect("write");
+        std::os::unix::fs::symlink(
+            base.join("outside/other.sql"),
+            changesets.join("linked.sql"),
+        )
+        .expect("symlink");
+        let mut migrations = pg_migration_lint::Config::default().migrations;
+        migrations.strategy = "liquibase".to_string();
+        migrations.paths = vec![base.join("repo/db/changelog/master.xml")];
+
+        let unmatched = unmatched_changed_file(
+            &changesets.join("linked.sql"),
+            &migrations,
+            &[],
+            &ProjectFiles::new(&base.join(project), None, &[]).expect("roots"),
+        )
+        .map(|unmatched| unmatched.stderr_warning());
+
+        match warning {
+            None => assert_eq!(unmatched, None),
+            Some(part) => assert!(
+                unmatched.as_deref().is_some_and(|text| text.contains(part)),
+                "{unmatched:?}"
+            ),
+        }
     }
 }

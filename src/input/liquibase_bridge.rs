@@ -26,6 +26,7 @@ use crate::input::liquibase_search_paths::{
     locate_changelog, resolve_source_paths_in_search_paths,
 };
 use crate::input::liquibase_updatesql::LIQUIBASE_NOT_STARTED;
+use crate::input::project_files::ProjectFiles;
 use serde::Deserialize;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
@@ -66,6 +67,9 @@ pub struct BridgeLoader {
     /// The environment variables the bridge gets beside those every child
     /// gets, and the only ones it fills into `${...}` in a changelog.
     pub pass_env: Vec<String>,
+    /// The files the bridge may read when a changelog names them. `None`:
+    /// those under the working directory and the resource roots.
+    files: Option<ProjectFiles>,
     /// What the JAR answered to `--bridge-protocol`, once it has been asked.
     answer_to_the_probe: OnceCell<ProbeAnswer>,
 }
@@ -109,6 +113,7 @@ impl BridgeLoader {
             jar_path,
             search_paths: Vec::new(),
             pass_env: Vec::new(),
+            files: None,
             answer_to_the_probe: OnceCell::new(),
         }
     }
@@ -119,8 +124,44 @@ impl BridgeLoader {
             jar_path,
             search_paths,
             pass_env: Vec::new(),
+            files: None,
             answer_to_the_probe: OnceCell::new(),
         }
+    }
+
+    /// The same loader, whose bridge reads only what `files` allows when a
+    /// changelog names a file: the roots are passed as `--readable-root`.
+    pub fn reading(mut self, files: ProjectFiles) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The roots the bridge is given for `changelog_path`: those of
+    /// [`reading`](Self::reading), or the working directory with the
+    /// resource roots.
+    ///
+    /// No root at all is an error: a bridge that is given none chooses its
+    /// own, which no check of the roots has seen.
+    fn readable_roots(&self, changelog_path: &Path) -> Result<Vec<PathBuf>, LoadError> {
+        let roots = match &self.files {
+            Some(files) => files.roots().to_vec(),
+            None => {
+                let resource_roots = if self.search_paths.is_empty() {
+                    vec![directory_of(changelog_path).to_path_buf()]
+                } else {
+                    self.search_paths.clone()
+                };
+                ProjectFiles::from_working_dir(None, &resource_roots)?
+                    .roots()
+                    .to_vec()
+            }
+        };
+        if roots.is_empty() {
+            return Err(LoadError::Config {
+                message: NO_READABLE_ROOT.to_string(),
+            });
+        }
+        Ok(roots)
     }
 
     /// The same loader, whose bridge fills the variables `pass_env` names
@@ -172,6 +213,8 @@ impl BridgeLoader {
             Some(locate_changelog(changelog_path, &self.search_paths)?.root)
         };
 
+        let readable_roots = self.readable_roots(changelog_path)?;
+
         self.require_the_protocol(java_program)?;
 
         let output = child_environment::command(java_program, &self.pass_env)
@@ -188,6 +231,11 @@ impl BridgeLoader {
                 self.pass_env
                     .iter()
                     .flat_map(|name| [OsStr::new("--pass-env"), OsStr::new(name)]),
+            )
+            .args(
+                readable_roots
+                    .iter()
+                    .flat_map(|root| [OsStr::new("--readable-root"), root.as_os_str()]),
             )
             .output()
             .map_err(|error| LoadError::BridgeError {
@@ -289,10 +337,19 @@ impl BridgeLoader {
 const PROTOCOL_ARGUMENT: &str = "--bridge-protocol";
 
 /// The line on stdout a bridge of this release answers [`PROTOCOL_ARGUMENT`]
-/// with, exiting 0 (`PROTOCOL_LINE` in the bridge). Protocol 2 is: a
+/// with, exiting 0 (`PROTOCOL_LINE` in the bridge). Protocol 3 is: a
 /// `${name}` in a changelog is filled in only from the changelogs and from
-/// the variables `--pass-env` names.
-const PROTOCOL_LINE: &str = "pg-migration-lint bridge protocol 2";
+/// the variables `--pass-env` names (protocol 2, which no release had), and
+/// a file a changelog names is read only under the directories
+/// `--readable-root` names.
+const PROTOCOL_LINE: &str = "pg-migration-lint bridge protocol 3";
+
+/// The error of a run whose project has no directory to read from: the
+/// working directory cannot be read, and no config file or configured path
+/// names another.
+const NO_READABLE_ROOT: &str = "the working directory cannot be read and no configured path names \
+     a directory, so there is no directory a changelog may be read from. The bridge is not \
+     started without one";
 
 /// Start of the stderr line a bridge prints with its exit status 2 when its
 /// arguments are not ones it can run with.
@@ -584,6 +641,26 @@ pub fn load_liquibase(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
+    let resource_roots: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| directory_of(path).to_path_buf())
+        .chain(config.search_paths.iter().cloned())
+        .collect();
+    load_liquibase_reading(
+        config,
+        paths,
+        &ProjectFiles::from_working_dir(None, &resource_roots)?,
+    )
+}
+
+/// [`load_liquibase`] whose bridge reads only what `files` allows when a
+/// changelog names a file ([`ProjectFiles`]). `liquibase update-sql` does
+/// not take the limit: the Liquibase CLI reads what a changelog names.
+pub fn load_liquibase_reading(
+    config: &LiquibaseConfig,
+    paths: &[PathBuf],
+    files: &ProjectFiles,
+) -> Result<Vec<RawMigrationUnit>, LoadError> {
     if !config.search_paths.is_empty() {
         for path in paths {
             locate_changelog(path, &config.search_paths)?;
@@ -593,9 +670,9 @@ pub fn load_liquibase(
     let strategy = config.strategy.as_str();
 
     let units = match strategy {
-        "bridge" => load_with_bridge(config, paths),
+        "bridge" => load_with_bridge(config, paths, files),
         "update-sql" => load_with_updatesql(config, paths),
-        "auto" => load_auto(config, paths),
+        "auto" => load_auto(config, paths, files),
         other => Err(LoadError::Config {
             message: unknown_value_message("liquibase.strategy", other, &LIQUIBASE_STRATEGIES),
         }),
@@ -609,10 +686,11 @@ pub fn load_liquibase(
 fn load_auto(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
+    files: &ProjectFiles,
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
     load_auto_with(
         config,
-        || load_with_bridge(config, paths),
+        || load_with_bridge(config, paths, files),
         || load_with_updatesql(config, paths),
     )
 }
@@ -819,6 +897,7 @@ fn auto_strategy_error(bridge: &LoaderFailure, updatesql: &LoaderFailure) -> Loa
 fn load_with_bridge(
     config: &LiquibaseConfig,
     paths: &[PathBuf],
+    files: &ProjectFiles,
 ) -> Result<Vec<RawMigrationUnit>, LoadError> {
     let jar_path = config
         .bridge_jar_path
@@ -828,7 +907,8 @@ fn load_with_bridge(
         })?;
 
     let loader = BridgeLoader::with_search_paths(jar_path.clone(), config.search_paths.clone())
-        .passing(config.pass_env.clone());
+        .passing(config.pass_env.clone())
+        .reading(files.clone());
     load_each_changelog(paths, |path| {
         let mut units = loader.load(path).map_err(|error| {
             naming_the_variable_behind_a_missing_jar(error, config.bridge_jar_source)
@@ -1499,8 +1579,12 @@ mod tests {
             ..bridge_config_with_a_missing_jar(BridgeJarSource::Environment)
         };
         let missing_jar = LoaderFailure::Failed(
-            load_with_bridge(&config, &[PathBuf::from("changelog.xml")])
-                .expect_err("a JAR that is not there should not load"),
+            load_with_bridge(
+                &config,
+                &[PathBuf::from("changelog.xml")],
+                &ProjectFiles::from_working_dir(None, &[]).expect("roots"),
+            )
+            .expect_err("a JAR that is not there should not load"),
         );
 
         assert_eq!(
@@ -1945,7 +2029,79 @@ mod tests {
         assert!(
             units[0]
                 .sql
-                .ends_with("--pass-env DEPLOY_REGION --pass-env TENANT"),
+                .contains(" --pass-env DEPLOY_REGION --pass-env TENANT --readable-root "),
+            "{}",
+            units[0].sql
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_is_given_one_readable_root_argument_for_each_root_of_the_project() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let project = std::fs::canonicalize(directory.path()).expect("canonical temp dir");
+        let shared = project.join("shared");
+        let repository = project.join("repository");
+        std::fs::create_dir_all(&shared).expect("create shared");
+        std::fs::create_dir_all(&repository).expect("create repository");
+        let jar_path = project.join("liquibase-bridge.jar");
+        std::fs::write(&jar_path, "").expect("file standing in for the JAR");
+        let loader = BridgeLoader::new(jar_path).reading(
+            ProjectFiles::new(&repository, None, std::slice::from_ref(&shared)).expect("roots"),
+        );
+
+        let units = loader
+            .load_with_java(
+                &stand_in_for_java("bridge-prints-its-arguments-as-a-changeset.sh"),
+                Path::new("changelog/master.xml"),
+            )
+            .expect("the stand-in prints one changeset");
+
+        assert!(
+            units[0].sql.ends_with(&format!(
+                " --changelog changelog/master.xml --readable-root {} --readable-root {}",
+                repository.display(),
+                shared.display()
+            )),
+            "{}",
+            units[0].sql
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_is_not_started_for_a_project_without_any_readable_root() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let jar_path = directory.path().join("liquibase-bridge.jar");
+        std::fs::write(&jar_path, "").expect("file standing in for the JAR");
+        let loader = BridgeLoader::new(jar_path).reading(ProjectFiles::none());
+
+        let loaded = loader.load_with_java(
+            &stand_in_for_java("bridge-prints-its-arguments-as-a-changeset.sh"),
+            Path::new("changelog/master.xml"),
+        );
+
+        assert!(
+            matches!(&loaded, Err(LoadError::Config { message }) if message == NO_READABLE_ROOT),
+            "{loaded:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_of_a_loader_without_project_files_reads_under_the_working_directory_and_the_changelog()
+     {
+        let run = load_with_stand_in_for_java("bridge-prints-its-arguments-as-a-changeset.sh", &[]);
+
+        let units = run.loaded.expect("the stand-in prints one changeset");
+        let working_dir = std::env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .expect("working directory");
+        assert!(
+            units[0].sql.ends_with(&format!(
+                " --changelog changelog/master.xml --readable-root {}",
+                working_dir.display()
+            )),
             "{}",
             units[0].sql
         );
@@ -1963,7 +2119,7 @@ mod tests {
         let message = error.to_string();
         assert!(
             message.ends_with(
-                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 2`, \
+                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 3`, \
                  as the liquibase-bridge.jar of this release does, so it was not given a \
                  changelog to read. It exited with exit status: 0 and printed: \
                  pg-migration-lint bridge protocol 20\n"
@@ -1996,11 +2152,11 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::alone("pg-migration-lint bridge protocol 2\n")]
+    #[case::alone("pg-migration-lint bridge protocol 3\n")]
     #[case::after_a_line_the_jvm_logged(
-        "[0.002s][info][gc] Using G1\npg-migration-lint bridge protocol 2\n"
+        "[0.002s][info][gc] Using G1\npg-migration-lint bridge protocol 3\n"
     )]
-    #[case::with_a_carriage_return("pg-migration-lint bridge protocol 2\r\n")]
+    #[case::with_a_carriage_return("pg-migration-lint bridge protocol 3\r\n")]
     fn protocol_line_on_stdout_of_a_run_that_succeeded_is_the_answer(#[case] stdout: &str) {
         assert!(matches!(
             answer_to_the_probe(true, Some(0), "exit status: 0", stdout, ""),
@@ -2009,9 +2165,9 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::failed_run(false, Some(1), "pg-migration-lint bridge protocol 2\n")]
+    #[case::failed_run(false, Some(1), "pg-migration-lint bridge protocol 3\n")]
     #[case::another_protocol(true, Some(0), "pg-migration-lint bridge protocol 20\n")]
-    #[case::line_inside_a_longer_one(true, Some(0), "x pg-migration-lint bridge protocol 2\n")]
+    #[case::line_inside_a_longer_one(true, Some(0), "x pg-migration-lint bridge protocol 3\n")]
     #[case::nothing(true, Some(0), "")]
     fn anything_else_is_not_the_answer(
         #[case] success: bool,
@@ -2074,7 +2230,7 @@ mod tests {
         ) {
             ProbeAnswer::NotAnswered(message) => assert_eq!(
                 message,
-                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 2`, \
+                "did not answer --bridge-protocol with `pg-migration-lint bridge protocol 3`, \
                  as the liquibase-bridge.jar of this release does, so it was not given a \
                  changelog to read. It exited with exit status: 0 and printed: \
                  Usage: java -jar liquibase-bridge.jar --changelog <path>\n"
@@ -2091,7 +2247,7 @@ mod tests {
                 Some(0),
                 "exit status: 0",
                 "",
-                "pg-migration-lint bridge protocol 2\n"
+                "pg-migration-lint bridge protocol 3\n"
             ),
             ProbeAnswer::NotAnswered(_)
         ));
