@@ -1,0 +1,23 @@
+---
+---
+
+@import 'jekyll-theme-cayman';
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 0.5rem 1rem;
+  font-size: 0.9rem;
+  background-color: $header-bg-color-secondary;
+
+  a {
+    padding: 0.25rem 0.75rem;
+    color: $header-heading-color;
+    border-bottom: 2px solid transparent;
+  }
+
+  .current {
+    border-bottom-color: $header-heading-color;
+  }
+}

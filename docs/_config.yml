@@ -2,6 +2,16 @@ title: pg-migration-lint
 description: Static analysis for PostgreSQL migration files
 baseurl: /pg-migration-lint
 url: https://robert-sjoblom.github.io
+# _layouts/default.html is a copy of this version's layout. Copy it again when the version changes.
 remote_theme: pages-themes/cayman@v0.2.0
 plugins:
   - jekyll-remote-theme
+
+# The pages in the site navigation, in order, after the link home.
+# The link text is the page's `nav_title`, or its `title` when it has none.
+# The navigation is in _layouts/default.html.
+nav_pages:
+  - rules.md
+  - github-actions.md
+  - liquibase.md
+  - security.md
