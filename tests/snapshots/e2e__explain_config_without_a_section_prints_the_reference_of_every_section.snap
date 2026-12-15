@@ -1,0 +1,186 @@
+---
+source: tests/e2e.rs
+expression: stdout
+---
+[migrations]
+
+  Note: relative paths in the config file are resolved relative to the
+  config file's directory, not the current working directory. This allows
+  running the tool from any directory with --config pointing at the file.
+
+  paths = ["db/migrations"]
+    Paths to migration directories or changelog files.
+    Type: list of paths
+    Default: ["db/migrations"]
+
+  strategy = "filename_lexicographic"
+    Migration ordering strategy. "filename_lexicographic" sorts by
+    filename, comparing a run of digits as a number (V2 before V10).
+    Any other value is a config error.
+    Type: string
+    Values: "filename_lexicographic", "liquibase"
+    Default: "filename_lexicographic"
+
+  default_schema = "public"
+    Schema applied to unqualified table names so that `orders` and
+    `public.orders` resolve to the same catalog entry.
+    Type: string
+    Default: "public"
+
+  transaction_mode = "one_query_per_file"
+    How the migration runner sends a plain SQL file to PostgreSQL, which
+    decides the transaction each statement runs in. PGM003 and PGM024
+    read it. The "liquibase" strategy ignores it: each changeset carries
+    its own runInTransaction.
+      "one_query_per_file": the runner opens no transaction and sends
+        the file as one query. golang-migrate does this unless
+        x-multi-statement is on. PostgreSQL runs a file of one statement
+        outside a transaction block, and a file of several statements
+        inside one.
+      "one_statement_at_a_time": the runner opens no transaction and
+        sends each statement on its own. golang-migrate does this with
+        x-multi-statement=true. Each statement is a transaction of its
+        own unless the file opens one with BEGIN.
+      "one_transaction_per_file": the runner opens a transaction and
+        runs the file in it. golang-migrate never does.
+    Type: string
+    Values: "one_query_per_file", "one_statement_at_a_time",
+      "one_transaction_per_file"
+    Any other value is a config error.
+    Default: "one_query_per_file"
+
+[liquibase]
+
+  bridge_jar_path = "tools/liquibase-bridge.jar"
+    Path to the liquibase-bridge.jar, which reads the changelogs and is
+    the only Liquibase loader. Running the JAR needs a java of version
+    17 or newer on PATH.
+    Type: path (optional)
+    Default: the path in the environment variable
+      PG_MIGRATION_LINT_BRIDGE_JAR when it is set and not empty, used as
+      it is written. The GitHub Action sets it with `bridge: true`, to
+      the JAR it installed. Otherwise "tools/liquibase-bridge.jar".
+      A bridge_jar_path written here always wins over the variable.
+
+  search_paths = ["src/main/resources"]
+    Resource roots of the changelogs, for includes written relative to
+    the classpath (the Spring Boot layout): a master at
+    src/main/resources/db/changelog/master.yaml that includes
+    "db/changelog/001.sql". Each migrations.paths entry must be under one
+    of them; it is opened by its path relative to that root, and its
+    includes resolve against all of them. Findings and --changed-files
+    keep using the paths of the files on disk. An empty entry is a
+    config error.
+    Leave it out when includes are relative to the master changelog's
+    directory.
+    Type: array of paths (directories)
+    Default: [] (the directory of each master changelog)
+
+  pass_env = ["DEPLOY_REGION"]
+    Environment variables a changelog may read as ${NAME}. The java
+    the linter starts for the bridge JAR gets only the variables a JVM
+    needs to run (PATH, JAVA_HOME, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+    _JAVA_OPTIONS, LANG, LANGUAGE, LC_*, TZ, TMPDIR, TEMP, TMP, HOME)
+    and the ones listed here. No LIQUIBASE_* variable is passed unless
+    it is listed. The bridge fills into ${...} only the listed
+    variables, after the changelog's own properties, and no Java
+    system property. An entry is the exact name of one variable
+    (letters, digits and '_'); a pattern is a config error, and so
+    are two entries that differ only in letter case.
+    Type: array of strings
+    Default: [] (no environment variable is filled into ${NAME})
+
+  strategy = "bridge"
+    The Liquibase loader. The bridge JAR is the only one, so the key
+    has one value and can be left out. Any other value is a config
+    error, whatever [migrations] strategy is; "auto" and
+    "update-sql", which 2.x had, are rejected with what to do instead.
+    Type: string
+    Values: "bridge"
+    Default: "bridge"
+
+  timeout_seconds = 300
+    How many seconds one run of the bridge may take: the java that
+    reads one migrations.paths entry, and the one that is asked for
+    its protocol first. A run that takes longer is stopped and the
+    lint fails (exit 2), so a changelog that makes Liquibase hang or
+    loop holds the bridge no longer than this. Raise it when the
+    changelogs really take longer to read. There is no value for
+    "no timeout": 0, a negative number and more than 86400 (a day)
+    are config errors.
+    The output of a run is bounded too, by limits that are not
+    settings: a bridge that prints more than 128 MiB on stdout is
+    stopped and the lint fails, and of more than 1 MiB on stderr only
+    the whole lines of the first and of the last half are kept, around
+    a line that says how much was left out.
+    Type: integer (seconds)
+    Default: 300
+
+[output]
+
+  formats = ["text"]
+    Output formats to produce. "text" prints the findings on stdout.
+    "sarif" writes findings.sarif to dir. With the default no report
+    file is written. Names are read in any letter case. An unknown name
+    is a config error.
+    Type: list of strings
+    Values: "sarif", "text"
+    Default: ["text"]
+
+  dir = "build/reports/migration-lint"
+    Directory where the SARIF report is written. A plain lint run uses
+    it only when formats names "sarif"; github-review always writes
+    its report here. It must be inside the project (under the working
+    directory, or under the directory of the config file when that holds
+    the working directory) and reached through no symbolic link; anything
+    else is a config error (exit 2).
+    Type: path
+    Default: "build/reports/migration-lint"
+
+  strip_prefix = "impl/"
+    Optional prefix to strip from finding file paths before emitting reports.
+    Report paths are relative to the working directory, without a leading
+    "./"; the prefix is matched against that path by whole components.
+    Useful when running from a project root but the report consumer expects
+    module-relative paths.
+    Type: string (optional)
+    Default: none
+
+  group_threshold = 5
+    Once one rule reports at least this many findings in one file, they are
+    reported as a single finding at the lowest line that names the lines of
+    the others. Findings at different severities are grouped separately.
+    The group counts as one finding for the finding count. A single-file
+    changelog may want 0, since a new violation can join an existing group
+    instead of showing up as a new alert.
+    1 makes one finding per rule, severity and file; 0 turns grouping off.
+    Type: integer
+    Default: 5
+
+[cli]
+
+  fail_on = "critical"
+    Exit non-zero if any finding meets or exceeds this severity.
+    Set to "none" to always exit 0.
+    Type: string
+    Values: "critical", "major", "minor", "info", "none"
+    Default: "critical"
+
+[rules]
+
+  disabled = []
+    Rule IDs to disable globally. Findings from disabled rules are not emitted.
+    Example: ["PGM006", "PGM101"]
+    Rule IDs are read in any letter case, here and in enabled.
+    The ID of a removed rule is ignored, here and in enabled, with one
+    warning on stderr per list that names it.
+    Type: list of strings
+    Default: []
+
+  enabled = []
+    Rule IDs to force-enable. Some rules are opt-in and only run when
+    listed here -- run `--list-rules disabled` to see which ones. Listing
+    an already-default-on rule has no effect. Listing the same rule in
+    both enabled and disabled is a config error.
+    Type: list of strings (same syntax as disabled above)
+    Default: []
