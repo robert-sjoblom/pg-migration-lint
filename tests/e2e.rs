@@ -3,20 +3,14 @@
 //! These tests exercise the full pipeline including CLI argument parsing, config loading,
 //! output file generation, and exit codes.
 
+mod common;
+
+use common::{binary_path, run_lint_in, severity_rule_and_line_of_each_text_finding};
 use pg_migration_lint::config::{FailOn, OutputFormat};
 use pg_migration_lint::rules::RuleId;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use strum::VariantArray;
-
-/// Locate the compiled binary built by `cargo test`. A nextest archive run
-/// on another machine names it at run time; the path compiled in is the
-/// build machine's.
-fn binary_path() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
-}
 
 /// Root of the test fixtures directory.
 fn fixtures_dir() -> PathBuf {
@@ -3681,19 +3675,6 @@ fn lint_a_changed_migration_after_the_one_creating_orders(changed_sql: &str) -> 
     ])
 }
 
-fn severity_rule_and_line_of_each_text_finding(output: &Output) -> Vec<String> {
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (severity, rest) = line.split_once(' ')?;
-            let (rule, location) = rest.split_once(' ')?;
-            let (_, line_number) = location.rsplit_once(':')?;
-            (severity.chars().all(|c| c.is_ascii_uppercase()) && rule.starts_with("PGM"))
-                .then(|| format!("{severity} {rule} line {line_number}"))
-        })
-        .collect()
-}
-
 #[rstest::rstest]
 #[case::drop_table("PGM201", "DROP TABLE IF EXISTS orders")]
 #[case::truncate("PGM203", "TRUNCATE TABLE orders")]
@@ -5487,14 +5468,6 @@ fn text_report_paths(output: &Output) -> Vec<String> {
             path.to_string()
         })
         .collect()
-}
-
-fn run_lint_in(root: &Path, args: &[&str]) -> Output {
-    Command::new(binary_path())
-        .args(args)
-        .current_dir(root)
-        .output()
-        .expect("failed to execute pg-migration-lint binary")
 }
 
 #[test]

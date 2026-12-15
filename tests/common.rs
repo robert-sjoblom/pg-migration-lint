@@ -9,6 +9,7 @@ use pg_migration_lint::paths::RunDirectories;
 use pg_migration_lint::pipeline::{LintedFiles, lint_history};
 use pg_migration_lint::rules::{Finding, RuleId};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 /// Return all non-baseline `.sql` filenames in a fixture's migrations dir.
 /// V001 is always the baseline (replayed but not linted), so it is excluded.
@@ -193,4 +194,51 @@ pub fn normalize_findings(findings: Vec<Finding>, fixture_name: &str) -> Vec<Fin
             f
         })
         .collect()
+}
+
+/// Locate the compiled binary built by `cargo test`. A nextest archive run
+/// on another machine names it at run time; the path compiled in is the
+/// build machine's.
+pub fn binary_path() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
+}
+
+/// Run the binary with the given arguments in `root`.
+pub fn run_lint_in(root: &Path, args: &[&str]) -> Output {
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+/// `SEVERITY RULE line N` of each finding of a text report on stdout.
+pub fn severity_rule_and_line_of_each_text_finding(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (severity, rest) = line.split_once(' ')?;
+            let (rule, location) = rest.split_once(' ')?;
+            let (_, line_number) = location.rsplit_once(':')?;
+            (severity.chars().all(|c| c.is_ascii_uppercase()) && rule.starts_with("PGM"))
+                .then(|| format!("{severity} {rule} line {line_number}"))
+        })
+        .collect()
+}
+
+/// A copy of a fixture repo's migrations in a project directory of its own,
+/// where a run writes its report beside the migrations: a report is written
+/// only inside the project, and the fixture itself must stay as it is.
+pub fn copy_of_the_fixture(fixture_name: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    let fixture = fixture_repos().join(fixture_name).join("migrations");
+    for entry in std::fs::read_dir(fixture).expect("read fixture") {
+        let entry = entry.expect("fixture entry");
+        std::fs::copy(entry.path(), migrations.join(entry.file_name())).expect("copy migration");
+    }
+    project
 }
