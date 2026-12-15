@@ -5463,6 +5463,217 @@ fn every_changeset_of_a_changed_changelog_file_is_linted() {
 }
 
 #[cfg(unix)]
+fn changesets_creating_one_table_each(file: &str, count: usize) -> Vec<serde_json::Value> {
+    let table_prefix: String = file.chars().filter(char::is_ascii_alphanumeric).collect();
+    (1..=count)
+        .map(|number| {
+            bridge_changeset(
+                &format!("{table_prefix}-{number}"),
+                file,
+                number + 1,
+                &format!("CREATE TABLE {table_prefix}_{number} (id bigint PRIMARY KEY);"),
+            )
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn project_whose_bridge_prints_changesets_of_two_changelogs(
+    changesets_of_changelog_xml: usize,
+    changesets_of_included_xml: usize,
+) -> tempfile::TempDir {
+    let mut changesets =
+        changesets_creating_one_table_each("changelog.xml", changesets_of_changelog_xml);
+    changesets.extend(changesets_creating_one_table_each(
+        "included.xml",
+        changesets_of_included_xml,
+    ));
+    let project = project_whose_bridge_prints(&changesets);
+    std::fs::write(
+        project.path().join("included.xml"),
+        "<databaseChangeLog/>\n",
+    )
+    .expect("write the included changelog");
+    project
+}
+
+#[cfg(unix)]
+fn lint_from_the_project_directory_without_a_config_argument(
+    project: &Path,
+    args: &[&str],
+) -> Output {
+    Command::new(binary_path())
+        .args(args)
+        .current_dir(project)
+        .env("PATH", path_with_the_programs_of(project))
+        .env_remove(BRIDGE_JAR_ENV)
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
+#[cfg(unix)]
+fn many_changesets_warning(count: usize, file: &str) -> String {
+    format!(
+        "Warning: {count} changesets from './{file}' matched as changed. If this is a single-file \
+         changelog, findings may include historical changesets. Consider using <include> with \
+         one changeset per file for accurate changed-file detection."
+    )
+}
+
+#[cfg(unix)]
+fn lines_about_many_changesets(stream: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stream)
+        .lines()
+        .filter(|line| line.contains("changesets from") || line.contains("matched as changed"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::exactly_20(20)]
+#[case::more_than_20(21)]
+fn a_changed_changelog_with_20_or_more_changesets_is_warned_about_once_on_stderr_with_exit_0(
+    #[case] changesets: usize,
+) {
+    let project = project_whose_bridge_prints_changesets_of_two_changelogs(changesets, 0);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        project.path(),
+        &["--changed-files", "changelog.xml"],
+    );
+
+    assert_eq!(
+        lines_about_many_changesets(&output.stderr),
+        [many_changesets_warning(changesets, "changelog.xml")],
+        "{output:?}"
+    );
+    assert_eq!(
+        lines_about_many_changesets(&output.stdout),
+        [] as [&str; 0],
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::a_changed_changelog_with_19_changesets(19, 0, &["--changed-files", "changelog.xml"], 1, 1)]
+#[case::a_run_without_changed_files_and_20_changesets(20, 0, &[], 1, 1)]
+#[case::two_changed_changelogs_with_19_changesets_each(
+    19,
+    19,
+    &["--changed-files", "changelog.xml,included.xml"],
+    2,
+    2
+)]
+#[case::an_unchanged_changelog_with_20_changesets(
+    1,
+    20,
+    &["--changed-files", "changelog.xml"],
+    1,
+    2
+)]
+fn no_many_changesets_warning_is_printed_and_the_run_exits_0(
+    #[case] changesets_of_changelog_xml: usize,
+    #[case] changesets_of_included_xml: usize,
+    #[case] args: &[&str],
+    #[case] files_linted: usize,
+    #[case] files_loaded: usize,
+) {
+    let project = project_whose_bridge_prints_changesets_of_two_changelogs(
+        changesets_of_changelog_xml,
+        changesets_of_included_xml,
+    );
+
+    let output = lint_from_the_project_directory_without_a_config_argument(project.path(), args);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "linted {files_linted} of {files_loaded} migration file(s)"
+        )),
+        "{output:?}"
+    );
+    assert!(!stderr.contains("Warning"), "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn many_changesets_warning_names_only_the_changed_file_that_has_20_changesets() {
+    let project = project_whose_bridge_prints_changesets_of_two_changelogs(19, 20);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        project.path(),
+        &["--changed-files", "changelog.xml,included.xml"],
+    );
+
+    assert_eq!(
+        lines_about_many_changesets(&output.stderr),
+        [many_changesets_warning(20, "included.xml")],
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn each_changed_file_with_20_or_more_changesets_gets_its_own_many_changesets_warning() {
+    let project = project_whose_bridge_prints_changesets_of_two_changelogs(20, 21);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        project.path(),
+        &["--changed-files", "changelog.xml,included.xml"],
+    );
+
+    let mut warnings = lines_about_many_changesets(&output.stderr);
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            many_changesets_warning(20, "changelog.xml"),
+            many_changesets_warning(21, "included.xml"),
+        ],
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::below_the_threshold(19)]
+#[case::at_the_threshold(20)]
+fn a_finding_fails_the_run_with_exit_1_with_and_without_the_many_changesets_warning(
+    #[case] changesets: usize,
+) {
+    let mut tables_and_one_without_a_primary_key =
+        changesets_creating_one_table_each("changelog.xml", changesets - 1);
+    tables_and_one_without_a_primary_key.push(bridge_changeset(
+        "table-without-primary-key",
+        "changelog.xml",
+        90,
+        "CREATE TABLE events (payload text);",
+    ));
+    let project = project_whose_bridge_prints(&tables_and_one_without_a_primary_key);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        project.path(),
+        &["--changed-files", "changelog.xml", "--fail-on", "major"],
+    );
+
+    assert_eq!(
+        lines_about_many_changesets(&output.stderr).len(),
+        usize::from(changesets == 20),
+        "{output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(" PGM502 "),
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[cfg(unix)]
 #[test]
 fn bridge_output_that_is_not_utf8_fails_the_run_and_nothing_is_linted_from_it() {
     let changesets = [bridge_changeset(
