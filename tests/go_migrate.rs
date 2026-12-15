@@ -3,7 +3,7 @@ use std::{collections::HashSet, path::PathBuf};
 use pg_migration_lint::input::sql::SqlLoader;
 use rstest::rstest;
 
-use crate::common::{format_findings, lint_fixture, lint_fixture_rules};
+use crate::common::{every_rule, format_findings, lint_fixture, lint_fixture_rules};
 
 mod common;
 
@@ -34,7 +34,7 @@ fn test_gomigrate_parses_all_migrations() {
 fn test_gomigrate_lint_all_finds_violations() {
     // When all files are changed, tables_created_in_change includes everything,
     // so only rules that don't check tables_created_in_change will fire.
-    let findings = lint_fixture::<&str>("go-migrate", &[]);
+    let findings = lint_fixture::<&str>("go-migrate", &[], &every_rule());
     let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
 
     // PGM501 should fire (FK without covering index on orders.assigned_user_id)
@@ -59,7 +59,7 @@ fn test_gomigrate_lint_all_finds_violations() {
     "000015_drop_index_no_concurrently.down.sql"
 )]
 fn a_changed_down_yields_no_findings(#[case] down: &str) {
-    let findings = lint_fixture("go-migrate", &[down]);
+    let findings = lint_fixture("go-migrate", &[down], &every_rule());
 
     assert!(
         findings.is_empty(),

@@ -8,14 +8,20 @@
 //! `tests/bridge.rs`. The module is named `bridge` because the CI job that has
 //! the JAR selects its tests by that word in the test path.
 
+mod common;
+
 #[cfg(feature = "bridge-tests")]
 mod bridge {
     use std::path::PathBuf;
 
-    use pg_migration_lint::input::RawMigrationUnit;
+    use pg_migration_lint::changed_files::ChangedFiles;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
-    use pg_migration_lint::rules::dedup_findings;
-    use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
+    use pg_migration_lint::input::{MigrationHistory, RawMigrationUnit};
+    use pg_migration_lint::paths::RunDirectories;
+    use pg_migration_lint::pipeline::lint_history;
+    use pg_migration_lint::{Finding, IrNode, RuleId};
+
+    use super::common;
 
     fn bridge_jar_path() -> PathBuf {
         if let Ok(path) = std::env::var("BRIDGE_JAR_PATH") {
@@ -39,28 +45,39 @@ mod bridge {
         raw_units
     }
 
+    /// Runs `lint_history`, the function the binary runs, with every rule
+    /// enabled and repeated findings not grouped, so that each finding is
+    /// pinned on its own.
     fn lint_only(file_name: &str) -> Vec<Finding> {
-        let units = normalize::resolve_units(
-            load_changesets()
+        let mut config = common::every_rule();
+        config.output.group_threshold = 0;
+        config.migrations.strategy = "liquibase".to_string();
+        config.migrations.paths = vec![changelog_dir().join("master.xml")];
+
+        let history = MigrationHistory {
+            units: load_changesets()
                 .into_iter()
                 .map(|raw_unit| raw_unit.into_migration_unit())
                 .collect(),
-            "public",
+        };
+        let directories = RunDirectories::new(&common::fixture_repos(), None);
+        let changed_files = ChangedFiles::given_on_the_command_line(
+            &[changelog_dir().join(file_name)],
+            &directories,
         );
-        let every_rule: Vec<RuleId> = RuleId::lint_rules().collect();
 
-        let mut pipeline = LintPipeline::new();
-        let mut findings = Vec::new();
-        for (index, unit) in units.iter().enumerate() {
-            if unit.source_file.ends_with(file_name) {
-                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &every_rule);
-                dedup_findings(&mut unit_findings);
-                findings.extend(unit_findings);
-            } else {
-                pipeline.replay(unit);
-            }
-        }
-        findings
+        let run = lint_history(
+            history,
+            &config,
+            &directories,
+            Some(&changed_files),
+            &mut |_| {},
+        );
+        assert!(
+            run.unmatched_changed_files.is_empty(),
+            "{file_name} is not in the fixture"
+        );
+        run.findings
     }
 
     fn reported(file_name: &str) -> Vec<(RuleId, usize)> {

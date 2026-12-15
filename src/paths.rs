@@ -1,4 +1,4 @@
-//! Path helpers of the binary.
+//! Path helpers of a run.
 //!
 //! [`RunDirectories`] holds the two directories a run reads relative paths
 //! from: the working directory and the repository root. Changed-file
@@ -23,9 +23,7 @@ use std::path::{Component, Path, PathBuf};
 /// already normalizes away interior `.` components, so this only ever
 /// matters for a leading one.
 ///
-/// Only `github-review` compares paths this way, so without that feature
-/// it is unused.
-#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
+/// Only `github-review` compares paths this way.
 pub fn without_curdir_components(path: &Path) -> PathBuf {
     let mut cleaned = PathBuf::new();
     for component in path.components() {
@@ -77,7 +75,7 @@ pub fn lexically_normalized(path: &Path) -> PathBuf {
 /// resolved by the filesystem when the file exists (symlinks included),
 /// and otherwise made absolute against `base` with its `.` components and
 /// `dir/..` pairs removed. An absolute `path` ignores `base`.
-pub fn comparable_file(path: &Path, base: &Path) -> PathBuf {
+pub(crate) fn comparable_file(path: &Path, base: &Path) -> PathBuf {
     let absolute = base.join(path);
     std::fs::canonicalize(&absolute).unwrap_or_else(|_| lexically_normalized(&absolute))
 }
@@ -178,7 +176,6 @@ impl RunDirectories {
     /// `.git` directory, and a submodule it adds is a path it lists. A
     /// working directory inside a submodule of the base branch or a
     /// nested clone is the root when it holds every file.
-    #[cfg_attr(not(feature = "github-review"), allow(dead_code))]
     pub fn from_env_for_pull_request(files: &[PathBuf]) -> PullRequestDirectories {
         let working_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let github_workspace = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from);
@@ -257,7 +254,6 @@ impl RunDirectories {
 
     /// Directories that are given, not searched for. Each is resolved by
     /// the filesystem when it exists.
-    #[cfg(test)]
     pub fn new(working_dir: &Path, repository_root: Option<&Path>) -> Self {
         Self {
             working_dir: canonicalize_or_keep(working_dir),
@@ -271,7 +267,7 @@ impl RunDirectories {
     /// `/checkout`. Neither directory exists, so every path is compared as
     /// it is written.
     #[cfg(test)]
-    pub fn of_the_service_directory_of_a_checkout() -> Self {
+    pub(crate) fn of_the_service_directory_of_a_checkout() -> Self {
         Self::new(Path::new("/checkout/service"), Some(Path::new("/checkout")))
     }
 
@@ -303,7 +299,6 @@ fn checkout_at_or_above(working_dir: &Path, highest: Option<&Path>) -> Option<Pa
 /// The directories of a run that lints a pull request
 /// ([`RunDirectories::from_env_for_pull_request`]).
 #[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
 pub struct PullRequestDirectories {
     /// The directories, with the root the files of the pull request gave.
     pub directories: RunDirectories,

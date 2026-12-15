@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 pub mod catalog;
+pub mod changed_files;
 pub mod config;
 #[cfg(feature = "docgen")]
 pub mod docgen;
@@ -16,6 +17,7 @@ pub mod neutralise;
 pub mod normalize;
 pub mod output;
 pub mod parser;
+pub mod paths;
 pub mod pipeline;
 pub mod rules;
 pub mod suppress;

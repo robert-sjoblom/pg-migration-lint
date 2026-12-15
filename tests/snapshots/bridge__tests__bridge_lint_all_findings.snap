@@ -74,132 +74,78 @@ expression: findings
   file: 001-base-tables.xml
   start_line: 7
   end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'username' on 'users' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 7
-  end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'email' on 'users' uses varchar(255). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 7
-  end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'name' on 'accounts' uses varchar(200). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 26
-  end_line: 26
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'org_number' on 'accounts' uses varchar(20). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 26
-  end_line: 26
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'status' on 'accounts' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 26
-  end_line: 26
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'status' on 'subscriptions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 45
-  end_line: 45
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'name' on 'products' uses varchar(1000). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 64
-  end_line: 64
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'article_number' on 'products' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 64
-  end_line: 64
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'description' on 'products' uses varchar(10000). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 001-base-tables.xml
-  start_line: 64
-  end_line: 64
+  additional_locations:
+    - start_line: 7
+      end_line: 7
+      message: "Column 'username' on 'users' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 7
+      end_line: 7
+      message: "Column 'email' on 'users' uses varchar(255). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 26
+      end_line: 26
+      message: "Column 'name' on 'accounts' uses varchar(200). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 26
+      end_line: 26
+      message: "Column 'org_number' on 'accounts' uses varchar(20). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 26
+      end_line: 26
+      message: "Column 'status' on 'accounts' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 45
+      end_line: 45
+      message: "Column 'status' on 'subscriptions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 64
+      end_line: 64
+      message: "Column 'name' on 'products' uses varchar(1000). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 64
+      end_line: 64
+      message: "Column 'article_number' on 'products' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 64
+      end_line: 64
+      message: "Column 'description' on 'products' uses varchar(10000). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
 - rule_id: PGM108
   severity: Info
   message: "Column 'order_type' on 'orders' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
   file: 002-orders.xml
   start_line: 7
   end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'status' on 'orders' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 002-orders.xml
-  start_line: 7
-  end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'action_type' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 002-orders.xml
-  start_line: 32
-  end_line: 32
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'status' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 002-orders.xml
-  start_line: 32
-  end_line: 32
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'result' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 002-orders.xml
-  start_line: 32
-  end_line: 32
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'status' on 'subscription_items' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 002-orders.xml
-  start_line: 63
-  end_line: 63
+  additional_locations:
+    - start_line: 7
+      end_line: 7
+      message: "Column 'status' on 'orders' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 32
+      end_line: 32
+      message: "Column 'action_type' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 32
+      end_line: 32
+      message: "Column 'status' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 32
+      end_line: 32
+      message: "Column 'result' on 'order_actions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 63
+      end_line: 63
+      message: "Column 'status' on 'subscription_items' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
 - rule_id: PGM108
   severity: Info
   message: "Column 'invoice_reference' on 'orders' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
   file: 003-add-columns.xml
   start_line: 7
   end_line: 7
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'your_reference' on 'orders' uses varchar(200). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 003-add-columns.xml
-  start_line: 8
-  end_line: 8
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'billing_email' on 'accounts' uses varchar(255). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 003-add-columns.xml
-  start_line: 16
-  end_line: 16
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'phone' on 'accounts' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 003-add-columns.xml
-  start_line: 17
-  end_line: 17
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'country_code' on 'accounts' uses varchar(3). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 003-add-columns.xml
-  start_line: 18
-  end_line: 18
-- rule_id: PGM108
-  severity: Info
-  message: "Column 'subscription_type' on 'subscriptions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
-  file: 003-add-columns.xml
-  start_line: 25
-  end_line: 25
+  additional_locations:
+    - start_line: 8
+      end_line: 8
+      message: "Column 'your_reference' on 'orders' uses varchar(200). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 16
+      end_line: 16
+      message: "Column 'billing_email' on 'accounts' uses varchar(255). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 17
+      end_line: 17
+      message: "Column 'phone' on 'accounts' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 18
+      end_line: 18
+      message: "Column 'country_code' on 'accounts' uses varchar(3). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
+    - start_line: 25
+      end_line: 25
+      message: "Column 'subscription_type' on 'subscriptions' uses varchar(50). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
 - rule_id: PGM108
   severity: Info
   message: "Column 'event_type' on 'event_log' uses varchar(100). Prefer text — varchar(n) has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes."
@@ -290,36 +236,22 @@ expression: findings
   file: 002-orders.xml
   start_line: 7
   end_line: 7
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'order_actions' without IF NOT EXISTS will fail if the table already exists."
-  file: 002-orders.xml
-  start_line: 32
-  end_line: 32
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE INDEX 'idx_order_actions_order_id' without IF NOT EXISTS will fail if the index already exists."
-  file: 002-orders.xml
-  start_line: 33
-  end_line: 33
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE INDEX 'idx_orders_account_id' without IF NOT EXISTS will fail if the index already exists."
-  file: 002-orders.xml
-  start_line: 34
-  end_line: 34
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'subscription_items' without IF NOT EXISTS will fail if the table already exists."
-  file: 002-orders.xml
-  start_line: 63
-  end_line: 63
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE INDEX 'idx_subscription_items_subscription' without IF NOT EXISTS will fail if the index already exists."
-  file: 002-orders.xml
-  start_line: 64
-  end_line: 64
+  additional_locations:
+    - start_line: 32
+      end_line: 32
+      message: "CREATE TABLE 'order_actions' without IF NOT EXISTS will fail if the table already exists."
+    - start_line: 33
+      end_line: 33
+      message: "CREATE INDEX 'idx_order_actions_order_id' without IF NOT EXISTS will fail if the index already exists."
+    - start_line: 34
+      end_line: 34
+      message: "CREATE INDEX 'idx_orders_account_id' without IF NOT EXISTS will fail if the index already exists."
+    - start_line: 63
+      end_line: 63
+      message: "CREATE TABLE 'subscription_items' without IF NOT EXISTS will fail if the table already exists."
+    - start_line: 64
+      end_line: 64
+      message: "CREATE INDEX 'idx_subscription_items_subscription' without IF NOT EXISTS will fail if the index already exists."
 - rule_id: PGM402
   severity: Minor
   message: "CREATE INDEX 'idx_users_email' without IF NOT EXISTS will fail if the index already exists."

@@ -18,9 +18,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::paths::{RunDirectories, comparable_file, lexically_normalized, report_path};
 
-use pg_migration_lint::config::MigrationsConfig;
-use pg_migration_lint::input::project_files::ProjectFiles;
-use pg_migration_lint::input::sql::is_forward_migration_file;
+use crate::config::MigrationsConfig;
+use crate::input::project_files::ProjectFiles;
+use crate::input::sql::is_forward_migration_file;
 
 const LIQUIBASE_CHANGELOG_EXTENSIONS: [&str; 5] = ["xml", "yaml", "yml", "json", "sql"];
 
@@ -53,7 +53,7 @@ enum ListedBy {
 
 /// One entry of a changed-files list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangedFile {
+pub(crate) struct ChangedFile {
     as_given: PathBuf,
     /// The files the entry may name: the one under the working directory
     /// first, then the one under the repository root. One file, unless a
@@ -87,7 +87,7 @@ struct NamedFile {
 
 impl ChangedFile {
     /// The entry as it was given.
-    pub fn as_given(&self) -> &Path {
+    pub(crate) fn as_given(&self) -> &Path {
         &self.as_given
     }
 
@@ -139,7 +139,6 @@ impl ChangedFiles {
 
     /// The files of a pull request, as GitHub names them. Only
     /// `github-review` has such a list.
-    #[cfg_attr(not(feature = "github-review"), allow(dead_code))]
     pub fn of_pull_request(entries: &[PathBuf], directories: &RunDirectories) -> Self {
         Self::resolved(entries, ListedBy::PullRequest, directories)
     }
@@ -211,7 +210,7 @@ impl ChangedFiles {
     /// A record of which entries name a migration file, to fill while the
     /// migration files of a run are looked up. `directories` are those the
     /// list was resolved with.
-    pub fn matches<'a>(&'a self, directories: &'a RunDirectories) -> ChangedFileMatches<'a> {
+    pub(crate) fn matches<'a>(&'a self, directories: &'a RunDirectories) -> ChangedFileMatches<'a> {
         ChangedFileMatches {
             changed_files: self,
             working_dir: directories.working_dir(),
@@ -233,7 +232,7 @@ impl ChangedFiles {
     /// monorepo gets no warning for it. A file the change deleted does not
     /// exist either, and gets the warning when a loaded migration has its
     /// name and the end of its path.
-    pub fn entry_that_ends_like_a_migration<'a>(
+    pub(crate) fn entry_that_ends_like_a_migration<'a>(
         &self,
         entry: &ChangedFile,
         migration_files: impl IntoIterator<Item = &'a PathBuf>,
@@ -312,7 +311,7 @@ impl TakenFrom {
 #[cfg(test)]
 impl ChangedFile {
     /// `entry` as a pull request names a file of the repository at `root`.
-    pub fn of_a_pull_request_in(root: &Path, entry: &Path) -> Self {
+    pub(crate) fn of_a_pull_request_in(root: &Path, entry: &Path) -> Self {
         let directories = RunDirectories::new(root, Some(root));
         ChangedFiles::of_pull_request(&[entry.to_path_buf()], &directories)
             .entries
@@ -325,7 +324,7 @@ impl ChangedFiles {
     /// `entries` as given on the command line of a run in `/checkout/service`,
     /// a directory of the repository at `/checkout`. Neither directory
     /// exists, so every path is compared as it is written.
-    pub fn given_in_the_service_directory_of_a_checkout(entries: &[&str]) -> Self {
+    pub(crate) fn given_in_the_service_directory_of_a_checkout(entries: &[&str]) -> Self {
         let entries: Vec<PathBuf> = entries.iter().map(PathBuf::from).collect();
         Self::given_on_the_command_line(
             &entries,
@@ -346,7 +345,7 @@ fn starts_at_the_working_dir(entry: &Path) -> bool {
 
 /// Which entries of a [`ChangedFiles`] list named a migration file so far.
 #[derive(Debug)]
-pub struct ChangedFileMatches<'a> {
+pub(crate) struct ChangedFileMatches<'a> {
     changed_files: &'a ChangedFiles,
     working_dir: &'a Path,
     is_matched: Vec<bool>,
@@ -356,7 +355,7 @@ impl<'a> ChangedFileMatches<'a> {
     /// Whether an entry names `migration_file`, a file a migration unit was
     /// loaded from, as the loader gives it (relative to the working
     /// directory, or absolute). Records every entry that does.
-    pub fn record_entries_naming(&mut self, migration_file: &Path) -> bool {
+    pub(crate) fn record_entries_naming(&mut self, migration_file: &Path) -> bool {
         let file = comparable_file(migration_file, self.working_dir);
         let Some(entries) = self.changed_files.entries_by_named_file.get(&file) else {
             return false;
@@ -370,7 +369,7 @@ impl<'a> ChangedFileMatches<'a> {
     /// The entries that named no migration file, in the order of the list.
     /// Of several entries that name the same file only the first is
     /// returned, so `x.sql` and `./x.sql` get one warning.
-    pub fn unmatched_entries(&self) -> Vec<&'a ChangedFile> {
+    pub(crate) fn unmatched_entries(&self) -> Vec<&'a ChangedFile> {
         let mut seen: HashSet<&Path> = HashSet::new();
         let mut unmatched = Vec::new();
         for (entry, _) in self
@@ -389,7 +388,7 @@ impl<'a> ChangedFileMatches<'a> {
 
     /// One warning for each entry that named a migration file and names two
     /// existing files, in the order of the list.
-    pub fn ambiguity_warnings(&self) -> Vec<String> {
+    pub(crate) fn ambiguity_warnings(&self) -> Vec<String> {
         self.entries_and_whether_matched()
             .filter(|(_, is_matched)| *is_matched)
             .filter_map(|(entry, _)| entry.ambiguity_warning())
@@ -408,15 +407,13 @@ impl<'a> ChangedFileMatches<'a> {
 /// migration: what [`unmatched_changed_file`] found to warn about.
 ///
 /// Only `github-review` reads the file and the bare message, for its
-/// annotations, so without that feature they are unused.
+/// annotations.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
 pub struct UnmatchedChangedFile {
     file: PathBuf,
     message: String,
 }
 
-#[cfg_attr(not(feature = "github-review"), allow(dead_code))]
 impl UnmatchedChangedFile {
     fn new(file: &Path, message: impl FnOnce(&str) -> String) -> Self {
         Self {
@@ -448,7 +445,7 @@ impl UnmatchedChangedFile {
 /// break would start a line of the log, where a GitHub Actions runner reads
 /// `::command::` as a workflow command.
 fn on_one_line(file: &Path) -> String {
-    pg_migration_lint::neutralise::on_one_line(&file.display().to_string())
+    crate::neutralise::on_one_line(&file.display().to_string())
 }
 
 /// What to warn about for `entry`, a changed file that matched no migration
@@ -467,7 +464,7 @@ fn on_one_line(file: &Path) -> String {
 /// that does not exist: nothing tells a deleted `package.json` beside a master
 /// changelog at the repository root from a changelog. A file with another
 /// extension is never opened.
-pub fn unmatched_changed_file(
+pub(crate) fn unmatched_changed_file(
     entry: &ChangedFile,
     migrations: &MigrationsConfig,
     liquibase_search_paths: &[PathBuf],
@@ -1020,7 +1017,7 @@ mod tests {
         }
 
         fn warning(&self, strategy: &str, path: &str, entry: &Path) -> Option<String> {
-            let mut migrations = pg_migration_lint::Config::default().migrations;
+            let mut migrations = crate::Config::default().migrations;
             migrations.strategy = strategy.to_string();
             migrations.paths = vec![self.root.path().join(path)];
             unmatched_changed_file(
@@ -1057,7 +1054,7 @@ mod tests {
             ),
             ("src/test/resources/db/fixture.sql", "--changeset a:2\n"),
         ]);
-        let mut migrations = pg_migration_lint::Config::default().migrations;
+        let mut migrations = crate::Config::default().migrations;
         migrations.strategy = "liquibase".to_string();
         migrations.paths = vec![
             repo.root
@@ -1225,7 +1222,7 @@ mod tests {
         let unmatched = unmatched_changed_file(
             &ChangedFile::of_a_pull_request_in(repo.root.path(), Path::new(entry)),
             &{
-                let mut migrations = pg_migration_lint::Config::default().migrations;
+                let mut migrations = crate::Config::default().migrations;
                 migrations.paths = vec![repo.root.path().join("services/a/db/migrations")];
                 migrations
             },
@@ -1306,7 +1303,7 @@ mod tests {
             changesets.join("linked.sql"),
         )
         .expect("symlink");
-        let mut migrations = pg_migration_lint::Config::default().migrations;
+        let mut migrations = crate::Config::default().migrations;
         migrations.strategy = "liquibase".to_string();
         migrations.paths = vec![base.join("repo/db/changelog/master.xml")];
 

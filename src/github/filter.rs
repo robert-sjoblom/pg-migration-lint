@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use pg_migration_lint::{Finding, FindingLocation, RuleId};
 
-use crate::paths::{RunDirectories, lexically_normalized, without_curdir_components};
+use pg_migration_lint::paths::{RunDirectories, lexically_normalized, without_curdir_components};
 
 use super::files::LineRange;
 

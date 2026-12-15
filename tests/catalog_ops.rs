@@ -37,7 +37,11 @@ fn dropping_a_foreign_key_and_then_its_covering_index_reports_the_index_drop_but
 
 #[test]
 fn all_rules_over_validate_drop_constraint_and_drop_not_null_report_exactly_these_lines() {
-    let findings = common::lint_fixture("catalog-ops", &["V002__catalog_ops.sql"]);
+    let findings = common::lint_fixture(
+        "catalog-ops",
+        &["V002__catalog_ops.sql"],
+        &common::every_rule(),
+    );
     assert_eq!(
         rule_and_line(&findings),
         [
@@ -53,7 +57,11 @@ fn all_rules_over_validate_drop_constraint_and_drop_not_null_report_exactly_thes
 
 #[test]
 fn all_rules_over_set_default_drop_default_and_a_hash_index_report_exactly_these_lines() {
-    let findings = common::lint_fixture("catalog-ops", &["V003__defaults_and_hash.sql"]);
+    let findings = common::lint_fixture(
+        "catalog-ops",
+        &["V003__defaults_and_hash.sql"],
+        &common::every_rule(),
+    );
     assert_eq!(
         rule_and_line(&findings),
         [("PGM001", 16), ("PGM109", 8), ("PGM402", 16),],

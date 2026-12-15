@@ -44,30 +44,19 @@ expression: findings
   file: repos/liquibase-multi-schema/changelog/001-baseline.xml
   start_line: 7
   end_line: 7
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'billing.users' without IF NOT EXISTS will fail if the table already exists."
-  file: repos/liquibase-multi-schema/changelog/001-baseline.xml
-  start_line: 19
-  end_line: 19
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'billing.invoices' without IF NOT EXISTS will fail if the table already exists."
-  file: repos/liquibase-multi-schema/changelog/001-baseline.xml
-  start_line: 31
-  end_line: 31
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'inventory.products' without IF NOT EXISTS will fail if the table already exists."
-  file: repos/liquibase-multi-schema/changelog/001-baseline.xml
-  start_line: 46
-  end_line: 46
-- rule_id: PGM402
-  severity: Minor
-  message: "CREATE TABLE 'orders' without IF NOT EXISTS will fail if the table already exists."
-  file: repos/liquibase-multi-schema/changelog/001-baseline.xml
-  start_line: 61
-  end_line: 61
+  additional_locations:
+    - start_line: 19
+      end_line: 19
+      message: "CREATE TABLE 'billing.users' without IF NOT EXISTS will fail if the table already exists."
+    - start_line: 31
+      end_line: 31
+      message: "CREATE TABLE 'billing.invoices' without IF NOT EXISTS will fail if the table already exists."
+    - start_line: 46
+      end_line: 46
+      message: "CREATE TABLE 'inventory.products' without IF NOT EXISTS will fail if the table already exists."
+    - start_line: 61
+      end_line: 61
+      message: "CREATE TABLE 'orders' without IF NOT EXISTS will fail if the table already exists."
 - rule_id: PGM402
   severity: Minor
   message: "CREATE INDEX 'idx_orders_product_id' without IF NOT EXISTS will fail if the index already exists."

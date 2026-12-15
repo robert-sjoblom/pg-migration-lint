@@ -1,11 +1,9 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use pg_migration_lint::{
-    Finding, LintPipeline, RuleId, input::sql::SqlLoader, normalize, suppress::parse_suppressions,
-};
+use pg_migration_lint::{Finding, input::sql::SqlLoader};
 use rstest::rstest;
 
-use crate::common::{format_findings, lint_fixture, lint_fixture_rules};
+use crate::common::{every_rule, format_findings, lint_fixture, lint_fixture_rules};
 
 mod common;
 
@@ -23,7 +21,7 @@ fn test_enterprise_parses_all_migrations() {
 
 #[test]
 fn test_enterprise_lint_all_finds_violations() {
-    let findings = lint_fixture::<&str>("enterprise", &[]);
+    let findings = lint_fixture::<&str>("enterprise", &[], &every_rule());
     let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
 
     // PGM501 should fire (FKs without covering indexes in V005, V006, V010, V021, V029)
@@ -119,7 +117,7 @@ fn test_enterprise_changed_file_volatile_defaults() {
 #[test]
 fn test_enterprise_changed_files_reduces_fk_noise() {
     // Full run should produce PGM501 findings (FKs without covering indexes)
-    let findings_full = lint_fixture::<&str>("enterprise", &[]);
+    let findings_full = lint_fixture::<&str>("enterprise", &[], &every_rule());
     let pgm501_full: Vec<&Finding> = findings_full
         .iter()
         .filter(|f| f.rule_id.as_str() == "PGM501")
@@ -131,7 +129,7 @@ fn test_enterprise_changed_files_reduces_fk_noise() {
     );
 
     // Targeting only V014 (drop column, no FK creation) should have 0 PGM501
-    let findings_v014 = lint_fixture("enterprise", &["V014__drop_column.sql"]);
+    let findings_v014 = lint_fixture("enterprise", &["V014__drop_column.sql"], &every_rule());
     let pgm501_v014: Vec<&Finding> = findings_v014
         .iter()
         .filter(|f| f.rule_id.as_str() == "PGM501")
@@ -159,32 +157,22 @@ fn test_enterprise_sliding_window() {
         .load(std::slice::from_ref(&base))
         .expect("Failed to load enterprise fixture");
 
-    let units = normalize::resolve_units(history.units, "public");
+    let mut files: Vec<PathBuf> = history
+        .units
+        .iter()
+        .map(|unit| unit.source_file.clone())
+        .collect();
+    files.dedup();
 
-    let all_rules: Vec<RuleId> = RuleId::lint_rules().collect();
+    let mut every_finding_on_its_own = every_rule();
+    every_finding_on_its_own.output.group_threshold = 0;
 
     // Collect (filename, findings) for each step
     let mut steps: Vec<(String, Vec<Finding>)> = Vec::new();
 
-    for (i, unit) in units.iter().enumerate() {
-        // Fresh pipeline per unit: replay all prior units, then lint the current one.
-        let mut pipeline = LintPipeline::new();
-        for prior in &units[..i] {
-            pipeline.replay(prior);
-        }
-        let mut unit_findings = pipeline.lint(unit, &units[i + 1..], &all_rules);
-
-        let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-        let suppressions = parse_suppressions(&source);
-        unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
-
-        let filename = unit
-            .source_file
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
+    for (i, file) in files.iter().enumerate() {
+        let filename = file.file_name().unwrap().to_str().unwrap().to_string();
+        let mut unit_findings = lint_fixture("enterprise", &[&filename], &every_finding_on_its_own);
 
         // Sort findings deterministically within each step
         unit_findings.sort_by(|a, b| {

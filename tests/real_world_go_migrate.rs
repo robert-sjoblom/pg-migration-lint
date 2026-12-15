@@ -7,49 +7,44 @@
 //! The files are linted with no `transaction_mode` set, so as golang-migrate
 //! sends them by default, unless the test names another mode.
 
+mod common;
+
 use std::path::PathBuf;
 
 use pg_migration_lint::input::TransactionMode;
 use pg_migration_lint::input::sql::SqlLoader;
-use pg_migration_lint::rules::dedup_findings;
-use pg_migration_lint::{Finding, LintPipeline, RuleId, Severity, normalize};
+use pg_migration_lint::{Config, Finding, RuleId, Severity};
+
+const FIXTURE: &str = "go-migrate-real-world";
 
 fn migrations_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/repos/go-migrate-real-world/migrations")
+    common::fixture_repos().join(FIXTURE).join("migrations")
+}
+
+fn every_rule_ungrouped() -> Config {
+    let mut config = common::every_rule();
+    config.output.group_threshold = 0;
+    config
 }
 
 fn lint_only(file_name: &str) -> Vec<Finding> {
-    lint_only_with(SqlLoader::default(), file_name)
+    lint_only_under(file_name, &every_rule_ungrouped())
 }
 
 fn lint_only_in_mode(file_name: &str, mode: TransactionMode) -> Vec<Finding> {
-    lint_only_with(SqlLoader::new(mode), file_name)
+    let mut config = every_rule_ungrouped();
+    config.migrations.transaction_mode = mode.config_value().to_string();
+    lint_only_under(file_name, &config)
 }
 
-fn lint_only_with(loader: SqlLoader, file_name: &str) -> Vec<Finding> {
-    let history = loader
-        .load(&[migrations_dir()])
-        .expect("Failed to load go-migrate-real-world fixture");
-    let units = normalize::resolve_units(history.units, "public");
-    let changed_file = migrations_dir().join(file_name);
-    let every_rule: Vec<RuleId> = RuleId::lint_rules().collect();
-
-    let mut pipeline = LintPipeline::new();
-    let mut findings = Vec::new();
-    let mut linted_units = 0;
-    for (index, unit) in units.iter().enumerate() {
-        if unit.source_file == changed_file {
-            let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &every_rule);
-            dedup_findings(&mut unit_findings);
-            findings.extend(unit_findings);
-            linted_units += 1;
-        } else {
-            pipeline.replay(unit);
-        }
-    }
-    assert_eq!(linted_units, 1, "{file_name} is not in the fixture");
-    findings
+fn lint_only_under(file_name: &str, config: &Config) -> Vec<Finding> {
+    let run = common::lint_fixture_run(FIXTURE, &[file_name], config);
+    let summary = run.linted_files.summary();
+    assert!(
+        summary.starts_with("pg-migration-lint: linted 1 of "),
+        "{file_name} is not in the fixture: {summary}"
+    );
+    run.findings
 }
 
 fn rules_and_lines(findings: &[Finding]) -> Vec<(RuleId, usize)> {
