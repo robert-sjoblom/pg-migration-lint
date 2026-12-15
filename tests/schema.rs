@@ -145,51 +145,6 @@ fn test_schema_qualified_pgm001_fires() {
 }
 
 #[test]
-fn test_schema_qualified_custom_default_schema() {
-    // Use default_schema = "myschema" instead of "public".
-    // With this setting:
-    //   - V001's unqualified `orders` normalizes to `myschema.orders`
-    //   - V001's `myschema.customers` stays `myschema.customers`
-    //   - V002's CREATE INDEX on `orders` targets `myschema.orders`
-    //   - V003's CREATE INDEX on `myschema.customers` targets `myschema.customers`
-    //
-    // Lint V002 and V003 as changed; V001 is replayed as baseline.
-    // Both tables are pre-existing (from V001 replay), so PGM001 fires
-    // for both indexes.
-    let mut config = only_rules(&["PGM001", "PGM501"]);
-    config.migrations.default_schema = "myschema".to_string();
-    let findings = lint_fixture(
-        "schema-qualified",
-        &["V002__add_fk_and_index.sql", "V003__alter_schema_table.sql"],
-        &config,
-    );
-
-    // PGM001 should fire for the myschema.customers index (V003)
-    let pgm001: Vec<&Finding> = findings
-        .iter()
-        .filter(|f| f.rule_id.as_str() == "PGM001")
-        .collect();
-    assert!(
-        pgm001
-            .iter()
-            .any(|f| f.message.contains("myschema.customers")),
-        "Expected PGM001 for myschema.customers index. Got:\n  {}",
-        format_findings(&findings)
-    );
-
-    // No PGM501 (covering index exists for the FK)
-    let pgm501: Vec<&Finding> = findings
-        .iter()
-        .filter(|f| f.rule_id.as_str() == "PGM501")
-        .collect();
-    assert!(
-        pgm501.is_empty(),
-        "PGM501 should not fire (covering index present). Got:\n  {}",
-        format_findings(&findings)
-    );
-}
-
-#[test]
 fn test_multi_schema_all_findings() {
     let changed = changed_files_for("multi-schema");
     let findings = lint_fixture("multi-schema", &changed, &every_rule());
@@ -226,18 +181,6 @@ fn test_multi_schema_drop_isolation() {
         &["V004__drop_schema_isolation.sql"],
         &every_rule(),
     );
-    let findings = normalize_findings(findings, "multi-schema");
-    insta::assert_yaml_snapshot!(findings);
-}
-
-#[test]
-fn test_multi_schema_custom_default_schema() {
-    // With default_schema="inventory", unqualified `orders` normalizes to
-    // inventory.orders and V004's `CREATE TABLE users` becomes inventory.users.
-    let changed = changed_files_for("multi-schema");
-    let mut config = every_rule();
-    config.migrations.default_schema = "inventory".to_string();
-    let findings = lint_fixture("multi-schema", &changed, &config);
     let findings = normalize_findings(findings, "multi-schema");
     insta::assert_yaml_snapshot!(findings);
 }

@@ -8416,3 +8416,131 @@ async fn github_review_exits_2_without_posting_when_the_report_would_leave_the_p
     assert_eq!(review.comment_bodies, [] as [String; 0]);
     directories.assert_nothing_outside_was_touched();
 }
+
+const UNSEEN_TABLE_NOTE_START: &str = "The linter has not seen";
+
+fn lint_indexes_on_items_and_inventory_items_after_items_is_created_unqualified(
+    migrations_settings: &str,
+) -> Output {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    std::fs::write(
+        migrations.join("000001_create_items.up.sql"),
+        "CREATE TABLE items (id bigint PRIMARY KEY, name text, sku text);\n\
+         CREATE INDEX idx_items_name ON inventory.items (name);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("000002_index_items.up.sql"),
+        "CREATE INDEX idx_items_by_name ON items (name);\n\
+         CREATE INDEX idx_items_sku ON inventory.items (sku);\n\
+         CREATE INDEX idx_public_items_name ON public.items (name);\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        format!("[migrations]\n{migrations_settings}\n"),
+    )
+    .expect("write config");
+
+    let output = run_lint_in(
+        project.path(),
+        &[
+            "--changed-files",
+            "db/migrations/000002_index_items.up.sql",
+            "--fail-on",
+            "none",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    output
+}
+
+fn message_lines_of_the_text_report(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn index_without_concurrently_on(table: &str) -> String {
+    format!(
+        "CREATE INDEX on existing table '{table}' should use CONCURRENTLY to avoid holding a \
+         SHARE lock that blocks writes."
+    )
+}
+
+fn index_without_concurrently_on_unseen(table: &str) -> String {
+    format!(
+        "{} {UNSEEN_TABLE_NOTE_START} '{table}' created in the migration history: it assumes \
+         the table exists and knows nothing else about it.",
+        index_without_concurrently_on(table)
+    )
+}
+
+#[test]
+fn default_schema_in_the_config_file_makes_items_and_inventory_items_one_table() {
+    let output = lint_indexes_on_items_and_inventory_items_after_items_is_created_unqualified(
+        "default_schema = \"inventory\"",
+    );
+
+    assert_eq!(
+        severity_rule_and_line_of_each_text_finding(&output),
+        [
+            "CRITICAL PGM001 line 1",
+            "CRITICAL PGM001 line 2",
+            "CRITICAL PGM001 line 3",
+            "MINOR PGM508 line 1"
+        ]
+    );
+    assert_eq!(
+        message_lines_of_the_text_report(&output),
+        [
+            index_without_concurrently_on("items"),
+            index_without_concurrently_on("inventory.items"),
+            index_without_concurrently_on_unseen("public.items"),
+            "Index 'idx_items_by_name' on 'items' (name) is an exact duplicate of index \
+             'idx_items_name'."
+                .to_string()
+        ]
+    );
+}
+
+#[rstest::rstest]
+#[case::without_the_default_schema_key("")]
+#[case::with_default_schema_public("default_schema = \"public\"")]
+fn items_and_public_items_are_one_table_and_inventory_items_is_unseen(
+    #[case] migrations_settings: &str,
+) {
+    let output = lint_indexes_on_items_and_inventory_items_after_items_is_created_unqualified(
+        migrations_settings,
+    );
+
+    assert_eq!(
+        severity_rule_and_line_of_each_text_finding(&output),
+        [
+            "CRITICAL PGM001 line 1",
+            "CRITICAL PGM001 line 2",
+            "CRITICAL PGM001 line 3",
+            "MINOR PGM508 line 1",
+            "MINOR PGM508 line 3"
+        ]
+    );
+    assert_eq!(
+        message_lines_of_the_text_report(&output),
+        [
+            index_without_concurrently_on("items"),
+            index_without_concurrently_on_unseen("inventory.items"),
+            index_without_concurrently_on("public.items"),
+            "Index 'idx_items_by_name' on 'items' (name) is an exact duplicate of index \
+             'idx_public_items_name'."
+                .to_string(),
+            "Index 'idx_public_items_name' on 'items' (name) is an exact duplicate of index \
+             'idx_items_by_name'."
+                .to_string()
+        ]
+    );
+}
