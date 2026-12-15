@@ -112,7 +112,7 @@ What the pin does not cover: the committed hashes say which files the release wo
 |---|---|---|
 | `github-token` | `${{ github.token }}` | Token for GitHub API calls (fetching changed files, posting comments) and for downloading the action's own release binary. Usually fine to leave at its default. |
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the repository root. |
-| `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
+| `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. A path that doesn't exist fails the run (exit 2). Without the input the linter reads `pg-migration-lint.toml` in the working directory, and uses the built-in defaults when that file isn't there. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`; see [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
@@ -122,7 +122,7 @@ What the pin does not cover: the committed hashes say which files the release wo
 
 | Output | Description |
 |---|---|
-| `exit-code` | Exit code of the linter: 0 = clean, 1 = findings at or above the threshold. When the tool itself fails (exit code 2, for example a configuration error) the step fails and this output is empty. |
+| `exit-code` | Exit code of the linter: 0 = no findings at or above the threshold, 1 = findings at or above the threshold. On exit code 2 (a tool or configuration error) this output is empty. |
 | `findings-count` | Total number of findings. Repeated findings grouped into one (see [Repeated findings](#repeated-findings)) count once. |
 
 ### Liquibase changelogs

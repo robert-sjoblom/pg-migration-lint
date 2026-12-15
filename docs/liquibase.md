@@ -101,7 +101,6 @@ search_paths = ["src/main/resources"]
 - `paths` still names the real master changelog. It must be under one of the `search_paths`, and is opened by its path relative to that root.
 - List several roots when the includes span them, such as a shared changelog module. Includes resolve against all of them, and an `includeAll` directory that exists in several roots is read from all of them. A file that two roots have under the same relative path is refused by Liquibase by default, and the run exits 2. When Liquibase is told to warn instead (`LIQUIBASE_DUPLICATE_FILE_MODE=WARN` in the environment, and `pass_env = ["LIQUIBASE_DUPLICATE_FILE_MODE"]` so that Liquibase gets the variable, see [Environment variables in changelogs](#environment-variables-in-changelogs)), the file of the first root in `search_paths` order is used.
 - Findings name the files on disk (`src/main/resources/db/changelog/001-create-accounts.sql`), and `--changed-files` takes the same paths, as without the setting.
-- The bridge JAR must be the one released with this version of pg-migration-lint or later. An older JAR is not used (see [An older bridge JAR](#an-older-bridge-jar)): the run fails with a message that says the JAR is older than this release.
 - `--validate-config` checks that every root is a directory and that each changelog is under one of them.
 - The warning for a changed changelog that no changeset was loaded from (see the notes below) then covers every changelog under a root, not only those under the master's directory.
 
@@ -172,6 +171,8 @@ The linter takes the path of the bridge JAR from the first of these that applies
 1. `bridge_jar_path` under `[liquibase]` in the config file. A relative path is resolved against the directory of the config file.
 2. The environment variable `PG_MIGRATION_LINT_BRIDGE_JAR`, when it is set and not empty. The GitHub Action sets it with `bridge: true`. The path is used as it is written, so a relative one is relative to the working directory.
 3. The default, `tools/liquibase-bridge.jar`, next to the config file, or in the working directory when there is no config file.
+
+Use the bridge from the same release as the linter. An older one is refused, see [An older bridge JAR](#an-older-bridge-jar).
 
 When the JAR is not at its path the run fails (exit 2) with `Bridge JAR not found at: <path>`, followed by what the bridge needs and where to get the JAR. When the variable set the path, the error names the variable: `Bridge JAR not found at: <path> (set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR)`. When the config file set it, the error says `(set by liquibase.bridge_jar_path)` and that the line wins over the JAR the GitHub Action installs: with `bridge: true`, delete the `bridge_jar_path` line. If the variable names a JAR that is there, the error says that the line overrides it. For the default it names the path alone.
 

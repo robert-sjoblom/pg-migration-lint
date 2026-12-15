@@ -61,7 +61,7 @@ dir = "build/reports/migration-lint"
 # One rule's findings at one severity in one file are reported as one finding
 # once there are this many (default 5). A single-file changelog may want 0: a
 # new changeset's violation can join an existing group instead of showing up
-# as a new alert or issue.
+# as a new alert.
 # group_threshold = 5
 
 [cli]
