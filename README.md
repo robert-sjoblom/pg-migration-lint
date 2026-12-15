@@ -229,6 +229,7 @@ Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never r
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions) -- Workflow YAML for linting changed migrations on PRs with SARIF upload
 - [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase) -- Bridge JAR configuration
 - [Security model](https://robert-sjoblom.github.io/pg-migration-lint/security) -- What linting runs and reads, what is trusted, and how to lint pull requests from forks
+- [Upgrading to 3.0](https://robert-sjoblom.github.io/pg-migration-lint/upgrading-to-3) -- What breaks when you come from 2.x, and what to change
 
 ## Configuration Reference
 

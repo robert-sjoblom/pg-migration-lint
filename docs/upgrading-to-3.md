@@ -1,0 +1,131 @@
+---
+layout: default
+title: Upgrading to 3.0
+nav_title: Upgrading
+---
+
+# Upgrading from 2.x to 3.0
+
+If you use the GitHub Action, change `@v2` to `@v3` first. If you pin a commit SHA or a branch, read [section 6](#the-github-action) before anything else.
+
+Then go through the sections in order. Section 1 is what stops a run with exit 2. Section 2 is what makes a run pass or fail differently. You can skip the others if you don't use what they're about.
+
+## 1. Config file
+
+2.x accepted sections, keys, strategies and output formats it didn't know. 3.0 exits 2 on them. The error says what's wrong and what's valid. For a section or key it also gives the line.
+
+| 2.x | 3.0 |
+|---|---|
+| `[migrations] run_in_transaction` | Removed. See the next table. |
+| `[migrations] include`, `exclude` | Delete the line. It never did anything. |
+| `[liquibase] strategy = "auto"` or `"update-sql"` | Delete the line. |
+| `[liquibase] binary_path`, `properties_file` | Delete the line. |
+| `formats = ["sonarqube"]`, `--format sonarqube` | Use `sarif` or `text`. SonarQube output is gone. |
+| `fail_on = "blocker"`, `--fail-on blocker`, `fail-on: blocker` on the Action | Write `none`. No finding ever had that severity. |
+| No `formats` line, and a later step reads `findings.sarif` | Write `formats = ["sarif"]` or pass `--format sarif`. The default is text on stdout and no file. |
+| A SARIF report with `[output] dir` outside the project, or reached through a symbolic link | Use a directory inside the project. Copy the report from there in a later step. |
+
+A symbolic link in a migrations directory that leaves the project also fails the run (exit 2).
+
+`transaction_mode` replaces `run_in_transaction`. Find your runner:
+
+| Your runner | Write |
+|---|---|
+| golang-migrate, default | Delete the line. |
+| golang-migrate with `x-multi-statement=true` | `transaction_mode = "one_statement_at_a_time"` |
+| another runner that sends each statement on its own | `transaction_mode = "one_statement_at_a_time"` |
+| wraps each file in a transaction | `transaction_mode = "one_transaction_per_file"` |
+| Liquibase | Delete the line. |
+
+The default is `one_query_per_file`. That changes what [PGM003](rules#pgm003) reports:
+
+- If you had no `run_in_transaction` line, or `true`, 2.x reported a `CONCURRENTLY` statement that's alone in its file. 3.0 accepts it.
+- If you had `false` and now take the default, 3.0 reports a `CONCURRENTLY` statement in a file with other statements, at Critical.
+
+## 2. CI results
+
+These findings changed severity. The last column is what a 3.0 run does with that `fail-on` value. 2.x did the opposite. The default `fail-on` is `critical`.
+
+| Rule | Finding | 2.x | 3.0 | Result in 3.0 |
+|---|---|---|---|---|
+| [PGM002](rules#pgm002) | `DROP INDEX` without `CONCURRENTLY` | Critical | Major | passes with `critical` |
+| [PGM006](rules#pgm006) | `ADD COLUMN` with a volatile default, `serial` included | Minor | Critical | fails with `critical` and `major` |
+| [PGM007](rules#pgm007) | `ALTER COLUMN TYPE` with a `USING` expression that computes a value, where 2.x only looked at the two types | none, or Info | Critical | fails with `critical`, `major` and `minor`, and with `info` where 2.x gave no finding |
+| [PGM016](rules#pgm016) | `ADD PRIMARY KEY` without `USING INDEX` | Major | Critical | fails with `critical` |
+| [PGM020](rules#pgm020) | `DISABLE TRIGGER` on a table the history never creates | Info | Minor | fails with `minor` |
+| [PGM024](rules#pgm024) | a transaction that locks one partitioned parent | Critical | Major | passes with `critical` |
+| [PGM302](rules#pgm302) | `UPDATE` or `DELETE` without `WHERE` | Minor | Major | fails with `major` |
+| [PGM504](rules#pgm504), [PGM505](rules#pgm505) | rename of an existing table or column | Info | Major | fails with `major` and `minor` |
+| [PGM508](rules#pgm508) | duplicate or redundant index | Info | Minor | fails with `minor` |
+
+You'll also get findings 2.x never gave you:
+
+- A table that no migration creates now counts as an existing table. 2.x skipped most statements on those. If your history starts from a baseline you'll see these findings. Each one ends with "The linter has not seen '...' created in the migration history". There's no switch for it, so suppress the ones that are wrong.
+- A statement that fails to parse in a changed file is [PGM902](rules#pgm902), Critical. 2.x skipped the whole file and said nothing. 3.0 lints the other statements in the file, so they can get findings too.
+- PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
+
+And some findings go away:
+
+- [PGM108](rules#pgm108) (`varchar(n)`) is off by default. Write `enabled = ["PGM108"]` under `[rules]` if you want it.
+- [PGM010](rules#pgm010) only reports a dropped column when other columns of the unique constraint or index are left.
+- [PGM107](rules#pgm107) only reports a single-column `integer` or `smallint` primary key that a sequence or identity fills.
+- Serial, identity and primary key columns count as NOT NULL. A table with no primary key and a unique key made of only those columns moves from [PGM502](rules#pgm502) (Major) to [PGM503](rules#pgm503) (Info).
+- The removed rules in the next section.
+
+## 3. Rule ids
+
+PGM012, PGM023, PGM025, PGM027, PGM301, PGM507 and PGM901 are gone and nothing replaces them. Four more were merged into another rule:
+
+| Removed | Use | What that rule reports for it |
+|---|---|---|
+| PGM026 | PGM024 | Critical when a transaction locks several parents. |
+| PGM202 | PGM201 | `DROP TABLE ... CASCADE`, one finding, Major. |
+| PGM204 | PGM203 | `TRUNCATE ... CASCADE`, one finding, Major. |
+| PGM303 | PGM302 | `DELETE`. |
+
+You can leave a removed id where it is, but it does nothing:
+
+- In a suppression comment it's skipped without a warning, and the other ids in the comment still work. So `-- pgm-lint:suppress PGM303` suppresses nothing and the `DELETE` is reported under PGM302. Write the id from the "Use" column.
+- In `rules.disabled` or `rules.enabled` it's ignored and you get `Warning: rule 'PGM303' in rules.disabled was removed in 3.0 and is ignored` on stderr. If you had PGM202, PGM204 or PGM303 disabled, those findings come back under the new id.
+- `--explain PGM303` fails with `rule PGM303 was removed in 3.0`.
+
+It goes the other way too. If you disable or suppress PGM201, PGM203 or PGM302, you also lose what PGM202, PGM204 and PGM303 used to report.
+
+## 4. Down migrations
+
+| File name | 2.x | 3.0 |
+|---|---|---|
+| `X.down.sql` | linted, findings capped at Info | ignored |
+| `X_down.sql` | linted, findings capped at Info | linted and replayed as a forward migration |
+
+Rename your `X_down.sql` files to `X.down.sql`, or keep them outside `migrations.paths`.
+
+## 5. Liquibase
+
+The bridge is the only thing that reads changelogs now. The linter doesn't start the `liquibase` binary.
+
+- You need Java 17 or newer and the `liquibase-bridge.jar` from the release. On the GitHub Action, `bridge: true` installs the JAR. Delete any `bridge_jar_path` line from the config file, because it wins over the installed JAR. Anywhere else, download the JAR from the release assets on GitHub and set `bridge_jar_path` to it.
+- A missing JAR fails the run (exit 2), and so does a JAR from before 3.0. The 2.x default fell back to `update-sql`.
+- If 2.x linted your project through `update-sql`, findings move to the lines of the changelog file. Check that your suppression comments still sit above the right statement. See [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
+- The bridge reads changelogs the way Liquibase 4.33.0 does. See [The Liquibase in the bridge](liquibase#the-liquibase-in-the-bridge).
+- `${NAME}` only gets a value from the environment if `pass_env` lists the variable, like `pass_env = ["DEPLOY_REGION"]`. See [Environment variables in changelogs](liquibase#environment-variables-in-changelogs).
+- The bridge only reads files in the project. If a changelog includes a file outside it, the run fails (exit 2). Run the linter from the repository root. See [Which files a changelog can read](liquibase#which-files-a-changelog-can-read).
+- The bridge reads changelogs as UTF-8 in any locale. A file name outside ASCII needs a UTF-8 locale, like `LC_ALL=C.UTF-8`.
+- The linter stops a bridge run after `timeout_seconds`. The default is 300.
+- The linter reads the SQL in a `sqlFile`, and in a `createProcedure` or `createView` that has a `path`. Findings point at the SQL file.
+- A changelog that sets `logicalFilePath` is linted under the file it's written in. In 2.x a pull request that only changed those files linted nothing and passed. In 3.0 it's linted and can fail. Code Scanning closes the old alerts and opens new ones.
+
+## 6. The GitHub Action
+{: #the-github-action}
+
+This is what your workflow installs once 3.0.0 is out:
+
+| Your ref | Installs | What to do |
+|---|---|---|
+| `@v2` | the newest 2.x | Change it to `@v3` to upgrade. |
+| `@v2.17.0` or another exact tag | that release | Change it to `@v3` or `@v3.0.0` to upgrade. |
+| a 2.x commit SHA, or a branch | the newest release of any major version, so 3.0.0 | To stay on 2.x, use `@v2` or `@v2.17.0`. To upgrade, pin the commit SHA of the `v3.0.0` tag. |
+
+With 3.0 action code, a commit SHA or a branch installs exactly the release that commit names. See [Which release each ref installs](github-actions#which-release-each-ref-installs).
+
+The Action still writes `findings.sarif` on every run. If your workflow runs the binary itself, it needs `--format sarif`.
