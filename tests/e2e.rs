@@ -2124,6 +2124,76 @@ fn a_config_file_without_output_formats_prints_text_and_writes_no_file() {
     assert_eq!(entries_of(project.path()), ["db", "pg-migration-lint.toml"]);
 }
 
+fn project_with_three_migrations_that_each_create_a_table_without_a_primary_key()
+-> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations = project.path().join("db/migrations");
+    std::fs::create_dir_all(&migrations).expect("create migrations dir");
+    for (file_name, table) in [
+        ("V001__events.sql", "events"),
+        ("V002__visits.sql", "visits"),
+        ("V003__clicks.sql", "clicks"),
+    ] {
+        std::fs::write(
+            migrations.join(file_name),
+            format!("CREATE TABLE {table} (name text);\n"),
+        )
+        .expect("write migration");
+    }
+    project
+}
+
+fn files_with_a_finding_when_one_list_is_given_by_each_changed_files_flag(
+    changed_files: &str,
+    lines_of_the_list_file: &str,
+) -> Vec<String> {
+    let project = project_with_three_migrations_that_each_create_a_table_without_a_primary_key();
+    std::fs::write(project.path().join("changed.txt"), lines_of_the_list_file)
+        .expect("write list file");
+
+    let output = run_lint_in(
+        project.path(),
+        &[
+            "--changed-files",
+            changed_files,
+            "--changed-files-from",
+            "changed.txt",
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    common::text_findings(&output)
+        .into_iter()
+        .map(|finding| finding.file)
+        .collect()
+}
+
+#[test]
+fn changed_files_and_changed_files_from_together_lint_the_files_of_both_lists_and_no_other() {
+    assert_eq!(
+        files_with_a_finding_when_one_list_is_given_by_each_changed_files_flag(
+            "db/migrations/V001__events.sql",
+            "db/migrations/V003__clicks.sql\n",
+        ),
+        [
+            "db/migrations/V001__events.sql",
+            "db/migrations/V003__clicks.sql"
+        ]
+    );
+}
+
+#[test]
+fn a_file_named_by_both_changed_files_and_changed_files_from_is_reported_once() {
+    assert_eq!(
+        files_with_a_finding_when_one_list_is_given_by_each_changed_files_flag(
+            "db/migrations/V002__visits.sql",
+            "db/migrations/V002__visits.sql\n",
+        ),
+        ["db/migrations/V002__visits.sql"]
+    );
+}
+
 const EMPTY_OUTPUT_FORMATS_ERROR: &str = "Error: Failed to load configuration from \
     pg-migration-lint.toml: Invalid configuration: output.formats is empty. \
     List at least one format. Valid values: sarif, text\n";

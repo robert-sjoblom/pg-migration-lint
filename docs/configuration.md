@@ -203,6 +203,10 @@ pg-migration-lint --changed-files-from changed.txt
 
 Without `--changed-files` or `--changed-files-from`, all migration files are linted.
 
+With both, the files of the two lists are linted. A file in both lists is linted once.
+
+If the lists name no file, nothing is linted. The reports are still written.
+
 `--changed-files` picks a migration by its full path. With the working directory `services/a`, `services/b/db/migrations/V002__index.sql` doesn't pick `db/migrations/V002__index.sql`.
 
 - An absolute path is used as written.

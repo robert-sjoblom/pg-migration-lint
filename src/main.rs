@@ -58,11 +58,13 @@ struct Args {
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Comma-separated list of changed files to lint
+    /// Comma-separated list of changed files to lint, added to those of
+    /// --changed-files-from
     #[arg(long)]
     changed_files: Option<String>,
 
-    /// Path to file containing changed file paths (one per line)
+    /// Path to file containing changed file paths (one per line), added to
+    /// those of --changed-files
     #[arg(long)]
     changed_files_from: Option<PathBuf>,
 
