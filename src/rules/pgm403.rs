@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm403.md")]
 
-use crate::parser::ir::{IrNode, Located};
+use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::parser::ir::{CreateTable, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str =
@@ -15,30 +16,37 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
-
-    for stmt in statements {
-        if let IrNode::CreateTable(ct) = &stmt.node
-            && ct.if_not_exists
-        {
-            let key = ct.name.relation();
-            if ctx.catalog_before.has_table(key) {
-                findings.push(rule.make_finding(
+    map_with_state_before_if_needed(
+        ctx.catalog_before,
+        statements,
+        |node| guarded_create_table(node).is_some(),
+        |state, stmt| {
+            let ct = guarded_create_table(&stmt.node)?;
+            state.has_table(ct.name.relation()).then(|| {
+                rule.make_finding(
                     format!(
                         "CREATE TABLE IF NOT EXISTS '{}' is a no-op \u{2014} the table already \
-                             exists in the migration history. The definition in this statement is \
-                             silently ignored by PostgreSQL. If the column definitions differ from \
-                             the actual table state, this migration is misleading.",
+                         exists in the migration history. The definition in this statement is \
+                         silently ignored by PostgreSQL. If the column definitions differ from \
+                         the actual table state, this migration is misleading.",
                         ct.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,
-                ));
-            }
-        }
-    }
+                )
+            })
+        },
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+}
 
-    findings
+fn guarded_create_table(node: &IrNode) -> Option<&CreateTable> {
+    match node {
+        IrNode::CreateTable(ct) if ct.if_not_exists => Some(ct),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -102,5 +110,43 @@ mod tests {
 
         let findings = RuleId::Pgm403.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::dropped_earlier_in_the_file(
+        "DROP TABLE old_cache;
+         CREATE TABLE IF NOT EXISTS old_cache (id bigint PRIMARY KEY, v text);",
+        0
+    )]
+    #[case::renamed_away_earlier_in_the_file(
+        "ALTER TABLE old_cache RENAME TO older_cache;
+         CREATE TABLE IF NOT EXISTS old_cache (id bigint PRIMARY KEY, v text);",
+        0
+    )]
+    #[case::dropped_later_in_the_file(
+        "CREATE TABLE IF NOT EXISTS old_cache (id bigint PRIMARY KEY, v text);
+         DROP TABLE old_cache;",
+        1
+    )]
+    #[case::created_earlier_in_the_file(
+        "CREATE TABLE sessions (id bigint PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS sessions (id bigint PRIMARY KEY, v text);",
+        1
+    )]
+    #[case::created_twice_with_the_guard(
+        "CREATE TABLE IF NOT EXISTS sessions (id bigint PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS sessions (id bigint PRIMARY KEY, v text);",
+        1
+    )]
+    fn judges_against_the_schema_just_before_the_statement(
+        #[case] change: &str,
+        #[case] expected_findings: usize,
+    ) {
+        let findings = crate::rules::test_helpers::findings_for_change(
+            RuleId::Pgm403,
+            "CREATE TABLE old_cache (id bigint PRIMARY KEY);",
+            change,
+        );
+        assert_eq!(findings.len(), expected_findings, "got {findings:?}");
     }
 }
