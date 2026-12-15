@@ -50,36 +50,49 @@ pub(super) fn check(
                 (None, None) => CastSafety::Unsafe,
             };
 
-            let severity = match safety {
-                CastSafety::Safe => return vec![],
-                CastSafety::Info => Severity::Info,
-                CastSafety::Unsafe => rule.default_severity(),
-            };
-
             let table = at.name.display_name();
-            let message = match (using, resolved_old_type) {
-                (None, None) => format!(
-                    "The linter cannot tell whether changing column type on existing table \
-                     '{table}' ('{column_name}': unknown \u{2192} {new_type}) rewrites the \
-                     table, because it does not know the column's current type. The change \
-                     rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is \
-                     one of the safe casts, such as widening a varchar. For large tables, \
-                     a rewrite causes extended downtime. Consider creating a new column, \
-                     backfilling, and swapping instead.",
+            let old =
+                resolved_old_type.map_or_else(|| "unknown".to_string(), |old| old.to_string());
+            let (severity, message) = match (safety, using, resolved_old_type) {
+                (CastSafety::Safe, _, _) => return vec![],
+                (CastSafety::Info, _, _) => (
+                    Severity::Info,
+                    format!(
+                        "Changing column type on existing table '{table}' \
+                         ('{column_name}': {old} \u{2192} {new_type}) rewrites the entire \
+                         table under an ACCESS EXCLUSIVE lock unless the session's TimeZone \
+                         is UTC or another name for it, such as GMT. Then PostgreSQL keeps \
+                         the table but still rebuilds every index on the column under that \
+                         lock.",
+                    ),
                 ),
-                _ => format!(
-                    "Changing column type on existing table '{table}' \
-                     ('{column_name}': {old} \u{2192} {new_type}){with_using} rewrites the \
-                     entire table under an ACCESS EXCLUSIVE lock. For large tables, this \
-                     causes extended downtime. Consider creating a new column, backfilling, \
-                     and swapping instead.",
-                    old = resolved_old_type
-                        .map_or_else(|| "unknown".to_string(), |old| old.to_string()),
-                    with_using = if using.is_some() {
-                        " with a USING expression"
-                    } else {
-                        ""
-                    },
+                (CastSafety::Unsafe, None, None) => (
+                    rule.default_severity(),
+                    format!(
+                        "The linter cannot tell whether changing column type on existing \
+                         table '{table}' ('{column_name}': unknown \u{2192} {new_type}) \
+                         rewrites the table, because it does not know the column's current \
+                         type. The change rewrites the entire table under an ACCESS \
+                         EXCLUSIVE lock unless it is one of the safe casts, such as \
+                         widening a varchar. For large tables, a rewrite causes extended \
+                         downtime. Consider creating a new column, backfilling, and \
+                         swapping instead.",
+                    ),
+                ),
+                (CastSafety::Unsafe, _, _) => (
+                    rule.default_severity(),
+                    format!(
+                        "Changing column type on existing table '{table}' \
+                         ('{column_name}': {old} \u{2192} {new_type}){with_using} rewrites \
+                         the entire table under an ACCESS EXCLUSIVE lock. For large tables, \
+                         this causes extended downtime. Consider creating a new column, \
+                         backfilling, and swapping instead.",
+                        with_using = if using.is_some() {
+                            " with a USING expression"
+                        } else {
+                            ""
+                        },
+                    ),
                 ),
             };
 
@@ -99,14 +112,16 @@ pub(super) fn check(
 pub enum CastSafety {
     /// No table rewrite needed — produce no finding.
     Safe,
-    /// Conditionally safe — produce an INFO finding.
+    /// Rewrites the table or only the column's indexes, depending on the
+    /// session's `TimeZone`. Produces an INFO finding
+    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`).
     Info,
     /// Requires table rewrite — produce a CRITICAL finding.
     Unsafe,
 }
 
 /// Determine whether changing from `old` to `new` is a safe (binary-coercible)
-/// cast, an INFO-level conditional cast, or an unsafe rewrite.
+/// cast, a cast reported as INFO, or an unsafe rewrite.
 ///
 /// Safe casts (no finding):
 /// - `varchar(N)` -> `varchar(M)` where M > N
@@ -115,7 +130,8 @@ pub enum CastSafety {
 /// - `varbit(N)` -> `varbit(M)` where M > N
 ///
 /// INFO casts:
-/// - `timestamp` -> `timestamptz`
+/// - `timestamp` -> `timestamptz`, which rewrites the table or only the
+///   column's indexes, depending on the session's `TimeZone`
 ///
 /// Everything else: Unsafe.
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
@@ -334,6 +350,48 @@ mod tests {
                 "Changing column type on existing table 'orders' ('code': {types_in_message}) \
                  with a USING expression rewrites the entire table"
             )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_message_names_the_time_zone_and_the_index_rebuild() {
+        let findings = pgm007_findings(
+            "CREATE TABLE orders (id bigint, code timestamp);",
+            "ALTER TABLE orders ALTER COLUMN code TYPE timestamptz;",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert_eq!(
+            findings[0].message,
+            "Changing column type on existing table 'orders' ('code': timestamp \u{2192} \
+             timestamptz) rewrites the entire table under an ACCESS EXCLUSIVE lock unless \
+             the session's TimeZone is UTC or another name for it, such as GMT. Then \
+             PostgreSQL keeps the table but still rebuilds every index on the column under \
+             that lock."
+        );
+    }
+
+    #[test]
+    fn rewriting_cast_message_advises_the_swap_and_names_no_time_zone() {
+        let findings = pgm007_findings(
+            "CREATE TABLE orders (id bigint, code text);",
+            "ALTER TABLE orders ALTER COLUMN code TYPE int;",
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0]
+                .message
+                .ends_with("Consider creating a new column, backfilling, and swapping instead."),
+            "got {}",
+            findings[0].message
+        );
+        assert!(
+            !findings[0].message.contains("TimeZone"),
             "got {}",
             findings[0].message
         );

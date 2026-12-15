@@ -462,7 +462,7 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 
 A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, also for a safe cast and for a change to the same type, and is always reported. `USING` that is just the column, alone, qualified by its table or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`), converts as no `USING` does and is judged by the types.
 
-**Info cast**: `timestamp` → `timestamptz` (safe in PG 9.2+ when timezone=UTC; verify your timezone config)
+**Info cast**: `timestamp` → `timestamptz` is reported as INFO. With the session's `TimeZone` at UTC (also `GMT`, `Etc/UTC` or `+00`), PG doesn't rewrite the table, but it still rebuilds every index on the column while it holds the ACCESS EXCLUSIVE lock. With a zone that has rules of its own, such as `Europe/Stockholm` or `Europe/London`, it rewrites the table. Measured on PG 14 to 19.
 
 When the rule does not know the column's old type, it cannot tell whether the change is one of the safe casts. That is so for every column of a table the migration history never creates, and for a column the history never adds. The change is still reported, as it rewrites the table unless it is a safe cast, but the finding says that the linter cannot tell, gives the old type as `unknown`, and on such a table says that the linter has not seen the table created. If the change is one of the safe casts above, acknowledge the finding with a suppression comment.
 
