@@ -6,7 +6,7 @@ mod common;
 /// x4, PGM502 x2, PGM508 x2) and not one mentioned locks, the parent, or
 /// blocking.
 #[test]
-fn test_repartition_reports_one_pgm024_finding_per_parent() {
+fn test_repartition_reports_each_parent_once_in_one_grouped_pgm024_finding() {
     let findings = common::lint_fixture_rules(
         "partition-lock-hazard",
         &["V002__repartition.sql"],
@@ -15,19 +15,17 @@ fn test_repartition_reports_one_pgm024_finding_per_parent() {
 
     assert_eq!(
         findings.len(),
-        5,
-        "20 DROP TABLEs + 5 CREATE TABLE ... PARTITION OF statements across 5 distinct parents should dedup to exactly 5 findings, one per parent. Got:\n  {}",
+        1,
+        "the default group_threshold of 5 merges the five findings, one per parent, into one. Got:\n  {}",
         common::format_findings(&findings)
     );
-
-    for finding in &findings {
-        assert_eq!(
-            finding.severity,
-            pg_migration_lint::Severity::Critical,
-            "a transaction that locks five parents is Critical, which keeps the default fail_on=\"critical\" gate red. Got:\n  {}",
-            common::format_findings(&findings)
-        );
-    }
+    let group = &findings[0];
+    assert_eq!(
+        group.severity,
+        pg_migration_lint::Severity::Critical,
+        "a transaction that locks five parents is Critical, which keeps the default fail_on=\"critical\" gate red. Got:\n  {}",
+        common::format_findings(&findings)
+    );
 
     let holds_all_five_parents = "The same transaction takes ACCESS EXCLUSIVE on 5 partitioned \
          parents ('preliminary_postings', 'transaction_references', 'booking_information', \
@@ -35,20 +33,44 @@ fn test_repartition_reports_one_pgm024_finding_per_parent() {
          stays locked while the transaction waits for the next, and if a lock times out, the \
          work on every parent rolls back. If these locks are acceptable, change one parent per \
          transaction, for example one migration per parent.";
+    let locations: Vec<_> = group.locations().collect();
+    assert_eq!(
+        locations
+            .iter()
+            .map(|location| several_parents_sentence(&location.message))
+            .collect::<Vec<_>>(),
+        [Some(holds_all_five_parents); 5],
+        "20 DROP TABLEs + 5 CREATE TABLE ... PARTITION OF statements across 5 distinct parents should dedup to exactly 5 locations, one per parent"
+    );
+}
+
+#[test]
+fn test_repartition_reports_one_pgm024_finding_per_parent_with_grouping_off() {
+    let mut config = common::only_rules(&["PGM024"]);
+    config.output.group_threshold = 0;
+
+    let findings =
+        common::lint_fixture("partition-lock-hazard", &["V002__repartition.sql"], &config);
+
     assert_eq!(
         findings
             .iter()
-            .map(several_parents_sentences)
+            .map(|finding| finding.severity)
             .collect::<Vec<_>>(),
-        [Some(holds_all_five_parents); 5]
+        [pg_migration_lint::Severity::Critical; 5],
+        "Got:\n  {}",
+        common::format_findings(&findings)
     );
 }
 
 fn several_parents_sentences(finding: &pg_migration_lint::Finding) -> Option<&str> {
-    finding
-        .message
+    several_parents_sentence(&finding.message)
+}
+
+fn several_parents_sentence(message: &str) -> Option<&str> {
+    message
         .find("The same transaction")
-        .map(|start| &finding.message[start..])
+        .map(|start| &message[start..])
 }
 
 #[test]

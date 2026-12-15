@@ -3,13 +3,15 @@ mod common;
 #[cfg(feature = "bridge-tests")]
 mod tests {
     use std::collections::HashSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use pg_migration_lint::input::RawMigrationUnit;
+    use pg_migration_lint::changed_files::ChangedFiles;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
+    use pg_migration_lint::input::{MigrationHistory, RawMigrationUnit};
+    use pg_migration_lint::paths::RunDirectories;
+    use pg_migration_lint::pipeline::lint_history;
     use pg_migration_lint::rules::Severity;
-    use pg_migration_lint::suppress::{SuppressionScope, parse_suppressions_of_file};
-    use pg_migration_lint::{Finding, IrNode, LintPipeline, RuleId, normalize};
+    use pg_migration_lint::{Finding, IrNode, RuleId};
 
     use super::common;
 
@@ -22,56 +24,74 @@ mod tests {
         }
     }
 
-    /// Converts raw migration units into `MigrationUnit`s, resolves relation
-    /// names against the `public` schema, replays catalog history, and runs the
-    /// full rule engine on changed units.
-    fn lint_loaded_units(raw_units: Vec<RawMigrationUnit>, changed_ids: &[&str]) -> Vec<Finding> {
-        let units = normalize::resolve_units(
-            raw_units
-                .into_iter()
-                .map(|r| r.into_migration_unit())
-                .collect(),
-            "public",
-        );
-
-        let changed_set: HashSet<String> = changed_ids.iter().map(|s| s.to_string()).collect();
-
-        let all_rules: Vec<RuleId> = RuleId::lint_rules().collect();
-
-        let mut pipeline = LintPipeline::new();
-        let mut all_findings: Vec<Finding> = Vec::new();
-
-        for (index, unit) in units.iter().enumerate() {
-            let is_changed = changed_set.is_empty() || changed_set.contains(&unit.id);
-
-            if is_changed {
-                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
-
-                let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-                let suppressions = parse_suppressions_of_file(&source, &unit.source_file);
-                let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
-                unit_findings
-                    .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
-
-                all_findings.extend(unit_findings);
-            } else {
-                pipeline.replay(unit);
-            }
-        }
-
-        all_findings
+    fn master_changelog_of(fixture_name: &str) -> PathBuf {
+        common::fixture_repos()
+            .join(fixture_name)
+            .join("changelog/master.xml")
     }
 
-    fn lint_via_bridge(changed_ids: &[&str]) -> Vec<Finding> {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-xml/changelog/master.xml");
+    fn load_via_bridge(master_xml: &Path) -> Vec<RawMigrationUnit> {
         let base_dir = master_xml.parent().unwrap();
-
         let loader = BridgeLoader::new(bridge_jar_path());
-        let mut raw_units = loader.load(&master_xml).expect("Failed to load via bridge");
+        let mut raw_units = loader.load(master_xml).expect("Failed to load via bridge");
         resolve_source_paths(&mut raw_units, base_dir);
+        raw_units
+    }
 
-        lint_loaded_units(raw_units, changed_ids)
+    /// Runs `lint_history`, the function the binary runs, with every rule
+    /// enabled on the units the bridge loaded from `master_xml`.
+    /// `changed_changelogs` are files of the master changelog's directory;
+    /// when empty, all units are linted.
+    fn lint_loaded_units(
+        raw_units: Vec<RawMigrationUnit>,
+        master_xml: &Path,
+        changed_changelogs: &[&str],
+    ) -> Vec<Finding> {
+        let mut config = common::every_rule();
+        config.migrations.strategy = "liquibase".to_string();
+        config.migrations.paths = vec![master_xml.to_path_buf()];
+
+        let history = MigrationHistory {
+            units: raw_units
+                .into_iter()
+                .map(|raw| raw.into_migration_unit())
+                .collect(),
+        };
+        let directories = RunDirectories::new(&common::fixture_repos(), None);
+        let changelog_dir = master_xml.parent().unwrap();
+        let changed_files: Vec<PathBuf> = changed_changelogs
+            .iter()
+            .map(|changelog| changelog_dir.join(changelog))
+            .collect();
+        let changed_files = (!changed_files.is_empty())
+            .then(|| ChangedFiles::given_on_the_command_line(&changed_files, &directories));
+
+        let run = lint_history(
+            history,
+            &config,
+            &directories,
+            changed_files.as_ref(),
+            &mut |_| {},
+        );
+        assert!(
+            run.unmatched_changed_files.is_empty(),
+            "changed changelogs that match no changeset: {:?}",
+            run.unmatched_changed_files
+        );
+        run.findings
+    }
+
+    fn lint_fixture_changelog(fixture_name: &str, changed_changelogs: &[&str]) -> Vec<Finding> {
+        let master_xml = master_changelog_of(fixture_name);
+        lint_loaded_units(
+            load_via_bridge(&master_xml),
+            &master_xml,
+            changed_changelogs,
+        )
+    }
+
+    fn lint_via_bridge(changed_changelogs: &[&str]) -> Vec<Finding> {
+        lint_fixture_changelog("liquibase-xml", changed_changelogs)
     }
 
     fn sort_findings(findings: &mut [Finding]) {
@@ -121,11 +141,7 @@ mod tests {
 
     #[test]
     fn test_bridge_lint_004_only() {
-        let mut findings = lint_via_bridge(&[
-            "004-add-users-email-index",
-            "004-add-subscriptions-account-index",
-            "004-add-products-composite-index",
-        ]);
+        let mut findings = lint_via_bridge(&["004-create-indexes.xml"]);
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
@@ -139,11 +155,7 @@ mod tests {
 
     #[test]
     fn test_bridge_lint_005_only() {
-        let mut findings = lint_via_bridge(&[
-            "005-add-fk-orders-user",
-            "005-add-fk-subscriptions-account",
-            "005-add-fk-orders-account",
-        ]);
+        let mut findings = lint_via_bridge(&["005-add-fk.xml"]);
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
@@ -157,8 +169,7 @@ mod tests {
 
     #[test]
     fn test_bridge_lint_006_only() {
-        let mut findings =
-            lint_via_bridge(&["006-create-event-log", "006-create-subscription-invoices"]);
+        let mut findings = lint_via_bridge(&["006-table-no-pk.xml"]);
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
@@ -172,11 +183,7 @@ mod tests {
 
     #[test]
     fn test_bridge_lint_008_only() {
-        let mut findings = lint_via_bridge(&[
-            "008-add-region-to-accounts",
-            "008-add-priority-to-orders",
-            "008-add-category-to-products",
-        ]);
+        let mut findings = lint_via_bridge(&["008-add-not-null.xml"]);
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
@@ -190,13 +197,7 @@ mod tests {
 
     #[test]
     fn test_bridge_lint_010_only() {
-        let mut findings = lint_via_bridge(&[
-            "010-truncate-event-log",
-            "010-drop-unused-indexes",
-            "010-drop-event-log",
-            "010-drop-index-if-exists",
-            "010-drop-table-if-exists",
-        ]);
+        let mut findings = lint_via_bridge(&["010-cleanup.xml"]);
         sort_findings(&mut findings);
 
         // The plain DROP INDEX / DROP TABLE should trigger PGM401
@@ -239,23 +240,9 @@ mod tests {
         });
     }
 
-    fn lint_bridge_multi_schema(changed_ids: &[&str]) -> Vec<Finding> {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-multi-schema/changelog/master.xml");
-        let base_dir = master_xml.parent().unwrap();
-
-        let loader = BridgeLoader::new(bridge_jar_path());
-        let mut raw_units = loader
-            .load(&master_xml)
-            .expect("Failed to load multi-schema via bridge");
-        resolve_source_paths(&mut raw_units, base_dir);
-
-        lint_loaded_units(raw_units, changed_ids)
-    }
-
     #[test]
     fn test_bridge_multi_schema_all_findings() {
-        let mut findings = lint_bridge_multi_schema(&[]);
+        let mut findings = lint_fixture_changelog("liquibase-multi-schema", &[]);
         sort_findings(&mut findings);
         let findings = common::normalize_findings(findings, "liquibase-multi-schema");
         insta::assert_yaml_snapshot!(findings);
@@ -263,64 +250,8 @@ mod tests {
 
     // --- Fresh repo tests (all changesets changed, no prior history) ---
 
-    /// Like [`lint_loaded_units`] but matches on `source_file` path (suffix match)
-    /// instead of changeset ID, mirroring how `main.rs` determines changed files.
-    fn lint_loaded_units_by_file(
-        raw_units: Vec<RawMigrationUnit>,
-        changed_files: &[&str],
-    ) -> Vec<Finding> {
-        let units = normalize::resolve_units(
-            raw_units
-                .into_iter()
-                .map(|r| r.into_migration_unit())
-                .collect(),
-            "public",
-        );
-
-        let all_rules: Vec<RuleId> = RuleId::lint_rules().collect();
-
-        let mut pipeline = LintPipeline::new();
-        let mut all_findings: Vec<Finding> = Vec::new();
-
-        for (index, unit) in units.iter().enumerate() {
-            let is_changed = changed_files.is_empty()
-                || changed_files
-                    .iter()
-                    .any(|cf| unit.source_file.ends_with(cf));
-
-            if is_changed {
-                let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &all_rules);
-
-                let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-                let suppressions = parse_suppressions_of_file(&source, &unit.source_file);
-                let scope = SuppressionScope::of_unit(&source, unit.source_line_offset);
-                unit_findings
-                    .retain(|f| !suppressions.is_suppressed_in(f.rule_id, f.start_line, &scope));
-
-                all_findings.extend(unit_findings);
-            } else {
-                pipeline.replay(unit);
-            }
-        }
-
-        all_findings
-    }
-
-    fn load_bridge_fresh() -> Vec<RawMigrationUnit> {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-fresh/changelog/master.xml");
-        let base_dir = master_xml.parent().unwrap();
-
-        let loader = BridgeLoader::new(bridge_jar_path());
-        let mut raw_units = loader
-            .load(&master_xml)
-            .expect("Failed to load fresh repo via bridge");
-        resolve_source_paths(&mut raw_units, base_dir);
-        raw_units
-    }
-
-    fn lint_bridge_fresh(changed_ids: &[&str]) -> Vec<Finding> {
-        lint_loaded_units(load_bridge_fresh(), changed_ids)
+    fn lint_bridge_fresh(changed_changelogs: &[&str]) -> Vec<Finding> {
+        lint_fixture_changelog("liquibase-fresh", changed_changelogs)
     }
 
     /// Fresh Liquibase repo where every changeset is "changed" (first PR).
@@ -331,7 +262,7 @@ mod tests {
     /// SQL does not include IF NOT EXISTS guards.
     #[test]
     fn test_bridge_fresh_repo_all_changesets_changed() {
-        let findings = lint_bridge_fresh(&["001-create-users", "001-create-orders"]);
+        let findings = lint_bridge_fresh(&["001-base-tables.xml"]);
 
         let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
 
@@ -391,7 +322,8 @@ mod tests {
     /// Including master.xml must not cause extra findings or panics.
     #[test]
     fn test_bridge_fresh_repo_master_xml_in_changed_files_is_noop() {
-        let raw_units = load_bridge_fresh();
+        let master_xml = master_changelog_of("liquibase-fresh");
+        let raw_units = load_via_bridge(&master_xml);
 
         // Sanity: no unit should have master.xml as its source file.
         assert!(
@@ -406,7 +338,7 @@ mod tests {
         );
 
         // With only master.xml as "changed", nothing should be linted.
-        let findings = lint_loaded_units_by_file(raw_units, &["master.xml"]);
+        let findings = lint_loaded_units(raw_units, &master_xml, &["master.xml"]);
         assert!(
             findings.is_empty(),
             "master.xml in changed files should produce 0 findings, got:\n  {}",

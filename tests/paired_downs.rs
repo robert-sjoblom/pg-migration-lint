@@ -43,7 +43,11 @@ fn the_loader_loads_the_up_migrations_and_the_forward_migration_named_like_a_dow
 
 #[test]
 fn a_changed_down_yields_no_findings() {
-    let findings = common::lint_fixture("paired-downs", &[DROP_USERS_DOWN, DROP_INDEX_DOWN]);
+    let findings = common::lint_fixture(
+        "paired-downs",
+        &[DROP_USERS_DOWN, DROP_INDEX_DOWN],
+        &common::every_rule(),
+    );
 
     assert!(
         findings.is_empty(),
@@ -54,7 +58,7 @@ fn a_changed_down_yields_no_findings() {
 
 #[test]
 fn linting_every_file_reports_nothing_in_a_down_file() {
-    let findings = common::lint_fixture::<&str>("paired-downs", &[]);
+    let findings = common::lint_fixture::<&str>("paired-downs", &[], &common::every_rule());
 
     let in_a_down: Vec<&Finding> = findings
         .iter()
@@ -66,10 +70,15 @@ fn linting_every_file_reports_nothing_in_a_down_file() {
 
 #[test]
 fn a_changed_down_that_drops_the_table_does_not_change_the_findings_of_the_next_up() {
-    let up_alone = common::lint_fixture("paired-downs", &[INDEX_USERS_EMAIL_UP]);
+    let up_alone = common::lint_fixture(
+        "paired-downs",
+        &[INDEX_USERS_EMAIL_UP],
+        &common::every_rule(),
+    );
     let with_the_downs = common::lint_fixture(
         "paired-downs",
         &[DROP_USERS_DOWN, INDEX_USERS_EMAIL_UP, DROP_INDEX_DOWN],
+        &common::every_rule(),
     );
 
     assert!(

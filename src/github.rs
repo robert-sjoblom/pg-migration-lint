@@ -28,7 +28,7 @@ use pg_migration_lint::output::{ReportDirectory, Reporter, SarifReporter, report
 use pg_migration_lint::{Finding, stderr_line};
 
 use crate::GithubReviewArgs;
-use crate::paths::RunDirectories;
+use pg_migration_lint::paths::RunDirectories;
 
 /// [`GithubReviewArgs`] after applying every environment-variable fallback.
 ///
@@ -293,9 +293,13 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         .check(&[SarifReporter::new().filename()])
         .map_err(|error| crate::report_failure(error, "Failed to check the report directory"))?;
     let history = crate::load_migrations(&config)?;
-    let changed = crate::changed_files::ChangedFiles::of_pull_request(&changed_files, &directories);
-    let (mut all_findings, unmatched_files) =
-        crate::lint_history_listing_unmatched_files(history, &config, &directories, Some(&changed));
+    let changed = pg_migration_lint::changed_files::ChangedFiles::of_pull_request(
+        &changed_files,
+        &directories,
+    );
+    let run =
+        crate::lint_history_reporting_on_stderr(history, &config, &directories, Some(&changed));
+    let (mut all_findings, unmatched_files) = (run.findings, run.unmatched_changed_files);
     #[allow(
         clippy::disallowed_methods,
         reason = "only workflow commands are written here: their path, title and message go through neutralise::workflow_command, and the rest is fixed text and line numbers"
@@ -529,7 +533,7 @@ fn repository_root_notice(marked: &RunDirectories, by_files: &RunDirectories) ->
 /// repository root, where no `.git` does either
 /// ([`RunDirectories::from_env_for_pull_request`]).
 fn files_under_no_one_directory_warning(
-    by_files: &crate::paths::PullRequestDirectories,
+    by_files: &pg_migration_lint::paths::PullRequestDirectories,
 ) -> Option<String> {
     let highest = by_files
         .highest_directory_with_some_of_the_files
@@ -608,7 +612,7 @@ const MAX_UNMATCHED_FILE_ANNOTATIONS: usize = 4;
 
 /// Writes [`unmatched_file_annotations`] to `annotations`, one per line.
 fn write_unmatched_file_annotations(
-    unmatched_files: &[crate::changed_files::UnmatchedChangedFile],
+    unmatched_files: &[pg_migration_lint::changed_files::UnmatchedChangedFile],
     annotations: &mut dyn std::io::Write,
 ) {
     for annotation in unmatched_file_annotations(unmatched_files) {
@@ -627,7 +631,7 @@ fn write_unmatched_file_annotations(
 /// (`\u{1b}`), but for the carriage return and line feed, which
 /// [`workflow_command`] percent-encodes.
 fn unmatched_file_annotations(
-    unmatched_files: &[crate::changed_files::UnmatchedChangedFile],
+    unmatched_files: &[pg_migration_lint::changed_files::UnmatchedChangedFile],
 ) -> Vec<String> {
     const TITLE: &str = "pg-migration-lint: file not linted";
     let title = workflow_command::property(TITLE);
@@ -1180,31 +1184,37 @@ mod tests {
         );
     }
 
-    fn unmatched_sql_files(names: &[&str]) -> Vec<crate::changed_files::UnmatchedChangedFile> {
+    fn unmatched_sql_files(
+        names: &[&str],
+    ) -> Vec<pg_migration_lint::changed_files::UnmatchedChangedFile> {
         let repo = tempfile::tempdir().expect("tempdir");
         let migrations_dir = repo.path().join("db/migrations");
         std::fs::create_dir_all(&migrations_dir).expect("mkdir");
-        let mut migrations = pg_migration_lint::Config::default().migrations;
-        migrations.paths = vec![migrations_dir.clone()];
-        names
+        let mut config = pg_migration_lint::Config::default();
+        config.migrations.paths = vec![migrations_dir];
+        let directories = RunDirectories::new(repo.path(), Some(repo.path()));
+        let entries: Vec<std::path::PathBuf> = names
             .iter()
-            .map(|name| {
-                crate::changed_files::unmatched_changed_file(
-                    &crate::changed_files::ChangedFile::of_a_pull_request_in(
-                        repo.path(),
-                        &std::path::Path::new("db/migrations").join(name),
-                    ),
-                    &migrations,
-                    &[],
-                    &pg_migration_lint::input::project_files::ProjectFiles::from_working_dir(
-                        None,
-                        &[repo.path().to_path_buf()],
-                    )
-                    .expect("roots"),
-                )
-                .expect("an .sql file under the migrations path")
-            })
-            .collect()
+            .map(|name| std::path::Path::new("db/migrations").join(name))
+            .collect();
+        let changed_files =
+            pg_migration_lint::changed_files::ChangedFiles::of_pull_request(&entries, &directories);
+
+        let unmatched = pg_migration_lint::pipeline::lint_history(
+            pg_migration_lint::input::MigrationHistory { units: Vec::new() },
+            &config,
+            &directories,
+            Some(&changed_files),
+            &mut |_| {},
+        )
+        .unmatched_changed_files;
+
+        assert_eq!(
+            unmatched.len(),
+            names.len(),
+            "each is an .sql file under the migrations path: {unmatched:?}"
+        );
+        unmatched
     }
 
     fn written_unmatched_file_annotations(names: &[&str]) -> Vec<String> {

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[test]
 fn test_clean_repo_no_findings() {
-    let findings = common::lint_fixture::<&str>("clean", &[]);
+    let findings = common::lint_fixture::<&str>("clean", &[], &common::every_rule());
     assert!(
         findings.is_empty(),
         "Clean repo should have 0 findings but got {}: {:?}",
@@ -23,7 +23,7 @@ fn test_all_rules_trigger() {
     // V001 is just replayed so its tables appear in catalog_before.
     // Every registered rule must fire at least once.
     let changed = common::changed_files_for("all-rules");
-    let findings = common::lint_fixture("all-rules", &changed);
+    let findings = common::lint_fixture("all-rules", &changed, &common::every_rule());
     let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
 
     // Every registered rule must fire at least once.
@@ -62,13 +62,34 @@ fn truncate_is_minor_without_cascade_and_major_with_it_on_the_same_table_and_dro
     );
 }
 
+fn copy_of_migrations_with_no_suppression_directive(fixture_name: &str) -> tempfile::TempDir {
+    let migrations = common::fixture_repos()
+        .join(fixture_name)
+        .join("migrations");
+    let copy = tempfile::tempdir().expect("tempdir");
+    for entry in std::fs::read_dir(&migrations).expect("fixture migrations") {
+        let file = entry.expect("fixture file").path();
+        let sql = std::fs::read_to_string(&file).expect("fixture SQL");
+        let name = file.file_name().expect("file name");
+        std::fs::write(
+            copy.path().join(name),
+            sql.replace("pgm-lint:suppress", "not-a-directive:suppress"),
+        )
+        .expect("copy of the fixture file");
+    }
+    copy
+}
+
 #[test]
 fn test_suppressed_repo_no_findings() {
     let changed = common::changed_files_for("suppressed");
 
     // First: verify every rule fires before suppression.
     // This ensures the suppressed fixture stays in sync with new rules.
-    let raw_findings = common::lint_fixture_no_suppress("suppressed", &changed);
+    let without_directives = copy_of_migrations_with_no_suppression_directive("suppressed");
+    let raw_findings =
+        common::lint_migrations(without_directives.path(), &changed, &common::every_rule())
+            .findings;
     let raw_rule_ids: HashSet<&str> = raw_findings.iter().map(|f| f.rule_id.as_str()).collect();
 
     let mut missing_rules: Vec<&str> = RuleId::lint_rules()
@@ -92,7 +113,7 @@ fn test_suppressed_repo_no_findings() {
     }
 
     // Second: verify all findings are suppressed.
-    let findings = common::lint_fixture("suppressed", &changed);
+    let findings = common::lint_fixture("suppressed", &changed, &common::every_rule());
     assert!(
         findings.is_empty(),
         "Suppressed repo should have 0 findings but got {}: {:?}",
@@ -113,6 +134,7 @@ fn index_on_a_table_created_by_an_earlier_changed_file_needs_no_concurrently() {
             "V002__create_orders.sql",
             "V003__index_users_name.sql",
         ],
+        &common::every_rule(),
     );
     assert!(
         findings.is_empty(),
@@ -168,7 +190,11 @@ fn test_only_changed_files_linted() {
 fn test_changed_file_sees_catalog_from_history() {
     // Only V002 is "changed" -- V001 was replayed but not linted.
     // V002 should still see the tables from V001 as pre-existing.
-    let findings = common::lint_fixture("all-rules", &["V002__violations.sql"]);
+    let findings = common::lint_fixture(
+        "all-rules",
+        &["V002__violations.sql"],
+        &common::every_rule(),
+    );
     let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(
         rule_ids.contains("PGM001"),

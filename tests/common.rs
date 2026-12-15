@@ -1,17 +1,14 @@
 //! Integration tests for the full lint pipeline.
 #![allow(dead_code)]
 
-use pg_migration_lint::LintPipeline;
+use pg_migration_lint::Config;
+use pg_migration_lint::changed_files::ChangedFiles;
 use pg_migration_lint::input::project_files::ProjectFiles;
 use pg_migration_lint::input::sql::SqlLoader;
-use pg_migration_lint::normalize;
-use pg_migration_lint::rules::{Finding, RuleId, dedup_findings};
-use pg_migration_lint::suppress::parse_suppressions;
-use std::collections::HashSet;
-use std::path::PathBuf;
-
-pub const APPLY_SUPPRESSIONS: bool = false;
-pub const SKIP_SUPPRESSIONS: bool = true;
+use pg_migration_lint::paths::RunDirectories;
+use pg_migration_lint::pipeline::{LintedFiles, lint_history};
+use pg_migration_lint::rules::{Finding, RuleId};
+use std::path::{Path, PathBuf};
 
 /// Return all non-baseline `.sql` filenames in a fixture's migrations dir.
 /// V001 is always the baseline (replayed but not linted), so it is excluded.
@@ -35,126 +32,140 @@ pub fn changed_files_for(fixture_name: &str) -> Vec<String> {
     names
 }
 
-/// Run the full lint pipeline on a fixture repo.
-/// If `changed_files` is empty, all files are linted.
-pub fn lint_fixture<S: AsRef<str>>(fixture_name: &str, changed_filenames: &[S]) -> Vec<Finding> {
-    lint_fixture_inner(
-        fixture_name,
-        changed_filenames,
-        "public",
-        &[],
-        &[],
-        APPLY_SUPPRESSIONS,
-    )
+/// The directory of all fixture repos.
+pub fn fixture_repos() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos")
 }
 
-/// Run the lint pipeline but skip applying suppressions.
-/// Returns raw findings before any suppression filtering.
-pub fn lint_fixture_no_suppress<S: AsRef<str>>(
+fn rule(rule_id: &str) -> RuleId {
+    RuleId::lint_rules()
+        .find(|rule| rule.as_str() == rule_id)
+        .unwrap_or_else(|| panic!("{rule_id} is not a lint rule"))
+}
+
+/// The default configuration with every lint rule enabled, also those that
+/// are off by default.
+pub fn every_rule() -> Config {
+    let mut config = Config::default();
+    config.rules.enabled = RuleId::lint_rules().collect();
+    config
+}
+
+/// [`every_rule`] without `rule_ids`.
+pub fn every_rule_except(rule_ids: &[&str]) -> Config {
+    let mut config = every_rule();
+    config.rules.disabled = rule_ids.iter().map(|id| rule(id)).collect();
+    config
+        .rules
+        .enabled
+        .retain(|id| !config.rules.disabled.contains(id));
+    config
+}
+
+/// The default configuration with `rule_ids` as the only enabled rules.
+pub fn only_rules(rule_ids: &[&str]) -> Config {
+    let only: Vec<RuleId> = rule_ids.iter().map(|id| rule(id)).collect();
+    let mut config = Config::default();
+    config.rules.disabled = RuleId::lint_rules()
+        .filter(|id| !only.contains(id))
+        .collect();
+    config.rules.enabled = only;
+    config
+}
+
+/// The findings of a fixture run and the warnings a run of the binary
+/// prints on stderr from `lint_history`.
+pub struct FixtureRun {
+    pub findings: Vec<Finding>,
+    pub warnings: Vec<String>,
+    pub linted_files: LintedFiles,
+}
+
+/// Runs `lint_history`, the function the binary runs, on a fixture repo
+/// under `config`, whose `migrations.paths` is set to the fixture's
+/// migrations directory. `changed_filenames` are files of that directory;
+/// when empty, all files are linted.
+///
+/// # Panics
+///
+/// When a changed file is warned about because it matches no migration, so
+/// that a misspelt file name does not make a test lint nothing.
+pub fn lint_fixture<S: AsRef<str>>(
     fixture_name: &str,
     changed_filenames: &[S],
+    config: &Config,
 ) -> Vec<Finding> {
-    lint_fixture_inner(
-        fixture_name,
-        changed_filenames,
-        "public",
-        &[],
-        &[],
-        SKIP_SUPPRESSIONS,
-    )
+    lint_fixture_run(fixture_name, changed_filenames, config).findings
 }
 
-/// Run the lint pipeline with specifically disabled rules
-pub fn lint_fixture_with_disabled(
-    fixture_name: &str,
-    changed_filenames: &[&str],
-    disabled_rules: &[&str],
-) -> Vec<Finding> {
-    lint_fixture_inner(
-        fixture_name,
-        changed_filenames,
-        "public",
-        &[],
-        disabled_rules,
-        APPLY_SUPPRESSIONS,
-    )
-}
-
-/// Run the lint pipeline on a fixture repo with only specific rules.
-/// If `only_rules` is empty, all rules are run.
+/// [`lint_fixture`] with `rule_ids` as the only enabled rules.
 pub fn lint_fixture_rules<S: AsRef<str>>(
     fixture_name: &str,
     changed_filenames: &[S],
-    only_rules: &[&str],
+    rule_ids: &[&str],
 ) -> Vec<Finding> {
-    lint_fixture_inner(
-        fixture_name,
-        changed_filenames,
-        "public",
-        only_rules,
-        &[],
-        APPLY_SUPPRESSIONS,
-    )
+    lint_fixture(fixture_name, changed_filenames, &only_rules(rule_ids))
 }
 
-/// Shared implementation for all lint_fixture variants. The project the
-/// loader reads from is the directory of all fixture repos, because
-/// `suppressed` links to the baseline of `all-rules`.
-pub fn lint_fixture_inner<S: AsRef<str>>(
+/// [`lint_fixture`] that also returns the warnings.
+pub fn lint_fixture_run<S: AsRef<str>>(
     fixture_name: &str,
     changed_filenames: &[S],
-    default_schema: &str,
-    only_rules: &[&str],
-    disabled_rules: &[&str],
-    skip_suppress: bool,
-) -> Vec<Finding> {
-    let fixture_repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
-    let base = fixture_repos.join(fixture_name).join("migrations");
+    config: &Config,
+) -> FixtureRun {
+    let migrations = fixture_repos().join(fixture_name).join("migrations");
+    lint_migrations(&migrations, changed_filenames, config)
+}
 
-    let loader =
-        SqlLoader::default().reading(ProjectFiles::new(&fixture_repos, None, &[]).expect("roots"));
-    let history = loader
-        .load(std::slice::from_ref(&base))
+/// [`lint_fixture_run`] on any migrations directory. The project the loader
+/// reads from is the directory of all fixture repos, because `suppressed`
+/// links to the baseline of `all-rules`, and `migrations`.
+pub fn lint_migrations<S: AsRef<str>>(
+    migrations: &Path,
+    changed_filenames: &[S],
+    config: &Config,
+) -> FixtureRun {
+    let mut config = config.clone();
+    config.migrations.paths = vec![migrations.to_path_buf()];
+
+    let transaction_mode = config
+        .migrations
+        .plain_sql_transaction_mode()
+        .expect("transaction mode");
+    let project =
+        ProjectFiles::new(&fixture_repos(), None, &config.migrations.paths).expect("roots");
+    let history = SqlLoader::new(transaction_mode)
+        .reading(project)
+        .load(&config.migrations.paths)
         .expect("Failed to load fixture");
 
-    let units = normalize::resolve_units(history.units, default_schema);
-
-    let changed: HashSet<PathBuf> = changed_filenames
+    let directories = RunDirectories::new(&fixture_repos(), None);
+    let changed_files: Vec<PathBuf> = changed_filenames
         .iter()
-        .map(|f| base.join(f.as_ref()))
+        .map(|file| migrations.join(file.as_ref()))
         .collect();
+    let changed_files = (!changed_files.is_empty())
+        .then(|| ChangedFiles::given_on_the_command_line(&changed_files, &directories));
 
-    let disabled: HashSet<&str> = disabled_rules.iter().copied().collect();
-    let active_rules: Vec<RuleId> = RuleId::lint_rules()
-        .filter(|r| {
-            (only_rules.is_empty() || only_rules.contains(&r.as_str()))
-                && !disabled.contains(r.as_str())
-        })
-        .collect();
+    let mut warnings = Vec::new();
+    let run = lint_history(
+        history,
+        &config,
+        &directories,
+        changed_files.as_ref(),
+        &mut |warning| warnings.push(warning.to_string()),
+    );
+    assert!(
+        run.unmatched_changed_files.is_empty(),
+        "changed files that match no migration: {:?}",
+        run.unmatched_changed_files
+    );
 
-    let mut pipeline = LintPipeline::new();
-    let mut all_findings: Vec<Finding> = Vec::new();
-
-    for (index, unit) in units.iter().enumerate() {
-        let is_changed = changed.is_empty() || changed.contains(&unit.source_file);
-
-        if is_changed {
-            let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &active_rules);
-
-            if !skip_suppress {
-                let source = std::fs::read_to_string(&unit.source_file).unwrap_or_default();
-                let suppressions = parse_suppressions(&source);
-                unit_findings.retain(|f| !suppressions.is_suppressed(f.rule_id, f.start_line));
-            }
-            dedup_findings(&mut unit_findings);
-
-            all_findings.extend(unit_findings);
-        } else {
-            pipeline.replay(unit);
-        }
+    FixtureRun {
+        findings: run.findings,
+        warnings,
+        linted_files: run.linted_files,
     }
-
-    all_findings
 }
 
 /// Helper: format findings for debug output in assertion messages.

@@ -5,7 +5,7 @@ use pg_migration_lint::{
     output::{ReportDirectory, Reporter, SarifReporter, sarif_level},
 };
 
-use crate::common::{changed_files_for, lint_fixture};
+use crate::common::{changed_files_for, every_rule, lint_fixture};
 
 mod common;
 
@@ -14,7 +14,7 @@ fn test_sarif_output_valid_structure() {
     // Run the all-rules fixture through the full pipeline, emit SARIF, and
     // verify the output is valid SARIF 2.1.0 with correct structure.
     let changed = changed_files_for("all-rules");
-    let findings = lint_fixture("all-rules", &changed);
+    let findings = lint_fixture("all-rules", &changed, &every_rule());
     assert!(
         !findings.is_empty(),
         "All-rules fixture should produce findings"
@@ -161,7 +161,7 @@ fn test_sarif_output_valid_structure() {
 fn test_sarif_output_round_trip_from_fixture() {
     // A focused round-trip test: emit SARIF from a small changed-file set,
     // parse it back, and verify specific finding data survives serialization.
-    let findings = lint_fixture("all-rules", &["V002__violations.sql"]);
+    let findings = lint_fixture("all-rules", &["V002__violations.sql"], &every_rule());
     assert!(!findings.is_empty(), "V002 should produce findings");
 
     let dir = tempfile::tempdir().expect("tempdir");

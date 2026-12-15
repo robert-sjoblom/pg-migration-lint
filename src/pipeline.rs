@@ -15,6 +15,10 @@ use crate::names::RelationName;
 use crate::parser::ir::IrNode;
 use crate::rules::{Finding, LintContext, RestOfFile, Rule, RuleId};
 
+mod lint_history;
+
+pub use lint_history::{LintRun, LintedFiles, lint_history};
+
 /// Encapsulates the single-pass replay + lint pipeline.
 ///
 /// Callers feed migration units one at a time via [`replay`] (non-changed)
