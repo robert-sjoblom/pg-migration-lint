@@ -19,7 +19,7 @@ inputs:
     required: false
     default: '.'
   config-path:
-    description: 'Path to a pg-migration-lint config file, passed through as --config. Optional; the tool falls back to its own defaults when omitted.'
+    description: 'Path to a pg-migration-lint config file, passed through as --config. A path that does not exist fails the run (exit 2). Optional; without it the tool reads pg-migration-lint.toml in the working directory, and uses its own defaults when that file is not there.'
     required: false
     default: ''
   fail-on:

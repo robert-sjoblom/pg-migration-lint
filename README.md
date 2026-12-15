@@ -137,7 +137,7 @@ Eleven details matter here:
 |---|---|---|
 | `github-token` | `${{ github.token }}` | Token for GitHub API calls (fetching changed files, posting comments) and for downloading the action's own release binary. Usually fine to leave at its default. |
 | `working-directory` | `.` | Directory to run pg-migration-lint from, relative to the consumer repository root. |
-| `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. Falls back to built-in defaults when omitted. |
+| `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. A path that doesn't exist fails the run (exit 2). Without the input the linter reads `pg-migration-lint.toml` in the working directory, and uses the built-in defaults when that file isn't there. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`. Exists from v3.0.0 on; an older binary rejects the flag, so leave the input unset with one. |
 | `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release and fails when it does not exist or has no binary or no checksum for it; any other value, such as `v2` or `latest`, and any release older than v2.16.0, is an error. Without it the ref the action is pinned to chooses the release: `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on; older action code ignores it. |
@@ -167,7 +167,7 @@ The [Liquibase quick start](https://robert-sjoblom.github.io/pg-migration-lint/l
 
 | Output | Description |
 |---|---|
-| `exit-code` | Exit code returned by the pg-migration-lint CLI (0 = clean, 1 = findings at/above threshold, 2 = tool/config error). |
+| `exit-code` | Exit code of the linter: 0 = no findings at or above the threshold, 1 = findings at or above the threshold. On exit code 2 (a tool or configuration error) this output is empty. |
 | `findings-count` | Total number of findings reported by pg-migration-lint. Repeated findings grouped into one (see `group_threshold` in the [configuration reference](#configuration-reference)) count once. |
 
 ## PostgreSQL Version Support
@@ -235,7 +235,7 @@ Liquibase changelogs are not affected: the SQL of `<rollback>` blocks is never r
 
 Default config file: `pg-migration-lint.toml` in the working directory. Override with `--config <path>`.
 
-If no config file is found at the default path, the tool uses built-in defaults and prints a warning.
+With no config file at the default path, the linter prints a warning and uses the built-in defaults. It then reads migrations from `db/migrations` in the working directory and fails (exit 2) when that directory isn't there. `--config` with a file that doesn't exist fails too (exit 2).
 
 Relative paths in the config file (`migrations.paths`, `liquibase.bridge_jar_path`, `liquibase.search_paths` and `output.dir`) are resolved against the directory of the config file, not the working directory. With `--config ci/pg-migration-lint.toml`, `dir = "build/reports"` writes to `ci/build/reports`. Absolute paths are used as they are.
 
@@ -562,7 +562,7 @@ COMMANDS:
   help                             Print help for the tool or for a subcommand
 ```
 
-`--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse or is invalid (for example an unknown `strategy`). Without `--config`, a missing `./pg-migration-lint.toml` is only a warning: the defaults are used and the exit code is 0.
+`--validate-config` exits 2 when the file given with `--config` does not exist, or when the configuration does not parse or is invalid (for example an unknown `strategy`). Without `--config` and without `./pg-migration-lint.toml` you get a warning and the defaults are checked. That exits 0 when `db/migrations` exists and 2 when it doesn't.
 
 With `strategy = "liquibase"` it also reports whether the bridge JAR is at its path. The line names the path and what set it: `set by liquibase.bridge_jar_path`, `set by the environment variable PG_MIGRATION_LINT_BRIDGE_JAR`, or `the default`. It starts no program: neither `java` nor a `liquibase` binary. It exits 2 when:
 

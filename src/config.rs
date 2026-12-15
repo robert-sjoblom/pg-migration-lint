@@ -1208,7 +1208,7 @@ const SECTION_OUTPUT: &str = "\
     the others. Findings at different severities are grouped separately.
     The group counts as one finding for the finding count. A single-file
     changelog may want 0, since a new violation can join an existing group
-    instead of showing up as a new alert or issue.
+    instead of showing up as a new alert.
     1 makes one finding per rule, severity and file; 0 turns grouping off.
     Type: integer
     Default: 5
