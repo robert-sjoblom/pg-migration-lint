@@ -58,7 +58,7 @@ jobs:
 
 `@v2` follows the newest 2.x release. You get fixes and new rules without editing the workflow, so a pull request can get new findings with no change on your side. To upgrade on your own schedule, pin a release tag, like `@v2.17.0`. The commit SHA of a 2.x release doesn't pin the binary, so set the `version` input with it. [Which release each ref installs](#which-release-each-ref-installs) has every case. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists the releases.
 
-The `v2` tag itself can lag behind a release for a while, when that release changed this repository's workflow files and the tag has to be moved by hand. The binary still comes from the newest 2.x release.
+The `v2` tag itself can lag behind a release for a while, when the release workflow can't move it and the tag has to be moved by hand. The binary still comes from the newest 2.x release.
 
 ### Which release each ref installs
 
@@ -66,7 +66,7 @@ The ref after `@` chooses the release whose binary the action installs.
 
 | Ref | Release installed |
 |---|---|
-| `@v2` (a major version) | The newest published release of that major. The only ref that follows new releases. |
+| `@v2` (a major version) | The newest published release of that major that has the binary and its `.sha256`, and with `bridge: true` the JAR and its `.sha256` too. For some minutes after a release that's the release before it. The first release of a major has none before it, so until its files are uploaded the step fails. The only ref that follows new releases. |
 | `@v2.17.0` (an exact tag) | Exactly that release. |
 | a commit SHA | Exactly the release that `[package]` `version` in the `Cargo.toml` at that commit names. For the commit of a release tag it is the tag's own release. |
 | a branch, such as `@main` | The release its `Cargo.toml` names, which is the last release made from the branch. It is not a build of the branch. |
@@ -138,7 +138,7 @@ Of the build's inputs only the Maven container image the JAR is built in is pinn
 
 ### Liquibase changelogs
 
-If your migrations are Liquibase changelogs, set `bridge: true`. The action then installs the bridge JAR next to the binary, from the same release, so the two always match and the workflow needs no download step and no second version number.
+If your migrations are Liquibase changelogs, set `bridge: true`. The action then installs the bridge JAR along with the binary, from the same release, so the two always match and the workflow needs no download step and no second version number.
 
 ```yaml
 name: PostgreSQL Migration Lint
@@ -172,9 +172,9 @@ jobs:
           fail-on: major
 ```
 
-The config file is `pg-migration-lint.toml` at the root of the repository. It only needs the master changelog. The [Liquibase quick start](liquibase#quick-start) has the file and the Spring Boot layout.
+The config file is `pg-migration-lint.toml` at the root of the repository. It needs `strategy = "liquibase"` and the master changelog. The [Liquibase quick start](liquibase#quick-start) has the file and the Spring Boot layout.
 
-The bridge is the only Liquibase loader, so a bridge that can't run fails the run (exit 2), and nothing has to be set for that. The linter never starts a `liquibase` binary, and the action installs none. Without `bridge: true`, and without a `liquibase.bridge_jar_path` in the config file that names a JAR of your own, a Liquibase project fails with `Bridge JAR not found at: <path>`, followed by the advice to set `bridge: true`. The `update-sql` and `auto` strategies of 2.x were removed in 3.0. See [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
+The bridge is the only Liquibase loader, so a bridge that can't run fails the run (exit 2), and nothing has to be set for that. The linter never starts a `liquibase` binary, and the action installs none. Without `bridge: true`, without a `liquibase.bridge_jar_path` in the config file that names a JAR of your own, and without a JAR at the default path (see [Which JAR is used](liquibase#which-jar-is-used)), a Liquibase project fails with `Bridge JAR not found at: <path>`, followed by the advice to set `bridge: true`. The `update-sql` and `auto` strategies of 2.x were removed in 3.0. See [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
 
 How it fits together:
 
@@ -208,7 +208,7 @@ The action runs on every push. Each run compares its findings with the comments 
 - The comment of a finding that is gone is deleted. When someone replied in its thread, it's edited to say that the finding is no longer reported, and it isn't deleted, so the replies stay. The action never resolves a thread itself.
 - When you change the line a comment sits on and the finding is still there, GitHub marks the old comment as outdated. The action treats it like a finding that is gone and comments on the current line.
 - A group of [repeated findings](#repeated-findings) has one comment, identified by the group's first statement in the diff. When that statement goes away, or another one comes before it, the group gets a new comment.
-- The summary comment is a single comment per job. It's edited in place, and deleted when the job has no findings left.
+- The summary comment is a single comment per scope (see [Several jobs on one pull request](#several-jobs-on-one-pull-request)). It's edited in place, and deleted when a run of that scope has no findings left.
 
 Table names, file names and the other text a finding quotes come from the pull request, so the action writes them into its comments, its annotations and the job log as text and nothing more. In a comment a name such as `*x*`, `<b>` or `[a](https://example.com)` is shown as those characters and doesn't become emphasis, HTML or a link. `@name` in a migration notifies nobody. A control character is shown as its escape sequence (`\u{1b}`), and a name can't start a workflow command (`::error::`) in the log. Names made of ordinary characters look as they always did.
 
@@ -254,7 +254,7 @@ Outside GitHub Actions, `pg-migration-lint github-review` finds the root the sam
 
 In a source tree without `.git` on a CI system that doesn't set the variable, every run without `--config` that starts in the directory it lints has the scope `.`. Give each of several runs on one pull request a `--comment-scope` of its own.
 
-Every comment the action writes carries a scope in its hidden marker. A run compares, edits and deletes only the comments of its own scope. So each job keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
+Every comment the action writes carries a scope in its hidden marker, except a comment it edited to say that the finding is no longer reported. That one has no scope, and no run touches it again. A run compares, edits and deletes only the comments of its own scope. So each job keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
 
 The scope is where the job lints, relative to the repository root:
 
@@ -271,9 +271,9 @@ Two jobs that have the same `working-directory` and `config-path` have the same 
           comment-scope: ${{ matrix.name }}
 ```
 
-Any text works as a scope, up to 200 bytes in the form the marker holds it. In that form a letter, a digit, `.`, `_`, `/` or `-` is one byte, and anything else is three per byte. A longer scope is an error and the step fails.
+Any text works as a scope, up to 200 bytes in the form the marker holds it. In that form a letter, a digit, `.`, `_`, `/` or `-` is one byte, and anything else is three per byte. In a run of `-`, every second one is three too. A longer scope is an error and the step fails.
 
-An explicit scope is taken literally. `services/billing/` is another scope than `services/billing`, and only `.` is the scope of the repository root. A job whose `comment-scope` is the scope another job derives shares that job's comments, and the two remove each other's.
+An explicit scope is taken as written, except for whitespace. A run of whitespace counts as one space, and whitespace at either end is dropped. `services/billing/` is another scope than `services/billing`, and only `.` is the scope of the repository root. A job whose `comment-scope` is the scope another job derives shares that job's comments, and the two remove each other's.
 
 Keep the scope the same from push to push. It changes when you rename the service directory. It also changes when you set, remove, rename or move `config-path` on an existing setup. A job at the repository root that gets `config-path: ci/lint.toml` goes from the scope `.` to `ci/lint.toml`. On pull requests that are open at that moment, the comments and the summary of the old scope are no longer any job's. They are left as they are until someone deletes them, and the job posts its findings again under the new scope. To keep the old comments, set `comment-scope` to the old scope along with the change. In the example that's `comment-scope: .`.
 
@@ -303,7 +303,7 @@ The action passes every changed file of the pull request to the linter. The lint
 A changed file gets a warning when it looks like a migration but isn't a loaded one. These files get it:
 
 - a `.sql` file under `migrations.paths` that was not loaded
-- with Liquibase, a changelog with changesets, under the master changelog's directory, that no changeset was loaded from
+- with Liquibase, a changelog with changesets that no changeset was loaded from. It has to be under the master changelog's directory. When `liquibase.search_paths` is set, it has to be under one of those paths instead
 
 The warning is a `Warning: changed file '...'` line in the job log and a warning annotation on the file. The annotation shows on the workflow run and in the pull request's changed files. Other files get no warning.
 
@@ -384,7 +384,7 @@ What the extra lines do:
 
   From 3.0 on the report is written only inside the project. `[output] dir` must be under `working-directory`, or under the directory of the config file when that holds `working-directory`. No directory on the way to it may be a symbolic link, and `findings.sarif` may not be one either. A run with an `[output] dir` elsewhere, such as an absolute path to the runner's temporary directory, fails as a configuration error (exit 2) before it lints or comments. Keep the report in the checkout and point `sarif_file` at it there.
 
-  A config file kept beside the checkout names a directory in it by an absolute path into `working-directory`, or by a relative path that leads there, such as `dir = "../checkout/out"` with the config file in the directory above the checkout.
+  A config file kept beside the checkout names a directory in it by an absolute path into `working-directory`, or by a relative path that leads there, such as `dir = "../checkout/out"` with the config file in a directory next to the checkout.
 
   The working directory itself is trusted. When `working-directory` names a path inside the checkout, a pull request can replace that path with a symbolic link. The run then reads its config and migrations from the directory the link leads to, and writes its report under that directory. In a workflow that lints pull requests you don't trust, check before the action runs that no part of the path is a symbolic link. For `svc` that's `test "$(realpath svc)" = "$GITHUB_WORKSPACE/svc"`.
 
@@ -470,11 +470,11 @@ jobs:
 
 - **`--format sarif`.** Writes the report to `build/reports/migration-lint/findings.sarif`. A 2.x binary writes it without the flag as well. From 3.0 on a run without the flag prints the findings in the job log as text and writes no file, so the upload step would fail. To get both from 3.0 on, leave the flag out and set `formats = ["sarif", "text"]` under `[output]` in the config file.
 
-- **`--fail-on critical`.** The linter exits with code 1 if any finding has Critical severity. That blocks the PR when branch protection requires the check to pass. Set it to `major`, `minor`, or `info` to be stricter, or `none` to never fail. Any other value is an error (exit code 2) before anything is linted. That includes `blocker`, which was removed in 3.0.
+- **`--fail-on critical`.** The linter exits with code 1 if any finding has Critical severity. That blocks the PR when branch protection requires the check to pass. Set it to `major`, `minor`, or `info` to be stricter, or `none` to never fail. Letter case doesn't matter. Any other value is an error (exit code 2) before anything is linted. That includes `blocker`, which was removed in 3.0.
 
 - **`if: always()` on the SARIF upload step.** The "Run linter" step exits with code 1 when it finds Critical issues, and that normally skips the steps after it. With `always()` the SARIF file is uploaded anyway.
 
 ## Repeated findings
 
-When one rule fires at least `group_threshold` times in one file, the SARIF report holds one result for them. The default is 5, and you set it under `[output]` in `pg-migration-lint.toml`. Code Scanning shows the result as one alert at the lowest line. The alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding. See [group_threshold](configuration#group_threshold).
+When one rule fires at least `group_threshold` times in one file at the same severity, the SARIF report holds one result for them. Findings that say the linter has not seen their table created are counted and grouped apart from the rest. The default is 5, and you set it under `[output]` in `pg-migration-lint.toml`. Code Scanning shows the result as one alert at the lowest line. The alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding. See [group_threshold](configuration#group_threshold).
 {% endraw %}
