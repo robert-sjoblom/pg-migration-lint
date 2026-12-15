@@ -509,6 +509,27 @@ impl Catalog {
             .collect()
     }
 
+    /// Every table below `parent` in its partition hierarchy: its partitions,
+    /// their partitions and so on, sorted by name. `parent` itself is not
+    /// one of them. Empty for a table without partitions and for one the
+    /// catalog does not have.
+    pub(crate) fn partition_descendants(&self, parent: &RelationName) -> Vec<&TableState> {
+        let mut descendants: Vec<&TableState> = Vec::new();
+        let mut parents = vec![parent];
+        while let Some(current) = parents.pop() {
+            for table in self.tables.values() {
+                let is_new_child = table.parent_table.as_ref() == Some(current)
+                    && !descendants.iter().any(|seen| seen.name == table.name);
+                if is_new_child {
+                    descendants.push(table);
+                    parents.push(&table.name);
+                }
+            }
+        }
+        descendants.sort_by(|a, b| a.name.cmp(&b.name));
+        descendants
+    }
+
     /// Returns `true` if the given table is a partition child (has a `parent_table`).
     #[cfg(test)]
     pub(crate) fn is_partition_child(&self, table: &RelationName) -> bool {
@@ -939,6 +960,30 @@ impl TableState {
             .collect()
     }
 
+    /// The names of the indexes that have the column in their key or `WHERE`
+    /// clause ([`IndexState::has_column_in_key_or_predicate`]), in catalog
+    /// order, then those of the EXCLUDE constraints with the column in an
+    /// element. The catalog keeps no index for an EXCLUDE constraint, and
+    /// PostgreSQL gives that index the constraint's name. The `WHERE` of an
+    /// EXCLUDE constraint is not recorded, so a column named only there is
+    /// missed.
+    pub fn names_of_indexes_with_column_in_key_or_predicate(&self, col: &str) -> Vec<&str> {
+        let indexes = self
+            .indexes
+            .iter()
+            .filter(|idx| idx.has_column_in_key_or_predicate(col))
+            .map(|idx| idx.name.as_str());
+        let exclusion_indexes = self.constraints.iter().filter_map(|c| match c {
+            ConstraintState::Exclude { name, elements }
+                if elements.iter().any(|e| e.references_column(col)) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        });
+        indexes.chain(exclusion_indexes).collect()
+    }
+
     /// Returns true if any CHECK constraint on this table references all of
     /// the given column names. Used by PGM005 to verify that a CHECK is
     /// relevant to the partition bound rather than an unrelated constraint.
@@ -1191,8 +1236,18 @@ impl IndexState {
     /// columns of a constraint's index are not recorded (#360), so such a
     /// column is missed.
     pub fn depends_on_column(&self, col: &str) -> bool {
-        self.references_column(col)
+        self.has_column_in_key_or_predicate(col)
             || self.include_columns.iter().any(|included| included == col)
+    }
+
+    /// True if the column is a key column of the index, is in a key
+    /// expression, or is named in the `WHERE` clause of a partial index
+    /// ([`predicate_references_column`]). An `INCLUDE` column does not
+    /// count. These are the indexes PostgreSQL rebuilds when the column's
+    /// type changes without a table rewrite
+    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz_indexes.sql`).
+    pub fn has_column_in_key_or_predicate(&self, col: &str) -> bool {
+        self.references_column(col)
             || self
                 .where_clause
                 .as_deref()
@@ -1581,6 +1636,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_partition_descendants_are_the_partitions_at_every_level_sorted_by_name() {
+        let catalog = CatalogBuilder::new()
+            .table("events", |t| {
+                t.column("id", "integer", false)
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("events_2025", |t| {
+                t.column("id", "integer", false)
+                    .partition_of("events")
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("events_2025_q2", |t| {
+                t.column("id", "integer", false).partition_of("events_2025");
+            })
+            .table("events_2025_q1", |t| {
+                t.column("id", "integer", false).partition_of("events_2025");
+            })
+            .table("events_2024", |t| {
+                t.column("id", "integer", false).partition_of("events");
+            })
+            .table("visits", |t| {
+                t.column("id", "integer", false)
+                    .partitioned_by(PartitionStrategy::Range, &["id"]);
+            })
+            .table("visits_2025", |t| {
+                t.column("id", "integer", false).partition_of("visits");
+            })
+            .build();
+
+        let names_below = |parent: &str| -> Vec<String> {
+            catalog
+                .partition_descendants(&rel(parent))
+                .iter()
+                .map(|table| table.name.name.clone())
+                .collect()
+        };
+
+        assert_eq!(
+            names_below("events"),
+            [
+                "events_2024",
+                "events_2025",
+                "events_2025_q1",
+                "events_2025_q2"
+            ]
+        );
+        assert_eq!(
+            names_below("events_2025"),
+            ["events_2025_q1", "events_2025_q2"]
+        );
+        assert!(names_below("events_2024").is_empty());
+        assert!(names_below("nonexistent").is_empty());
+    }
+
     #[rstest]
     #[case::simple("(ts >= '2024-01-01')", "ts", true)]
     #[case::cast("ts::date >= '2024-01-01'", "ts", true)]
@@ -1686,6 +1796,51 @@ mod tests {
         #[case] expected: bool,
     ) {
         assert_eq!(index.depends_on_column(column), expected);
+    }
+
+    #[rstest]
+    #[case::key_column(index_on_total(&[], None), "total", true)]
+    #[case::partial_index_predicate(index_on_total(&[], Some("doubled > 0")), "doubled", true)]
+    #[case::include_column(index_on_total(&["doubled"], None), "doubled", false)]
+    #[case::longer_identifier_in_predicate(index_on_total(&[], Some("doubled_at > 0")), "doubled", false)]
+    #[case::unrelated(index_on_total(&["id"], Some("total > 0")), "doubled", false)]
+    fn test_index_has_column_in_key_or_predicate_but_not_in_include(
+        #[case] index: IndexState,
+        #[case] column: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(index.has_column_in_key_or_predicate(column), expected);
+    }
+
+    #[test]
+    fn test_table_names_indexes_with_column_in_key_expression_or_predicate_then_exclusion_indexes()
+    {
+        let catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("total", "int", true)
+                    .column("doubled", "int", true)
+                    .partial_index("where_doubled", &["total"], false, "doubled > 0")
+                    .index("by_total", &["total"], false)
+                    .expression_index("by_doubled_plus_one", &["expr:doubled + 1"], false)
+                    .index("by_total_and_doubled", &["total", "doubled"], false)
+                    .exclude_constraint(Some("no_equal_total"), &["total"])
+                    .exclude_constraint(Some("no_equal_doubled"), &["doubled"]);
+            })
+            .build();
+
+        let names = catalog
+            .table("orders")
+            .names_of_indexes_with_column_in_key_or_predicate("doubled");
+
+        assert_eq!(
+            names,
+            [
+                "where_doubled",
+                "by_doubled_plus_one",
+                "by_total_and_doubled",
+                "no_equal_doubled"
+            ]
+        );
     }
 
     #[test]

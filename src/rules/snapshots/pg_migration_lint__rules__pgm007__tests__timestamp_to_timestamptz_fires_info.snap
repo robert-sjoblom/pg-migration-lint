@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM007
   severity: Info
-  message: "Changing column type on existing table 'events' ('created_at': timestamp → timestamptz) rewrites the entire table under an ACCESS EXCLUSIVE lock unless the session's TimeZone is UTC or another name for it, such as GMT. Then PostgreSQL keeps the table but still rebuilds every index on the column under that lock."
+  message: "Changing column type on existing table 'events' ('created_at': timestamp → timestamptz) rewrites the entire table under an ACCESS EXCLUSIVE lock unless the session's TimeZone is UTC or another name for it, such as GMT. Then PostgreSQL rewrites nothing, as the linter knows of no index it would have to rebuild."
   file: migrations/002.sql
   start_line: 1
   end_line: 1

@@ -1,6 +1,9 @@
 #![doc = include_str!("docs/pgm007.md")]
 
-use crate::parser::ir::{AlterTableAction, IrNode, Located, TypeName};
+use crate::catalog::Catalog;
+use crate::catalog::replay::without_constraints_dropped_by;
+use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TypeName};
+use crate::rules::listing::listed_quoted;
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
 pub(super) const DESCRIPTION: &str = "ALTER COLUMN TYPE on existing table causes table rewrite";
@@ -14,11 +17,12 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    alter_table_check::check_alter_actions(
+    alter_table_check::check_alter_actions_with_state_before(
         statements,
         ctx,
         TableScope::ExcludeCreatedInChange,
-        |at, action, stmt, ctx| {
+        changes_type_to_timestamptz,
+        |state_before_statement, at, action, stmt, ctx| {
             let AlterTableAction::AlterColumnType {
                 column_name,
                 new_type,
@@ -55,17 +59,17 @@ pub(super) fn check(
                 resolved_old_type.map_or_else(|| "unknown".to_string(), |old| old.to_string());
             let (severity, message) = match (safety, using, resolved_old_type) {
                 (CastSafety::Safe, _, _) => return vec![],
-                (CastSafety::Info, _, _) => (
-                    Severity::Info,
-                    format!(
-                        "Changing column type on existing table '{table}' \
-                         ('{column_name}': {old} \u{2192} {new_type}) rewrites the entire \
-                         table under an ACCESS EXCLUSIVE lock unless the session's TimeZone \
-                         is UTC or another name for it, such as GMT. Then PostgreSQL keeps \
-                         the table but still rebuilds every index on the column under that \
-                         lock.",
-                    ),
-                ),
+                (CastSafety::DependsOnTimeZone, _, _) => {
+                    let rebuilt = RebuiltAtUtc::of(state_before_statement, at, column_name);
+                    (
+                        rebuilt.severity(),
+                        format!(
+                            "Changing column type on existing table '{table}' \
+                             ('{column_name}': {old} \u{2192} {new_type}) {effect}",
+                            effect = rebuilt.effect(),
+                        ),
+                    )
+                }
                 (CastSafety::Unsafe, None, None) => (
                     rule.default_severity(),
                     format!(
@@ -107,21 +111,101 @@ pub(super) fn check(
     )
 }
 
+/// True for an `ALTER COLUMN ... TYPE timestamptz`, the one type change
+/// judged by the column's indexes as they are when the statement runs.
+fn changes_type_to_timestamptz(action: &AlterTableAction) -> bool {
+    matches!(
+        action,
+        AlterTableAction::AlterColumnType { new_type, .. }
+            if is_timestamptz_type(&new_type.name.to_lowercase())
+    )
+}
+
+/// What a `timestamp` to `timestamptz` change still rebuilds when the
+/// session's `TimeZone` is UTC and the table is kept
+/// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz_indexes.sql`).
+#[derive(Debug, PartialEq, Eq)]
+enum RebuiltAtUtc {
+    /// No index the catalog knows has the column in its key or `WHERE`.
+    Nothing,
+    /// The names of the indexes with the column in their key or `WHERE`:
+    /// the altered table's in catalog order, then its partitions'. Never
+    /// empty.
+    Indexes(Vec<String>),
+}
+
+impl RebuiltAtUtc {
+    /// What `at` rebuilds when it changes the type of `column`, in the
+    /// catalog just before it: the indexes of the altered table, then those
+    /// of every table below it in its partition hierarchy, as only the
+    /// indexes created on a partition itself are recorded there. The index
+    /// of a constraint that `at` drops by name is dropped, not rebuilt,
+    /// wherever in the statement the `DROP CONSTRAINT` is written.
+    fn of(state_before_statement: &Catalog, at: &AlterTable, column: &str) -> Self {
+        let altered_key = at.name.relation();
+        let altered = state_before_statement
+            .get_table(altered_key)
+            .map(|table| without_constraints_dropped_by(table, at));
+        // A partial index has only the text of its WHERE, so a function or
+        // type there that is spelled like the column counts as the column.
+        let indexes: Vec<String> = altered
+            .iter()
+            .chain(state_before_statement.partition_descendants(altered_key))
+            .flat_map(|table| table.names_of_indexes_with_column_in_key_or_predicate(column))
+            .map(str::to_string)
+            .collect();
+        if indexes.is_empty() {
+            Self::Nothing
+        } else {
+            Self::Indexes(indexes)
+        }
+    }
+
+    fn severity(&self) -> Severity {
+        match self {
+            Self::Nothing => Severity::Info,
+            Self::Indexes(_) => Severity::Major,
+        }
+    }
+
+    /// The rest of the finding's message, after the table, column and types.
+    fn effect(&self) -> String {
+        match self {
+            Self::Nothing => "rewrites the entire table under an ACCESS EXCLUSIVE lock unless \
+                              the session's TimeZone is UTC or another name for it, such as \
+                              GMT. Then PostgreSQL rewrites nothing, as the linter knows of no \
+                              index it would have to rebuild."
+                .to_string(),
+            Self::Indexes(names) => format!(
+                "rebuilds {noun} {indexes} under an ACCESS EXCLUSIVE lock, also when the \
+                 session's TimeZone is UTC or another name for it, such as GMT. With a time \
+                 zone that has rules of its own, such as Europe/Stockholm, PostgreSQL \
+                 rewrites the entire table as well.",
+                noun = if names.len() == 1 { "index" } else { "indexes" },
+                indexes = listed_quoted(names),
+            ),
+        }
+    }
+}
+
 /// Result of checking whether a type cast is safe.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CastSafety {
     /// No table rewrite needed — produce no finding.
     Safe,
-    /// Rewrites the table or only the column's indexes, depending on the
-    /// session's `TimeZone`. Produces an INFO finding
+    /// Rewrites the table or only the indexes on the column, depending on
+    /// the session's `TimeZone`
     /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`).
-    Info,
+    /// Produces a MAJOR finding when the column is indexed and an INFO
+    /// finding when it is not ([`RebuiltAtUtc`]).
+    DependsOnTimeZone,
     /// Requires table rewrite — produce a CRITICAL finding.
     Unsafe,
 }
 
 /// Determine whether changing from `old` to `new` is a safe (binary-coercible)
-/// cast, a cast reported as INFO, or an unsafe rewrite.
+/// cast, a cast whose effect depends on the session's `TimeZone`, or an
+/// unsafe rewrite.
 ///
 /// Safe casts (no finding):
 /// - `varchar(N)` -> `varchar(M)` where M > N
@@ -129,9 +213,9 @@ pub enum CastSafety {
 /// - `numeric(P,S)` -> `numeric(P2,S)` where P2 > P and same scale
 /// - `varbit(N)` -> `varbit(M)` where M > N
 ///
-/// INFO casts:
+/// Depends on the session's `TimeZone`:
 /// - `timestamp` -> `timestamptz`, which rewrites the table or only the
-///   column's indexes, depending on the session's `TimeZone`
+///   indexes on the column
 ///
 /// Everything else: Unsafe.
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
@@ -161,7 +245,7 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
 
     // timestamp -> timestamptz
     if is_timestamp_type(&old_name) && is_timestamptz_type(&new_name) {
-        return CastSafety::Info;
+        return CastSafety::DependsOnTimeZone;
     }
 
     CastSafety::Unsafe
@@ -281,8 +365,8 @@ mod tests {
     #[case::numeric_weird_modifiers_to_numeric_1_1_unsafe("numeric", &[1, 2, 3], "numeric", &[1, 1], CastSafety::Unsafe)]
     #[case::int_to_bigint_unsafe("integer", &[], "bigint", &[], CastSafety::Unsafe)]
     #[case::totally_different_types_unsafe("integer", &[], "text", &[], CastSafety::Unsafe)]
-    #[case::timestamp_to_timestamptz_info("timestamp", &[], "timestamptz", &[], CastSafety::Info)]
-    #[case::timestamp_without_tz_to_timestamptz_info("timestamp without time zone", &[], "timestamp with time zone", &[], CastSafety::Info)]
+    #[case::timestamp_to_timestamptz_depends_on_time_zone("timestamp", &[], "timestamptz", &[], CastSafety::DependsOnTimeZone)]
+    #[case::timestamp_without_tz_to_timestamptz_depends_on_time_zone("timestamp without time zone", &[], "timestamp with time zone", &[], CastSafety::DependsOnTimeZone)]
     #[case::timestamptz_to_timestamp_unsafe("timestamptz", &[], "timestamp", &[], CastSafety::Unsafe)]
     #[case::timestamp_to_text_unsafe("timestamp", &[], "text", &[], CastSafety::Unsafe)]
     #[case::text_to_timestamptz_unsafe("text", &[], "timestamptz", &[], CastSafety::Unsafe)]
@@ -355,23 +439,312 @@ mod tests {
         );
     }
 
+    const EVENTS: &str = "CREATE TABLE events (id bigint NOT NULL, kind int, seen timestamp);";
+    const SEEN_TO_TIMESTAMPTZ: &str = "ALTER TABLE events ALTER COLUMN seen TYPE timestamptz;";
+
+    fn only_finding(findings: Vec<Finding>) -> Finding {
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        findings.into_iter().next().expect("one finding")
+    }
+
+    fn seen_to_timestamptz_with(index_ddl: &str) -> Finding {
+        only_finding(pgm007_findings(
+            &format!("{EVENTS} {index_ddl}"),
+            SEEN_TO_TIMESTAMPTZ,
+        ))
+    }
+
     #[test]
-    fn timestamp_to_timestamptz_message_names_the_time_zone_and_the_index_rebuild() {
-        let findings = pgm007_findings(
-            "CREATE TABLE orders (id bigint, code timestamp);",
-            "ALTER TABLE orders ALTER COLUMN code TYPE timestamptz;",
+    fn timestamp_to_timestamptz_on_an_indexed_column_is_major_and_names_the_index() {
+        let finding = seen_to_timestamptz_with("CREATE INDEX events_seen ON events (seen);");
+
+        assert_eq!(finding.severity, Severity::Major);
+        assert_eq!(
+            finding.message,
+            "Changing column type on existing table 'events' ('seen': timestamp \u{2192} \
+             timestamptz) rebuilds index 'events_seen' under an ACCESS EXCLUSIVE lock, also \
+             when the session's TimeZone is UTC or another name for it, such as GMT. With a \
+             time zone that has rules of its own, such as Europe/Stockholm, PostgreSQL \
+             rewrites the entire table as well."
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_names_every_index_on_the_column_in_catalog_order() {
+        let finding = seen_to_timestamptz_with(
+            "CREATE INDEX events_seen ON events (seen);
+             CREATE INDEX events_kind ON events (kind);
+             CREATE INDEX events_by_day ON events (kind, seen);",
         );
 
-        assert_eq!(findings.len(), 1, "got {findings:?}");
-        assert_eq!(findings[0].severity, Severity::Info);
+        assert_eq!(finding.severity, Severity::Major);
+        assert!(
+            finding.message.contains(
+                ") rebuilds indexes 'events_seen', 'events_by_day' under an ACCESS EXCLUSIVE lock"
+            ),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_cuts_a_long_list_of_indexes() {
+        let twelve_indexes: String = (1..=12)
+            .map(|n| format!("CREATE INDEX events_seen_{n} ON events (seen, id);"))
+            .collect();
+
+        let finding = seen_to_timestamptz_with(&twelve_indexes);
+
+        assert!(
+            finding
+                .message
+                .contains("'events_seen_10', and 2 more under an ACCESS EXCLUSIVE lock"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_on_a_column_without_an_index_is_info_and_names_no_index() {
+        let finding = only_finding(pgm007_findings(EVENTS, SEEN_TO_TIMESTAMPTZ));
+
+        assert_eq!(finding.severity, Severity::Info);
         assert_eq!(
-            findings[0].message,
-            "Changing column type on existing table 'orders' ('code': timestamp \u{2192} \
+            finding.message,
+            "Changing column type on existing table 'events' ('seen': timestamp \u{2192} \
              timestamptz) rewrites the entire table under an ACCESS EXCLUSIVE lock unless \
              the session's TimeZone is UTC or another name for it, such as GMT. Then \
-             PostgreSQL keeps the table but still rebuilds every index on the column under \
-             that lock."
+             PostgreSQL rewrites nothing, as the linter knows of no index it would have to \
+             rebuild."
         );
+    }
+
+    #[rstest]
+    #[case::second_key_column("CREATE INDEX i ON events (kind, seen);")]
+    #[case::unique_index("CREATE UNIQUE INDEX i ON events (seen);")]
+    #[case::hash_index("CREATE INDEX i ON events USING hash (seen);")]
+    #[case::brin_index("CREATE INDEX i ON events USING brin (seen);")]
+    #[case::expression_over_the_column("CREATE INDEX i ON events ((seen IS NULL));")]
+    #[case::column_only_in_where("CREATE INDEX i ON events (kind) WHERE seen IS NOT NULL;")]
+    #[case::primary_key("ALTER TABLE events ADD CONSTRAINT i PRIMARY KEY (id, seen);")]
+    #[case::unique_constraint("ALTER TABLE events ADD CONSTRAINT i UNIQUE (seen);")]
+    #[case::exclude_constraint(
+        "ALTER TABLE events ADD CONSTRAINT i EXCLUDE USING btree (seen WITH =);"
+    )]
+    fn timestamp_to_timestamptz_is_major_for_each_kind_of_index_postgres_rebuilds(
+        #[case] index_ddl: &str,
+    ) {
+        let finding = seen_to_timestamptz_with(index_ddl);
+
+        assert_eq!(finding.severity, Severity::Major, "got {}", finding.message);
+        assert!(
+            finding.message.contains(") rebuilds index 'i' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[rstest]
+    #[case::on_another_column("CREATE INDEX i ON events (kind);")]
+    #[case::column_only_in_include("CREATE INDEX i ON events (kind) INCLUDE (seen);")]
+    #[case::unique_constraint_with_the_column_only_in_include(
+        "ALTER TABLE events ADD CONSTRAINT i UNIQUE (kind) INCLUDE (seen);"
+    )]
+    #[case::where_names_a_longer_identifier("CREATE INDEX i ON events (kind) WHERE seen_by > 0;")]
+    #[case::on_another_table(
+        "CREATE TABLE visits (seen timestamp); CREATE INDEX i ON visits (seen);"
+    )]
+    fn timestamp_to_timestamptz_is_info_for_an_index_postgres_keeps(#[case] index_ddl: &str) {
+        let finding = seen_to_timestamptz_with(index_ddl);
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert!(
+            finding.message.contains("PostgreSQL rewrites nothing"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_on_a_partitioned_table_names_the_parents_index() {
+        let finding = only_finding(pgm007_findings(
+            "CREATE TABLE events (id bigint NOT NULL, seen timestamp) PARTITION BY RANGE (id);
+             CREATE TABLE events_p1 PARTITION OF events FOR VALUES FROM (0) TO (100);
+             CREATE INDEX events_seen ON events (seen);",
+            SEEN_TO_TIMESTAMPTZ,
+        ));
+
+        assert_eq!(finding.severity, Severity::Major);
+        assert!(
+            finding
+                .message
+                .contains(") rebuilds index 'events_seen' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    const PARTITIONED_EVENTS: &str = "
+        CREATE TABLE events (id bigint NOT NULL, seen timestamp) PARTITION BY RANGE (id);
+        CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM (0) TO (100)
+            PARTITION BY RANGE (id);
+        CREATE TABLE events_2025_q1 PARTITION OF events_2025 FOR VALUES FROM (0) TO (50);
+        CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM (100) TO (200);";
+
+    #[rstest]
+    #[case::a_partition("CREATE INDEX i ON events_2026 (seen);")]
+    #[case::a_partitioned_partition("CREATE INDEX i ON events_2025 (seen);")]
+    #[case::a_partition_of_a_partition("CREATE INDEX i ON events_2025_q1 (seen);")]
+    #[case::the_parent_on_only_with_nothing_attached("CREATE INDEX i ON ONLY events (seen);")]
+    fn timestamp_to_timestamptz_on_a_partitioned_table_is_major_for_an_index_on(
+        #[case] index_ddl: &str,
+    ) {
+        let finding = only_finding(pgm007_findings(
+            &format!("{PARTITIONED_EVENTS} {index_ddl}"),
+            SEEN_TO_TIMESTAMPTZ,
+        ));
+
+        assert_eq!(finding.severity, Severity::Major, "got {}", finding.message);
+        assert!(
+            finding.message.contains(") rebuilds index 'i' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_names_the_parents_indexes_then_the_partitions_by_table_name() {
+        let finding = only_finding(pgm007_findings(
+            &format!(
+                "{PARTITIONED_EVENTS}
+                 CREATE INDEX on_2026 ON events_2026 (seen);
+                 CREATE INDEX on_2025_q1 ON events_2025_q1 (seen);
+                 CREATE INDEX on_2026_id ON events_2026 (id);
+                 CREATE INDEX on_parent ON events (seen);"
+            ),
+            SEEN_TO_TIMESTAMPTZ,
+        ));
+
+        assert!(
+            finding
+                .message
+                .contains(") rebuilds indexes 'on_parent', 'on_2025_q1', 'on_2026' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_on_a_partition_ignores_the_indexes_of_its_siblings_and_parent() {
+        let finding = only_finding(pgm007_findings(
+            &format!(
+                "{PARTITIONED_EVENTS}
+                 CREATE INDEX on_2026 ON events_2026 (seen);
+                 CREATE INDEX on_parent ON ONLY events (seen);"
+            ),
+            "ALTER TABLE events_2025_q1 ALTER COLUMN seen TYPE timestamptz;",
+        ));
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+    }
+
+    #[rstest]
+    #[case::drop_first("DROP CONSTRAINT events_seen_key, ALTER COLUMN seen TYPE timestamptz")]
+    #[case::drop_last("ALTER COLUMN seen TYPE timestamptz, DROP CONSTRAINT events_seen_key")]
+    fn timestamp_to_timestamptz_ignores_the_index_of_a_constraint_the_statement_drops(
+        #[case] subcommands: &str,
+    ) {
+        let finding = only_finding(pgm007_findings(
+            &format!("{EVENTS} ALTER TABLE events ADD CONSTRAINT events_seen_key UNIQUE (seen);"),
+            &format!("ALTER TABLE events {subcommands};"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_still_names_the_indexes_the_statement_does_not_drop() {
+        let finding = only_finding(pgm007_findings(
+            &format!(
+                "{EVENTS}
+                 ALTER TABLE events ADD CONSTRAINT events_seen_key UNIQUE (seen);
+                 CREATE INDEX events_seen ON events (seen);"
+            ),
+            "ALTER TABLE events DROP CONSTRAINT events_seen_key,
+                 ALTER COLUMN seen TYPE timestamptz;",
+        ));
+
+        assert!(
+            finding
+                .message
+                .contains(") rebuilds index 'events_seen' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[rstest]
+    #[case::add_first(
+        "ADD CONSTRAINT events_seen_key UNIQUE (seen), ALTER COLUMN seen TYPE timestamptz"
+    )]
+    #[case::add_last(
+        "ALTER COLUMN seen TYPE timestamptz, ADD CONSTRAINT events_seen_key UNIQUE (seen)"
+    )]
+    fn timestamp_to_timestamptz_ignores_the_index_of_a_constraint_the_statement_adds(
+        #[case] subcommands: &str,
+    ) {
+        let findings = pgm007_findings(EVENTS, &format!("ALTER TABLE events {subcommands};"));
+        let finding = only_finding(findings);
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_counts_an_index_created_earlier_in_the_same_file() {
+        let finding = only_finding(pgm007_findings(
+            EVENTS,
+            &format!("CREATE INDEX events_seen ON events (seen); {SEEN_TO_TIMESTAMPTZ}"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Major);
+        assert!(
+            finding
+                .message
+                .contains(") rebuilds index 'events_seen' under"),
+            "got {}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_ignores_an_index_dropped_earlier_in_the_same_file() {
+        let finding = only_finding(pgm007_findings(
+            &format!("{EVENTS} CREATE INDEX events_seen ON events (seen);"),
+            &format!("DROP INDEX events_seen; {SEEN_TO_TIMESTAMPTZ}"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_ignores_an_index_created_later_in_the_same_file() {
+        let finding = only_finding(pgm007_findings(
+            EVENTS,
+            &format!("{SEEN_TO_TIMESTAMPTZ} CREATE INDEX events_seen ON events (seen);"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+    }
+
+    #[test]
+    fn timestamp_to_timestamptz_on_a_table_created_in_the_same_change_is_not_reported() {
+        let findings = findings_for_change(
+            RuleId::Pgm007,
+            "",
+            &format!("{EVENTS} CREATE INDEX events_seen ON events (seen); {SEEN_TO_TIMESTAMPTZ}"),
+        );
+
+        assert!(findings.is_empty(), "got {findings:?}");
     }
 
     #[test]
