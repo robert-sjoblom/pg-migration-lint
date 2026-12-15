@@ -73,6 +73,7 @@ And some findings go away:
 - [PGM108](rules#pgm108) (`varchar(n)`) is off by default. Write `enabled = ["PGM108"]` under `[rules]` if you want it.
 - [PGM010](rules#pgm010) only reports a dropped column when other columns of the unique constraint or index are left.
 - [PGM107](rules#pgm107) only reports a single-column `integer` or `smallint` primary key that a sequence or identity fills.
+- [PGM013](rules#pgm013) doesn't report `SET NOT NULL` on a column the migration history has as NOT NULL. PG scans nothing there.
 - Serial, identity and primary key columns count as NOT NULL. A table with no primary key and a unique key made of only those columns moves from [PGM502](rules#pgm502) (Major) to [PGM503](rules#pgm503) (Info).
 - [PGM008](rules#pgm008) and [PGM016](rules#pgm016) don't report a column written `serial2`, `serial4` or `serial8`. 2.x took it for a nullable column with no default.
 - The removed rules in the next section.

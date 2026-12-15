@@ -572,7 +572,7 @@ See also [PGM010](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 
 **Severity**: Critical
 
-Detects `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL`, or PostgreSQL 18's `ALTER TABLE ... ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`, on a pre-existing table. This acquires an ACCESS EXCLUSIVE lock and performs a full table scan to verify no existing rows contain NULL. PostgreSQL 12+ skips the scan when a valid CHECK constraint already proves the column holds no NULLs. The rule stays silent only when such a CHECK is exactly `col IS NOT NULL`.
+Detects `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL`, or PostgreSQL 18's `ALTER TABLE ... ADD [CONSTRAINT name] NOT NULL col` without `NOT VALID`, on a pre-existing table. This acquires an ACCESS EXCLUSIVE lock and performs a full table scan to verify no existing rows contain NULL. PostgreSQL 12+ skips the scan when a valid CHECK constraint already proves the column holds no NULLs. The rule doesn't report the statement when such a CHECK is exactly `col IS NOT NULL`.
 
 **Example** (bad):
 ```sql
@@ -599,9 +599,11 @@ The rule checks each `SET NOT NULL` against the schema as the migration's earlie
 
 The rule recognizes only a CHECK that is exactly `status IS NOT NULL`. It does not recognize a CHECK that combines the test with other conditions, even though PostgreSQL may use it to skip the scan, and still reports the `SET NOT NULL`.
 
+On a column that is already NOT NULL, `SET NOT NULL` scans nothing, so the rule doesn't report it. The rule goes by the migration history: it skips a column the history has as NOT NULL just before the statement. That covers a column declared `NOT NULL`, a primary key column, a `serial` or identity column, and a column an earlier statement set NOT NULL, in an earlier migration or earlier in the same one. When one migration sets a nullable column NOT NULL twice, the first statement gets the finding. After `DROP NOT NULL` the column is nullable again, and the next `SET NOT NULL` is reported. `DROP NOT NULL` on a partitioned table counts for its partitions too.
+
 Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, which is why it has a migration of its own above. `ADD CONSTRAINT ... CHECK` takes an ACCESS EXCLUSIVE lock, with or without `NOT VALID`, and a transaction holds its locks until it ends. When the migration tool runs all three statements in one transaction, the validation scan therefore runs with reads and writes blocked. This rule looks at the `SET NOT NULL` only, so it does not report that.
 
-On a table the migration history never creates, the rule knows none of the table's constraints, so it cannot recognize the CHECK and reports every `SET NOT NULL` there. The finding says that the linter has not seen the table created. When the statement follows the steps above, acknowledge the finding with a suppression comment.
+On a table the migration history never creates, the rule knows none of the table's columns or constraints, so it reports every `SET NOT NULL` there. The finding says that the linter has not seen the table created. When the statement follows the steps above, acknowledge the finding with a suppression comment.
 
 See also [PGM015](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm015).
 

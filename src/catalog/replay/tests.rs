@@ -3708,6 +3708,7 @@ mod generated_names;
 mod implicit_index_names;
 mod inline_primary_key;
 mod name_index_upkeep;
+mod not_null_on_partitioned_parent;
 mod primary_key_not_null;
 mod rename_constraint;
 mod rename_index;
