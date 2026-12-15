@@ -105,4 +105,7 @@ RUN cargo build --tests --features bridge-tests 2>&1
 # -- Layer 5: Run all tests and clippy --
 # Snapshots are already committed in the repo and copied with the project
 # above, so we run in verify mode (no INSTA_UPDATE).
-CMD ["sh", "-c", "cargo test --features bridge-tests && cargo clippy -- -D warnings"]
+# The clippy command is the one the `Run Clippy` step of
+# .github/workflows/ci.yml runs: scripts/tests/test-release-scripts.sh
+# (scenario JP) fails when the two differ.
+CMD ["sh", "-c", "cargo test --features bridge-tests && cargo clippy --all-targets --features bridge-tests,docgen -- -D warnings"]

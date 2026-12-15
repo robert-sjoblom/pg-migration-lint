@@ -77,6 +77,8 @@
 #      here-documents, a syntax or escape directive or bytes outside ASCII;
 #      the repository's bridge/Dockerfile passes, and Dockerfile.test builds
 #      the bridge in the same image.
+#  19. Dockerfile.test ends with the clippy command that the `Run Clippy`
+#      step of ci.yml runs.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -2237,6 +2239,22 @@ assert_exit 0 "exits 0"
 release_bridge_image="$(cat "$SANDBOX/stdout.log")"
 test_bridge_image="$(sed -n 's/^FROM \([^ ]*\) AS bridge-build$/\1/p' "$repo_root/Dockerfile.test")"
 assert_equal "$test_bridge_image" "$release_bridge_image" "Dockerfile.test builds the bridge in the image of the release build"
+
+echo
+echo "Scenario JP: Dockerfile.test ends with the clippy command of the Run Clippy step of ci.yml"
+ci_clippy_command="$(sed -n '/^ *- name: Run Clippy$/{n;s/^ *run: //p}' "$repo_root/.github/workflows/ci.yml")"
+dockerfile_test_clippy_command="$(sed -n 's/^CMD \["sh", "-c", ".* && \(cargo clippy [^"]*\)"\]$/\1/p' "$repo_root/Dockerfile.test")"
+if [[ "$ci_clippy_command" == "cargo clippy "* ]]; then
+  pass "ci.yml has a Run Clippy step that runs cargo clippy"
+else
+  fail "ci.yml has a Run Clippy step that runs cargo clippy (got '$ci_clippy_command')"
+fi
+if [[ "$dockerfile_test_clippy_command" == "cargo clippy "* ]]; then
+  pass "the CMD of Dockerfile.test is in the form this test reads"
+else
+  fail "the CMD of Dockerfile.test is in the form this test reads: CMD [\"sh\", \"-c\", \"<tests> && cargo clippy <arguments>\"] on one line"
+fi
+assert_equal "$dockerfile_test_clippy_command" "$ci_clippy_command" "Dockerfile.test ends with the clippy command of ci.yml"
 
 echo
 if [[ "$failures" -eq 0 ]]; then

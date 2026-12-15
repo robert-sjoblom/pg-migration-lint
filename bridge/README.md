@@ -88,7 +88,7 @@ The Java tests need no local Java either. From the repository root:
 make bridge-verify
 ```
 
-This builds `Dockerfile.test`, then runs every Rust test with `--features bridge-tests` and clippy in the image. The build runs the Java tests. `GoldenFileTest` compares what the bridge prints for a fixture changelog with the committed `src/test/resources/fixtures/*.expected.json`. A difference fails the build. Nothing in the build writes a golden file.
+This builds `Dockerfile.test`, then runs every Rust test with `--features bridge-tests` in the image, and after them the clippy command CI runs: all targets, so test code too, with the `bridge-tests` and `docgen` features. The build runs the Java tests. `GoldenFileTest` compares what the bridge prints for a fixture changelog with the committed `src/test/resources/fixtures/*.expected.json`. A difference fails the build. Nothing in the build writes a golden file.
 
 `full-changelog.expected.json` is the output for `tests/fixtures/repos/liquibase-xml`. After an intended change to the bridge's output or to that fixture repo, regenerate it:
 
