@@ -3,16 +3,16 @@ source: tests/e2e.rs
 expression: stdout
 ---
 PGM001  CRITICAL  enabled   Missing CONCURRENTLY on CREATE INDEX
-PGM002  MAJOR  enabled   Missing CONCURRENTLY on DROP INDEX
+PGM002  MAJOR     enabled   Missing CONCURRENTLY on DROP INDEX
 PGM003  CRITICAL  enabled   CONCURRENTLY inside transaction
 PGM004  CRITICAL  enabled   DETACH PARTITION on existing table without CONCURRENTLY
-PGM005  MAJOR  enabled   ATTACH PARTITION of existing table without pre-validated CHECK
+PGM005  MAJOR     enabled   ATTACH PARTITION of existing table without pre-validated CHECK
 PGM006  CRITICAL  enabled   Volatile default, identity or stored generated column on existing table
 PGM007  CRITICAL  enabled   ALTER COLUMN TYPE on existing table causes table rewrite
 PGM008  CRITICAL  enabled   ADD COLUMN NOT NULL without DEFAULT on existing table
-PGM009  INFO  enabled   DROP COLUMN on existing table
-PGM010  MINOR  enabled   DROP COLUMN silently removes unique constraint
-PGM011  MAJOR  enabled   DROP COLUMN silently removes primary key
+PGM009  INFO      enabled   DROP COLUMN on existing table
+PGM010  MINOR     enabled   DROP COLUMN silently removes unique constraint
+PGM011  MAJOR     enabled   DROP COLUMN silently removes primary key
 PGM013  CRITICAL  enabled   SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock
 PGM014  CRITICAL  enabled   ADD FOREIGN KEY on existing table without NOT VALID
 PGM015  CRITICAL  enabled   ADD CHECK on existing table without NOT VALID
@@ -20,32 +20,32 @@ PGM016  CRITICAL  enabled   ADD PRIMARY KEY on existing table without USING INDE
 PGM017  CRITICAL  enabled   ADD UNIQUE on existing table without USING INDEX
 PGM018  CRITICAL  enabled   CLUSTER on existing table
 PGM019  CRITICAL  enabled   ADD EXCLUDE constraint on existing table
-PGM020  MINOR  enabled   DISABLE TRIGGER on table suppresses FK enforcement
+PGM020  MINOR     enabled   DISABLE TRIGGER on table suppresses FK enforcement
 PGM021  CRITICAL  enabled   VACUUM FULL on existing table
 PGM022  CRITICAL  enabled   Missing CONCURRENTLY on REINDEX
-PGM024  MAJOR  enabled   DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table
-PGM101  MINOR  enabled   Column uses timestamp without time zone
-PGM102  MINOR  enabled   Column uses timestamp or timestamptz with precision 0
-PGM103  MINOR  enabled   Column uses char(n) type
-PGM104  MINOR  enabled   Column uses the money type
-PGM105  INFO  enabled   Column uses serial/bigserial instead of identity column
-PGM106  MINOR  enabled   Column uses json type instead of jsonb
-PGM107  MAJOR  enabled   Primary key column uses integer or smallint instead of bigint
-PGM108  INFO  disabled  Column uses varchar(n) instead of text
-PGM109  MINOR  enabled   Column uses floating-point type instead of numeric
-PGM201  MINOR  enabled   DROP TABLE on existing table
-PGM203  MINOR  enabled   TRUNCATE TABLE on existing table
+PGM024  MAJOR     enabled   DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table
+PGM101  MINOR     enabled   Column uses timestamp without time zone
+PGM102  MINOR     enabled   Column uses timestamp or timestamptz with precision 0
+PGM103  MINOR     enabled   Column uses char(n) type
+PGM104  MINOR     enabled   Column uses the money type
+PGM105  INFO      enabled   Column uses serial/bigserial instead of identity column
+PGM106  MINOR     enabled   Column uses json type instead of jsonb
+PGM107  MAJOR     enabled   Primary key column uses integer or smallint instead of bigint
+PGM108  INFO      disabled  Column uses varchar(n) instead of text
+PGM109  MINOR     enabled   Column uses floating-point type instead of numeric
+PGM201  MINOR     enabled   DROP TABLE on existing table
+PGM203  MINOR     enabled   TRUNCATE TABLE on existing table
 PGM205  CRITICAL  enabled   DROP SCHEMA CASCADE
-PGM302  MINOR  enabled   UPDATE or DELETE on existing table in migration
-PGM401  MINOR  disabled  Missing IF EXISTS on DROP TABLE / DROP INDEX
-PGM402  MINOR  disabled  Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
-PGM403  MINOR  disabled  CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op
-PGM501  MAJOR  enabled   Foreign key without covering index on referencing columns
-PGM502  MAJOR  enabled   Table without primary key
-PGM503  INFO  enabled   UNIQUE NOT NULL used instead of PRIMARY KEY
-PGM504  MAJOR  enabled   RENAME TABLE on existing table
-PGM505  MAJOR  enabled   RENAME COLUMN on existing table
-PGM506  INFO  enabled   CREATE UNLOGGED TABLE
-PGM508  MINOR  enabled   Duplicate or redundant index detected (prefix of another index)
-PGM509  INFO  enabled   Mixed-case identifier or reserved word requires double-quoting
+PGM302  MINOR     enabled   UPDATE or DELETE on existing table in migration
+PGM401  MINOR     disabled  Missing IF EXISTS on DROP TABLE / DROP INDEX
+PGM402  MINOR     disabled  Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX
+PGM403  MINOR     disabled  CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op
+PGM501  MAJOR     enabled   Foreign key without covering index on referencing columns
+PGM502  MAJOR     enabled   Table without primary key
+PGM503  INFO      enabled   UNIQUE NOT NULL used instead of PRIMARY KEY
+PGM504  MAJOR     enabled   RENAME TABLE on existing table
+PGM505  MAJOR     enabled   RENAME COLUMN on existing table
+PGM506  INFO      enabled   CREATE UNLOGGED TABLE
+PGM508  MINOR     enabled   Duplicate or redundant index detected (prefix of another index)
+PGM509  INFO      enabled   Mixed-case identifier or reserved word requires double-quoting
 PGM902  CRITICAL  enabled   Statement fails to parse
