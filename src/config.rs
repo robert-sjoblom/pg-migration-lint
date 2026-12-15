@@ -432,21 +432,29 @@ pub struct OutputConfig {
 }
 
 impl OutputConfig {
-    /// The report formats that `formats` names, in the order written.
+    /// The report formats that `formats` names, each once, in the order
+    /// first written.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Validation`] naming the first entry that is not
-    /// a format.
+    /// Returns [`ConfigError::Validation`] for an empty list, and naming the
+    /// first entry that is not a format.
     pub fn report_formats(&self) -> Result<Vec<OutputFormat>, ConfigError> {
-        self.formats
-            .iter()
-            .map(|name| {
-                OutputFormat::parse(name).map_err(|unknown| {
-                    ConfigError::Validation(unknown.message("in output.formats"))
-                })
-            })
-            .collect()
+        if self.formats.is_empty() {
+            return Err(ConfigError::Validation(format!(
+                "output.formats is empty. List at least one format. Valid values: {}",
+                OutputFormat::valid_names()
+            )));
+        }
+        let mut formats = Vec::with_capacity(self.formats.len());
+        for name in &self.formats {
+            let format = OutputFormat::parse(name)
+                .map_err(|unknown| ConfigError::Validation(unknown.message("in output.formats")))?;
+            if !formats.contains(&format) {
+                formats.push(format);
+            }
+        }
+        Ok(formats)
     }
 }
 
@@ -1177,8 +1185,9 @@ const SECTION_OUTPUT: &str = "\
   formats = [\"text\"]
     Output formats to produce. \"text\" prints the findings on stdout.
     \"sarif\" writes findings.sarif to dir. With the default no report
-    file is written. Names are read in any letter case. An unknown name
-    is a config error.
+    file is written. Names are read in any letter case. A name listed
+    more than once counts once. An unknown name is a config error, and
+    so is an empty list.
     Type: list of strings
     Values: \"sarif\", \"text\"
     Default: [\"text\"]
@@ -2129,6 +2138,60 @@ mod tests {
     #[test]
     fn an_unknown_config_output_format_is_a_validation_error_naming_it() {
         let error = parse_and_validate("[output]\nformats = [\"sarif\", \"junit\"]").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: unknown output format 'junit' in output.formats. \
+             Valid values: sarif, text"
+        );
+    }
+
+    #[test]
+    fn an_empty_config_output_formats_list_is_a_validation_error_naming_the_formats() {
+        let error = parse_and_validate("[output]\nformats = []").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: output.formats is empty. List at least one format. \
+             Valid values: sarif, text"
+        );
+    }
+
+    #[test]
+    fn a_config_without_output_formats_keeps_the_default_format() {
+        let config = parse_and_validate("[output]\ndir = \"reports\"").unwrap();
+        assert_eq!(
+            config.output.report_formats().unwrap(),
+            [OutputFormat::Text]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::the_same_name_twice(&["text", "text"], &[OutputFormat::Text])]
+    #[case::in_another_letter_case(&["sarif", "SARIF", "Sarif"], &[OutputFormat::Sarif])]
+    #[case::keeping_the_order_first_written(
+        &["text", "sarif", "TEXT", "sarif"],
+        &[OutputFormat::Text, OutputFormat::Sarif]
+    )]
+    #[case::sarif_first(
+        &["SARIF", "text", "sarif", "Text"],
+        &[OutputFormat::Sarif, OutputFormat::Text]
+    )]
+    #[case::a_name_repeated_after_another_keeps_its_first_position(
+        &["text", "sarif", "TEXT"],
+        &[OutputFormat::Text, OutputFormat::Sarif]
+    )]
+    fn a_repeated_config_output_format_counts_once(
+        #[case] written: &[&str],
+        #[case] formats: &[OutputFormat],
+    ) {
+        let toml = format!("[output]\nformats = {written:?}");
+        let config = parse_and_validate(&toml).unwrap();
+        assert_eq!(config.output.report_formats().unwrap(), formats);
+    }
+
+    #[test]
+    fn an_unknown_name_after_a_repeated_config_output_format_is_still_a_validation_error() {
+        let error =
+            parse_and_validate("[output]\nformats = [\"text\", \"text\", \"junit\"]").unwrap_err();
         assert_eq!(
             error.to_string(),
             "Invalid configuration: unknown output format 'junit' in output.formats. \

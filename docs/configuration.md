@@ -129,9 +129,11 @@ So leave `bridge_jar_path` out when you use `bridge: true` on the action. The br
 
 `"sarif"` writes `findings.sarif` to `dir` and prints `pg-migration-lint: wrote <path>` on stderr.
 
-`--format` on the command line wins over the key. It takes one format. To get both in one run, write `formats = ["sarif", "text"]`.
+A name you list twice counts once, also when the letter case differs. An empty list, `formats = []`, is a config error (exit 2). Leave the key out to get the default.
 
-The `github-review` subcommand, which the GitHub Action runs, doesn't use `formats`. It always writes the SARIF report to `dir` and prints no text report.
+`--format` on the command line wins over the key. It takes one format. To get both in one run, write `formats = ["sarif", "text"]`. `--format` doesn't rescue an empty list in the config file. That's still an error.
+
+The `github-review` subcommand, which the GitHub Action runs, doesn't use `formats`. It always writes the SARIF report to `dir` and prints no text report. A `formats` line that's a config error still stops it with exit 2.
 
 Names, file names and SQL from your migrations are printed as text. A control character is written as its escape sequence, like `\u{1b}` for an escape character. So a migration can't recolour or hide lines in a terminal or a CI log, and it can't write a GitHub Actions workflow command like `::error::`.
 

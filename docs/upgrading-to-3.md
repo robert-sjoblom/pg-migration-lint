@@ -21,6 +21,7 @@ Then go through the sections in order. Section 1 is what stops a run with exit 2
 | `[liquibase] strategy = "auto"` or `"update-sql"` | Delete the line. |
 | `[liquibase] binary_path`, `properties_file` | Delete the line. |
 | `formats = ["sonarqube"]`, `--format sonarqube` | Use `sarif` or `text`. SonarQube output is gone. |
+| `formats = []` | List a format, or delete the line to get the default. Without `--format`, 2.x ran and reported nothing. |
 | `fail_on = "blocker"`, `--fail-on blocker`, `fail-on: blocker` on the Action | Write `none`. No finding ever had that severity. |
 | No `formats` line, and a later step reads `findings.sarif` | Write `formats = ["sarif"]` or pass `--format sarif`. The default is text on stdout and no file. |
 | A SARIF report with `[output] dir` outside the project, or reached through a symbolic link | Use a directory inside the project. Copy the report from there in a later step. |

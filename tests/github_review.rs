@@ -835,6 +835,30 @@ async fn the_exit_code_follows_the_fail_on_flag_and_then_the_config_file(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_empty_output_formats_list_exits_2_naming_the_formats_and_writes_nothing_to_the_pull_request()
+ {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    checkout.write(
+        "pg-migration-lint.toml",
+        "[migrations]\npaths = [\"db/migrations\"]\n\n[output]\nformats = []\ndir = \"reports\"\n",
+    );
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    run.assert_exit_code(2);
+    assert_eq!(
+        run.stderr,
+        "Error: Failed to load configuration from pg-migration-lint.toml: Invalid configuration: \
+         output.formats is empty. List at least one format. Valid values: sarif, text\n"
+    );
+    assert_eq!(run.writes(), Vec::<String>::new());
+    assert_eq!(run.github_output, "");
+    assert_eq!(run.stdout, "");
+    assert!(!checkout.repository().join("reports").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_config_flag_names_the_config_file_the_run_lints_with() {
     let checkout = Checkout::with_an_index_created_without_concurrently();
     checkout.write(
