@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use pg_migration_lint::{Finding, FindingLocation, RuleId};
 
-use crate::paths::{lexically_normalized, without_curdir_components};
+use crate::paths::{RunDirectories, lexically_normalized, without_curdir_components};
 
 use super::files::LineRange;
 
@@ -71,38 +71,25 @@ pub struct PathNormalizer {
 }
 
 impl PathNormalizer {
-    /// Builds a normalizer from the process environment: the working
-    /// directory from [`std::env::current_dir`], and the repository root
-    /// from `$GITHUB_WORKSPACE` (set by the GitHub Actions runner), falling
-    /// back to the working directory when that variable is absent -- which
-    /// is the correct answer outside Actions, and also whenever the action
-    /// runs with its default `working-directory: .`.
-    ///
-    /// Both are canonicalized when possible so a symlinked workspace can't
-    /// make the two bases disagree about the same real directory; a
-    /// canonicalization failure just leaves the path as given.
-    pub fn from_env() -> Self {
-        Self::from_env_values(
-            std::env::current_dir().ok(),
-            std::env::var("GITHUB_WORKSPACE").ok(),
-        )
-    }
-
-    /// [`Self::from_env`]'s logic with the two environment reads passed in
-    /// as plain parameters, so tests can exercise both branches without
-    /// mutating process-global state.
-    fn from_env_values(current_dir: Option<PathBuf>, github_workspace: Option<String>) -> Self {
-        let working_dir = current_dir.unwrap_or_else(|| PathBuf::from("."));
-        let repo_root = github_workspace
-            .map(PathBuf::from)
-            .unwrap_or_else(|| working_dir.clone());
-
-        Self::new(&repo_root, &working_dir)
+    /// Builds a normalizer for the directories of a run. A run that found
+    /// no repository root takes its working directory for it, which is the
+    /// correct answer for a run that starts at the root of a source tree
+    /// without `.git`.
+    pub fn of(directories: &RunDirectories) -> Self {
+        let working_dir = directories.working_dir();
+        Self {
+            repo_root: directories
+                .repository_root()
+                .unwrap_or(working_dir)
+                .to_path_buf(),
+            working_dir: working_dir.to_path_buf(),
+        }
     }
 
     /// Builds a normalizer with explicit bases, canonicalizing each when
     /// possible. Tests construct this directly rather than mutating
     /// process-global environment state.
+    #[cfg(test)]
     pub fn new(repo_root: &Path, working_dir: &Path) -> Self {
         Self {
             repo_root: canonicalize_or_keep(repo_root),

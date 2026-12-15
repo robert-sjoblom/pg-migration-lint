@@ -589,9 +589,21 @@ OPTIONS:
   -h, --help                       Print help
 ```
 
-A run edits and deletes only the pull request comments of its own scope, so several runs can lint one pull request. The repository root is `$GITHUB_WORKSPACE`, or the working directory when that is not set. On a CI system that does not set it, every run without `--config` that starts in the directory it lints therefore has the scope `.`, so give each of several runs on one pull request a `--comment-scope` of its own. An explicit scope is taken as written, at most 200 bytes in the form a marker holds; a longer one is an error (exit 2).
+A run edits and deletes only the pull request comments of its own scope, so several runs can lint one pull request. The scope is relative to the repository root. `github-review` takes the nearest directory with `.git`, at or above the working directory and inside `$GITHUB_WORKSPACE`, that holds every file of the pull request. A submodule that the pull request adds is never the root. With no `.git` there it takes the highest directory that holds a file of the pull request, if that directory holds them all. Otherwise the root is the nearest `.git`, then `$GITHUB_WORKSPACE`. With neither there's no repository root, and the scope is relative to the working directory. A working directory inside a submodule or a nested clone is taken for the root when it holds every file of the pull request, so don't run a job there, or give it a `--comment-scope`. In a source tree without `.git` on a CI system that doesn't set the variable, every run without `--config` that starts in the directory it lints has the scope `.`, so give each of several runs on one pull request a `--comment-scope` of its own. An explicit scope is taken as written, at most 200 bytes in the form a marker holds; a longer one is an error (exit 2).
 
-When `--changed-files` is omitted, all migration files are linted. A changed file that matches no migration is not linted; when it is a `.sql` file under `migrations.paths` (and not a down migration), or with Liquibase a changelog with changesets under the master changelog's directory, a `Warning: changed file '...'` line on stderr says so, and the GitHub Action also annotates the file with it. Other files, such as a README or source code, get no warning, and the exit code is not affected. The Action gives no warning for a file that the pull request deletes.
+When `--changed-files` is omitted, all migration files are linted.
+
+`--changed-files` picks a migration by its full path. With the working directory `services/a`, `services/b/db/migrations/V002__index.sql` doesn't pick `db/migrations/V002__index.sql`.
+
+- An absolute path is used as written.
+- A relative path is tried from the working directory and from the repository root, so `git diff --name-only` output works in a subdirectory.
+- A path that starts with `./` or `../` is tried from the working directory only.
+
+The repository root is the nearest directory at or above the working directory with `.git`. The search stops at `$GITHUB_WORKSPACE`, and that's the root when there's no `.git`. With no `.git` and no `$GITHUB_WORKSPACE` there's no repository root. Paths are tried from the working directory only. Use `git diff --name-only --relative` or absolute paths.
+
+If a relative path is a file from both directories, each one that's a loaded migration is linted and a warning says how to pick one. If only one of the two exists, that one is linted. `github-review` tries the pull request's paths from the repository root only. With no repository root it lints none of them.
+
+A changed file that matches no migration isn't linted. If no file is at its path and the path ends like a migration's path, a warning on stderr names that migration and says what to write. Only the first 5 such files get a line, and one more line counts the rest. A changed file that is a `.sql` file under `migrations.paths` (and not a down migration), or with Liquibase a changelog with changesets under the master changelog's directory, gets a `Warning: changed file '...'` line on stderr, and the GitHub Action also annotates the file with it. Other files, such as a README or source code, get no warning, and the exit code is not affected. The Action gives no warning for a file that the pull request deletes.
 
 Without `--format` and without `[output] formats` in the config file, the findings are printed on stdout as text and no report file is written. `--format sarif`, or `"sarif"` in `[output] formats`, writes `findings.sarif` to `[output] dir` and prints `pg-migration-lint: wrote <path>` on stderr. The counts (`linted N of M migration file(s)`, `N finding(s)`) and all warnings go to stderr, so stdout holds nothing but the findings.
 

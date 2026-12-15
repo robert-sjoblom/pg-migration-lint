@@ -31,7 +31,8 @@ mod changed_files;
 mod github;
 mod paths;
 
-use changed_files::UnmatchedChangedFile;
+use changed_files::{ChangedFiles, UnmatchedChangedFile};
+use paths::RunDirectories;
 use pg_migration_lint::config::{
     FailOn, HOW_TO_GET_THE_BRIDGE_JAR, MIGRATION_STRATEGIES, OutputFormat, unknown_value_message,
 };
@@ -273,8 +274,9 @@ fn run(args: Args) -> Result<bool> {
             .map_err(|error| report_failure(error, "Failed to check the report directory"))?;
     }
 
-    // Parse changed files
-    let changed_files = parse_changed_files(&args)?;
+    let directories = RunDirectories::from_env();
+    let changed_files =
+        ChangedFiles::given_on_the_command_line(&parse_changed_files(&args)?, &directories);
 
     // --- Step 1: Load migration files ---
     let history = load_migrations(&config)?;
@@ -284,14 +286,10 @@ fn run(args: Args) -> Result<bool> {
     // An empty set in selective mode means "lint nothing, but still write the
     // reports asked for" so that CI consumers always find the expected report file.
     let selective_mode = args.changed_files.is_some() || args.changed_files_from.is_some();
-    let changed_files_arg: Option<&[PathBuf]> = if selective_mode {
-        Some(&changed_files)
-    } else {
-        None
-    };
+    let changed_files_arg = selective_mode.then_some(&changed_files);
 
-    let mut all_findings = lint_history(history, &config, changed_files_arg);
-    normalize_report_paths(&mut all_findings, &config);
+    let mut all_findings = lint_history(history, &config, &directories, changed_files_arg);
+    normalize_report_paths(&mut all_findings, &config, &directories);
 
     for format in formats {
         let reporter: Box<dyn Reporter> = match format {
@@ -376,10 +374,16 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
 /// see [`group_repeated_findings`]), and warns about single-file changelogs
 /// that look suspiciously large. Prints [`LintedFiles::summary`] to stderr.
 ///
+/// A unit is in `changed_files` when an entry names the very file it was
+/// loaded from ([`ChangedFiles`]), never a file whose path only ends alike.
+/// `directories` are those `changed_files` was resolved with; a unit's
+/// relative file is taken from their working directory.
 /// A down migration file has no unit in `history`, as the loader leaves it
 /// out, so one named in `changed_files` matches nothing and is not linted.
 /// A changed file that matches no unit and plausibly is a migration gets a
-/// warning on stderr ([`changed_files::unmatched_changed_file`]).
+/// warning on stderr ([`changed_files::unmatched_changed_file`],
+/// [`ChangedFiles::entry_that_ends_like_a_migration`]), and so does one that
+/// names two files.
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix` -- every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
@@ -393,9 +397,10 @@ fn output_formats(format_arg: Option<&str>, config: &Config) -> Result<Vec<Outpu
 fn lint_history(
     history: MigrationHistory,
     config: &Config,
-    changed_files: Option<&[PathBuf]>,
+    directories: &RunDirectories,
+    changed_files: Option<&ChangedFiles>,
 ) -> Vec<Finding> {
-    lint_history_listing_unmatched_files(history, config, changed_files).0
+    lint_history_listing_unmatched_files(history, config, directories, changed_files).0
 }
 
 /// [`lint_history`], which also returns the changed files it warned about on
@@ -405,9 +410,10 @@ fn lint_history(
 fn lint_history_listing_unmatched_files(
     history: MigrationHistory,
     config: &Config,
-    changed_files: Option<&[PathBuf]>,
+    directories: &RunDirectories,
+    changed_files: Option<&ChangedFiles>,
 ) -> (Vec<Finding>, Vec<UnmatchedChangedFile>) {
-    let run = lint_history_counting_files(history, config, changed_files);
+    let run = lint_history_counting_files(history, config, directories, changed_files);
     stderr_line!("{}", run.linted_files.summary());
     (run.findings, run.unmatched_changed_files)
 }
@@ -425,31 +431,12 @@ struct LintRun {
 fn lint_history_counting_files(
     history: MigrationHistory,
     config: &Config,
-    changed_files: Option<&[PathBuf]>,
+    directories: &RunDirectories,
+    changed_files: Option<&ChangedFiles>,
 ) -> LintRun {
     let units = normalize::resolve_units(history.units, &config.migrations.default_schema);
 
-    // Build changed files set for O(1) lookup. Canonicalize paths where
-    // possible for reliable matching, and strip any leading `./` -- a
-    // canonicalization failure (the common case for `github-review`, whose
-    // changed-files list is repo-root-relative while the process's CWD may
-    // be a `working-directory`-selected subdirectory) leaves the raw path
-    // in place, and a raw path can itself be `./`-prefixed. Without this,
-    // `Path`'s `Eq`/`ends_with` (both used below) treat that leading `./`
-    // as a real, significant component and silently refuse to match an
-    // otherwise-identical path -- see `paths::without_curdir_components`.
-    let comparable_changed_file = |p: &PathBuf| {
-        paths::without_curdir_components(&std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-    };
-    let changed_files_set: HashSet<PathBuf> = changed_files
-        .unwrap_or(&[])
-        .iter()
-        .map(comparable_changed_file)
-        .collect();
-    let mut matched_changed_files: HashSet<&PathBuf> = HashSet::new();
-
     let lint_all = changed_files.is_none();
-    let working_dir = std::env::current_dir().ok();
     let project_files = config.project_files().unwrap_or_else(|error| {
         stderr_line!("Warning: {error}; no suppression comment is read");
         ProjectFiles::none()
@@ -467,42 +454,21 @@ fn lint_history_counting_files(
     let mut changed_units_per_file: HashMap<PathBuf, usize> = HashMap::new();
     let migration_files: HashSet<&PathBuf> = units.iter().map(|unit| &unit.source_file).collect();
 
-    // Normalize both the canonicalized and raw forms of a unit's file the
-    // same way `changed_files_set` was built above -- a leading `./` (e.g.
-    // from the default bare-filename config lookup) must never be the reason
-    // a real match is missed, in either the exact-match or suffix-match
-    // branches.
-    //
     // A unit whose SQL is in a file of its own (a Liquibase `sqlFile`) is
     // changed when that file is, and when the changelog that names it is: a
     // new changeset may run a file that was there before.
-    let changed_files_matching = |unit: &MigrationUnit| -> Vec<&PathBuf> {
-        std::iter::once(&unit.source_file)
-            .chain(&unit.changelog_file)
-            .flat_map(|file_of_unit| {
-                let canonical = paths::without_curdir_components(
-                    &std::fs::canonicalize(file_of_unit).unwrap_or_else(|_| file_of_unit.clone()),
-                );
-                let raw = paths::without_curdir_components(file_of_unit);
-                changed_files_set.iter().filter(move |cf| {
-                    **cf == canonical
-                        || **cf == raw
-                        // Only allow suffix matching when the shorter path includes a directory
-                        // component, to prevent bare filenames from matching across directories.
-                        || (cf.ends_with(&raw) && raw.components().count() > 1)
-                        || (raw.ends_with(cf) && cf.components().count() > 1)
-                })
-            })
-            .collect()
-    };
+    let mut changed_file_matches = changed_files.map(|changed| changed.matches(directories));
     let units_in_a_changed_file: Vec<bool> = units
         .iter()
-        .map(|unit| {
-            lint_all || {
-                let matching_changed_files = changed_files_matching(unit);
-                let is_changed = !matching_changed_files.is_empty();
-                matched_changed_files.extend(matching_changed_files);
-                is_changed
+        .map(|unit| match &mut changed_file_matches {
+            None => true,
+            Some(matches) => {
+                let source_file_is_changed = matches.record_entries_naming(&unit.source_file);
+                let changelog_is_changed = unit
+                    .changelog_file
+                    .as_deref()
+                    .is_some_and(|changelog| matches.record_entries_naming(changelog));
+                source_file_is_changed || changelog_is_changed
             }
         })
         .collect();
@@ -548,7 +514,7 @@ fn lint_history_counting_files(
             // Not a changed file -- just replay to build catalog
             let displayed_file = paths::report_path(
                 &unit.source_file,
-                working_dir.as_deref(),
+                Some(directories.working_dir()),
                 config.output.strip_prefix.as_deref(),
             );
             if let Some(warning) = unit.parse_failure_warning(&displayed_file) {
@@ -558,21 +524,41 @@ fn lint_history_counting_files(
         }
     }
 
-    let mut seen_unmatched_files: HashSet<PathBuf> = HashSet::new();
     let mut unmatched_changed_files: Vec<UnmatchedChangedFile> = Vec::new();
-    for changed_file in changed_files.unwrap_or(&[]) {
-        let comparable = comparable_changed_file(changed_file);
-        if !matched_changed_files.contains(&comparable)
-            && seen_unmatched_files.insert(comparable)
-            && let Some(unmatched) = changed_files::unmatched_changed_file(
-                changed_file,
+    if let (Some(changed_files), Some(matches)) = (changed_files, &changed_file_matches) {
+        for warning in matches.ambiguity_warnings() {
+            stderr_line!("{warning}");
+        }
+        let mut entries_that_end_like_a_migration = 0;
+        for entry in matches.unmatched_entries() {
+            let under_the_migrations = changed_files::unmatched_changed_file(
+                entry,
                 &config.migrations,
                 &config.liquibase.search_paths,
                 &project_files,
-            )
+            );
+            if let Some(unmatched) = under_the_migrations {
+                stderr_line!("{}", unmatched.stderr_warning());
+                unmatched_changed_files.push(unmatched);
+                continue;
+            }
+            let ends_like_a_migration = changed_files.entry_that_ends_like_a_migration(
+                entry,
+                units.iter().map(|unit| &unit.source_file),
+                directories,
+            );
+            if let Some(unmatched) = ends_like_a_migration {
+                entries_that_end_like_a_migration += 1;
+                if entries_that_end_like_a_migration <= MAX_WARNINGS_OF_ENTRIES_NAMING_NO_FILE {
+                    stderr_line!("{}", unmatched.stderr_warning());
+                }
+                unmatched_changed_files.push(unmatched);
+            }
+        }
+        if let Some(warning) =
+            warning_of_more_entries_naming_no_file(entries_that_end_like_a_migration)
         {
-            stderr_line!("{}", unmatched.stderr_warning());
-            unmatched_changed_files.push(unmatched);
+            stderr_line!("{warning}");
         }
     }
 
@@ -649,6 +635,26 @@ impl LintedFiles {
     }
 }
 
+/// How many changed files that name no file and end like a migration's path
+/// get a warning line of their own
+/// ([`ChangedFiles::entry_that_ends_like_a_migration`]). A list written
+/// against the wrong directory has every entry warned about, and the list
+/// may be a pull request's.
+const MAX_WARNINGS_OF_ENTRIES_NAMING_NO_FILE: usize = 5;
+
+/// The line that stands for the warnings beyond
+/// [`MAX_WARNINGS_OF_ENTRIES_NAMING_NO_FILE`], or `None` when every one of
+/// the `entries` got its own.
+fn warning_of_more_entries_naming_no_file(entries: usize) -> Option<String> {
+    let more = entries.checked_sub(MAX_WARNINGS_OF_ENTRIES_NAMING_NO_FILE)?;
+    (more > 0).then(|| {
+        format!(
+            "Warning: {more} more changed file(s) match no migration in the same way and \
+             were not linted."
+        )
+    })
+}
+
 /// Rewrites every finding's `file` to the path the reports name it by
 /// ([`paths::report_path`]): relative to the working directory, without a
 /// leading `./`, and with `config.output.strip_prefix` (if configured)
@@ -660,12 +666,11 @@ impl LintedFiles {
 /// `github::run` in particular must call this only after matching findings
 /// against its `hunks` map and posting PR comments: both need the path as
 /// `lint_history` returned it.
-fn normalize_report_paths(findings: &mut [Finding], config: &Config) {
-    let working_dir = std::env::current_dir().ok();
+fn normalize_report_paths(findings: &mut [Finding], config: &Config, directories: &RunDirectories) {
     for finding in findings {
         finding.file = paths::report_path(
             &finding.file,
-            working_dir.as_deref(),
+            Some(directories.working_dir()),
             config.output.strip_prefix.as_deref(),
         );
     }
@@ -1061,10 +1066,15 @@ mod repeated_findings_tests {
     }
 
     fn timestamp_findings(history: MigrationHistory) -> Vec<Finding> {
-        lint_history(history, &Config::default(), None)
-            .into_iter()
-            .filter(|f| f.rule_id == RuleId::Pgm101)
-            .collect()
+        lint_history(
+            history,
+            &Config::default(),
+            &RunDirectories::from_env(),
+            None,
+        )
+        .into_iter()
+        .filter(|f| f.rule_id == RuleId::Pgm101)
+        .collect()
     }
 
     #[test]
@@ -1138,9 +1148,15 @@ mod repeated_findings_tests {
                 },
             ],
         };
-        let changed_files = [PathBuf::from("V002.sql")];
+        let changed_files =
+            ChangedFiles::given_in_the_service_directory_of_a_checkout(&["V002.sql"]);
 
-        let findings = lint_history(history, &Config::default(), Some(&changed_files));
+        let findings = lint_history(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
 
         let row_changes: Vec<&Finding> = findings
             .iter()
@@ -1209,7 +1225,10 @@ COMMIT;
         config.migrations.paths = vec![migrations.path().to_path_buf()];
         let history = load_migrations(&config).expect("migrations should load");
 
-        lint_history(history, &config, Some(&[changed_file]))
+        let directories = RunDirectories::from_env();
+        let changed_files = ChangedFiles::given_on_the_command_line(&[changed_file], &directories);
+
+        lint_history(history, &config, &directories, Some(&changed_files))
             .iter()
             .filter(|finding| finding.rule_id == RuleId::Pgm024)
             .map(|finding| (finding.start_line, finding.severity))
@@ -1287,7 +1306,7 @@ mod liquibase_changelog_tests {
         let mut config = Config::default();
         config.migrations.strategy = "liquibase".to_string();
         config.migrations.paths = vec![dir.path().join("changelog.xml")];
-        lint_history(history, &config, None)
+        lint_history(history, &config, &RunDirectories::from_env(), None)
     }
 
     #[test]
@@ -1523,7 +1542,7 @@ mod strip_prefix_hunk_routing_tests {
     /// history, since the check runs directly against the statement's own
     /// columns (see `column_type_check::check_column_types`), not against
     /// pre-existing catalog state.
-    fn history_with_a_finding(source_file: &str) -> MigrationHistory {
+    pub(super) fn history_with_a_finding(source_file: &str) -> MigrationHistory {
         let create_table = CreateTable {
             name: QualifiedName::unqualified("events"),
             columns: vec![ColumnDef {
@@ -1559,7 +1578,7 @@ mod strip_prefix_hunk_routing_tests {
         }
     }
 
-    fn history_of_units_from(source_files: &[&str]) -> MigrationHistory {
+    pub(super) fn history_of_units_from(source_files: &[&str]) -> MigrationHistory {
         MigrationHistory {
             units: source_files
                 .iter()
@@ -1568,7 +1587,7 @@ mod strip_prefix_hunk_routing_tests {
         }
     }
 
-    fn files_with_a_timestamp_finding(findings: &[Finding]) -> Vec<&str> {
+    pub(super) fn files_with_a_timestamp_finding(findings: &[Finding]) -> Vec<&str> {
         let mut files: Vec<&str> = findings
             .iter()
             .filter(|finding| finding.rule_id == RuleId::Pgm101)
@@ -1576,27 +1595,6 @@ mod strip_prefix_hunk_routing_tests {
             .collect();
         files.sort_unstable();
         files
-    }
-
-    #[test]
-    fn one_changed_entry_that_is_the_suffix_of_several_migration_files_lints_each_of_them() {
-        let history = history_of_units_from(&[
-            "services/a/db/changelog/orders.xml",
-            "services/b/db/changelog/orders.xml",
-            "services/b/db/changelog/customers.xml",
-        ]);
-        let changed_files = vec![PathBuf::from("db/changelog/orders.xml")];
-
-        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
-
-        assert_eq!(
-            files_with_a_timestamp_finding(&run.findings),
-            [
-                "services/a/db/changelog/orders.xml",
-                "services/b/db/changelog/orders.xml"
-            ]
-        );
-        assert_eq!(run.unmatched_changed_files, []);
     }
 
     fn history_of_a_sql_file_named_by_a_changelog() -> MigrationHistory {
@@ -1609,15 +1607,16 @@ mod strip_prefix_hunk_routing_tests {
     #[rstest::rstest]
     #[case::the_sql_file("db/changelog/sql/events.sql")]
     #[case::the_changelog_that_names_it("db/changelog/002-events.xml")]
-    #[case::the_changelog_from_a_directory_above("repo/db/changelog/002-events.xml")]
+    #[case::the_changelog_from_the_repository_root("service/db/changelog/002-events.xml")]
     fn a_unit_of_a_sql_file_is_linted_when_that_file_or_its_changelog_is_changed(
         #[case] changed: &str,
     ) {
-        let changed_files = vec![PathBuf::from(changed)];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[changed]);
 
         let run = lint_history_counting_files(
             history_of_a_sql_file_named_by_a_changelog(),
             &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
             Some(&changed_files),
         );
 
@@ -1637,11 +1636,14 @@ mod strip_prefix_hunk_routing_tests {
 
     #[test]
     fn a_unit_of_a_sql_file_is_not_linted_when_another_changelog_is_changed() {
-        let changed_files = vec![PathBuf::from("db/changelog/001-create.xml")];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "db/changelog/001-create.xml",
+        ]);
 
         let run = lint_history_counting_files(
             history_of_a_sql_file_named_by_a_changelog(),
             &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
             Some(&changed_files),
         );
 
@@ -1680,9 +1682,16 @@ mod strip_prefix_hunk_routing_tests {
             history_of_a_changeset_written_in_its_changelog_and_a_sql_file_then_a_second_changeset(
             );
         history.units[2].statements[0].span = pg_migration_lint::parser::SourceSpan::at(9, 9);
-        let changed_files = vec![PathBuf::from("db/changelog/sql/events.sql")];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "db/changelog/sql/events.sql",
+        ]);
 
-        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+        let run = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
 
         assert_eq!(
             lines_with_a_timestamp_finding(&run.findings),
@@ -1700,9 +1709,16 @@ mod strip_prefix_hunk_routing_tests {
             history_of_a_changeset_written_in_its_changelog_and_a_sql_file_then_a_second_changeset(
             );
         history.units[2].statements[0].span = pg_migration_lint::parser::SourceSpan::at(9, 9);
-        let changed_files = vec![PathBuf::from("db/changelog/002-events.xml")];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "db/changelog/002-events.xml",
+        ]);
 
-        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+        let run = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
 
         assert_eq!(
             lines_with_a_timestamp_finding(&run.findings),
@@ -1719,9 +1735,16 @@ mod strip_prefix_hunk_routing_tests {
         let mut history =
             history_of_units_from(&["db/changelog/001-create.xml", "db/changelog/sql/events.sql"]);
         history.units[1].changelog_file = Some(PathBuf::from("db/changelog/002-events.xml"));
-        let changed_files = vec![PathBuf::from("db/changelog/sql/events.sql")];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "db/changelog/sql/events.sql",
+        ]);
 
-        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+        let run = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
 
         assert_eq!(
             files_with_a_timestamp_finding(&run.findings),
@@ -1735,13 +1758,19 @@ mod strip_prefix_hunk_routing_tests {
             "services/a/db/changelog/orders.xml",
             "services/a/db/changelog/customers.xml",
         ]);
-        let changed_files = vec![
-            PathBuf::from("services/a/db/changelog/orders.xml"),
-            PathBuf::from("./services/a/db/changelog/orders.xml"),
-            PathBuf::from("a/db/changelog/orders.xml"),
-        ];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "services/a/db/changelog/orders.xml",
+            "./services/a/db/changelog/orders.xml",
+            "service/services/a/db/changelog/orders.xml",
+            "/checkout/service/services/a/db/changelog/orders.xml",
+        ]);
 
-        let run = lint_history_counting_files(history, &Config::default(), Some(&changed_files));
+        let run = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
 
         assert_eq!(
             files_with_a_timestamp_finding(&run.findings),
@@ -1765,11 +1794,17 @@ mod strip_prefix_hunk_routing_tests {
             "db/changelog/orders.xml",
             "db/changelog/customers.xml",
         ]);
-        let changed_files = vec![PathBuf::from("db/changelog/orders.xml")];
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+            "db/changelog/orders.xml",
+        ]);
 
-        let linted_files =
-            lint_history_counting_files(history, &Config::default(), Some(&changed_files))
-                .linted_files;
+        let linted_files = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        )
+        .linted_files;
 
         assert_eq!(
             linted_files,
@@ -1790,7 +1825,7 @@ mod strip_prefix_hunk_routing_tests {
         let mut config = Config::default();
         config.output.strip_prefix = Some("impl/".to_string());
 
-        let findings = lint_history(history, &config, None);
+        let findings = lint_history(history, &config, &RunDirectories::from_env(), None);
 
         assert!(
             !findings.is_empty(),
@@ -1811,7 +1846,7 @@ mod strip_prefix_hunk_routing_tests {
         let mut config = Config::default();
         config.output.strip_prefix = Some("impl/".to_string());
 
-        let mut all_findings = lint_history(history, &config, None);
+        let mut all_findings = lint_history(history, &config, &RunDirectories::from_env(), None);
         assert!(!all_findings.is_empty());
         assert!(all_findings.iter().any(|f| f.rule_id == RuleId::Pgm101));
 
@@ -1838,7 +1873,7 @@ mod strip_prefix_hunk_routing_tests {
             "the PGM101 finding specifically must be among the inline entries"
         );
 
-        normalize_report_paths(&mut all_findings, &config);
+        normalize_report_paths(&mut all_findings, &config, &RunDirectories::from_env());
         assert!(
             all_findings
                 .iter()
@@ -1863,6 +1898,169 @@ mod strip_prefix_hunk_routing_tests {
 /// an on-disk config file and real migration SQL, rather than hand-building
 /// a `MigrationHistory` -- hand-built histories are exactly why the bug went
 /// undetected.
+#[cfg(all(test, feature = "github-review"))]
+mod changed_file_selection_tests {
+    use super::strip_prefix_hunk_routing_tests::{
+        files_with_a_timestamp_finding, history_of_units_from,
+    };
+    use super::*;
+
+    fn history_of_two_services_and_a_nested_one_with_an_orders_changelog_each() -> MigrationHistory
+    {
+        history_of_units_from(&[
+            "db/changelog/orders.xml",
+            "nested/db/changelog/orders.xml",
+            "../sibling/db/changelog/orders.xml",
+        ])
+    }
+
+    #[rstest::rstest]
+    #[case::from_the_working_directory("db/changelog/orders.xml", "db/changelog/orders.xml")]
+    #[case::from_the_repository_root("service/db/changelog/orders.xml", "db/changelog/orders.xml")]
+    #[case::of_the_nested_service(
+        "nested/db/changelog/orders.xml",
+        "nested/db/changelog/orders.xml"
+    )]
+    #[case::of_the_nested_service_from_the_repository_root(
+        "service/nested/db/changelog/orders.xml",
+        "nested/db/changelog/orders.xml"
+    )]
+    #[case::of_the_sibling_service_from_the_repository_root(
+        "sibling/db/changelog/orders.xml",
+        "../sibling/db/changelog/orders.xml"
+    )]
+    #[case::of_the_sibling_service_through_the_parent_directory(
+        "../sibling/db/changelog/orders.xml",
+        "../sibling/db/changelog/orders.xml"
+    )]
+    #[case::of_the_sibling_service_as_an_absolute_path(
+        "/checkout/sibling/db/changelog/orders.xml",
+        "../sibling/db/changelog/orders.xml"
+    )]
+    #[case::with_dot_and_parent_directory_components(
+        "./nested/../db/./changelog/orders.xml",
+        "db/changelog/orders.xml"
+    )]
+    fn a_changed_entry_lints_only_the_file_it_names_among_files_whose_paths_end_alike(
+        #[case] changed: &str,
+        #[case] linted: &str,
+    ) {
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[changed]);
+
+        let run = lint_history_counting_files(
+            history_of_two_services_and_a_nested_one_with_an_orders_changelog_each(),
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
+
+        assert_eq!(files_with_a_timestamp_finding(&run.findings), [linted]);
+        assert_eq!(
+            run.linted_files,
+            LintedFiles {
+                linted: 1,
+                loaded: 3
+            }
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::the_end_of_two_migration_paths("changelog/orders.xml")]
+    #[case::a_service_that_is_not_loaded("unloaded/db/changelog/orders.xml")]
+    #[case::a_longer_path_that_ends_like_a_migration("elsewhere/service/db/changelog/orders.xml")]
+    #[case::another_letter_case("db/changelog/Orders.xml")]
+    #[case::a_bare_file_name("orders.xml")]
+    #[case::from_the_repository_root_but_starting_with_dot_slash(
+        "./service/db/changelog/orders.xml"
+    )]
+    #[case::outside_the_repository("../../elsewhere/db/changelog/orders.xml")]
+    fn a_changed_entry_that_names_no_migration_file_lints_nothing(#[case] changed: &str) {
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[changed]);
+
+        let run = lint_history_counting_files(
+            history_of_two_services_and_a_nested_one_with_an_orders_changelog_each(),
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
+
+        assert_eq!(
+            files_with_a_timestamp_finding(&run.findings),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            run.linted_files,
+            LintedFiles {
+                linted: 0,
+                loaded: 3
+            }
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::relative_names_one_from_each_directory(
+        "db/changelog/orders.xml",
+        &["/checkout/db/changelog/orders.xml", "db/changelog/orders.xml"]
+    )]
+    #[case::dot_slash_names_the_one_under_the_working_directory(
+        "./db/changelog/orders.xml",
+        &["db/changelog/orders.xml"]
+    )]
+    #[case::absolute_names_itself(
+        "/checkout/db/changelog/orders.xml",
+        &["/checkout/db/changelog/orders.xml"]
+    )]
+    fn with_a_migration_of_the_same_path_under_the_working_directory_and_the_repository_root(
+        #[case] changed: &str,
+        #[case] linted: &[&str],
+    ) {
+        let history = history_of_units_from(&[
+            "db/changelog/orders.xml",
+            "/checkout/db/changelog/orders.xml",
+        ]);
+        let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[changed]);
+
+        let run = lint_history_counting_files(
+            history,
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
+
+        assert_eq!(files_with_a_timestamp_finding(&run.findings), linted);
+    }
+
+    #[test]
+    fn a_changed_entry_cut_short_of_a_migration_files_path_is_warned_about_and_not_linted() {
+        let changed_files =
+            ChangedFiles::given_in_the_service_directory_of_a_checkout(&["changelog/orders.xml"]);
+
+        let run = lint_history_counting_files(
+            history_of_two_services_and_a_nested_one_with_an_orders_changelog_each(),
+            &Config::default(),
+            &RunDirectories::of_the_service_directory_of_a_checkout(),
+            Some(&changed_files),
+        );
+
+        let warnings: Vec<&str> = run
+            .unmatched_changed_files
+            .iter()
+            .map(UnmatchedChangedFile::message)
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                "changed file 'changelog/orders.xml' matches no migration, so it was not \
+                 linted. No file is at that path from the working directory \
+                 '/checkout/service' or the repository root '/checkout'. The migration \
+                 'db/changelog/orders.xml' ends the same way. If you meant it, write \
+                 'db/changelog/orders.xml' or its absolute path. A deleted file needs no \
+                 linting."
+            ]
+        );
+    }
+}
+
 #[cfg(all(test, feature = "github-review"))]
 mod config_path_hunk_routing_tests {
     use super::*;
@@ -1951,7 +2149,7 @@ mod config_path_hunk_routing_tests {
 
         let config = load_config(&None).expect("config should load");
         let history = load_migrations(&config).expect("migrations should load");
-        let findings = lint_history(history, &config, None);
+        let findings = lint_history(history, &config, &RunDirectories::from_env(), None);
 
         assert!(
             !findings.is_empty(),
@@ -1990,7 +2188,7 @@ mod config_path_hunk_routing_tests {
         let config_path = repo.path().join(DEFAULT_CONFIG_FILE);
         let config = load_config(&Some(config_path)).expect("config should load");
         let history = load_migrations(&config).expect("migrations should load");
-        let findings = lint_history(history, &config, None);
+        let findings = lint_history(history, &config, &RunDirectories::from_env(), None);
 
         assert!(!findings.is_empty());
         assert!(
@@ -2023,7 +2221,7 @@ mod config_path_hunk_routing_tests {
 
         let config = load_config(&None).expect("config should load");
         let history = load_migrations(&config).expect("migrations should load");
-        let findings = lint_history(history, &config, None);
+        let findings = lint_history(history, &config, &RunDirectories::from_env(), None);
 
         assert!(!findings.is_empty());
 
@@ -2049,24 +2247,13 @@ mod config_path_hunk_routing_tests {
         );
     }
 
-    /// Regression test for the confirmed live bug: `github-review`'s
-    /// changed-files list is repo-root-relative (GitHub's own `filename`
-    /// spelling), while a `working-directory` that `cd`s into a
-    /// subdirectory of the repo combined with the default bare-filename
-    /// config lookup makes `unit.source_file` come out `./`-prefixed
-    /// (`Config::resolve_paths` falling back to `config_dir =
-    /// Path::new(".")`). Before the fix, `lint_history`'s `is_changed`
-    /// check compared these two shapes directly: the exact-match checks
-    /// never agreed (one side canonicalizes to an absolute path that
-    /// doesn't exist under the other's base; the raw forms differ by the
-    /// `backend/` prefix), and the suffix `ends_with` fallback -- meant to
-    /// handle exactly this kind of base mismatch -- silently failed too,
-    /// because `Path::ends_with` treats a leading `./` as a real
-    /// `Component::CurDir` that never lines up with `backend`. The result
-    /// was `is_changed == false` for every unit, so `lint_history` reported
-    /// zero findings despite the file genuinely being changed.
+    /// `github-review` gets GitHub's repository-root-relative file names,
+    /// while a `working-directory` below the root combined with the default
+    /// bare-filename config lookup makes `unit.source_file` come out
+    /// `./`-prefixed and relative to that directory.
     #[test]
-    fn changed_files_matching_survives_leading_dot_slash_after_working_directory_cd() {
+    fn a_pull_request_path_names_the_dot_slash_prefixed_migration_of_a_working_directory_below_the_root()
+     {
         let repo = tempfile::tempdir().expect("tempdir");
         let project = repo.path().join("backend");
         std::fs::create_dir_all(&project).expect("project dir should be creatable");
@@ -2090,15 +2277,13 @@ mod config_path_hunk_routing_tests {
                 .collect::<Vec<_>>()
         );
 
-        // What `github-review` passes as its changed-files list: GitHub's
-        // own repo-root-relative spelling, which includes the
-        // `working-directory` segment (`backend/`) the process's CWD is
-        // already inside of -- so it neither canonicalizes (the joined
-        // path doesn't exist under the CWD) nor exact- or suffix-matches
-        // `unit.source_file` without stripping the leading `./` first.
-        let changed_files = vec![PathBuf::from(format!("backend/{GITHUB_FILENAME}"))];
+        let directories = RunDirectories::new(&project, Some(repo.path()));
+        let changed_files = ChangedFiles::of_pull_request(
+            &[PathBuf::from(format!("backend/{GITHUB_FILENAME}"))],
+            &directories,
+        );
 
-        let findings = lint_history(history, &config, Some(&changed_files));
+        let findings = lint_history(history, &config, &directories, Some(&changed_files));
 
         assert!(
             !findings.is_empty(),

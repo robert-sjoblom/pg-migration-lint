@@ -317,11 +317,11 @@ fn anchor_line_uses_the_first_overlapping_hunk() {
 }
 
 #[test]
-fn from_env_values_uses_github_workspace_as_the_repo_root() {
-    let paths = PathNormalizer::from_env_values(
-        Some(PathBuf::from("/repo/backend")),
-        Some("/repo".to_string()),
-    );
+fn the_repository_root_of_the_run_is_the_base_of_github_paths() {
+    let paths = PathNormalizer::of(&RunDirectories::new(
+        Path::new("/repo/backend"),
+        Some(Path::new("/repo")),
+    ));
 
     assert_eq!(
         paths.normalize_finding_path(Path::new("./db/001.sql")),
@@ -334,13 +334,12 @@ fn from_env_values_uses_github_workspace_as_the_repo_root() {
 }
 
 #[test]
-fn from_env_values_falls_back_to_the_working_directory_as_the_repo_root() {
-    let paths = PathNormalizer::from_env_values(Some(PathBuf::from("/repo")), None);
+fn a_run_without_a_repository_root_takes_the_working_directory_for_it() {
+    let paths = PathNormalizer::of(&RunDirectories::new(Path::new("/repo"), None));
 
     assert_eq!(
         paths.normalize_finding_path(Path::new("./db/001.sql")),
         paths.normalize_github_path(Path::new("db/001.sql")),
-        "outside Actions both bases are the same directory"
     );
 }
 
