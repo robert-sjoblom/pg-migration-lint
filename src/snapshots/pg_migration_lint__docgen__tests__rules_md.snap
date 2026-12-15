@@ -10,21 +10,70 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with 47 lint rules across seven categories:
+Each rule looks for one kind of problem in the changed migration files. Every finding has a severity. There are 47 rules. Click an id for what the rule reports and how to fix it. `pg-migration-lint --explain PGM001` prints a rule's text in the terminal.
 
-- **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
-- **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
-- **Destructive Operations** (PGM201-PGM205) — flag data-loss operations. `DROP TABLE` and `TRUNCATE` are MAJOR with `CASCADE`.
-- **DML in Migrations** (PGM302) — flag `UPDATE` and `DELETE` on existing tables.
-- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
-- **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
-- **Meta-behavior** (PGM902) — a statement that fails to parse, which the linter could not check.
+To turn a rule off everywhere, list it under `disabled` in the `[rules]` section of the [config file](https://github.com/robert-sjoblom/pg-migration-lint#configuration-reference). To turn it off for one statement or one file, see [Suppression](#suppression).
+
+The severity is what the rule usually reports. Some rules report some cases higher or lower. The rule's section says when. [Severity levels](#severity-levels) says what each level means.
+
+An opt-in rule runs only when you list it under `enabled` in `[rules]`. See [Opt-in rules](#opt-in-rules).
+
+An id from 2.x that isn't in the table is under [Removed rules](#removed-rules).
+
+| Rule | Severity | Default | What it reports |
+|------|----------|---------|-----------------|
+| [PGM001](#pgm001) | Critical | On | Missing CONCURRENTLY on CREATE INDEX |
+| [PGM002](#pgm002) | Major | On | Missing CONCURRENTLY on DROP INDEX |
+| [PGM003](#pgm003) | Critical | On | CONCURRENTLY inside transaction |
+| [PGM004](#pgm004) | Critical | On | DETACH PARTITION on existing table without CONCURRENTLY |
+| [PGM005](#pgm005) | Major | On | ATTACH PARTITION of existing table without pre-validated CHECK |
+| [PGM006](#pgm006) | Critical | On | Volatile default, identity or stored generated column on existing table |
+| [PGM007](#pgm007) | Critical | On | ALTER COLUMN TYPE on existing table causes table rewrite |
+| [PGM008](#pgm008) | Critical | On | ADD COLUMN NOT NULL without DEFAULT on existing table |
+| [PGM009](#pgm009) | Info | On | DROP COLUMN on existing table |
+| [PGM010](#pgm010) | Minor | On | DROP COLUMN silently removes unique constraint |
+| [PGM011](#pgm011) | Major | On | DROP COLUMN silently removes primary key |
+| [PGM013](#pgm013) | Critical | On | SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock |
+| [PGM014](#pgm014) | Critical | On | ADD FOREIGN KEY on existing table without NOT VALID |
+| [PGM015](#pgm015) | Critical | On | ADD CHECK on existing table without NOT VALID |
+| [PGM016](#pgm016) | Critical | On | ADD PRIMARY KEY on existing table without USING INDEX |
+| [PGM017](#pgm017) | Critical | On | ADD UNIQUE on existing table without USING INDEX |
+| [PGM018](#pgm018) | Critical | On | CLUSTER on existing table |
+| [PGM019](#pgm019) | Critical | On | ADD EXCLUDE constraint on existing table |
+| [PGM020](#pgm020) | Minor | On | DISABLE TRIGGER on table suppresses FK enforcement |
+| [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
+| [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
+| [PGM024](#pgm024) | Major | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
+| [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
+| [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |
+| [PGM103](#pgm103) | Minor | On | Column uses char(n) type |
+| [PGM104](#pgm104) | Minor | On | Column uses the money type |
+| [PGM105](#pgm105) | Info | On | Column uses serial/bigserial instead of identity column |
+| [PGM106](#pgm106) | Minor | On | Column uses json type instead of jsonb |
+| [PGM107](#pgm107) | Major | On | Primary key column uses integer or smallint instead of bigint |
+| [PGM108](#pgm108) | Info | Opt-in | Column uses varchar(n) instead of text |
+| [PGM109](#pgm109) | Minor | On | Column uses floating-point type instead of numeric |
+| [PGM201](#pgm201) | Minor | On | DROP TABLE on existing table |
+| [PGM203](#pgm203) | Minor | On | TRUNCATE TABLE on existing table |
+| [PGM205](#pgm205) | Critical | On | DROP SCHEMA CASCADE |
+| [PGM302](#pgm302) | Minor | On | UPDATE or DELETE on existing table in migration |
+| [PGM401](#pgm401) | Minor | Opt-in | Missing IF EXISTS on DROP TABLE / DROP INDEX |
+| [PGM402](#pgm402) | Minor | Opt-in | Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX |
+| [PGM403](#pgm403) | Minor | Opt-in | CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op |
+| [PGM501](#pgm501) | Major | On | Foreign key without covering index on referencing columns |
+| [PGM502](#pgm502) | Major | On | Table without primary key |
+| [PGM503](#pgm503) | Info | On | UNIQUE NOT NULL used instead of PRIMARY KEY |
+| [PGM504](#pgm504) | Major | On | RENAME TABLE on existing table |
+| [PGM505](#pgm505) | Major | On | RENAME COLUMN on existing table |
+| [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
+| [PGM508](#pgm508) | Minor | On | Duplicate or redundant index detected (prefix of another index) |
+| [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
+| [PGM902](#pgm902) | Critical | On | Statement fails to parse |
 
 ## How to use
 
-Run `pg-migration-lint --explain PGM001` to see the full explanation for any rule from the CLI.
-
 ### Opt-in rules
+{: #opt-in-rules}
 
 4 of the 47 rules are opt-in: [PGM108](#pgm108), [PGM401](#pgm401), [PGM402](#pgm402), [PGM403](#pgm403). They are off by default and run only when the configuration file lists them:
 
@@ -54,6 +103,7 @@ The linter knows nothing of such a table's columns, indexes or constraints, whic
 When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
 
 ### Suppression
+{: #suppression}
 
 Rules can be suppressed inline with SQL comments:
 
@@ -79,6 +129,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 In a Liquibase XML changelog the directives are XML comments (`<!-- pgm-lint:suppress PGM001 -->`), and `pgm-lint:suppress` covers the whole changeset it stands above or in, not a single statement. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase).
 
 ## Severity levels
+{: #severity-levels}
 
 | Severity | Meaning |
 |----------|---------|
@@ -1672,54 +1723,21 @@ A migration that is not among the changed files gets no finding. A statement of 
 
 ---
 
-## Quick reference table
+## Removed rules
+{: #removed-rules}
 
-| Rule | Severity | Default | Description |
-|------|----------|---------|-------------|
-| [PGM001](#pgm001) | Critical | On | Missing CONCURRENTLY on CREATE INDEX |
-| [PGM002](#pgm002) | Major | On | Missing CONCURRENTLY on DROP INDEX |
-| [PGM003](#pgm003) | Critical | On | CONCURRENTLY inside transaction |
-| [PGM004](#pgm004) | Critical | On | DETACH PARTITION on existing table without CONCURRENTLY |
-| [PGM005](#pgm005) | Major | On | ATTACH PARTITION of existing table without pre-validated CHECK |
-| [PGM006](#pgm006) | Critical | On | Volatile default, identity or stored generated column on existing table |
-| [PGM007](#pgm007) | Critical | On | ALTER COLUMN TYPE on existing table causes table rewrite |
-| [PGM008](#pgm008) | Critical | On | ADD COLUMN NOT NULL without DEFAULT on existing table |
-| [PGM009](#pgm009) | Info | On | DROP COLUMN on existing table |
-| [PGM010](#pgm010) | Minor | On | DROP COLUMN silently removes unique constraint |
-| [PGM011](#pgm011) | Major | On | DROP COLUMN silently removes primary key |
-| [PGM013](#pgm013) | Critical | On | SET NOT NULL on existing table requires ACCESS EXCLUSIVE lock |
-| [PGM014](#pgm014) | Critical | On | ADD FOREIGN KEY on existing table without NOT VALID |
-| [PGM015](#pgm015) | Critical | On | ADD CHECK on existing table without NOT VALID |
-| [PGM016](#pgm016) | Critical | On | ADD PRIMARY KEY on existing table without USING INDEX |
-| [PGM017](#pgm017) | Critical | On | ADD UNIQUE on existing table without USING INDEX |
-| [PGM018](#pgm018) | Critical | On | CLUSTER on existing table |
-| [PGM019](#pgm019) | Critical | On | ADD EXCLUDE constraint on existing table |
-| [PGM020](#pgm020) | Minor | On | DISABLE TRIGGER on table suppresses FK enforcement |
-| [PGM021](#pgm021) | Critical | On | VACUUM FULL on existing table |
-| [PGM022](#pgm022) | Critical | On | Missing CONCURRENTLY on REINDEX |
-| [PGM024](#pgm024) | Major | On | DROP TABLE or CREATE TABLE PARTITION OF locks the parent partitioned table |
-| [PGM101](#pgm101) | Minor | On | Column uses timestamp without time zone |
-| [PGM102](#pgm102) | Minor | On | Column uses timestamp or timestamptz with precision 0 |
-| [PGM103](#pgm103) | Minor | On | Column uses char(n) type |
-| [PGM104](#pgm104) | Minor | On | Column uses the money type |
-| [PGM105](#pgm105) | Info | On | Column uses serial/bigserial instead of identity column |
-| [PGM106](#pgm106) | Minor | On | Column uses json type instead of jsonb |
-| [PGM107](#pgm107) | Major | On | Primary key column uses integer or smallint instead of bigint |
-| [PGM108](#pgm108) | Info | Off (opt-in) | Column uses varchar(n) instead of text |
-| [PGM109](#pgm109) | Minor | On | Column uses floating-point type instead of numeric |
-| [PGM201](#pgm201) | Minor | On | DROP TABLE on existing table |
-| [PGM203](#pgm203) | Minor | On | TRUNCATE TABLE on existing table |
-| [PGM205](#pgm205) | Critical | On | DROP SCHEMA CASCADE |
-| [PGM302](#pgm302) | Minor | On | UPDATE or DELETE on existing table in migration |
-| [PGM401](#pgm401) | Minor | Off (opt-in) | Missing IF EXISTS on DROP TABLE / DROP INDEX |
-| [PGM402](#pgm402) | Minor | Off (opt-in) | Missing IF NOT EXISTS on CREATE TABLE / CREATE INDEX |
-| [PGM403](#pgm403) | Minor | Off (opt-in) | CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op |
-| [PGM501](#pgm501) | Major | On | Foreign key without covering index on referencing columns |
-| [PGM502](#pgm502) | Major | On | Table without primary key |
-| [PGM503](#pgm503) | Info | On | UNIQUE NOT NULL used instead of PRIMARY KEY |
-| [PGM504](#pgm504) | Major | On | RENAME TABLE on existing table |
-| [PGM505](#pgm505) | Major | On | RENAME COLUMN on existing table |
-| [PGM506](#pgm506) | Info | On | CREATE UNLOGGED TABLE |
-| [PGM508](#pgm508) | Minor | On | Duplicate or redundant index detected (prefix of another index) |
-| [PGM509](#pgm509) | Info | On | Mixed-case identifier or reserved word requires double-quoting |
-| [PGM902](#pgm902) | Critical | On | Statement fails to parse |
+These ids are gone. You can leave one where it is. In a suppression comment it's skipped. In the config file it's ignored and you get a warning on stderr. [Upgrading to 3.0](upgrading-to-3#rule-ids) says what to change.
+
+| Removed rule | Removed in | Replaced by |
+|--------------|------------|-------------|
+| PGM012 | 3.0 | nothing |
+| PGM023 | 3.0 | nothing |
+| PGM025 | 3.0 | nothing |
+| PGM026 | 3.0 | [PGM024](#pgm024) |
+| PGM027 | 3.0 | nothing |
+| PGM202 | 3.0 | [PGM201](#pgm201) |
+| PGM204 | 3.0 | [PGM203](#pgm203) |
+| PGM301 | 3.0 | nothing |
+| PGM303 | 3.0 | [PGM302](#pgm302) |
+| PGM507 | 3.0 | nothing |
+| PGM901 | 3.0 | nothing |

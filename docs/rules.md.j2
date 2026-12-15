@@ -6,21 +6,26 @@ title: Rule Reference
 # Rule Reference
 {: #rule-reference}
 
-`pg-migration-lint` ships with {{ rule_count }} lint rules across seven categories:
+Each rule looks for one kind of problem in the changed migration files. Every finding has a severity. There are {{ rule_count }} rules. Click an id for what the rule reports and how to fix it. `pg-migration-lint --explain PGM001` prints a rule's text in the terminal.
 
-- **Unsafe DDL** (PGM001-PGM024) — detect locking, rewrites, runtime failures, and silent side effects in DDL migrations.
-- **Type Anti-patterns** (PGM101-PGM109) — flag column types that should be avoided per PostgreSQL best practice. PGM108 is opt-in.
-- **Destructive Operations** (PGM201-PGM205) — flag data-loss operations. `DROP TABLE` and `TRUNCATE` are MAJOR with `CASCADE`.
-- **DML in Migrations** (PGM302) — flag `UPDATE` and `DELETE` on existing tables.
-- **Idempotency Guards** (PGM401-PGM403) — detect missing IF EXISTS / IF NOT EXISTS guards. Opt-in.
-- **Schema Design** (PGM501-PGM509) — schema quality and informational findings.
-- **Meta-behavior** (PGM902) — a statement that fails to parse, which the linter could not check.
+To turn a rule off everywhere, list it under `disabled` in the `[rules]` section of the [config file](https://github.com/robert-sjoblom/pg-migration-lint#configuration-reference). To turn it off for one statement or one file, see [Suppression](#suppression).
+
+The severity is what the rule usually reports. Some rules report some cases higher or lower. The rule's section says when. [Severity levels](#severity-levels) says what each level means.
+
+An opt-in rule runs only when you list it under `enabled` in `[rules]`. See [Opt-in rules](#opt-in-rules).
+
+An id from 2.x that isn't in the table is under [Removed rules](#removed-rules).
+
+| Rule | Severity | Default | What it reports |
+|------|----------|---------|-----------------|
+{% for rule in all_rules %}
+| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {% if rule.opt_in %}Opt-in{% else %}On{% endif %} | {{ rule.description | replace("|", "\\|") }} |
+{% endfor %}
 
 ## How to use
 
-Run `pg-migration-lint --explain PGM001` to see the full explanation for any rule from the CLI.
-
 ### Opt-in rules
+{: #opt-in-rules}
 
 {{ opt_in_rules | length }} of the {{ rule_count }} rules are opt-in: {% for rule in opt_in_rules %}[{{ rule.id }}](#{{ rule.anchor }}){% if not loop.last %}, {% endif %}{% endfor %}. They are off by default and run only when the configuration file lists them:
 
@@ -50,6 +55,7 @@ The linter knows nothing of such a table's columns, indexes or constraints, whic
 When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
 
 ### Suppression
+{: #suppression}
 
 Rules can be suppressed inline with SQL comments:
 
@@ -75,6 +81,7 @@ A directive is a whole-line `--` comment that starts with exactly `pgm-lint:supp
 In a Liquibase XML changelog the directives are XML comments (`<!-- pgm-lint:suppress PGM001 -->`), and `pgm-lint:suppress` covers the whole changeset it stands above or in, not a single statement. See [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase).
 
 ## Severity levels
+{: #severity-levels}
 
 | Severity | Meaning |
 |----------|---------|
@@ -104,10 +111,13 @@ In a Liquibase XML changelog the directives are XML comments (`<!-- pgm-lint:sup
 {% endfor -%}
 {% endfor %}
 
-## Quick reference table
+## Removed rules
+{: #removed-rules}
 
-| Rule | Severity | Default | Description |
-|------|----------|---------|-------------|
-{% for rule in all_rules -%}
-| [{{ rule.id }}](#{{ rule.anchor }}) | {{ rule.severity }} | {% if rule.opt_in %}Off (opt-in){% else %}On{% endif %} | {{ rule.description }} |
-{% endfor -%}
+These ids are gone. You can leave one where it is. In a suppression comment it's skipped. In the config file it's ignored and you get a warning on stderr. [Upgrading to 3.0](upgrading-to-3#rule-ids) says what to change.
+
+| Removed rule | Removed in | Replaced by |
+|--------------|------------|-------------|
+{% for removed in removed_rules %}
+| {{ removed.id }} | {{ removed.removed_in }} | {% if removed.merged_into %}[{{ removed.merged_into.id }}](#{{ removed.merged_into.anchor }}){% else %}nothing{% endif %} |
+{% endfor %}
