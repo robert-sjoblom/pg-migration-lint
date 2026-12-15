@@ -1,7 +1,7 @@
 use std::{cell::OnceCell, collections::HashSet, path::Path};
 
-use crate::Catalog;
-use crate::catalog::replay;
+use crate::catalog::replay::{self, NamedTable};
+use crate::catalog::{Catalog, TableState, TablesBeforeUnit};
 use crate::input::{MigrationUnit, TransactionMode};
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
@@ -26,6 +26,12 @@ pub struct LintContext<'a> {
     /// file contains a CreateTable, add it to this set before linting
     /// subsequent changed files.
     pub tables_created_in_change: &'a HashSet<RelationName>,
+
+    /// Which table a name means before each statement of the unit, for the
+    /// names a table rename of the unit takes or gives. The pipeline's
+    /// replay of the unit writes it. Rules ask through
+    /// [`table_before_unit`](Self::table_before_unit).
+    pub tables_before_unit: TablesBeforeUnit,
 
     /// The permanent relations that unqualified names of the unit resolve
     /// to while the unit creates a temporary table of the same name in
@@ -70,7 +76,113 @@ impl<'a> RestOfFile<'a> {
     }
 }
 
+/// The table a name means just before one statement of the unit, as it was
+/// before the unit ([`LintContext::table_before_unit`]).
+#[derive(Debug, Clone, Copy)]
+pub enum TableBeforeUnit<'a> {
+    /// A table of the replayed history that no changed file created: an
+    /// existing table. The state is the one `catalog_before` holds, under
+    /// the name the table had before the unit.
+    InHistory(&'a TableState),
+    /// A table the linter has not seen created
+    /// ([`LintContext::is_unseen_table`]): an existing table the catalogs
+    /// hold nothing about.
+    Unseen,
+    /// A table the changed files created, in this unit or an earlier one.
+    CreatedInChange,
+    /// No table has the name there.
+    NoTable,
+}
+
+impl TableBeforeUnit<'_> {
+    /// True for a table that was there before the change: one in the
+    /// history or an unseen one.
+    pub fn is_existing(&self) -> bool {
+        matches!(self, Self::InHistory(_) | Self::Unseen)
+    }
+
+    /// True for a table the linter has not seen created.
+    pub fn is_unseen(&self) -> bool {
+        matches!(self, Self::Unseen)
+    }
+}
+
 impl<'a> LintContext<'a> {
+    /// The table `name` means just before the statement at `stmt_index` of
+    /// the unit's statements.
+    ///
+    /// After `ALTER TABLE orders RENAME TO purchases`, `purchases` is the
+    /// table `catalog_before` holds as `orders`, and `orders` is no table.
+    /// Only a name that a table rename of the unit takes or gives is
+    /// followed from statement to statement
+    /// ([`LintContext::tables_before_unit`]). Any other name gets one
+    /// answer for the whole unit, the one
+    /// [`is_existing_table`](Self::is_existing_table) and
+    /// [`is_created_in_change`](Self::is_created_in_change) give.
+    ///
+    /// Whether a name is an unseen table's is one answer for the whole unit
+    /// ([`is_unseen_table`](Self::is_unseen_table)). A followed name is
+    /// never unseen: it has a table at some point of the unit, so
+    /// `catalog_after` has seen it.
+    pub fn table_before_unit(&self, stmt_index: usize, name: &RelationName) -> TableBeforeUnit<'a> {
+        match self.tables_before_unit.table_before(stmt_index, name) {
+            None => self.table_before_unit_by_name_alone(name),
+            Some(NamedTable::FromBeforeUnit {
+                name_before_unit,
+                created_in_change: false,
+            }) => self
+                .catalog_before
+                .get_table(name_before_unit)
+                .map_or(TableBeforeUnit::NoTable, TableBeforeUnit::InHistory),
+            Some(
+                NamedTable::FromBeforeUnit {
+                    created_in_change: true,
+                    ..
+                }
+                | NamedTable::CreatedByUnit
+                | NamedTable::CreatedByUnitWithoutState,
+            ) => TableBeforeUnit::CreatedInChange,
+            Some(NamedTable::NoTable) => TableBeforeUnit::NoTable,
+        }
+    }
+
+    fn table_before_unit_by_name_alone(&self, name: &RelationName) -> TableBeforeUnit<'a> {
+        if self.is_existing_table(name) {
+            self.catalog_before
+                .get_table(name)
+                .map_or(TableBeforeUnit::Unseen, TableBeforeUnit::InHistory)
+        } else if self.is_created_in_change(name) {
+            TableBeforeUnit::CreatedInChange
+        } else {
+            TableBeforeUnit::NoTable
+        }
+    }
+
+    /// [`table_matches_scope`](Self::table_matches_scope) for the table
+    /// `name` means just before the statement at `stmt_index`
+    /// ([`table_before_unit`](Self::table_before_unit)). The same answer as
+    /// `table_matches_scope` for a name no table rename of the unit takes
+    /// or gives.
+    pub fn table_before_unit_matches_scope(
+        &self,
+        stmt_index: usize,
+        name: &RelationName,
+        scope: TableScope,
+    ) -> bool {
+        match (
+            scope,
+            self.tables_before_unit.table_before(stmt_index, name),
+        ) {
+            (_, None) => self.table_matches_scope(name, scope),
+            (TableScope::ExcludeCreatedInChange, Some(_)) => {
+                self.table_before_unit(stmt_index, name).is_existing()
+            }
+            (TableScope::AnyPreExisting, Some(named)) => {
+                matches!(named, NamedTable::FromBeforeUnit { .. })
+            }
+        }
+    }
+
     /// True for a table created in the current set of changed files: a new
     /// table, which the existing-table rules leave alone.
     pub fn is_created_in_change(&self, table_key: &RelationName) -> bool {
@@ -267,10 +379,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::catalog::builder::{CatalogBuilder, rel, rel_in};
+    use crate::catalog::builder::{CatalogBuilder, rel, rel_in, test_relation};
     use crate::parser::SourceSpan;
     use crate::parser::pg_query::parse_sql;
-    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, normalized};
+    use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
     use crate::rules::{RuleId, Severity};
 
     #[test]
@@ -489,6 +601,167 @@ mod tests {
         assert!(ctx.is_unseen_table_before(&created, &rel("orders")));
         assert!(!ctx.is_unseen_table_before(&after, &rel("orders")));
         assert!(!ctx.is_unseen_table(&rel("orders")));
+    }
+
+    /// What `name` is before each statement of `change`, a unit linted on
+    /// top of `history` with `created` made by earlier changed units, and
+    /// after its last statement: `"history:x"` for the table
+    /// `catalog_before` holds as `x`, `"unseen"`, `"created"` or `"-"`.
+    fn tables_before_unit(
+        history: &str,
+        created: &[&str],
+        change: &str,
+        name: &str,
+    ) -> Vec<String> {
+        let before = catalog_from_sql(history);
+        let mut created: HashSet<RelationName> =
+            created.iter().map(|table| test_relation(table)).collect();
+        let unit = MigrationUnit {
+            id: "change".to_string(),
+            statements: normalized(parse_sql(change)),
+            source_file: std::path::PathBuf::from("migrations/test.sql"),
+            source_line_offset: 1,
+            changelog_file: None,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
+        };
+        let mut after = before.clone();
+        let traced = replay::apply_statements_tracing(&mut after, &unit, &created);
+        created.extend(unit.statements.iter().filter_map(|stmt| match &stmt.node {
+            IrNode::CreateTable(create_table) => Some(create_table.name.relation().clone()),
+            _ => None,
+        }));
+        let ctx = LintContext {
+            tables_before_unit: traced,
+            ..make_ctx(&before, &after, &unit.source_file, &created)
+        };
+
+        (0..=unit.statements.len())
+            .map(
+                |index| match ctx.table_before_unit(index, &test_relation(name)) {
+                    TableBeforeUnit::InHistory(table) => format!("history:{}", table.name.name),
+                    TableBeforeUnit::Unseen => "unseen".to_string(),
+                    TableBeforeUnit::CreatedInChange => "created".to_string(),
+                    TableBeforeUnit::NoTable => "-".to_string(),
+                },
+            )
+            .collect()
+    }
+
+    const ORDERS_AND_T: &str = "CREATE TABLE orders (id bigint); CREATE TABLE t (id bigint);";
+
+    #[test]
+    fn a_renamed_table_is_the_history_table_under_its_new_name_from_the_rename_on() {
+        let change = "ALTER TABLE orders RENAME TO purchases;";
+
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "purchases"),
+            ["-", "history:orders"]
+        );
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "orders"),
+            ["history:orders", "-"]
+        );
+    }
+
+    #[test]
+    fn a_swapped_in_table_is_created_in_the_change_under_the_old_tables_name() {
+        let change = "CREATE TABLE t_new (id bigint);
+                      ALTER TABLE t RENAME TO t_old;
+                      ALTER TABLE t_new RENAME TO t;";
+
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "t"),
+            ["history:t", "history:t", "-", "created"]
+        );
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "t_old"),
+            ["-", "-", "history:t", "history:t"]
+        );
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "t_new"),
+            ["-", "created", "created", "-"]
+        );
+    }
+
+    #[test]
+    fn a_history_name_is_the_history_table_until_it_is_renamed_away_though_the_unit_creates_it_again()
+     {
+        let change = "ALTER TABLE t RENAME TO t_old;
+                      CREATE TABLE t (id bigint);";
+
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &[], change, "t"),
+            ["history:t", "-", "created"]
+        );
+    }
+
+    #[test]
+    fn a_table_of_an_earlier_changed_unit_stays_created_in_the_change_when_renamed() {
+        let change = "ALTER TABLE orders RENAME TO purchases;";
+
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &["orders"], change, "purchases"),
+            ["-", "created"]
+        );
+        assert_eq!(
+            tables_before_unit(ORDERS_AND_T, &["orders"], change, "orders"),
+            ["created", "-"]
+        );
+    }
+
+    #[rstest]
+    #[case::history_table_dropped_and_created_again("t", ["created", "created", "created", "created"])]
+    #[case::history_table("orders", ["history:orders", "history:orders", "history:orders", "history:orders"])]
+    #[case::unseen_table("legacy", ["unseen", "unseen", "unseen", "unseen"])]
+    #[case::table_created_later_in_the_unit("fresh", ["created", "created", "created", "created"])]
+    fn a_name_no_rename_touches_has_one_answer_for_the_whole_unit_with_and_without_a_rename(
+        #[case] name: &str,
+        #[case] expected: [&str; 4],
+        #[values(
+            "ALTER TABLE renamed RENAME TO other;",
+            "ALTER TABLE renamed ADD COLUMN c int;"
+        )]
+        first_statement: &str,
+    ) {
+        let history = "CREATE TABLE orders (id bigint); CREATE TABLE t (id bigint); \
+                       CREATE TABLE renamed (id bigint);";
+        let change = format!(
+            "{first_statement}
+             DROP TABLE t;
+             CREATE TABLE t (id bigint); CREATE TABLE fresh (id bigint);"
+        );
+
+        assert_eq!(
+            tables_before_unit(history, &[], &change, name)[..4],
+            expected
+        );
+    }
+
+    #[test]
+    fn a_name_no_rename_touches_matches_a_scope_as_it_does_by_name_alone() {
+        let before = catalog_from_sql(ORDERS_AND_T);
+        lint_ctx!(ctx, &before, &before, "migrations/test.sql", created: ["t"]);
+
+        for (name, scope) in [
+            ("orders", TableScope::ExcludeCreatedInChange),
+            ("orders", TableScope::AnyPreExisting),
+            ("t", TableScope::ExcludeCreatedInChange),
+            ("t", TableScope::AnyPreExisting),
+            ("legacy", TableScope::ExcludeCreatedInChange),
+            ("legacy", TableScope::AnyPreExisting),
+        ] {
+            assert_eq!(
+                ctx.table_before_unit_matches_scope(0, &rel(name), scope),
+                ctx.table_matches_scope(&rel(name), scope),
+                "{name} {scope:?}"
+            );
+        }
+        assert!(ctx.table_before_unit_matches_scope(0, &rel("t"), TableScope::AnyPreExisting));
+        assert!(!ctx.table_before_unit_matches_scope(
+            0,
+            &rel("t"),
+            TableScope::ExcludeCreatedInChange
+        ));
     }
 
     #[rstest]

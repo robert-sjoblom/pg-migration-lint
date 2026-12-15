@@ -4,8 +4,8 @@
 //! multiple rules could potentially fire on the same SQL, the correct
 //! subset actually fires.
 
-use pg_migration_lint::catalog::Catalog;
 use pg_migration_lint::catalog::builder::{CatalogBuilder, rel};
+use pg_migration_lint::catalog::{Catalog, TablesBeforeUnit};
 use pg_migration_lint::input::TransactionMode;
 use pg_migration_lint::parser::ir::*;
 use pg_migration_lint::{RelationName, rules::*};
@@ -22,6 +22,7 @@ fn make_ctx<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
+        tables_before_unit: TablesBeforeUnit::unchanged(),
         named_like_temporary_tables_of_unit: HashSet::new(),
         // PGM003 reports a unit of one CONCURRENTLY statement only in this mode.
         transaction_mode: TransactionMode::OneTransactionPerFile,

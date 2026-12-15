@@ -1,7 +1,7 @@
 //! Shared test helpers for rule unit tests.
 
-use crate::catalog::Catalog;
 use crate::catalog::builder::TEST_DEFAULT_SCHEMA;
+use crate::catalog::{Catalog, TablesBeforeUnit};
 use crate::input::{MigrationUnit, TransactionMode};
 use crate::names::RelationName;
 use crate::normalize::{SessionNames, resolve_node};
@@ -27,6 +27,7 @@ pub fn make_ctx<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
+        tables_before_unit: TablesBeforeUnit::unchanged(),
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode: TransactionMode::OneTransactionPerFile,
         file,
@@ -46,6 +47,7 @@ pub fn make_ctx_with_mode<'a>(
         catalog_before: before,
         catalog_after: after,
         tables_created_in_change: created,
+        tables_before_unit: TablesBeforeUnit::unchanged(),
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode,
         file,
