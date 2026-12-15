@@ -242,6 +242,38 @@ fn test_parse_type_canonicalization() {
     }
 }
 
+#[rstest]
+#[case::timestamptz("timestamptz", "timestamptz", &[])]
+#[case::timestamptz_with_precision("timestamptz(3)", "timestamptz", &[3])]
+#[case::with_time_zone("timestamp with time zone", "timestamptz", &[])]
+#[case::with_time_zone_and_precision("timestamp(3) with time zone", "timestamptz", &[3])]
+#[case::timestamp("timestamp", "timestamp", &[])]
+#[case::timestamp_with_precision("timestamp(3)", "timestamp", &[3])]
+#[case::without_time_zone("timestamp without time zone", "timestamp", &[])]
+#[case::without_time_zone_and_precision("timestamp(3) without time zone", "timestamp", &[3])]
+fn every_timestamp_spelling_parses_to_the_short_name_and_its_precision(
+    #[case] spelling: &str,
+    #[case] name: &str,
+    #[case] precision: &[i64],
+) {
+    let created = parse_sql(&format!("CREATE TABLE t (col {spelling});"));
+    let altered = parse_sql(&format!("ALTER TABLE t ALTER COLUMN col TYPE {spelling};"));
+
+    let IrNode::CreateTable(create_table) = &created[0].node else {
+        panic!("expected CreateTable, got {:?}", created[0].node);
+    };
+    let IrNode::AlterTable(alter_table) = &altered[0].node else {
+        panic!("expected AlterTable, got {:?}", altered[0].node);
+    };
+    let AlterTableAction::AlterColumnType { new_type, .. } = &alter_table.actions[0] else {
+        panic!("expected AlterColumnType, got {:?}", alter_table.actions[0]);
+    };
+
+    let expected = TypeName::with_modifiers(name, precision.to_vec());
+    assert_eq!(create_table.columns[0].type_name, expected);
+    assert_eq!(new_type, &expected);
+}
+
 #[test]
 fn test_parse_default_literal() {
     let sql = "CREATE TABLE t (col int DEFAULT 0);";

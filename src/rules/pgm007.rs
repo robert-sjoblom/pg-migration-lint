@@ -70,6 +70,17 @@ pub(super) fn check(
                         ),
                     )
                 }
+                (CastSafety::RewritesForTimestamptzPrecision, _, _) => (
+                    rule.default_severity(),
+                    format!(
+                        "Changing column type on existing table '{table}' \
+                         ('{column_name}': {old} \u{2192} {new_type}) rewrites the entire \
+                         table under an ACCESS EXCLUSIVE lock in every time zone, because \
+                         the new precision is below 6. With timestamptz without a precision, \
+                         or timestamptz(6), PostgreSQL keeps the table when the session's \
+                         TimeZone is UTC and rebuilds only the indexes on the column.",
+                    ),
+                ),
                 (CastSafety::Unsafe, None, None) => (
                     rule.default_severity(),
                     format!(
@@ -195,10 +206,17 @@ pub enum CastSafety {
     Safe,
     /// Rewrites the table or only the indexes on the column, depending on
     /// the session's `TimeZone`
-    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`).
+    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz.sql`): a
+    /// `timestamp` to `timestamptz` change whose new type keeps microseconds
+    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz_precision.sql`).
     /// Produces a MAJOR finding when the column is indexed and an INFO
     /// finding when it is not ([`RebuiltAtUtc`]).
     DependsOnTimeZone,
+    /// A `timestamp` to `timestamptz` change whose new precision is below 6.
+    /// It rewrites the table whatever the session's `TimeZone` is
+    /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz_precision.sql`).
+    /// Produces a CRITICAL finding that names the precision as the cause.
+    RewritesForTimestamptzPrecision,
     /// Requires table rewrite — produce a CRITICAL finding.
     Unsafe,
 }
@@ -214,8 +232,11 @@ pub enum CastSafety {
 /// - `varbit(N)` -> `varbit(M)` where M > N
 ///
 /// Depends on the session's `TimeZone`:
-/// - `timestamp` -> `timestamptz`, which rewrites the table or only the
-///   indexes on the column
+/// - `timestamp(P)` -> `timestamptz` or `timestamptz(6)`, whatever P is,
+///   which rewrites the table or only the indexes on the column
+///
+/// Rewrites the table in every time zone, with a finding of its own:
+/// - `timestamp(P)` -> `timestamptz(Q)` with Q below 6
 ///
 /// Everything else: Unsafe.
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
@@ -243,9 +264,12 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
         return check_widening_single_modifier(old, new);
     }
 
-    // timestamp -> timestamptz
     if is_timestamp_type(&old_name) && is_timestamptz_type(&new_name) {
-        return CastSafety::DependsOnTimeZone;
+        return if keeps_microseconds(new) {
+            CastSafety::DependsOnTimeZone
+        } else {
+            CastSafety::RewritesForTimestamptzPrecision
+        };
     }
 
     CastSafety::Unsafe
@@ -275,6 +299,18 @@ fn is_timestamp_type(name: &str) -> bool {
 fn is_timestamptz_type(name: &str) -> bool {
     matches!(name, "timestamptz" | "timestamp with time zone")
 }
+
+/// True when a `timestamp` or `timestamptz` type stores every microsecond:
+/// it has no precision, or precision 6. PostgreSQL reduces a higher
+/// precision to 6.
+fn keeps_microseconds(timestamp_type: &TypeName) -> bool {
+    timestamp_type
+        .modifiers
+        .first()
+        .is_none_or(|&precision| precision >= MICROSECOND_PRECISION)
+}
+
+const MICROSECOND_PRECISION: i64 = 6;
 
 /// For types with a single modifier (e.g., varchar(N), varbit(N)):
 /// check if new modifier >= old modifier.
@@ -367,6 +403,7 @@ mod tests {
     #[case::totally_different_types_unsafe("integer", &[], "text", &[], CastSafety::Unsafe)]
     #[case::timestamp_to_timestamptz_depends_on_time_zone("timestamp", &[], "timestamptz", &[], CastSafety::DependsOnTimeZone)]
     #[case::timestamp_without_tz_to_timestamptz_depends_on_time_zone("timestamp without time zone", &[], "timestamp with time zone", &[], CastSafety::DependsOnTimeZone)]
+    #[case::timestamp_to_timestamptz_7_is_reduced_to_6("timestamp", &[], "timestamptz", &[7], CastSafety::DependsOnTimeZone)]
     #[case::timestamptz_to_timestamp_unsafe("timestamptz", &[], "timestamp", &[], CastSafety::Unsafe)]
     #[case::timestamp_to_text_unsafe("timestamp", &[], "text", &[], CastSafety::Unsafe)]
     #[case::text_to_timestamptz_unsafe("text", &[], "timestamptz", &[], CastSafety::Unsafe)]
@@ -391,6 +428,33 @@ mod tests {
         let old = TypeName::with_modifiers(old_name, old_mods.to_vec());
         let new = TypeName::with_modifiers(new_name, new_mods.to_vec());
         assert_eq!(is_safe_cast(&old, &new), expected);
+    }
+
+    #[rstest]
+    fn timestamp_to_timestamptz_depends_on_time_zone_when_the_new_type_keeps_microseconds(
+        #[values("timestamp", "timestamp without time zone")] old_name: &str,
+        #[values(&[], &[0], &[3], &[4], &[5], &[6])] old_precision: &[i64],
+        #[values("timestamptz", "timestamp with time zone")] new_name: &str,
+        #[values(&[], &[6])] new_precision: &[i64],
+    ) {
+        let old = TypeName::with_modifiers(old_name, old_precision.to_vec());
+        let new = TypeName::with_modifiers(new_name, new_precision.to_vec());
+        assert_eq!(is_safe_cast(&old, &new), CastSafety::DependsOnTimeZone);
+    }
+
+    #[rstest]
+    fn timestamp_to_timestamptz_rewrites_for_precision_when_the_new_precision_is_below_6(
+        #[values("timestamp", "timestamp without time zone")] old_name: &str,
+        #[values(&[], &[0], &[3], &[4], &[5], &[6])] old_precision: &[i64],
+        #[values("timestamptz", "timestamp with time zone")] new_name: &str,
+        #[values(&[0], &[1], &[2], &[3], &[4], &[5])] new_precision: &[i64],
+    ) {
+        let old = TypeName::with_modifiers(old_name, old_precision.to_vec());
+        let new = TypeName::with_modifiers(new_name, new_precision.to_vec());
+        assert_eq!(
+            is_safe_cast(&old, &new),
+            CastSafety::RewritesForTimestamptzPrecision
+        );
     }
 
     fn pgm007_findings(existing_schema: &str, sql: &str) -> Vec<Finding> {
@@ -516,6 +580,123 @@ mod tests {
              the session's TimeZone is UTC or another name for it, such as GMT. Then \
              PostgreSQL rewrites nothing, as the linter knows of no index it would have to \
              rebuild."
+        );
+    }
+
+    fn precision_rewrite_message(reported_type: &str) -> String {
+        format!(
+            "Changing column type on existing table 'events' ('seen': timestamp \u{2192} \
+             {reported_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock in every \
+             time zone, because the new precision is below 6. With timestamptz without a \
+             precision, or timestamptz(6), PostgreSQL keeps the table when the session's \
+             TimeZone is UTC and rebuilds only the indexes on the column."
+        )
+    }
+
+    #[rstest]
+    #[case::short_spelling("timestamptz(3)", "timestamptz(3)")]
+    #[case::long_spelling("timestamp(3) with time zone", "timestamptz(3)")]
+    #[case::whole_seconds("timestamptz(0)", "timestamptz(0)")]
+    #[case::one_below_microseconds("timestamptz(5)", "timestamptz(5)")]
+    fn timestamp_to_timestamptz_with_a_precision_below_6_is_critical_and_blames_the_precision(
+        #[case] new_type: &str,
+        #[case] reported_type: &str,
+    ) {
+        let finding = only_finding(pgm007_findings(
+            EVENTS,
+            &format!("ALTER TABLE events ALTER COLUMN seen TYPE {new_type};"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Critical);
+        assert_eq!(finding.message, precision_rewrite_message(reported_type));
+    }
+
+    #[test]
+    fn timestamptz_precision_below_6_on_an_indexed_column_still_blames_the_precision() {
+        let finding = only_finding(pgm007_findings(
+            &format!("{EVENTS} CREATE INDEX events_seen ON events (seen);"),
+            "ALTER TABLE events ALTER COLUMN seen TYPE timestamptz(3);",
+        ));
+
+        assert_eq!(finding.severity, Severity::Critical);
+        assert_eq!(finding.message, precision_rewrite_message("timestamptz(3)"));
+    }
+
+    #[test]
+    fn timestamptz_precision_below_6_with_a_using_expression_gets_the_using_message() {
+        let finding = only_finding(pgm007_findings(
+            EVENTS,
+            "ALTER TABLE events ALTER COLUMN seen TYPE timestamptz(3) \
+             USING seen AT TIME ZONE 'Europe/Stockholm';",
+        ));
+
+        assert_eq!(finding.severity, Severity::Critical);
+        assert_eq!(
+            finding.message,
+            "Changing column type on existing table 'events' ('seen': timestamp \u{2192} \
+             timestamptz(3)) with a USING expression rewrites the entire table under an ACCESS \
+             EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating \
+             a new column, backfilling, and swapping instead."
+        );
+    }
+
+    #[rstest]
+    #[case::other_type("text")]
+    #[case::timestamp_with_a_precision("timestamp(3)")]
+    fn rewrite_to_a_type_other_than_timestamptz_gets_the_ordinary_rewrite_message(
+        #[case] new_type: &str,
+    ) {
+        let finding = only_finding(pgm007_findings(
+            EVENTS,
+            &format!("ALTER TABLE events ALTER COLUMN seen TYPE {new_type};"),
+        ));
+
+        assert_eq!(finding.severity, Severity::Critical);
+        assert_eq!(
+            finding.message,
+            format!(
+                "Changing column type on existing table 'events' ('seen': timestamp \u{2192} \
+                 {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large \
+                 tables, this causes extended downtime. Consider creating a new column, \
+                 backfilling, and swapping instead."
+            )
+        );
+    }
+
+    #[rstest]
+    #[case::old_type_without_precision("seen timestamp", "timestamptz(6)")]
+    #[case::old_type_with_a_lower_precision(
+        "seen timestamp(3) without time zone",
+        "timestamptz(6)"
+    )]
+    #[case::long_spelling("seen timestamp(3)", "timestamp(6) with time zone")]
+    #[case::new_type_without_precision("seen timestamp(3)", "timestamp with time zone")]
+    fn timestamp_to_timestamptz_that_keeps_microseconds_is_major_with_an_index_and_info_without(
+        #[case] column: &str,
+        #[case] new_type: &str,
+    ) {
+        let events = format!("CREATE TABLE events (id bigint NOT NULL, {column});");
+        let retype = format!("ALTER TABLE events ALTER COLUMN seen TYPE {new_type};");
+
+        let unindexed = only_finding(pgm007_findings(&events, &retype));
+        let indexed = only_finding(pgm007_findings(
+            &format!("{events} CREATE INDEX events_seen ON events (seen);"),
+            &retype,
+        ));
+
+        assert_eq!(unindexed.severity, Severity::Info);
+        assert!(
+            unindexed
+                .message
+                .contains("Then PostgreSQL rewrites nothing"),
+            "got {}",
+            unindexed.message
+        );
+        assert_eq!(indexed.severity, Severity::Major);
+        assert!(
+            indexed.message.contains("rebuilds index 'events_seen'"),
+            "got {}",
+            indexed.message
         );
     }
 
