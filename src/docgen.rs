@@ -14,7 +14,7 @@ use minijinja::value::Serde;
 use serde::Serialize;
 use strum::IntoEnumIterator;
 
-use crate::rules::{Rule, RuleId};
+use crate::rules::{RemovedRule, Rule, RuleId};
 
 /// Error type for documentation generation.
 #[derive(Debug, thiserror::Error)]
@@ -34,8 +34,10 @@ pub struct DocsContext {
     pub rule_count: usize,
     /// Rule families in display order.
     pub families: Vec<FamilyContext>,
-    /// Flat list of all rules (for the quick-reference table).
+    /// Flat list of all rules (for the rule table).
     pub all_rules: Vec<RuleEntry>,
+    /// The rules that were removed (for the removed-rules table).
+    pub removed_rules: Vec<RemovedRuleEntry>,
     /// The rules that run only when `rules.enabled` lists them.
     pub opt_in_rules: Vec<RuleEntry>,
 }
@@ -66,6 +68,26 @@ pub struct RuleEntry {
     pub body: String,
     /// Whether the rule is off unless `rules.enabled` lists it.
     pub opt_in: bool,
+}
+
+/// A removed rule.
+#[derive(Debug, Clone, Serialize)]
+pub struct RemovedRuleEntry {
+    /// Rule ID (e.g. "PGM026").
+    pub id: String,
+    /// The version that removed it (e.g. "3.0").
+    pub removed_in: String,
+    /// The rule it was merged into, if any.
+    pub merged_into: Option<RuleLink>,
+}
+
+/// A rule's ID and the anchor of its section.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleLink {
+    /// Rule ID (e.g. "PGM024").
+    pub id: String,
+    /// Lowercase anchor for Jekyll (e.g. "pgm024").
+    pub anchor: String,
 }
 
 /// Family metadata: heading text and optional intro paragraph.
@@ -116,13 +138,24 @@ const FAMILIES: &[FamilyMeta] = &[
     },
 ];
 
+fn anchor(id: &str) -> String {
+    id.to_lowercase()
+}
+
+fn family_of(id: &str) -> Option<&'static FamilyMeta> {
+    let digit = id.get(3..4)?;
+    FAMILIES
+        .iter()
+        .find(|family| family.prefix.starts_with(digit))
+}
+
 /// Build the template context from all rule IDs and their markdown bodies.
 pub fn build_context() -> DocsContext {
     let all_rules: Vec<RuleEntry> = RuleId::iter()
         .map(|id| {
             let id_str = id.to_string();
             RuleEntry {
-                anchor: id_str.to_lowercase(),
+                anchor: anchor(&id_str),
                 id: id_str,
                 description: id.description().to_string(),
                 severity: id.default_severity().title_case().to_string(),
@@ -137,11 +170,7 @@ pub fn build_context() -> DocsContext {
     for meta in FAMILIES {
         let rules: Vec<RuleEntry> = all_rules
             .iter()
-            .filter(|r| {
-                let prefix = &r.id[3..4]; // digit after "PGM"
-                let family_digit = &meta.prefix[0..1];
-                prefix == family_digit
-            })
+            .filter(|r| family_of(&r.id).is_some_and(|family| family.prefix == meta.prefix))
             .cloned()
             .collect();
 
@@ -156,11 +185,23 @@ pub fn build_context() -> DocsContext {
 
     let rule_count = all_rules.len();
     let opt_in_rules = all_rules.iter().filter(|r| r.opt_in).cloned().collect();
+    let removed_rules = RemovedRule::all()
+        .iter()
+        .map(|removed| RemovedRuleEntry {
+            id: removed.id().to_string(),
+            removed_in: removed.removed_in().to_string(),
+            merged_into: removed.merged_into().map(|rule| RuleLink {
+                id: rule.to_string(),
+                anchor: anchor(rule.as_str()),
+            }),
+        })
+        .collect();
 
     DocsContext {
         rule_count,
         families,
         all_rules,
+        removed_rules,
         opt_in_rules,
     }
 }
@@ -200,6 +241,67 @@ mod tests {
         let rendered = render(&ctx, &template_path).expect("render should succeed");
 
         insta::assert_snapshot!("rules_md", rendered);
+    }
+
+    fn rendered_rules_page() -> String {
+        render(&build_context(), &project_root().join("docs/rules.md.j2"))
+            .expect("render should succeed")
+    }
+
+    fn lines_starting_with(page: &str, start: &str) -> usize {
+        page.lines().filter(|line| line.starts_with(start)).count()
+    }
+
+    #[test]
+    fn the_rule_table_has_one_row_per_rule() {
+        let page = rendered_rules_page();
+
+        for id in RuleId::iter() {
+            let row_start = format!("| [{id}](#{}) | ", anchor(id.as_str()));
+            assert_eq!(lines_starting_with(&page, &row_start), 1, "{id}");
+        }
+    }
+
+    #[test]
+    fn every_rule_in_the_table_has_a_section() {
+        let context = build_context();
+        let rules_with_a_section: usize = context
+            .families
+            .iter()
+            .map(|family| family.rules.len())
+            .sum();
+
+        assert_eq!(rules_with_a_section, context.all_rules.len());
+    }
+
+    #[test]
+    fn the_removed_rules_table_has_one_row_per_removed_rule() {
+        let page = rendered_rules_page();
+
+        for removed in RemovedRule::all() {
+            let row_start = format!("| {} | ", removed.id());
+            assert_eq!(
+                lines_starting_with(&page, &row_start),
+                1,
+                "{}",
+                removed.id()
+            );
+        }
+    }
+
+    #[test]
+    fn a_pipe_in_a_rule_title_is_escaped_in_the_rule_table() {
+        let mut context = build_context();
+        context.all_rules[0].description = "CREATE INDEX a|b".to_string();
+
+        let page = render(&context, &project_root().join("docs/rules.md.j2"))
+            .expect("render should succeed");
+
+        assert!(
+            page.contains("| CREATE INDEX a\\|b |\n"),
+            "the row of {} does not escape the pipe",
+            context.all_rules[0].id
+        );
     }
 
     /// Rule sections of `SPEC.md`, keyed by rule ID: heading title and the

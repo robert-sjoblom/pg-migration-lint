@@ -6,31 +6,52 @@
 //! applied. The configuration file is living, so a mention there is warned
 //! about.
 
+use crate::rules::RuleId;
+
 /// Every removed rule. Removing another rule adds one line here.
 const REMOVED_RULES: &[RemovedRule] = &[
     RemovedRule::new("PGM012", "3.0"),
     RemovedRule::new("PGM023", "3.0"),
     RemovedRule::new("PGM025", "3.0"),
-    RemovedRule::new("PGM026", "3.0"),
+    RemovedRule::merged("PGM026", "3.0", RuleId::Pgm024),
     RemovedRule::new("PGM027", "3.0"),
-    RemovedRule::new("PGM202", "3.0"),
-    RemovedRule::new("PGM204", "3.0"),
+    RemovedRule::merged("PGM202", "3.0", RuleId::Pgm201),
+    RemovedRule::merged("PGM204", "3.0", RuleId::Pgm203),
     RemovedRule::new("PGM301", "3.0"),
-    RemovedRule::new("PGM303", "3.0"),
+    RemovedRule::merged("PGM303", "3.0", RuleId::Pgm302),
     RemovedRule::new("PGM507", "3.0"),
     RemovedRule::new("PGM901", "3.0"),
 ];
 
-/// A rule that was removed, and the version that removed it.
+/// A rule that was removed, the version that removed it, and the rule that
+/// reports its findings since, if one does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemovedRule {
     id: &'static str,
     removed_in: &'static str,
+    merged_into: Option<RuleId>,
 }
 
 impl RemovedRule {
     const fn new(id: &'static str, removed_in: &'static str) -> Self {
-        Self { id, removed_in }
+        Self {
+            id,
+            removed_in,
+            merged_into: None,
+        }
+    }
+
+    const fn merged(id: &'static str, removed_in: &'static str, into: RuleId) -> Self {
+        Self {
+            id,
+            removed_in,
+            merged_into: Some(into),
+        }
+    }
+
+    /// Every removed rule, in ID order.
+    pub fn all() -> &'static [RemovedRule] {
+        REMOVED_RULES
     }
 
     /// The removed rule with exactly this ID, if there is one. The match is
@@ -44,6 +65,17 @@ impl RemovedRule {
     /// The rule's ID, such as `PGM023`.
     pub fn id(&self) -> &'static str {
         self.id
+    }
+
+    /// The version that removed the rule, such as `3.0`.
+    pub fn removed_in(&self) -> &'static str {
+        self.removed_in
+    }
+
+    /// The rule that reports what this one did, when it was merged into
+    /// another rule.
+    pub fn merged_into(&self) -> Option<RuleId> {
+        self.merged_into
     }
 
     /// States that the rule was removed and in which version.
@@ -64,7 +96,6 @@ impl RemovedRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::RuleId;
 
     #[test]
     fn pgm023_is_removed_in_3_0() {
@@ -198,6 +229,31 @@ mod tests {
     fn find_matches_the_canonical_upper_case_id_only() {
         assert_eq!(RemovedRule::find("pgm023"), None);
         assert_eq!(RemovedRule::find("Pgm023"), None);
+    }
+
+    #[test]
+    fn four_removed_rules_were_merged_into_another_rule() {
+        let merged: Vec<(&str, RuleId)> = RemovedRule::all()
+            .iter()
+            .filter_map(|removed| Some((removed.id(), removed.merged_into()?)))
+            .collect();
+
+        assert_eq!(
+            merged,
+            [
+                ("PGM026", RuleId::Pgm024),
+                ("PGM202", RuleId::Pgm201),
+                ("PGM204", RuleId::Pgm203),
+                ("PGM303", RuleId::Pgm302),
+            ]
+        );
+    }
+
+    #[test]
+    fn removed_rules_are_listed_in_id_order_without_repeats() {
+        let ids: Vec<&str> = RemovedRule::all().iter().map(RemovedRule::id).collect();
+
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
     }
 
     #[test]

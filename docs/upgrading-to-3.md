@@ -73,6 +73,7 @@ And some findings go away:
 - The removed rules in the next section.
 
 ## 3. Rule ids
+{: #rule-ids}
 
 PGM012, PGM023, PGM025, PGM027, PGM301, PGM507 and PGM901 are gone and nothing replaces them. Four more were merged into another rule:
 
