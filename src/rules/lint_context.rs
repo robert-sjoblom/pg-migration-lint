@@ -169,6 +169,34 @@ impl<'a> LintContext<'a> {
         }
     }
 
+    /// The name the table `name` means just before the statement at
+    /// `stmt_index` had before the unit: its key in `catalog_before` when
+    /// the table was there. `None` when a table rename of the unit takes or
+    /// gives `name` and the name means a table the unit created, or no
+    /// table, at that statement. Any other name is its own answer, whether
+    /// or not a table has it.
+    ///
+    /// Unlike [`table_before_unit`](Self::table_before_unit) this does not
+    /// ask who created the table: a table of an earlier changed unit has a
+    /// name before this unit too.
+    pub fn name_before_unit<'n>(
+        &'n self,
+        stmt_index: usize,
+        name: &'n RelationName,
+    ) -> Option<&'n RelationName> {
+        match self.tables_before_unit.table_before(stmt_index, name) {
+            None => Some(name),
+            Some(NamedTable::FromBeforeUnit {
+                name_before_unit, ..
+            }) => Some(name_before_unit),
+            Some(
+                NamedTable::CreatedByUnit
+                | NamedTable::CreatedByUnitWithoutState
+                | NamedTable::NoTable,
+            ) => None,
+        }
+    }
+
     /// [`table_matches_scope`](Self::table_matches_scope) for the table
     /// `name` means just before the statement at `stmt_index`
     /// ([`table_before_unit`](Self::table_before_unit)). The same answer as
@@ -322,24 +350,6 @@ impl<'a> LintContext<'a> {
         false
     }
 
-    /// Resolves the display name of `table_key`'s parent partition table from
-    /// `catalog_before`. Returns `None` when `table_key` is not a partition
-    /// child (no `parent_table` recorded). Falls back to the parent's bare
-    /// name when the parent itself is not tracked in the catalog, so a
-    /// default schema never shows up in a message.
-    pub fn parent_display_name(&self, table_key: &RelationName) -> Option<String> {
-        let parent_key = self
-            .catalog_before
-            .get_table(table_key)?
-            .parent_table
-            .as_ref()?;
-        Some(
-            self.catalog_before
-                .get_table(parent_key)
-                .map_or_else(|| parent_key.name.clone(), |p| p.display_name.clone()),
-        )
-    }
-
     /// The units that follow the current one in the history, up to the last
     /// one from the same source file. Empty when the current unit is the
     /// last of its file.
@@ -390,70 +400,11 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::catalog::builder::{CatalogBuilder, rel, rel_in, test_relation};
+    use crate::catalog::builder::{rel, rel_in, test_relation};
     use crate::parser::SourceSpan;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
     use crate::rules::{RuleId, Severity};
-
-    #[test]
-    fn test_parent_display_name_resolves_tracked_parent() {
-        let before = CatalogBuilder::new()
-            .table("measurements", |t| {
-                t.column("id", "bigint", false)
-                    .display_name("Measurements")
-                    .partitioned_by(crate::parser::ir::PartitionStrategy::Range, &["id"]);
-            })
-            .table("measurements_2024", |t| {
-                t.column("id", "bigint", false).partition_of("measurements");
-            })
-            .build();
-        let after = before.clone();
-        lint_ctx!(ctx, &before, &after, "migrations/test.sql");
-
-        assert_eq!(
-            ctx.parent_display_name(&rel("measurements_2024")),
-            Some("Measurements".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parent_display_name_falls_back_to_key_when_parent_untracked() {
-        let before = CatalogBuilder::new()
-            .table("measurements_2024", |t| {
-                t.column("id", "bigint", false).partition_of("ghost_parent");
-            })
-            .build();
-        let after = before.clone();
-        lint_ctx!(ctx, &before, &after, "migrations/test.sql");
-
-        assert_eq!(
-            ctx.parent_display_name(&rel("measurements_2024")),
-            Some("ghost_parent".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parent_display_name_none_for_standalone_table() {
-        let before = CatalogBuilder::new()
-            .table("measurements", |t| {
-                t.column("id", "bigint", false);
-            })
-            .build();
-        let after = before.clone();
-        lint_ctx!(ctx, &before, &after, "migrations/test.sql");
-
-        assert_eq!(ctx.parent_display_name(&rel("measurements")), None);
-    }
-
-    #[test]
-    fn test_parent_display_name_none_when_table_missing() {
-        let before = Catalog::new();
-        let after = Catalog::new();
-        lint_ctx!(ctx, &before, &after, "migrations/test.sql");
-
-        assert_eq!(ctx.parent_display_name(&rel("nonexistent")), None);
-    }
 
     #[test]
     fn a_table_in_the_history_is_existing_and_not_unseen() {
