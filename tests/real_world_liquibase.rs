@@ -275,7 +275,7 @@ mod bridge {
     }
 
     #[test]
-    fn an_enum_replaced_by_a_new_type_of_the_same_name_is_reported_as_a_change_from_the_type_to_itself()
+    fn an_enum_replaced_through_varchar_by_a_new_type_of_the_same_name_is_reported_for_both_type_changes()
      {
         let findings = lint_only("007-replace-loan-state-enum.xml");
 
@@ -286,20 +286,24 @@ mod bridge {
         assert_one_message_contains(
             &findings,
             RuleId::Pgm007,
-            "('state': loan_state → loan_state)",
+            "('state': loan_state → varchar(255))",
+        );
+        assert_one_message_contains(
+            &findings,
+            RuleId::Pgm007,
+            "('state': varchar(255) → loan_state)",
         );
     }
 
     #[test]
-    fn a_column_retyped_after_its_rename_in_the_same_changeset_is_reported_with_an_unknown_old_type()
-     {
+    fn a_column_retyped_after_its_rename_in_the_same_changeset_is_reported_with_the_type_it_had() {
         let findings = lint_only("012-member-grades-as-integers.xml");
 
         assert_eq!(
             rules_and_lines(&findings),
             [(RuleId::Pgm007, 7), (RuleId::Pgm505, 6)]
         );
-        assert_one_message_contains(&findings, RuleId::Pgm007, "('grade': unknown → int4)");
+        assert_one_message_contains(&findings, RuleId::Pgm007, "('grade': text → int4)");
     }
 
     #[test]
