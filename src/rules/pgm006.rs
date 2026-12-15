@@ -465,6 +465,9 @@ mod tests {
     #[case::smallserial("smallserial")]
     #[case::serial("serial")]
     #[case::bigserial("bigserial")]
+    #[case::serial2("serial2")]
+    #[case::serial4("serial4")]
+    #[case::serial8("serial8")]
     fn test_add_serial_column_gets_the_sequence_message_at_critical(#[case] serial_type: &str) {
         let findings = findings_for_change(
             RuleId::Pgm006,

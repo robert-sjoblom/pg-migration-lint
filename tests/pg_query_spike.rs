@@ -124,6 +124,36 @@ fn spike_serial_expansion() {
     );
 }
 
+#[test]
+fn spike_serial_alias_spellings() {
+    let column_types = [
+        "smallserial",
+        "serial",
+        "bigserial",
+        "serial2",
+        "serial4",
+        "serial8",
+        "SERIAL4",
+        "Serial8",
+        "\"serial4\"",
+        "\"SERIAL4\"",
+        "pg_catalog.serial4",
+        "pg_catalog.serial",
+        "public.serial4",
+        "serial4[]",
+        "serial4 NOT NULL",
+        "serial4 NULL",
+    ];
+
+    for column_type in column_types {
+        println!(
+            "{:<22} | {}",
+            column_type,
+            extract_type_info(&format!("CREATE TABLE t (id {column_type});"))
+        );
+    }
+}
+
 /// Extract constraint info from CREATE TABLE to compare inline vs table-level
 fn extract_create_info(sql: &str) -> String {
     let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");

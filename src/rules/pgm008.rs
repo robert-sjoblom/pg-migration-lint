@@ -81,6 +81,8 @@ mod tests {
     #[case::virtual_expression("id_text text NOT NULL GENERATED ALWAYS AS (id::text) VIRTUAL")]
     #[case::serial("seq bigserial NOT NULL")]
     #[case::serial_without_not_null("seq bigserial")]
+    #[case::serial_alias("seq serial8 NOT NULL")]
+    #[case::serial_alias_without_not_null("seq serial4")]
     fn not_null_column_that_postgres_fills_in_no_finding(#[case] column: &str) {
         let messages = crate::rules::test_helpers::messages_for_change(
             RuleId::Pgm008,
