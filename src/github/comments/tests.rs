@@ -3253,6 +3253,72 @@ mod http_tests {
         );
     }
 
+    async fn error_of_a_comment_listing_answered_with(status: u16, message: &str) -> anyhow::Error {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/o/r/pulls/1/comments"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                    "message": message,
+                    "documentation_url": "https://docs.github.com/rest",
+                })),
+            )
+            .mount(&mock_server)
+            .await;
+        let client = test_clients(&mock_server.uri());
+
+        post_comments(
+            &client,
+            pr_ref(),
+            "deadbeef",
+            &[],
+            &[],
+            SeverityCounts::default(),
+            &[],
+        )
+        .await
+        .expect_err("a refused listing must surface as an error")
+        .error
+    }
+
+    #[rstest::rstest]
+    #[case::a_429_that_names_a_rate_limit(429, "You have exceeded a secondary rate limit.")]
+    #[case::a_429_that_names_none(429, "Too Many Requests")]
+    #[case::a_429_with_an_empty_message(429, "")]
+    #[case::a_403_that_names_a_secondary_rate_limit(
+        403,
+        "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+    )]
+    #[case::a_403_that_names_the_primary_rate_limit(
+        403,
+        "API rate limit exceeded for installation ID 1."
+    )]
+    #[tokio::test]
+    async fn is_classified_as_a_rate_limit_error(#[case] status: u16, #[case] message: &str) {
+        let error = error_of_a_comment_listing_answered_with(status, message).await;
+
+        assert!(crate::github::is_rate_limit_error(&error), "{error:#}");
+    }
+
+    #[rstest::rstest]
+    #[case::a_403_that_names_no_rate_limit(403, "Resource not accessible by integration")]
+    #[case::a_422_that_names_a_rate_limit(422, "You have exceeded a secondary rate limit.")]
+    #[case::a_500_that_names_a_rate_limit(500, "You have exceeded a secondary rate limit.")]
+    #[case::a_404(404, "Not Found")]
+    #[tokio::test]
+    async fn is_not_classified_as_a_rate_limit_error(#[case] status: u16, #[case] message: &str) {
+        let error = error_of_a_comment_listing_answered_with(status, message).await;
+
+        assert!(!crate::github::is_rate_limit_error(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_429_is_not_classified_as_a_permission_error() {
+        let error = error_of_a_comment_listing_answered_with(429, "Too Many Requests").await;
+
+        assert!(!crate::github::is_permission_error(&error), "{error:#}");
+    }
+
     #[tokio::test]
     async fn a_422_is_not_classified_as_a_permission_error() {
         let mock_server = MockServer::start().await;

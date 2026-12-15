@@ -278,7 +278,7 @@ fn build_api_clients(github_token: &str, api_base_url: Option<&str>) -> anyhow::
 ///
 /// Returns an error if any step fails: argument resolution, the GitHub
 /// API calls, config/migration loading, or posting PR comments. A
-/// permission error from posting is not one of them; see
+/// permission error or a rate limit from posting is not one of them; see
 /// [`post_review_and_conclude`].
 pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let resolved = ResolvedGithubReviewArgs::resolve(args)?;
@@ -444,8 +444,10 @@ struct ReviewStreams<'a> {
 /// the exit code `fail_on` gives the findings.
 ///
 /// A permission error (HTTP 403) from posting does not end the run, since
-/// the read-only token of a fork's pull request causes one. The log
-/// then gets a warning, each finding becomes a workflow annotation, which
+/// the read-only token of a fork's pull request causes one, and neither
+/// does a rate limit (HTTP 429, or a 403 that names one). The log
+/// then gets a warning, which says that comments of an earlier run may
+/// still be on the pull request, each finding becomes a workflow annotation, which
 /// needs no write access, and the outputs and exit code are the ones a
 /// successful post gives.
 ///
@@ -505,7 +507,9 @@ async fn post_review_and_conclude(
                 pr.number
             );
         }
-        Err(failure) if is_permission_error(&failure.error) => {
+        Err(failure)
+            if is_permission_error(&failure.error) || is_rate_limit_error(&failure.error) =>
+        {
             let written = failure.written_before;
             let what_was_posted = if failure.wrote_nothing() {
                 format!("no comments were posted on PR #{}", pr.number)
@@ -523,7 +527,8 @@ async fn post_review_and_conclude(
                 "Warning: {}.\n\
                  Warning: {what_was_posted}. Its {} finding(s) are the \
                  [inline] and [summary] lines above and annotations on this workflow run; \
-                 the exit code follows --fail-on as usual. Cause: {}",
+                 the exit code follows --fail-on as usual. Comments of an earlier run may \
+                 still be on the pull request. Cause: {}",
                 if is_rate_limit_error(&failure.error) {
                     RATE_LIMIT_ERROR_HINT
                 } else {
@@ -835,24 +840,26 @@ fn is_permission_error(error: &anyhow::Error) -> bool {
     })
 }
 
-/// Reports whether `error`'s cause chain contains a GitHub API error with
-/// HTTP status 403 whose message names a rate limit. GitHub answers 403,
-/// not only 429, when a primary or secondary rate limit is hit, and such a
-/// response has nothing to do with the token's permissions.
+/// Reports whether `error`'s cause chain contains a GitHub API error that a
+/// rate limit caused: one with HTTP status 429, whatever its message, or one
+/// with status 403 whose message names a rate limit. GitHub answers a
+/// primary or secondary rate limit with either status, and such a 403 has
+/// nothing to do with the token's permissions.
 fn is_rate_limit_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<octocrab::Error>(),
             Some(octocrab::Error::GitHub { source, .. })
-                if source.status_code.as_u16() == 403
-                    && source.message.to_lowercase().contains("rate limit")
+                if source.status_code.as_u16() == 429
+                    || (source.status_code.as_u16() == 403
+                        && source.message.to_lowercase().contains("rate limit"))
         )
     })
 }
 
-/// The message [`post_review_and_conclude`] logs for a 403 from comment
+/// The message [`post_review_and_conclude`] logs for a failure of comment
 /// posting that [`is_rate_limit_error`] recognises.
-const RATE_LIMIT_ERROR_HINT: &str = "Posting PR comments was refused by a GitHub rate limit (HTTP 403). \
+const RATE_LIMIT_ERROR_HINT: &str = "Posting PR comments was refused by a GitHub rate limit (HTTP 403 or 429). \
       Run the job again later; if this keeps happening, fewer runs should post to GitHub \
       at the same time";
 
@@ -2125,6 +2132,27 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_429_is_reported_as_a_rate_limit_whatever_its_message_and_is_not_a_tool_error() {
+            let mock_server = MockServer::start().await;
+            mount_empty_comment_listings(&mock_server).await;
+            mount_comment_posting_failure(&mock_server, 429).await;
+
+            let conclusion = conclude(
+                &mock_server,
+                info_finding(),
+                critical_finding(),
+                FAIL_ON_CRITICAL,
+            )
+            .await;
+
+            assert_eq!(conclusion.result.expect("a 429 is not a tool error"), 1);
+            assert_eq!(conclusion.outputs, "exit-code=1\nfindings-count=2\n");
+            assert!(conclusion.log.contains(RATE_LIMIT_ERROR_HINT));
+            assert!(!conclusion.log.contains(PERMISSION_ERROR_HINT));
+            assert_eq!(conclusion.annotations.lines().count(), 2);
+        }
+
+        #[tokio::test]
         async fn a_review_github_refuses_is_logged_as_incomplete_and_not_as_up_to_date() {
             let mock_server = MockServer::start().await;
             mount_empty_comment_listings(&mock_server).await;
@@ -2165,7 +2193,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_posting_error_other_than_403_is_a_tool_error_and_writes_no_outputs() {
+        async fn a_posting_error_other_than_403_and_429_is_a_tool_error_and_writes_no_outputs() {
             let mock_server = MockServer::start().await;
             mount_empty_comment_listings(&mock_server).await;
             mount_comment_posting_failure(&mock_server, 422).await;

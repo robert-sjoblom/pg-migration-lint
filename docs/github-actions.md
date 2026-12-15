@@ -321,6 +321,8 @@ The warning doesn't change the exit code.
 
 A `pull_request` run that comes from a fork gets a read-only `GITHUB_TOKEN`, whatever the `permissions:` block asks for, so the action can't post comments there. It logs a warning, prints the findings in the job log and adds them as workflow annotations, and passes or fails by `fail-on` as usual. Pull requests from branches of the same repository are unaffected.
 
+A GitHub rate limit (HTTP 429, or a 403 that names a rate limit) is handled the same way. The action logs a warning, prints the findings in the job log, adds them as annotations, and passes or fails by `fail-on`. Comments of an earlier run can stay on the pull request until a later run gets through.
+
 Don't move the lint to the `pull_request_target` or `workflow_run` trigger to get comments there. See the [Security Model](security#privileged-triggers), which also has a workflow for linting pull requests from forks.
 
 ### GitHub Enterprise Server
