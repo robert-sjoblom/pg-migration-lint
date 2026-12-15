@@ -2,17 +2,19 @@
 # Dockerfile.test -- Multi-stage build for running the full pg-migration-lint
 # test suite, including Liquibase bridge JAR support and golden file tests.
 #
-# Stage 1: Build the Liquibase bridge fat JAR (Maven + JDK 21), generate
-#           golden files, and run Java tests.
-# Stage 2: Build and test the Rust project with the JAR available, including
+# Stage 1: Build the Liquibase bridge fat JAR (Maven + JDK 21).
+# Stage 2: Run the Java tests, which compare the bridge's output with the
+#           committed golden files.
+# Stage 3: Build and test the Rust project with the JAR available, including
 #           feature-gated bridge integration tests.
 #
 # Usage:
 #   docker build -f Dockerfile.test -t pg-migration-lint-test .
 #   docker run --rm pg-migration-lint-test
 #
-# To generate/update golden files and snapshots:
-#   make bridge-generate
+# No stage writes a golden file or a snapshot. To regenerate them:
+#   make bridge-golden     (full-changelog.expected.json, from stage 1)
+#   make bridge-generate   (that file and the bridge snapshots)
 #
 # To verify all tests pass:
 #   make bridge-verify
@@ -21,7 +23,7 @@
 # =============================================================================
 
 # ---------------------------------------------------------------------------
-# Stage 1: Build the Liquibase bridge JAR and run Java tests
+# Stage 1: Build the Liquibase bridge JAR
 # ---------------------------------------------------------------------------
 # The same image as the build stage of bridge/Dockerfile, which the release
 # build uses: scripts/tests/test-release-scripts.sh fails when the two
@@ -34,30 +36,28 @@ WORKDIR /build/bridge
 COPY bridge/pom.xml .
 RUN mvn org.apache.maven.plugins:maven-dependency-plugin:go-offline -q
 
-# Copy Java sources and build the shaded (fat) JAR — skip tests for now
-# because the full-changelog golden file hasn't been generated yet.
+# Copy Java sources and build the shaded (fat) JAR. The tests run in the next
+# stage, so that `make bridge-golden` can build this one while a golden file
+# is out of date.
 COPY bridge/src/ src/
 RUN mvn package -q -DskipTests
 
 # Verify the JAR was produced
 RUN test -f target/liquibase-bridge-1.0.0.jar
 
-# Copy test fixtures so the bridge can process the full changelog
+# The changelogs of the fixture repos, which the golden file tests and
+# `make bridge-golden` run the bridge on
 COPY tests/fixtures/ /build/tests/fixtures/
 
-# Generate the full-changelog golden file from the bridge JAR output.
-# This is used by both Java golden file tests and as a reference artifact.
-RUN java -XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr \
-    -jar target/liquibase-bridge-1.0.0.jar \
-    --changelog /build/tests/fixtures/repos/liquibase-xml/changelog/master.xml \
-    > src/test/resources/fixtures/full-changelog.expected.json
+# ---------------------------------------------------------------------------
+# Stage 2: Run the Java tests against the committed golden files
+# ---------------------------------------------------------------------------
+FROM bridge-build AS bridge-test
 
-# Now run Java tests — the golden file test can validate against the
-# generated file.
 RUN mvn test
 
 # ---------------------------------------------------------------------------
-# Stage 2: Rust build, test, and lint (including bridge integration tests)
+# Stage 3: Rust build, test, and lint (including bridge integration tests)
 # ---------------------------------------------------------------------------
 FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust-test
 
@@ -94,11 +94,10 @@ RUN mkdir -p src && \
 # read another file needs no change here.
 COPY . .
 
-# -- Layer 3: Copy the bridge JAR and golden file --
-# After the project copy, so the golden file generated in stage 1 replaces the
-# committed one (`make bridge-generate` extracts it from here).
-COPY --from=bridge-build /build/bridge/target/liquibase-bridge-1.0.0.jar bridge/target/liquibase-bridge-1.0.0.jar
-COPY --from=bridge-build /build/bridge/src/test/resources/fixtures/full-changelog.expected.json bridge/src/test/resources/fixtures/full-changelog.expected.json
+# -- Layer 3: Copy the bridge JAR --
+# From the stage that ran the Java tests, so the image is not built when one
+# of them fails.
+COPY --from=bridge-test /build/bridge/target/liquibase-bridge-1.0.0.jar bridge/target/liquibase-bridge-1.0.0.jar
 
 # -- Layer 4: Build (compile check) including bridge-tests feature --
 RUN cargo build --tests --features bridge-tests 2>&1

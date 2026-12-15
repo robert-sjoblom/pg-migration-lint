@@ -3,35 +3,59 @@
 # =============================================================================
 
 IMAGE_NAME    := pg-migration-lint-test
+BRIDGE_JAR_IMAGE_NAME := $(IMAGE_NAME)-bridge-jar
 CONTAINER_NAME := pgml-bridge-gen
+FULL_CHANGELOG_GOLDEN := bridge/src/test/resources/fixtures/full-changelog.expected.json
+GENERATED_FULL_CHANGELOG := bridge/target/full-changelog.generated.json
 
-.PHONY: bridge-generate bridge-verify bridge-clean test coverage docs-sync
+.PHONY: bridge-golden bridge-generate bridge-verify bridge-clean test coverage docs-sync
 
 # ---------------------------------------------------------------------------
-# bridge-generate: Build everything in Docker, then extract golden files
-#                  and insta snapshots back to the host for committing.
+# bridge-golden: Overwrite the golden file full-changelog.expected.json with
+#                what the bridge prints for the liquibase-xml fixture repo.
+#
+# It accepts the output without comparing it. Read the diff before you
+# commit it. Nothing else writes this file: `make bridge-verify` and CI
+# compare the bridge with the committed one.
+#
+# Use this after an intended change to the bridge's output or to
+# tests/fixtures/repos/liquibase-xml.
+# ---------------------------------------------------------------------------
+bridge-golden:
+	docker build -f Dockerfile.test --target bridge-build -t $(BRIDGE_JAR_IMAGE_NAME) .
+	@mkdir -p $(dir $(GENERATED_FULL_CHANGELOG))
+	docker run --rm $(BRIDGE_JAR_IMAGE_NAME) \
+		java -XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr \
+		-jar target/liquibase-bridge-1.0.0.jar \
+		--changelog /build/tests/fixtures/repos/liquibase-xml/changelog/master.xml \
+		> $(GENERATED_FULL_CHANGELOG)
+	cp $(GENERATED_FULL_CHANGELOG) $(FULL_CHANGELOG_GOLDEN)
+	@echo ""
+	@echo "==> $(FULL_CHANGELOG_GOLDEN) regenerated. Review and commit."
+
+# ---------------------------------------------------------------------------
+# bridge-generate: Regenerate the golden file as bridge-golden does, then
+#                  build everything in Docker and extract the insta
+#                  snapshots of the bridge tests to the host for committing.
 #
 # Use this when:
 #   - First-time setup of bridge golden files / snapshots
 #   - After changing XML fixtures or bridge Java code
 #   - After changing lint rules that affect bridge test output
 # ---------------------------------------------------------------------------
-bridge-generate:
+bridge-generate: bridge-golden
 	docker build -f Dockerfile.test -t $(IMAGE_NAME) .
 	@# Remove any leftover container from a previous run
 	@docker rm $(CONTAINER_NAME) 2>/dev/null || true
 	@# Run with INSTA_UPDATE=always to generate/update snapshots
 	docker run --name $(CONTAINER_NAME) $(IMAGE_NAME) \
 		sh -c 'INSTA_UPDATE=always cargo test --features bridge-tests --test bridge'
-	@# Extract Java golden file
-	docker cp $(CONTAINER_NAME):/app/bridge/src/test/resources/fixtures/full-changelog.expected.json \
-		bridge/src/test/resources/fixtures/full-changelog.expected.json
 	@# Extract insta snapshots (bridge tests only)
 	@mkdir -p tests/snapshots
 	docker cp $(CONTAINER_NAME):/app/tests/snapshots/. tests/snapshots/
 	docker rm $(CONTAINER_NAME)
 	@echo ""
-	@echo "==> Golden files and snapshots extracted. Review and commit."
+	@echo "==> Snapshots extracted. Review and commit them and the golden file."
 
 # ---------------------------------------------------------------------------
 # bridge-verify: Build and run all tests in Docker (CI mode).
@@ -47,6 +71,7 @@ bridge-verify:
 bridge-clean:
 	@docker rm $(CONTAINER_NAME) 2>/dev/null || true
 	@docker rmi $(IMAGE_NAME) 2>/dev/null || true
+	@docker rmi $(BRIDGE_JAR_IMAGE_NAME) 2>/dev/null || true
 	@echo "==> Docker artifacts cleaned."
 
 # ---------------------------------------------------------------------------
