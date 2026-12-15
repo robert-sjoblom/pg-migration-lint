@@ -44,7 +44,7 @@ Replay takes each unit to run in a session of its own. `replay::end_session` rem
 
 ## Which catalog a rule gets
 
-`LintPipeline` (`src/pipeline.rs`) walks the history once. For a changed unit it clones the catalog, applies the unit, and hands the rules both: `catalog_before` and `catalog_after`. A rule that needs the schema just before one statement uses `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`.
+`LintPipeline` (`src/pipeline.rs`) walks the history once. For a changed unit it applies the unit and hands the rules both states: `catalog_before` and `catalog_after`. `catalog_before` is a second catalog the pipeline keeps one unit behind while consecutive units are linted, so it copies the catalog only for a linted unit that does not directly follow another linted one. A rule that needs the schema just before one statement uses `replay::map_with_state_before`, which replays the unit's earlier statements on a copy of `catalog_before`.
 
 ## What replay does not follow
 
