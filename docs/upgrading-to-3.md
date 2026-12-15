@@ -112,6 +112,7 @@ The bridge is the only thing that reads changelogs now. The linter doesn't start
 - The bridge only reads files in the project. If a changelog includes a file outside it, the run fails (exit 2). Run the linter from the repository root. See [Which files a changelog can read](liquibase#which-files-a-changelog-can-read).
 - The bridge reads changelogs as UTF-8 in any locale. A file name outside ASCII needs a UTF-8 locale, like `LC_ALL=C.UTF-8`.
 - The linter stops a bridge run after `timeout_seconds`. The default is 300.
+- An `-Xlog` in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS` doesn't log for the bridge's JVM any more. Put it in `_JAVA_OPTIONS` with `file=<path>`. See [Java](liquibase#java).
 - The linter reads the SQL in a `sqlFile`, and in a `createProcedure` or `createView` that has a `path`. Findings point at the SQL file.
 - A changelog that sets `logicalFilePath` is linted under the file it's written in. In 2.x a pull request that only changed those files linted nothing and passed. In 3.0 it's linted and can fail. Code Scanning closes the old alerts and opens new ones.
 

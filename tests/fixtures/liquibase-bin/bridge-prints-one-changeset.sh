@@ -1,6 +1,9 @@
 #!/bin/sh
 # Stands in for a `java` running a bridge JAR of this release. Each time it
 # is asked for its protocol it adds a line to a file beside the JAR.
+# The JVM options before -jar are skipped: $2 is the JAR and $3 the first
+# argument of the bridge.
+while [ $# -gt 0 ] && [ "$1" != -jar ]; do shift; done
 if [ "$3" = --bridge-protocol ]; then
   echo asked >> "$2.asked-for-its-protocol"
   echo "pg-migration-lint bridge protocol 3"

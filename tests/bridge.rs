@@ -603,7 +603,8 @@ mod tests {
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Bridge JAR exited with status"),
+            String::from_utf8_lossy(&output.stderr)
+                .contains("Bridge JAR exited with exit status: 1"),
             "{output:?}"
         );
     }
@@ -2133,27 +2134,54 @@ databaseChangeLog:
         assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     }
 
-    #[test]
-    fn test_bridge_under_a_jvm_that_logs_on_stdout_is_not_called_an_older_jar() {
+    fn lint_a_changelog_with_jvm_option_in(variable: &str, option: &str) -> std::process::Output {
         let repo = repo_whose_changelog_reads_the_environment("");
 
-        let output = std::process::Command::new(lint_binary())
+        std::process::Command::new(lint_binary())
             .args(["--changed-files", "changelog/master.xml"])
             .args(["--format", "text", "--fail-on", "none"])
-            .env("JAVA_TOOL_OPTIONS", "-Xlog:gc")
+            .env_remove("JAVA_TOOL_OPTIONS")
+            .env_remove("JDK_JAVA_OPTIONS")
+            .env_remove("_JAVA_OPTIONS")
+            .env(variable, option)
             .current_dir(repo.path())
             .output()
-            .expect("failed to execute pg-migration-lint binary");
+            .expect("failed to execute pg-migration-lint binary")
+    }
+
+    #[rstest::rstest]
+    #[case::log_in_java_tool_options("JAVA_TOOL_OPTIONS", "-Xlog:gc")]
+    #[case::log_in_jdk_java_options("JDK_JAVA_OPTIONS", "-Xlog:gc")]
+    #[case::flags_printed_by_the_vm("JAVA_TOOL_OPTIONS", "-XX:+PrintCommandLineFlags")]
+    #[case::log_to_a_file_in_the_options_read_last("_JAVA_OPTIONS", "-Xlog:gc*:file=jvm-gc.log")]
+    fn test_bridge_hotspot_option_that_prints_does_not_reach_the_stdout_the_linter_parses(
+        #[case] variable: &str,
+        #[case] option: &str,
+    ) {
+        let output = lint_a_changelog_with_jvm_option_in(variable, option);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(report.contains("PGM502 changelog/master.xml:6"), "{report}");
+    }
+
+    #[test]
+    fn test_bridge_under_a_hotspot_jvm_that_logs_on_stdout_is_reported_with_its_stdout_and_not_called_an_older_jar()
+     {
+        let output = lint_a_changelog_with_jvm_option_in("_JAVA_OPTIONS", "-Xlog:gc");
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(
             stderr.contains(
-                "The bridge prints only JSON on stdout. A JVM that logs there breaks it: check \
-                 JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option such as -Xlog."
+                "The bridge prints only the JSON of the changesets on stdout, so something else \
+                 printed there too. _JAVA_OPTIONS is set. Check it for an option that makes the \
+                 JVM print on stdout, such as -Xlog in _JAVA_OPTIONS or a Java agent. The first \
+                 lines of its stdout that are not blank:\n[bridge] ["
             ),
             "{stderr}"
         );
+        assert!(stderr.contains("][info][gc] Using "), "{stderr}");
         assert!(!stderr.contains("older than this release"), "{stderr}");
     }
 
@@ -2740,6 +2768,102 @@ databaseChangeLog:
         assert!(
             !report.contains(TABLE_OF_THE_CHANGELOG_IN_ISO_8859_1),
             "{report}"
+        );
+    }
+
+    /// `PATH` with the directory of the `java` that locks the hsperfdata
+    /// file of the JVM it starts in front of it.
+    #[cfg(target_os = "linux")]
+    fn path_whose_java_finds_its_hsperfdata_file_locked() -> std::ffi::OsString {
+        let directory_of_the_locking_java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/java-whose-hsperfdata-file-is-locked");
+        let rest = std::env::var_os("PATH").expect("PATH is set");
+        std::env::join_paths(
+            std::iter::once(directory_of_the_locking_java).chain(std::env::split_paths(&rest)),
+        )
+        .expect("no directory on PATH holds a colon")
+    }
+
+    const WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE: &str = "because it is locked by another process";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bridge_hotspot_without_the_options_of_the_linter_warns_on_stdout_about_its_locked_hsperfdata_file()
+     {
+        let output = std::process::Command::new("java")
+            .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
+            .arg("-jar")
+            .arg(bridge_jar_path())
+            .arg("--bridge-protocol")
+            .output()
+            .expect("failed to execute java");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE),
+            "{output:?}"
+        );
+        assert!(
+            stdout.contains("pg-migration-lint bridge protocol 3"),
+            "{output:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bridge_changelog_is_linted_when_the_hsperfdata_file_of_each_hotspot_jvm_is_locked() {
+        let repo = copy_of_line_number_fixture_with_bridge_config();
+
+        let output = std::process::Command::new(lint_binary())
+            .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
+            .args(["--changed-files", "changelog/001-accounts.sql"])
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(repo.path())
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
+            [45, 48],
+            "{output:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains(WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE),
+            "{stderr}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bridge_warning_of_a_hotspot_jvm_that_keeps_its_hsperfdata_file_is_forwarded_on_stderr()
+    {
+        let repo = copy_of_line_number_fixture_with_bridge_config();
+
+        let output = std::process::Command::new(lint_binary())
+            .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
+            .env_remove("JAVA_TOOL_OPTIONS")
+            .env_remove("JDK_JAVA_OPTIONS")
+            .env("_JAVA_OPTIONS", "-XX:+UsePerfData")
+            .args(["--changed-files", "changelog/001-accounts.sql"])
+            .args(["--format", "text", "--fail-on", "none"])
+            .current_dir(repo.path())
+            .output()
+            .expect("failed to execute pg-migration-lint binary");
+
+        assert_eq!(
+            reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
+            [45, 48],
+            "{output:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let forwarded_warning = stderr
+            .lines()
+            .find(|line| line.contains(WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE));
+        assert!(
+            forwarded_warning.is_some_and(|line| line.starts_with("[bridge] [")),
+            "{stderr}"
         );
     }
 }

@@ -47,7 +47,8 @@ COPY tests/fixtures/ /build/tests/fixtures/
 
 # Generate the full-changelog golden file from the bridge JAR output.
 # This is used by both Java golden file tests and as a reference artifact.
-RUN java -jar target/liquibase-bridge-1.0.0.jar \
+RUN java -XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr \
+    -jar target/liquibase-bridge-1.0.0.jar \
     --changelog /build/tests/fixtures/repos/liquibase-xml/changelog/master.xml \
     > src/test/resources/fixtures/full-changelog.expected.json
 

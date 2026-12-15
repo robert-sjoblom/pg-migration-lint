@@ -130,6 +130,13 @@ java -jar tools/liquibase-bridge.jar --bridge-protocol
 
 Protocol 3 is: a `${name}` is filled in only from the changelogs and from the variables `--pass-env` names, and a file is read only under the directories `--readable-root` names. pg-migration-lint asks this once per run, before it gives the JAR a changelog. A bridge from before v3.0.0 does not know the argument and exits 2 with its usage text, so pg-migration-lint never runs it on a changelog: such a bridge fills all of its environment into the changelog, and nothing it prints while it reads one, on stdout or stderr, could prove which bridge it is.
 
+The bridge prints only its JSON, or the protocol line, on stdout. HotSpot can print its own warnings there too, for example when another JVM starts at the same moment. So pg-migration-lint starts the bridge with the options below. Use them too if you parse the output yourself. [Java](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#java) says what each one does.
+
+```bash
+java -XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr \
+  -jar tools/liquibase-bridge.jar --changelog db/changelog/changelog-master.xml
+```
+
 The JSON and everything on stderr is UTF-8 under every locale and default charset of the JVM. A formatted SQL changelog or a SQL file that names no encoding is read in Liquibase's `liquibase.fileEncoding`, which is UTF-8 under every locale unless `LIQUIBASE_FILE_ENCODING` or `-Dliquibase.fileEncoding` says otherwise (the linter passes the variable on only when `pass_env` lists it). Only file names follow the locale, which nothing given to a running JVM can change. Under a locale that is not UTF-8 (`LC_ALL=POSIX`), a path with a character outside ASCII is refused with exit status 3: one a changelog writes with `refused to read '<path>': its name holds characters outside ASCII, and this JVM encodes file names as <encoding>, not UTF-8, ...`, a changelog file an `includeAll` finds with `refused to read '<directory>': the name of a file under it holds ...`, and an argument with `refused to read files: the --changelog argument holds characters outside ASCII that this JVM could not decode, and ...`, which does not quote the path. No line the bridge prints quotes a path the JVM decoded under such a locale (see `FileNameEncoding`). Run the JAR under a UTF-8 locale such as `LC_ALL=C.UTF-8` for such names.
 
 ## What it does not do

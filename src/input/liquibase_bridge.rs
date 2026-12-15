@@ -3,7 +3,9 @@
 //! The only Liquibase loader: shell out to `java -jar <bridge_jar_path> --changelog <path>`,
 //! with one `--search-path <dir>` per configured resource root and one
 //! `--pass-env <NAME>` per `pass_env` entry, and parse the JSON output to
-//! produce `RawMigrationUnit`s.
+//! produce `RawMigrationUnit`s. Every `java` gets [`JVM_OPTIONS`] before
+//! `-jar`, which keep what HotSpot prints by itself off the stdout that is
+//! parsed.
 //!
 //! `java` is started with the cut-down environment of
 //! [`child_environment::command`], and the bridge fills into `${...}` only
@@ -66,6 +68,63 @@ const JAR_NOT_FOUND: &str = "Bridge JAR not found";
 const JAVA_NOT_STARTED: &str = "Failed to execute java";
 
 const JAVA_PROGRAM: &str = "java";
+
+/// The options every `java` of the bridge is started with, before `-jar`.
+///
+/// The bridge's answer is read from the stdout of its JVM, and HotSpot
+/// prints there by itself unless it is told otherwise: the warnings of its
+/// unified logging, and what flags such as `-XX:+PrintCommandLineFlags`
+/// print. One such warning needs no option at all: of two JVMs of one user
+/// that start at the same moment, one can find its
+/// `/tmp/hsperfdata_<user>/<pid>` file locked, and says so on stdout,
+/// ahead of the JSON.
+///
+/// - `-XX:-UsePerfData`: no hsperfdata file, so nothing to find locked.
+/// - `-Xlog:disable -Xlog:all=warning:stderr`: drops the logging configured
+///   so far, the default (warnings on stdout) and any `-Xlog` of
+///   `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS`, and logs warnings and
+///   errors on stderr.
+/// - `-XX:+DisplayVMOutputToStderr`: what VM flags such as
+///   `-XX:+PrintCommandLineFlags` print goes to stderr.
+///
+/// The JVM reads `_JAVA_OPTIONS` after its command line, so an `-Xlog`
+/// there still logs on stdout, and so do `--show-version` in
+/// `JDK_JAVA_OPTIONS` and a Java agent that prints there:
+/// [`not_the_json_of_changesets`] is the error for those. HotSpot refuses to
+/// start on an `-XX` option it does not know, so these two must exist in
+/// every HotSpot the bridge runs on (they do in 17 through 25). OpenJ9
+/// ignores them, warns on stderr that it does not know the two `-Xlog`
+/// options, and runs.
+const JVM_OPTIONS: [&str; 4] = [
+    "-XX:-UsePerfData",
+    "-Xlog:disable",
+    "-Xlog:all=warning:stderr",
+    "-XX:+DisplayVMOutputToStderr",
+];
+
+/// The environment variables a JVM takes options from. Every child gets
+/// them ([`child_environment::ALWAYS_PASSED`]).
+const VARIABLES_OF_JVM_OPTIONS: [&str; 3] =
+    ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
+
+/// Those of [`VARIABLES_OF_JVM_OPTIONS`] that give the JVM of this run an
+/// option.
+fn variables_of_jvm_options_that_are_set() -> Vec<&'static str> {
+    variables_of_jvm_options_with_a_value(|name| std::env::var_os(name))
+}
+
+/// Those of [`VARIABLES_OF_JVM_OPTIONS`] that `value_of` has a value for
+/// that holds more than white space: any other gives a JVM no option.
+fn variables_of_jvm_options_with_a_value(
+    value_of: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<&'static str> {
+    VARIABLES_OF_JVM_OPTIONS
+        .into_iter()
+        .filter(|name| {
+            value_of(name).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+        })
+        .collect()
+}
 
 /// The error for a `java` that could not be started. A `java` that is not
 /// on PATH gets the fix instead of the operating system's "No such file".
@@ -301,10 +360,8 @@ impl BridgeLoader {
 
         self.require_the_protocol(java_program)?;
 
-        let mut java = child_environment::command(java_program, &self.pass_env);
-        java.arg("-jar")
-            .arg(&self.jar_path)
-            .arg("--changelog")
+        let mut java = self.java_running_the_jar(java_program);
+        java.arg("--changelog")
             .arg(changelog_path)
             .args(
                 self.search_paths
@@ -350,8 +407,10 @@ impl BridgeLoader {
             crate::stderr_lines!("{}", as_printed_by_the_bridge(&stderr));
         }
 
-        let stdout = utf8_of_bridge_stdout(output.stdout)?;
-        let changesets = parse_bridge_changesets(&stdout)?;
+        let stdout = utf8_of_bridge_stdout(output.stdout, variables_of_jvm_options_that_are_set)?;
+        let changesets = changesets_in(&stdout).map_err(|error| {
+            not_the_json_of_changesets(&error, &stdout, &variables_of_jvm_options_that_are_set())
+        })?;
         match changelog_root {
             None => Ok(changesets
                 .into_iter()
@@ -365,6 +424,15 @@ impl BridgeLoader {
 }
 
 impl BridgeLoader {
+    /// `java_program` with [`JVM_OPTIONS`] and `-jar <jar_path>`, in the
+    /// environment of [`child_environment::command`]: the start of every
+    /// command line the loader runs.
+    fn java_running_the_jar(&self, java_program: &str) -> std::process::Command {
+        let mut java = child_environment::command(java_program, &self.pass_env);
+        java.args(JVM_OPTIONS).arg("-jar").arg(&self.jar_path);
+        java
+    }
+
     /// Asks the JAR for its protocol, the first time, and fails unless it
     /// answered as the bridge of this release does.
     ///
@@ -395,8 +463,8 @@ impl BridgeLoader {
     }
 
     fn probe(&self, java_program: &str) -> ProbeAnswer {
-        let mut java = child_environment::command(java_program, &self.pass_env);
-        java.arg("-jar").arg(&self.jar_path).arg(PROTOCOL_ARGUMENT);
+        let mut java = self.java_running_the_jar(java_program);
+        java.arg(PROTOCOL_ARGUMENT);
         let output = match bounded_child::run(&mut java, &self.limits) {
             Ok(output) => output,
             Err(failure) => {
@@ -598,7 +666,8 @@ enum ProbeAnswer {
 /// The answer in what a probe exited with and printed.
 ///
 /// [`PROTOCOL_LINE`] may stand among other lines of stdout: a JVM started
-/// with a logging option (`-Xlog` in `JAVA_TOOL_OPTIONS`) prints there too.
+/// with a logging option that [`JVM_OPTIONS`] do not undo (`-Xlog` in
+/// `_JAVA_OPTIONS`) prints there too.
 /// No changelog was read, so no line of it is a changelog's.
 fn answer_to_the_probe(
     success: bool,
@@ -624,7 +693,7 @@ fn answer_to_the_probe(
         ))
     } else {
         ProbeAnswer::NotAnswered(format!(
-            "Bridge JAR exited with status {status}{}",
+            "Bridge JAR exited with {status}{}",
             and_what_it_printed("stderr", stderr)
         ))
     }
@@ -699,7 +768,7 @@ fn failure_of_exited_bridge(
         Some(refusal) => changelog_refused(changelog, refusal),
         None => LoadError::BridgeError {
             message: format!(
-                "Bridge JAR exited with status {status}{}",
+                "Bridge JAR exited with {status}{}",
                 and_what_it_printed("stderr", stderr)
             ),
         },
@@ -724,25 +793,145 @@ const BRIDGE_REPORTS_ITS_FAILURE: &str = "Error processing changelog: ";
 /// The bridge's stdout as text. The bridge writes UTF-8 whatever the locale
 /// of its JVM, so anything else did not come from it, and is an error rather
 /// than names with `U+FFFD` in them that no migration holds.
-fn utf8_of_bridge_stdout(stdout: Vec<u8>) -> Result<String, LoadError> {
+/// `variables_set` gives those of [`VARIABLES_OF_JVM_OPTIONS`] that are
+/// set, and is asked only for the error.
+fn utf8_of_bridge_stdout(
+    stdout: Vec<u8>,
+    variables_set: impl FnOnce() -> Vec<&'static str>,
+) -> Result<String, LoadError> {
     String::from_utf8(stdout).map_err(|error| LoadError::BridgeError {
         message: format!(
             "The bridge's output is not UTF-8 ({}). The bridge writes UTF-8 under every \
-             locale, so something else wrote to its stdout: check JAVA_TOOL_OPTIONS, \
-             JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option that makes the JVM print there.",
-            error.utf8_error()
+             locale, so something else wrote to its stdout. {}",
+            error.utf8_error(),
+            what_the_environment_tells_the_jvm(&variables_set())
         ),
     })
 }
 
-fn parse_bridge_changesets(json_str: &str) -> Result<Vec<BridgeChangeset>, LoadError> {
-    serde_json::from_str(json_str).map_err(|e| LoadError::BridgeError {
+fn changesets_in(json_str: &str) -> Result<Vec<BridgeChangeset>, serde_json::Error> {
+    serde_json::from_str(json_str)
+}
+
+/// The most characters the error for a stdout that is not JSON shows of
+/// one line of that stdout, and of the parser's error. A line of JSON holds
+/// the SQL of every changeset, and the parser quotes the value it did not
+/// expect.
+const CHARACTERS_SHOWN: usize = 200;
+
+/// What ends a text that is shown up to [`CHARACTERS_SHOWN`].
+const REST_LEFT_OUT: &str = " [...]";
+
+/// `text` up to [`CHARACTERS_SHOWN`] characters, with [`REST_LEFT_OUT`]
+/// after it when it is longer.
+fn start_of(text: &str) -> String {
+    match text.char_indices().nth(CHARACTERS_SHOWN) {
+        Some((cut, _)) => format!("{}{REST_LEFT_OUT}", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+
+/// The sentence that says the parser did not take `stdout` for the JSON of
+/// changesets. The parser's error quotes what it read, so it is cut
+/// ([`start_of`]). It needs no escaping: the parser quotes a string as
+/// Rust's `Debug` writes it, with every character that
+/// [`neutralise::on_one_line`] would escape already escaped.
+fn failed_to_parse(error: &serde_json::Error) -> String {
+    format!(
+        "Failed to parse bridge JSON: {}.",
+        start_of(&error.to_string())
+    )
+}
+
+/// The error for a bridge of this release that exited 0 with `stdout` that
+/// is not the JSON of changesets: the parser's error, which of
+/// [`VARIABLES_OF_JVM_OPTIONS`] are set (`variables_set`), so that no
+/// variable is named as the cause that the JVM never saw, and how `stdout`
+/// begins ([`start_of_stdout`]).
+fn not_the_json_of_changesets(
+    error: &serde_json::Error,
+    stdout: &str,
+    variables_set: &[&str],
+) -> LoadError {
+    LoadError::BridgeError {
         message: format!(
-            "Failed to parse bridge JSON: {e}. The bridge prints only JSON on stdout. A JVM \
-             that logs there breaks it: check JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and \
-             _JAVA_OPTIONS for an option such as -Xlog."
+            "{} The bridge prints only the JSON of the changesets on stdout, so something \
+             else printed there too. {} {}",
+            failed_to_parse(error),
+            what_the_environment_tells_the_jvm(variables_set),
+            start_of_stdout(stdout)
         ),
-    })
+    }
+}
+
+/// What to make of the variables a JVM takes options from, of which
+/// `variables_set` are set, when something beside the bridge printed on its
+/// stdout. Each example names a variable only when that variable is set:
+/// [`JVM_OPTIONS`] undo an `-Xlog` everywhere but in `_JAVA_OPTIONS`, and
+/// only the launcher's `JDK_JAVA_OPTIONS` can hold `--show-version`.
+fn what_the_environment_tells_the_jvm(variables_set: &[&str]) -> String {
+    let Some((last_set, others_set)) = variables_set.split_last() else {
+        let [others @ .., last] = &VARIABLES_OF_JVM_OPTIONS;
+        return format!(
+            "None of {} is set, so no option from the environment made the JVM print there. \
+             The `java` on PATH may be a wrapper that prints.",
+            listed(others, last, "and")
+        );
+    };
+    let (is, it) = if others_set.is_empty() {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    let examples_in_a_variable: Vec<&str> = [
+        ("_JAVA_OPTIONS", "-Xlog in _JAVA_OPTIONS"),
+        ("JDK_JAVA_OPTIONS", "--show-version in JDK_JAVA_OPTIONS"),
+    ]
+    .into_iter()
+    .filter(|(variable, _)| variables_set.contains(variable))
+    .map(|(_, example)| example)
+    .collect();
+    format!(
+        "{} {is} set. Check {it} for an option that makes the JVM print on stdout, such as {}.",
+        listed(others_set, last_set, "and"),
+        listed(&examples_in_a_variable, "a Java agent", "or")
+    )
+}
+
+/// `leading` and `last` as a list in a sentence: `A`, `A and B`,
+/// `A, B and C`, with `conjunction` for the `and`.
+fn listed(leading: &[&str], last: &str, conjunction: &str) -> String {
+    if leading.is_empty() {
+        last.to_string()
+    } else {
+        format!("{} {conjunction} {last}", leading.join(", "))
+    }
+}
+
+/// The most lines of a stdout that is not JSON that the error shows.
+const STDOUT_LINES_SHOWN: usize = 5;
+
+/// How a stdout that is not the JSON of changesets begins, as a sentence:
+/// its first [`STDOUT_LINES_SHOWN`] lines that are not blank, each cut
+/// ([`start_of`]) and shown as [`as_printed_by_the_bridge`] shows what a
+/// bridge prints. What printed there ahead of the JSON is in these lines.
+fn start_of_stdout(stdout: &str) -> String {
+    if stdout.is_empty() {
+        return "It printed nothing on stdout.".to_string();
+    }
+    let first_lines = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(STDOUT_LINES_SHOWN)
+        .map(start_of)
+        .collect::<Vec<_>>();
+    if first_lines.is_empty() {
+        return "It printed only blank lines on stdout.".to_string();
+    }
+    format!(
+        "The first lines of its stdout that are not blank:\n{}",
+        as_printed_by_the_bridge(&first_lines.join("\n"))
+    )
 }
 
 /// The unit of one bridge entry. An entry whose SQL is in a file of its own
@@ -808,7 +997,10 @@ fn units_on_disk_under_search_paths(
 /// The JSON is expected to be an array of changeset objects, each containing
 /// the changeset ID, SQL text, source file, line number, and transaction mode.
 pub fn parse_bridge_json(json_str: &str) -> Result<Vec<RawMigrationUnit>, LoadError> {
-    Ok(parse_bridge_changesets(json_str)?
+    Ok(changesets_in(json_str)
+        .map_err(|error| LoadError::BridgeError {
+            message: failed_to_parse(&error),
+        })?
         .into_iter()
         .map(|changeset| unit_as_reported(changeset, &ReportedUnder::TheChangelogDirectory))
         .collect())
@@ -1063,8 +1255,8 @@ mod tests {
 
     #[test]
     fn unit_of_a_bridge_given_search_paths_is_under_the_search_path_the_bridge_names() {
-        let changesets = parse_bridge_changesets(TWO_CHANGESETS_ONE_FOUND_ONE_UNDER_NO_SEARCH_PATH)
-            .expect("bridge json");
+        let changesets =
+            changesets_in(TWO_CHANGESETS_ONE_FOUND_ONE_UNDER_NO_SEARCH_PATH).expect("bridge json");
 
         let units = units_on_disk_under_search_paths(
             changesets,
@@ -1081,8 +1273,8 @@ mod tests {
 
     #[test]
     fn unit_whose_file_no_search_path_has_is_placed_under_the_root_of_the_changelog() {
-        let changesets = parse_bridge_changesets(TWO_CHANGESETS_ONE_FOUND_ONE_UNDER_NO_SEARCH_PATH)
-            .expect("bridge json");
+        let changesets =
+            changesets_in(TWO_CHANGESETS_ONE_FOUND_ONE_UNDER_NO_SEARCH_PATH).expect("bridge json");
 
         let units = units_on_disk_under_search_paths(
             changesets,
@@ -1157,7 +1349,7 @@ mod tests {
 
     #[test]
     fn sql_file_and_its_changelog_are_each_under_the_search_path_the_bridge_names_for_it() {
-        let changesets = parse_bridge_changesets(
+        let changesets = changesets_in(
             r#"[
             {"sql_file": "db/sql/index.sql", "sql_file_search_path": "shared",
              "changeset_id": "1", "sql": "SELECT 1;", "xml_file": "db/changelog/002.xml",
@@ -1220,7 +1412,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "Liquibase bridge failed: Bridge JAR exited with status exit status: 1{}",
+                "Liquibase bridge failed: Bridge JAR exited with exit status: 1{}",
                 and_what_it_printed("stderr", stderr)
             )
         );
@@ -1229,7 +1421,7 @@ mod tests {
 
     #[test]
     fn bridge_output_that_names_no_search_path_is_an_error_naming_the_jar_and_the_file() {
-        let changesets = parse_bridge_changesets(
+        let changesets = changesets_in(
             r#"[{"changeset_id": "1", "sql": "SELECT 1;", "xml_file": "db/001.sql"}]"#,
         )
         .expect("bridge json");
@@ -1616,7 +1808,7 @@ mod tests {
         assert_eq!(
             failure.to_string(),
             format!(
-                "Liquibase bridge failed: Bridge JAR exited with status exit status: 3{}",
+                "Liquibase bridge failed: Bridge JAR exited with exit status: 3{}",
                 and_what_it_printed("stderr", &stderr)
             )
         );
@@ -1839,9 +2031,8 @@ mod tests {
         let directory_of_the_jar = tempfile::tempdir().expect("temp dir");
         let jar_path = directory_of_the_jar.path().join("liquibase-bridge.jar");
 
-        std::process::Command::new(stand_in_for_java(script))
-            .arg("-jar")
-            .arg(&jar_path)
+        BridgeLoader::new(jar_path)
+            .java_running_the_jar(&stand_in_for_java(script))
             .arg(PROTOCOL_ARGUMENT)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2257,9 +2448,11 @@ mod tests {
         );
     }
 
+    const FIRST_LINES_OF_STDOUT: &str = "The first lines of its stdout that are not blank:\n";
+
     #[cfg(unix)]
     #[test]
-    fn jvm_that_logs_on_stdout_is_named_as_the_likely_cause_and_the_jar_is_not_called_older() {
+    fn jvm_that_logs_on_stdout_is_reported_with_what_it_printed_and_the_jar_is_not_called_older() {
         let run = load_with_stand_in_for_java("bridge-of-a-jvm-that-logs-on-stdout.sh", &[]);
 
         let error = run.loaded.expect_err("stdout is not JSON");
@@ -2270,21 +2463,371 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.ends_with(
-                "The bridge prints only JSON on stdout. A JVM that logs there breaks it: \
-                 check JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS for an option \
-                 such as -Xlog."
-            ),
+            message.ends_with(&format!(
+                "{FIRST_LINES_OF_STDOUT}\
+                 [bridge] [0.002s][info][gc] Using G1\n\
+                 [bridge] [{{\"changeset_id\": \"create-orders\", \"sql\": \"CREATE TABLE orders \
+                 (id bigint);\", \"xml_file\": \"master.xml\"}}]"
+            )),
             "{message}"
         );
         assert!(!message.contains("older"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_whose_hsperfdata_file_is_locked_is_read_as_any_other() {
+        let run = load_with_stand_in_for_java("hotspot-whose-hsperfdata-file-is-locked.sh", &[]);
+
+        let units = run.loaded.expect("the warning is not on stdout");
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, "create-orders");
+    }
+
+    #[test]
+    fn every_java_is_started_with_the_options_that_keep_the_jvm_off_stdout_before_the_jar() {
+        let loader = BridgeLoader::new(PathBuf::from("tools/liquibase-bridge.jar"));
+
+        let java = loader.java_running_the_jar("java");
+
+        assert_eq!(
+            java.get_args().collect::<Vec<_>>(),
+            [
+                "-XX:-UsePerfData",
+                "-Xlog:disable",
+                "-Xlog:all=warning:stderr",
+                "-XX:+DisplayVMOutputToStderr",
+                "-jar",
+                "tools/liquibase-bridge.jar"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_is_started_with_the_options_for_its_protocol_and_for_the_changelog() {
+        let run = load_with_stand_in_for_java(
+            "bridge-answers-only-a-java-started-with-the-options-of-the-linter.sh",
+            &[],
+        );
+
+        let units = run.loaded.expect("both starts had the options");
+        assert_eq!(units.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    #[case::for_its_protocol(&["-jar", "liquibase-bridge.jar", "--bridge-protocol"])]
+    #[case::for_a_changelog(&["-jar", "liquibase-bridge.jar", "--changelog", "master.xml"])]
+    #[case::with_the_options_after_the_jar(&[
+        "-jar",
+        "liquibase-bridge.jar",
+        "-XX:-UsePerfData",
+        "-Xlog:disable",
+        "-Xlog:all=warning:stderr",
+        "-XX:+DisplayVMOutputToStderr",
+        "--bridge-protocol"
+    ])]
+    fn stand_in_that_wants_the_options_fails_when_it_is_started_without_them(
+        #[case] arguments: &[&str],
+    ) {
+        let output = std::process::Command::new(stand_in_for_java(
+            "bridge-answers-only-a-java-started-with-the-options-of-the-linter.sh",
+        ))
+        .args(arguments)
+        .output()
+        .expect("the stand-in runs");
+
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn options_of_the_jvm_come_before_the_jar_and_the_arguments_of_the_bridge_after_it() {
+        let run = load_with_stand_in_for_java("bridge-prints-its-arguments-as-a-changeset.sh", &[]);
+
+        let jar = run.file_beside_the_jar("");
+        let units = run.loaded.expect("the stand-in prints one changeset");
+        assert!(
+            units[0].sql.starts_with(&format!(
+                "-XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr \
+                 -XX:+DisplayVMOutputToStderr -jar {} --changelog changelog/master.xml ",
+                jar.display()
+            )),
+            "{}",
+            units[0].sql
+        );
+    }
+
+    const WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE: &str = "[0.029s][warning][perf,memops] Cannot \
+        use file /tmp/hsperfdata_ci/4711 because it is locked by another process (errno = 11)";
+
+    #[cfg(unix)]
+    #[test]
+    fn warning_a_java_prints_on_stdout_whatever_its_options_is_shown_in_the_error() {
+        let run =
+            load_with_stand_in_for_java("java-that-warns-on-stdout-whatever-its-options.sh", &[]);
+
+        let message = message_of_a_bridge_error(run);
+
+        assert!(
+            message.starts_with(
+                "Failed to parse bridge JSON: invalid type: floating point `0.029`, expected \
+                 struct BridgeChangeset at line 1 column 6. The bridge prints only the JSON of \
+                 the changesets on stdout, so something else printed there too. "
+            ),
+            "{message}"
+        );
+        let json_cut_at_200_characters = format!(
+            "[{{\"changeset_id\": \"create-orders\", \"sql\": \"CREATE TABLE orders (id bigint, \
+             note text DEFAULT '{} [...]",
+            "0".repeat(106)
+        );
+        assert!(
+            message.ends_with(&format!(
+                " {FIRST_LINES_OF_STDOUT}[bridge] {WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE}\n\
+                 [bridge] {json_cut_at_200_characters}"
+            )),
+            "{message}"
+        );
+    }
+
+    fn message_for_stdout_that_is_not_json(stdout: &str, variables_set: &[&str]) -> String {
+        let error = changesets_in(stdout).expect_err("not the JSON of changesets");
+        not_the_json_of_changesets(&error, stdout, variables_set).to_string()
+    }
+
+    #[test]
+    fn error_for_stdout_that_is_not_json_names_no_variable_when_none_is_set() {
+        let stdout = format!("{WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE}\n[]\n");
+
+        assert_eq!(
+            message_for_stdout_that_is_not_json(&stdout, &[]),
+            format!(
+                "Liquibase bridge failed: Failed to parse bridge JSON: invalid type: floating \
+                 point `0.029`, expected struct BridgeChangeset at line 1 column 6. The bridge \
+                 prints only the JSON of the changesets on stdout, so something else printed \
+                 there too. None of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS is \
+                 set, so no option from the environment made the JVM print there. The `java` on \
+                 PATH may be a wrapper that prints. {FIRST_LINES_OF_STDOUT}\
+                 [bridge] {WARNING_ABOUT_A_LOCKED_HSPERFDATA_FILE}\n\
+                 [bridge] []"
+            )
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::java_tool_options(
+        &["JAVA_TOOL_OPTIONS"],
+        "JAVA_TOOL_OPTIONS is set. Check it for an option that makes the JVM print on stdout, \
+         such as a Java agent."
+    )]
+    #[case::jdk_java_options(
+        &["JDK_JAVA_OPTIONS"],
+        "JDK_JAVA_OPTIONS is set. Check it for an option that makes the JVM print on stdout, \
+         such as --show-version in JDK_JAVA_OPTIONS or a Java agent."
+    )]
+    #[case::underscore_java_options(
+        &["_JAVA_OPTIONS"],
+        "_JAVA_OPTIONS is set. Check it for an option that makes the JVM print on stdout, such \
+         as -Xlog in _JAVA_OPTIONS or a Java agent."
+    )]
+    #[case::two_without_an_example_of_their_own(
+        &["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"],
+        "JAVA_TOOL_OPTIONS and _JAVA_OPTIONS are set. Check them for an option that makes the \
+         JVM print on stdout, such as -Xlog in _JAVA_OPTIONS or a Java agent."
+    )]
+    #[case::all(
+        &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"],
+        "JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS are set. Check them for an option \
+         that makes the JVM print on stdout, such as -Xlog in _JAVA_OPTIONS, --show-version in \
+         JDK_JAVA_OPTIONS or a Java agent."
+    )]
+    fn error_for_stdout_that_is_not_json_names_only_the_variables_that_are_set(
+        #[case] variables_set: &[&str],
+        #[case] about_the_variables: &str,
+    ) {
+        let message =
+            message_for_stdout_that_is_not_json("[0.002s][info][gc] Using G1\n[]\n", variables_set);
+
+        assert!(
+            message.contains(&format!(
+                "something else printed there too. {about_the_variables} {FIRST_LINES_OF_STDOUT}"
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("None of"), "{message}");
+    }
+
+    #[test]
+    fn variable_of_jvm_options_with_an_empty_value_or_only_white_space_is_not_set() {
+        let set = variables_of_jvm_options_with_a_value(|name| match name {
+            "JAVA_TOOL_OPTIONS" => Some(std::ffi::OsString::new()),
+            "JDK_JAVA_OPTIONS" => Some(std::ffi::OsString::from(" \t ")),
+            "_JAVA_OPTIONS" => Some(std::ffi::OsString::from(" -Xlog:gc")),
+            _ => None,
+        });
+
+        assert_eq!(set, ["_JAVA_OPTIONS"]);
+    }
+
+    #[test]
+    fn every_variable_of_jvm_options_is_one_that_every_child_gets() {
+        for variable in VARIABLES_OF_JVM_OPTIONS {
+            assert!(
+                child_environment::ALWAYS_PASSED.contains(&variable),
+                "{variable}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_for_an_empty_stdout_says_that_nothing_was_printed() {
+        let message = message_for_stdout_that_is_not_json("", &[]);
+
+        assert!(
+            message.ends_with("may be a wrapper that prints. It printed nothing on stdout."),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn error_for_a_stdout_of_blank_lines_says_that_they_were_blank() {
+        let message = message_for_stdout_that_is_not_json("\n \n\t\n\n\n\n", &[]);
+
+        assert!(
+            message
+                .ends_with("may be a wrapper that prints. It printed only blank lines on stdout."),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn blank_lines_at_the_start_of_stdout_are_not_among_the_lines_shown() {
+        let message =
+            message_for_stdout_that_is_not_json("\n\n \n\n\n\nwarning of the JVM\n\n[]\n", &[]);
+
+        assert!(
+            message.ends_with(&format!(
+                "{FIRST_LINES_OF_STDOUT}[bridge] warning of the JVM\n[bridge] []"
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn error_for_stdout_that_is_not_json_shows_its_first_5_lines_only() {
+        let message = message_for_stdout_that_is_not_json("1\n2\n3\n4\n5\n6\n7\n", &[]);
+
+        assert!(
+            message.ends_with(&format!(
+                "{FIRST_LINES_OF_STDOUT}[bridge] 1\n[bridge] 2\n[bridge] 3\n[bridge] 4\n[bridge] 5"
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn line_of_200_characters_is_shown_whole_and_a_longer_one_is_cut_between_characters() {
+        let line_of_200 = "å".repeat(200);
+        let longer = format!("{line_of_200}ä");
+
+        let message =
+            message_for_stdout_that_is_not_json(&format!("{line_of_200}\n{longer}\n"), &[]);
+
+        assert!(
+            message.ends_with(&format!(
+                "{FIRST_LINES_OF_STDOUT}[bridge] {line_of_200}\n[bridge] {line_of_200} [...]"
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn error_of_the_parser_that_quotes_a_megabyte_of_stdout_is_cut_at_200_characters() {
+        let stdout = format!("[\"{}\"]", "0".repeat(1024 * 1024));
+
+        let message = message_for_stdout_that_is_not_json(&stdout, &[]);
+
+        assert!(
+            message.starts_with(&format!(
+                "Liquibase bridge failed: Failed to parse bridge JSON: invalid type: string \
+                 \"{} [...]. The bridge prints only the JSON",
+                "0".repeat(200 - "invalid type: string \"".len())
+            )),
+            "{}",
+            start_of(&message)
+        );
+        assert!(message.len() < 1024, "{} bytes", message.len());
+    }
+
+    #[rstest::rstest]
+    fn character_the_parser_quotes_from_stdout_is_written_as_its_escape(
+        #[values(
+            '\n', '\r', '\u{1b}', '\u{7}', '\u{9b}', '\u{2028}', '\u{2029}', '\u{61c}', '\u{ad}',
+            '\u{180e}', '\u{200b}', '\u{2060}', '\u{feff}', '\u{200e}', '\u{200f}', '\u{202a}',
+            '\u{202e}', '\u{2066}', '\u{2069}'
+        )]
+        character: char,
+    ) {
+        let stdout = serde_json::to_string(&[format!("before{character}after")])
+            .expect("a string is written as JSON");
+        let error = changesets_in(&stdout).expect_err("a string is no changeset");
+
+        let sentence = failed_to_parse(&error);
+
+        assert!(sentence.contains("before"), "{sentence}");
+        assert!(!sentence.contains(character), "{sentence:?}");
+    }
+
+    #[test]
+    fn error_of_the_parser_alone_is_cut_as_well() {
+        let stdout = format!("[\"{}\"]", "0".repeat(1024 * 1024));
+
+        let error = parse_bridge_json(&stdout).expect_err("a string is no changeset");
+
+        assert!(
+            error.to_string().len() < 512,
+            "{}",
+            start_of(&error.to_string())
+        );
+    }
+
+    #[test]
+    fn control_characters_in_stdout_that_is_not_json_are_written_as_their_escapes() {
+        let message =
+            message_for_stdout_that_is_not_json("\u{1b}[2Jwarning\rError: forged\n[]\n", &[]);
+
+        assert!(
+            message.ends_with(&format!(
+                "{FIRST_LINES_OF_STDOUT}[bridge] \\u{{1b}}[2Jwarning\\rError: forged\n[bridge] []"
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn stdout_that_is_not_utf8_names_only_the_variables_that_are_set() {
+        let error =
+            utf8_of_bridge_stdout(vec![0xe4], || vec!["JDK_JAVA_OPTIONS"]).expect_err("not UTF-8");
+
+        let message = error.to_string();
+        assert!(
+            message.ends_with(
+                "so something else wrote to its stdout. JDK_JAVA_OPTIONS is set. Check it for \
+                 an option that makes the JVM print on stdout, such as --show-version in \
+                 JDK_JAVA_OPTIONS or a Java agent."
+            ),
+            "{message}"
+        );
     }
 
     #[test]
     fn bridge_stdout_that_is_not_utf8_is_an_error_and_no_character_is_replaced() {
         let iso_8859_1 = b"[{\"changeset_id\": \"r\xe4ksm\xf6rg\xe5s\"}]".to_vec();
 
-        let error = utf8_of_bridge_stdout(iso_8859_1).expect_err("not UTF-8");
+        let error = utf8_of_bridge_stdout(iso_8859_1, Vec::new).expect_err("not UTF-8");
 
         assert!(matches!(error, LoadError::BridgeError { .. }), "{error:?}");
         let message = error.to_string();
@@ -2302,7 +2845,7 @@ mod tests {
         let stdout = "[{\"changeset_id\": \"räksmörgås-€-日本\"}]";
 
         assert_eq!(
-            utf8_of_bridge_stdout(stdout.as_bytes().to_vec()).expect("UTF-8"),
+            utf8_of_bridge_stdout(stdout.as_bytes().to_vec(), Vec::new).expect("UTF-8"),
             stdout
         );
     }
@@ -2370,7 +2913,7 @@ mod tests {
             ProbeAnswer::NotAnswered(message) => assert_eq!(
                 message,
                 format!(
-                    "Bridge JAR exited with status the status{}",
+                    "Bridge JAR exited with the status{}",
                     and_what_it_printed("stderr", stderr)
                 )
             ),
@@ -2425,7 +2968,7 @@ mod tests {
             ProbeAnswer::NotAnswered(message) => assert_eq!(
                 message,
                 format!(
-                    "Bridge JAR exited with status the status{}",
+                    "Bridge JAR exited with the status{}",
                     and_what_it_printed("stderr", stderr)
                 )
             ),
@@ -2447,7 +2990,7 @@ mod tests {
 
         assert_eq!(
             failure.to_string(),
-            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed \
+            "Liquibase bridge failed: Bridge JAR exited with exit status: 1 and printed \
              on stderr:\n[bridge] Error processing changelog: why\nHint: first\nHint: second"
         );
     }
@@ -2530,7 +3073,7 @@ mod tests {
 
         assert_eq!(
             failure.to_string(),
-            "Liquibase bridge failed: Bridge JAR exited with status exit status: 1 and printed \
+            "Liquibase bridge failed: Bridge JAR exited with exit status: 1 and printed \
              on stderr:\n[bridge] Error processing changelog: why"
         );
     }
