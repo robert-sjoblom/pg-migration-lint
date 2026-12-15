@@ -1928,6 +1928,7 @@ mod tests {
     #[rstest::rstest]
     #[case::readme(include_str!("../README.md"))]
     #[case::spec(include_str!("../SPEC.md"))]
+    #[case::docs_configuration(include_str!("../docs/configuration.md"))]
     #[case::docs_liquibase(include_str!("../docs/liquibase.md"))]
     #[case::docs_rules(include_str!("../docs/rules.md"))]
     #[case::bridge_readme(include_str!("../bridge/README.md"))]
@@ -1939,6 +1940,29 @@ mod tests {
                 panic!("{error}\nin sample:\n{sample}");
             }
         }
+    }
+
+    #[test]
+    fn the_whole_file_sample_of_the_configuration_page_is_the_defaults() {
+        let page = include_str!("../docs/configuration.md");
+        let (_, section) = page
+            .split_once("\n## The whole file\n")
+            .expect("docs/configuration.md should have the section 'The whole file'");
+        let samples = toml_samples(section);
+        assert_eq!(samples.len(), 1, "the section should hold one toml sample");
+
+        let written = toml::Table::try_from(parse_and_validate(samples[0]).unwrap()).unwrap();
+        let defaults = toml::Table::try_from(Config::default()).unwrap();
+
+        for key in CONFIG_SECTIONS.iter().flat_map(|section| section.keys) {
+            assert!(
+                samples[0].lines().any(|line| line
+                    .trim_start_matches("# ")
+                    .starts_with(&format!("{key} = "))),
+                "the sample should show {key}"
+            );
+        }
+        assert_eq!(defaults, written);
     }
 
     #[test]

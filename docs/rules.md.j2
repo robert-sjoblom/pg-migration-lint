@@ -8,7 +8,7 @@ title: Rule Reference
 
 Each rule looks for one kind of problem in the changed migration files. Every finding has a severity. There are {{ rule_count }} rules. Click an id for what the rule reports and how to fix it. `pg-migration-lint --explain PGM001` prints a rule's text in the terminal.
 
-To turn a rule off everywhere, list it under `disabled` in the `[rules]` section of the [config file](https://github.com/robert-sjoblom/pg-migration-lint#configuration-reference). To turn it off for one statement or one file, see [Suppression](#suppression).
+To turn a rule off everywhere, list it under `disabled` in the `[rules]` section of the [config file](configuration#rules). To turn it off for one statement or one file, see [Suppression](#suppression).
 
 The severity is what the rule usually reports. Some rules report some cases higher or lower. The rule's section says when. [Severity levels](#severity-levels) says what each level means.
 

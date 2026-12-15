@@ -12,6 +12,7 @@ plugins:
 # The navigation is in _layouts/default.html.
 nav_pages:
   - rules.md
+  - configuration.md
   - github-actions.md
   - liquibase.md
   - security.md

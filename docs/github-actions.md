@@ -56,7 +56,9 @@ jobs:
 
 - **`fail-on: major`** -- The step fails when a finding has Major severity or higher, which blocks the pull request when branch protection requires the check. Without it the threshold is `critical`.
 
-The [README](https://github.com/robert-sjoblom/pg-migration-lint#github-action) covers what the `@v2` tag follows and how to pin an exact release; the next section covers which release each kind of ref installs.
+`@v2` follows the newest 2.x release. You get fixes and new rules without editing the workflow, so a pull request can get new findings with no change on your side. To upgrade on your own schedule, pin a release tag, like `@v2.17.0`. The commit SHA of a 2.x release doesn't pin the binary, so set the `version` input with it. [Which release each ref installs](#which-release-each-ref-installs) has every case. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists the releases.
+
+The `v2` tag itself can lag behind a release for a while, when that release changed this repository's workflow files and the tag has to be moved by hand. The binary still comes from the newest 2.x release.
 
 ### Which release each ref installs
 
@@ -236,6 +238,10 @@ Don't run a job with a `working-directory` inside a submodule or a nested clone.
 A checkout without `.git` works too, but use one with `.git`, which the default `actions/checkout` gives you. Without `.git` the root is the highest directory up to the workspace that holds a file of the pull request, and it has to hold them all. Otherwise the root falls back to the workspace. With a checkout in a `path:` directory, that run warns, lints nothing and changes its scope. A pull request author can cause it. A listed file that is missing on disk does it. So does a file the pull request adds under the checkout directory's name, like `main` for `path: main`.
 
 In a checkout with `.git`, a pull request can't move the root for a job that doesn't run inside a submodule or a nested clone. That doesn't protect a workflow that runs from the pull request's own workflow file, where `working-directory` is the author's to change. See [What decides what runs](security#what-decides-what-runs).
+
+Outside GitHub Actions, `pg-migration-lint github-review` finds the root the same way, and `$GITHUB_WORKSPACE` is the workspace. It takes the nearest directory with `.git`, at or above the working directory and inside `$GITHUB_WORKSPACE`, that holds every file of the pull request. With no `.git` there it takes the highest directory that holds a file of the pull request, if that directory holds them all. Otherwise the root is the nearest `.git`, then `$GITHUB_WORKSPACE`. With neither there's no repository root. The scope is then relative to the working directory, and the run lints none of the pull request's files.
+
+In a source tree without `.git` on a CI system that doesn't set the variable, every run without `--config` that starts in the directory it lints has the scope `.`. Give each of several runs on one pull request a `--comment-scope` of its own.
 
 Every comment the action writes carries a scope in its hidden marker, and a run compares, edits and deletes only the comments of its own scope. Each job therefore keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
 
@@ -432,5 +438,5 @@ jobs:
 
 ## Repeated findings
 
-When one rule fires at least `group_threshold` times in one file (default 5, set under `[output]` in `pg-migration-lint.toml`), the SARIF report holds one result for them. Code Scanning shows it as one alert at the lowest line, and the alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding.
+When one rule fires at least `group_threshold` times in one file (default 5, set under `[output]` in `pg-migration-lint.toml`), the SARIF report holds one result for them. Code Scanning shows it as one alert at the lowest line, and the alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding. See [group_threshold](configuration#group_threshold).
 {% endraw %}
