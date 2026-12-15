@@ -63,6 +63,7 @@ You'll also get findings 2.x never gave you:
 - A table that no migration creates now counts as an existing table. 2.x skipped most statements on those. If your history starts from a baseline you'll see these findings. Each one ends with "The linter has not seen '...' created in the migration history". There's no switch for it, so suppress the ones that are wrong.
 - A statement that fails to parse in a changed file is [PGM902](rules#pgm902), Critical. 2.x skipped the whole file and said nothing. 3.0 lints the other statements in the file, so they can get findings too.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
+- A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
 
 A changed file picks a migration by its full path. 2.x also picked every migration whose path ended the same way, so a job in `services/a` linted its own `db/migrations/V002__index.sql` when `services/b/db/migrations/V002__index.sql` changed. If your `--changed-files` list isn't relative to the working directory or the repository root, a warning names the migration and says what to write.
 
@@ -72,6 +73,7 @@ And some findings go away:
 - [PGM010](rules#pgm010) only reports a dropped column when other columns of the unique constraint or index are left.
 - [PGM107](rules#pgm107) only reports a single-column `integer` or `smallint` primary key that a sequence or identity fills.
 - Serial, identity and primary key columns count as NOT NULL. A table with no primary key and a unique key made of only those columns moves from [PGM502](rules#pgm502) (Major) to [PGM503](rules#pgm503) (Info).
+- [PGM008](rules#pgm008) and [PGM016](rules#pgm016) don't report a column written `serial2`, `serial4` or `serial8`. 2.x took it for a nullable column with no default.
 - The removed rules in the next section.
 
 ## 3. Rule ids

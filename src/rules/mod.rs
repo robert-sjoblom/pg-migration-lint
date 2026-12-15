@@ -160,12 +160,14 @@ pub enum TableScope {
 mod tests {
     use strum::{IntoEnumIterator, VariantArray};
 
-    use crate::catalog::builder::CatalogBuilder;
+    use crate::catalog::builder::{CatalogAssertions, CatalogBuilder};
     use crate::input::TransactionMode;
     use crate::parser::ir::TransactionControl;
     use crate::rules::rule_id::RuleId;
     use crate::rules::severity::Severity;
-    use crate::rules::test_helpers::{lint_ctx, located_at};
+    use crate::rules::test_helpers::{
+        ChangedMigration, catalog_from_sql, findings_per_changed_migration, lint_ctx, located_at,
+    };
 
     use super::*;
 
@@ -248,6 +250,106 @@ mod tests {
     fn test_parse_rule_id_error_display() {
         let err = "BOGUS".parse::<RuleId>().unwrap_err();
         assert_eq!(err.to_string(), "Matching variant not found");
+    }
+
+    fn history_with_serial_columns(serial_type: &str) -> String {
+        format!(
+            "CREATE TABLE customers (id bigint PRIMARY KEY, name text);
+             CREATE TABLE legacy (id {serial_type}, code text);
+             CREATE UNIQUE INDEX legacy_id_idx ON legacy (id);"
+        )
+    }
+
+    fn migration_with_serial_columns(serial_type: &str) -> String {
+        format!(
+            "CREATE TABLE orders (id {serial_type} PRIMARY KEY, customer_id bigint REFERENCES customers (id));
+             CREATE TABLE invoices (id {serial_type} UNIQUE, note text);
+             CREATE TABLE payments (id {serial_type}, amount numeric, PRIMARY KEY (id));
+             CREATE TABLE events (seq {serial_type}, at timestamptz);
+             ALTER TABLE events ADD PRIMARY KEY (seq);
+             CREATE UNIQUE INDEX events_seq_idx ON events (seq);
+             ALTER TABLE customers ADD COLUMN position {serial_type};
+             ALTER TABLE customers ADD COLUMN ticket {serial_type} NOT NULL UNIQUE;
+             ALTER TABLE customers ALTER COLUMN position DROP NOT NULL;
+             ALTER TABLE legacy ADD CONSTRAINT legacy_pkey PRIMARY KEY USING INDEX legacy_id_idx;
+             ALTER TABLE legacy ALTER COLUMN id TYPE bigint;"
+        )
+    }
+
+    fn findings_of_every_rule_with_serial_columns(serial_type: &str) -> Vec<Finding> {
+        let all_rules: Vec<RuleId> = RuleId::iter().collect();
+        let history = history_with_serial_columns(serial_type);
+        let change = migration_with_serial_columns(serial_type);
+        findings_per_changed_migration(
+            &all_rules,
+            &[&history],
+            &[ChangedMigration {
+                sql: &change,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
+            }],
+        )
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn lines_reported(findings: &[Finding], rule: RuleId) -> Vec<usize> {
+        findings
+            .iter()
+            .filter(|finding| finding.rule_id == rule)
+            .map(|finding| finding.start_line)
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::serial2("serial2", "smallserial")]
+    #[case::serial4("serial4", "serial")]
+    #[case::serial8("serial8", "bigserial")]
+    fn every_rule_reports_a_serial_alias_as_it_reports_the_long_name(
+        #[case] alias: &str,
+        #[case] long_name: &str,
+    ) {
+        let for_alias = findings_of_every_rule_with_serial_columns(alias);
+        let for_long_name = findings_of_every_rule_with_serial_columns(long_name);
+
+        assert_eq!(format!("{for_alias:#?}"), format!("{for_long_name:#?}"));
+        assert_eq!(
+            lines_reported(&for_alias, RuleId::Pgm105),
+            [1, 2, 3, 4, 7, 8]
+        );
+        assert_eq!(lines_reported(&for_alias, RuleId::Pgm006), [7, 8]);
+    }
+
+    #[rstest::rstest]
+    #[case::serial2("serial2", vec![1, 3, 5, 10])]
+    #[case::serial4("serial4", vec![1, 3, 5, 10])]
+    #[case::serial8("serial8", vec![])]
+    fn small_serial_alias_keys_are_reported_by_pgm107_and_serial8_keys_are_not(
+        #[case] alias: &str,
+        #[case] reported_lines: Vec<usize>,
+    ) {
+        let findings = findings_of_every_rule_with_serial_columns(alias);
+
+        assert_eq!(lines_reported(&findings, RuleId::Pgm107), reported_lines);
+    }
+
+    #[rstest::rstest]
+    #[case::serial2("serial2", "smallserial")]
+    #[case::serial4("serial4", "serial")]
+    #[case::serial8("serial8", "bigserial")]
+    fn replay_builds_the_same_catalog_from_a_serial_alias_as_from_the_long_name(
+        #[case] alias: &str,
+        #[case] long_name: &str,
+    ) {
+        let catalog = |serial_type: &str| {
+            catalog_from_sql(&format!(
+                "{}\n{}",
+                history_with_serial_columns(serial_type),
+                migration_with_serial_columns(serial_type)
+            ))
+        };
+
+        catalog(alias).assert_same_state_as(&catalog(long_name));
     }
 
     #[test]

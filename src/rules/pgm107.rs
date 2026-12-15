@@ -276,6 +276,12 @@ mod tests {
     #[rstest]
     #[case::serial("CREATE TABLE orders (id serial PRIMARY KEY);", "integer")]
     #[case::smallserial("CREATE TABLE orders (id smallserial PRIMARY KEY);", "smallint")]
+    #[case::serial4("CREATE TABLE orders (id serial4 PRIMARY KEY);", "integer")]
+    #[case::serial2("CREATE TABLE orders (id serial2 PRIMARY KEY);", "smallint")]
+    #[case::serial4_added_with_its_key(
+        "ALTER TABLE orders ADD COLUMN id serial4 PRIMARY KEY;",
+        "integer"
+    )]
     #[case::identity_always(
         "CREATE TABLE orders (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY);",
         "integer"
@@ -321,6 +327,7 @@ mod tests {
         "CREATE TABLE settings (id integer PRIMARY KEY DEFAULT 1);"
     )]
     #[case::bigserial("CREATE TABLE orders (id bigserial PRIMARY KEY);")]
+    #[case::serial8("CREATE TABLE orders (id serial8 PRIMARY KEY);")]
     #[case::bigint_identity(
         "CREATE TABLE orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);"
     )]

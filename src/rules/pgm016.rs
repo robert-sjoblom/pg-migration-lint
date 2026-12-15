@@ -429,6 +429,7 @@ mod tests {
 
     #[rstest]
     #[case::bigserial("id bigserial")]
+    #[case::serial8("id serial8")]
     #[case::identity("id bigint GENERATED ALWAYS AS IDENTITY")]
     fn test_add_pk_using_index_on_a_serial_or_identity_column_is_not_reported(
         #[case] column: &str,

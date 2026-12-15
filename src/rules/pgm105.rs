@@ -69,7 +69,7 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::parser::ir::*;
     use crate::rules::RuleId;
-    use crate::rules::test_helpers::{lint_ctx, located};
+    use crate::rules::test_helpers::{lint_ctx, located, messages_for_change};
 
     #[test]
     fn test_serial_fires() {
@@ -144,5 +144,30 @@ mod tests {
 
         let findings = RuleId::Pgm105.check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest::rstest]
+    #[case::serial2("serial2")]
+    #[case::serial4("serial4")]
+    #[case::serial8("serial8")]
+    fn test_serial_alias_fires_in_create_table_and_add_column(#[case] alias: &str) {
+        let messages = messages_for_change(
+            RuleId::Pgm105,
+            "CREATE TABLE orders (id bigint);",
+            &format!(
+                "CREATE TABLE invoices (id {alias});
+                 ALTER TABLE orders ADD COLUMN position {alias};"
+            ),
+        );
+
+        assert_eq!(messages.len(), 2, "got {messages:?}");
+        assert!(
+            messages[0].starts_with("Column 'id' on 'invoices' uses a sequence default"),
+            "got {messages:?}"
+        );
+        assert!(
+            messages[1].starts_with("Column 'position' on 'orders' uses a sequence default"),
+            "got {messages:?}"
+        );
     }
 }

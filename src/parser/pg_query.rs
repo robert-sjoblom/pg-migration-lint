@@ -646,7 +646,6 @@ fn convert_column_def(
     let mut generated = None;
     let mut constraints = Vec::new();
 
-    // serial/bigserial implies a nextval() default
     if is_serial {
         default_expr = Some(DefaultExpr::FunctionCall {
             name: "nextval".to_string(),
@@ -778,7 +777,9 @@ fn mark_not_enforced(constraint: &mut TableConstraint<QualifiedName>) {
 /// Extract a canonical `TypeName` from a pg_query `TypeName` node.
 ///
 /// Returns `(TypeName, is_serial)` where `is_serial` is true if the original
-/// type was `smallserial`, `serial`, or `bigserial` (which pg_query does NOT expand).
+/// type was `smallserial`, `serial` or `bigserial`, or one of their other
+/// spellings `serial2`, `serial4` and `serial8`. pg_query expands none of
+/// them (`spike_serial_alias_spellings` in `tests/pg_query_spike.rs`).
 ///
 /// Canonical name extraction: use the LAST element of `TypeName.names[]`.
 /// This normalizes all PostgreSQL type aliases automatically.
@@ -800,14 +801,14 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         .unwrap_or_else(|| UNKNOWN_TYPE.to_string())
         .to_lowercase();
 
-    // Check for serial types (NOT expanded by pg_query)
-    let is_serial = matches!(canonical.as_str(), "smallserial" | "serial" | "bigserial");
-    let mapped_name = match canonical.as_str() {
-        "smallserial" => "int2".to_string(),
-        "serial" => "int4".to_string(),
-        "bigserial" => "int8".to_string(),
-        other => other.to_string(),
+    let serial_integer_type = match canonical.as_str() {
+        "smallserial" | "serial2" => Some("int2"),
+        "serial" | "serial4" => Some("int4"),
+        "bigserial" | "serial8" => Some("int8"),
+        _ => None,
     };
+    let is_serial = serial_integer_type.is_some();
+    let mapped_name = serial_integer_type.map_or(canonical, str::to_string);
 
     // Extract type modifiers from typmods[]
     let modifiers = extract_type_modifiers(&tn.typmods);

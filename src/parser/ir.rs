@@ -679,7 +679,8 @@ pub struct ColumnDef {
     /// origin [`ConstraintOrigin::AddColumn`] after `AddColumn`), and replay
     /// and the rules read only that.
     pub is_inline_pk: bool,
-    /// True if this column was declared as `serial`, `bigserial`, or `smallserial`.
+    /// True if this column was declared as `smallserial`, `serial` or `bigserial`,
+    /// or as `serial2`, `serial4` or `serial8`.
     pub is_serial: bool,
     /// How PostgreSQL computes the column's value, when the column is
     /// declared `GENERATED`. Such a column needs no `DEFAULT` to be filled
