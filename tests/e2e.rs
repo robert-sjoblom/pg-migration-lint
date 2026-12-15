@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{binary_path, run_lint_in, severity_rule_and_line_of_each_text_finding};
+use common::{
+    binary_path, linted_files_summaries, run_lint_in, severity_rule_and_line_of_each_text_finding,
+};
 use pg_migration_lint::config::{FailOn, OutputFormat};
 use pg_migration_lint::rules::RuleId;
 use std::collections::BTreeSet;
@@ -6028,13 +6030,6 @@ fn lint_paired_downs(changed_file_names: Option<&[&str]>, fail_on: &str) -> Outp
     }
 
     run_lint(&args)
-}
-
-fn linted_files_summaries(stderr: &str) -> Vec<&str> {
-    stderr
-        .lines()
-        .filter(|line| line.contains("migration file(s)"))
-        .collect()
 }
 
 #[test]

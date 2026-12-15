@@ -33,21 +33,12 @@ mod bridge {
 
     const ONE_FILE_LINTED: &str = "pg-migration-lint: linted 1 of 25 migration file(s)";
 
-    fn bridge_jar_path() -> PathBuf {
-        if let Ok(path) = std::env::var("BRIDGE_JAR_PATH") {
-            PathBuf::from(path)
-        } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("bridge/target/liquibase-bridge-1.0.0.jar")
-        }
-    }
-
     fn changelog_dir() -> PathBuf {
         common::fixture_repos().join("liquibase-real-world/changelog")
     }
 
     static CHANGESETS: LazyLock<Vec<RawMigrationUnit>> = LazyLock::new(|| {
-        let mut raw_units = BridgeLoader::new(bridge_jar_path())
+        let mut raw_units = BridgeLoader::new(common::bridge_jar_path())
             .load(&changelog_dir().join("master.xml"))
             .expect("Failed to load liquibase-real-world fixture via bridge");
         resolve_source_paths(&mut raw_units, &changelog_dir());
@@ -126,53 +117,27 @@ mod bridge {
         );
     }
 
-    fn lint_binary() -> PathBuf {
-        std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
-    }
-
     fn copy_of_the_fixture_with_bridge_config() -> tempfile::TempDir {
         let repo = tempfile::tempdir().expect("tempdir");
-        for directory in ["changelog", "changelog/sql"] {
-            let copy = repo.path().join(directory);
-            std::fs::create_dir(&copy).expect("create directory");
-            let fixture = common::fixture_repos()
-                .join("liquibase-real-world")
-                .join(directory);
-            for entry in std::fs::read_dir(fixture).expect("read fixture directory") {
-                let file = entry.expect("directory entry").path();
-                if file.is_file() {
-                    let name = file.file_name().expect("file name");
-                    std::fs::copy(&file, copy.join(name)).expect("copy fixture file");
-                }
-            }
-        }
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]
-                 paths = [\"changelog/master.xml\"]
-                 strategy = \"liquibase\"
-                 [liquibase]
-                 strategy = \"bridge\"
-                 bridge_jar_path = {:?}
-",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+        common::copy_directory(&changelog_dir(), &repo.path().join("changelog"));
+        common::write_bridge_config(repo.path(), "changelog/master.xml", common::BRIDGE_STRATEGY);
         repo
     }
 
     fn stderr_of_the_binary_linting_only(file_name: &str) -> Vec<String> {
         let repo = copy_of_the_fixture_with_bridge_config();
-        let output = std::process::Command::new(lint_binary())
-            .args(["--changed-files", &format!("changelog/{file_name}")])
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+        let changed_file = format!("changelog/{file_name}");
+        let output = common::run_lint_in(
+            repo.path(),
+            &[
+                "--changed-files",
+                &changed_file,
+                "--format",
+                "text",
+                "--fail-on",
+                "none",
+            ],
+        );
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         String::from_utf8_lossy(&output.stderr)
             .lines()
