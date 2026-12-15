@@ -444,6 +444,41 @@ mod tests {
         assert_eq!(messages, [] as [&str; 0]);
     }
 
+    const ADD_PARTITION_KEY_USING_INDEX: &str =
+        "ALTER TABLE pc ADD CONSTRAINT pc_pkey PRIMARY KEY USING INDEX pc_v_idx;";
+
+    #[test]
+    fn add_pk_using_index_on_a_partition_whose_partitioned_parent_set_the_column_not_null_is_not_reported()
+     {
+        let messages = messages_for_change(
+            "CREATE TABLE p (k int NOT NULL, v int) PARTITION BY RANGE (k);
+             CREATE TABLE pc PARTITION OF p FOR VALUES FROM (0) TO (10);
+             ALTER TABLE p ALTER COLUMN v SET NOT NULL;
+             CREATE UNIQUE INDEX pc_v_idx ON pc (v);",
+            ADD_PARTITION_KEY_USING_INDEX,
+        );
+        assert_eq!(messages, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn add_pk_using_index_on_a_partition_whose_partitioned_parent_dropped_not_null_reports_the_column()
+     {
+        let messages = messages_for_change(
+            "CREATE TABLE p (k int NOT NULL, v int NOT NULL) PARTITION BY RANGE (k);
+             CREATE TABLE pc PARTITION OF p FOR VALUES FROM (0) TO (10);
+             ALTER TABLE p ALTER COLUMN v DROP NOT NULL;
+             CREATE UNIQUE INDEX pc_v_idx ON pc (v);",
+            ADD_PARTITION_KEY_USING_INDEX,
+        );
+        assert_eq!(
+            messages,
+            ["ADD PRIMARY KEY USING INDEX 'pc_v_idx' on table 'pc': \
+                 column(s) [v] are nullable. PostgreSQL will implicitly SET NOT NULL under \
+                 ACCESS EXCLUSIVE lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
+                 constraint first."]
+        );
+    }
+
     #[rstest]
     #[case::table_level_key("CREATE TABLE pair (a bigint, b bigint, PRIMARY KEY (a, b));")]
     #[case::added_key(

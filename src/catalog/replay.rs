@@ -231,6 +231,9 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
             apply_column_change(table, action);
         }
     });
+    if !at.only {
+        apply_not_null_changes_to_partitions(catalog, table_key, &at.actions);
+    }
 
     // An `ADD COLUMN`'s inline constraints, PRIMARY KEY included, arrive as
     // `AddConstraint` actions of their own, with origin `AddColumn`.
@@ -295,6 +298,45 @@ fn update_table_and_index_registry(
     let updated = catalog.update_table(table_key, |table| update(table, &mut index_registry));
     if updated.is_some() {
         index_registry.apply(catalog, table_key);
+    }
+}
+
+/// Apply the `SET NOT NULL` and `DROP NOT NULL` actions of an `ALTER TABLE`
+/// without `ONLY` on `parent_key` to every partition under it, at every
+/// level, as PostgreSQL does. A `DROP NOT NULL` PostgreSQL rejects, on a
+/// column of the parent's primary key, reaches no partition. The drops are
+/// applied last: with both for one column in one statement the partitions
+/// end nullable on PostgreSQL 14 to 17 and NOT NULL from 18, and nullable is
+/// the state in which a later `SET NOT NULL` on a partition is still reported
+/// (`verify/tests/other/drop_not_null_on_partitioned_parent.sql`).
+fn apply_not_null_changes_to_partitions(
+    catalog: &mut Catalog,
+    parent_key: &RelationName,
+    actions: &[AlterTableAction],
+) {
+    let Some(parent) = catalog.get_table(parent_key) else {
+        return;
+    };
+    let sets = actions
+        .iter()
+        .filter(|action| matches!(action, AlterTableAction::SetNotNull { .. }));
+    let accepted_drops = actions.iter().filter(|action| {
+        matches!(
+            action,
+            AlterTableAction::DropNotNull { column_name }
+                if !parent.primary_key_has_column(column_name)
+        )
+    });
+    let changes: Vec<&AlterTableAction> = sets.chain(accepted_drops).collect();
+    if changes.is_empty() {
+        return;
+    }
+    for partition in collect_partition_subtree(catalog, parent_key) {
+        catalog.update_table(&partition, |table| {
+            for change in &changes {
+                apply_column_change(table, change);
+            }
+        });
     }
 }
 
@@ -737,10 +779,10 @@ fn apply_drop_schema(catalog: &mut Catalog, ds: &DropSchema) {
     }
 }
 
-/// Collect all partition children recursively (depth-first), for removal when
-/// dropping a partitioned parent. Returns an empty `Vec` for a table with no
-/// children, so calling this unconditionally costs nothing for non-partitioned
-/// tables. Uses a visited set to prevent cycles.
+/// Collect all partition children recursively (depth-first). Returns an
+/// empty `Vec` for a table with no children, so calling this unconditionally
+/// costs nothing for non-partitioned tables. Uses a visited set to prevent
+/// cycles.
 fn collect_partition_subtree(catalog: &Catalog, root_key: &RelationName) -> Vec<RelationName> {
     let mut result = Vec::new();
     let mut stack = vec![root_key.clone()];

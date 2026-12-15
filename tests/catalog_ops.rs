@@ -304,3 +304,39 @@ fn rebuilding_the_index_of_a_table_level_or_added_primary_key_sets_no_not_null()
     );
     assert_eq!(rule_line_message(&findings), []);
 }
+
+#[test]
+fn set_not_null_is_reported_only_on_the_columns_that_are_nullable_just_before_it() {
+    let findings = common::lint_fixture_rules(
+        "catalog-ops",
+        &["V014__set_not_null_on_not_null_columns.sql"],
+        &["PGM013"],
+    );
+    let reported: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (
+                10,
+                "SET NOT NULL on column 'id' of existing table 'import_rows' requires an \
+                 ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with \
+                 NOT VALID, validate it, then set NOT NULL."
+            ),
+            (
+                12,
+                "SET NOT NULL on column 'key' of existing table 'settings' requires an \
+                 ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with \
+                 NOT VALID, validate it, then set NOT NULL."
+            ),
+            (
+                13,
+                "SET NOT NULL on column 'sku' of existing table 'order_lines' requires an \
+                 ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with \
+                 NOT VALID, validate it, then set NOT NULL."
+            ),
+        ]
+    );
+}

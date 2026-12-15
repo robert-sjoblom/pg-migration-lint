@@ -127,11 +127,8 @@ fn a_starter_table_without_a_primary_key_and_without_a_final_semicolon_is_report
 }
 
 #[test]
-fn set_not_null_is_reported_as_a_full_table_scan_though_the_column_was_created_not_null() {
-    assert_eq!(
-        reported("000006_require_member_email.up.sql"),
-        [(RuleId::Pgm013, 3)]
-    );
+fn set_not_null_on_a_column_that_was_created_not_null_is_not_reported() {
+    assert_eq!(reported("000006_require_member_email.up.sql"), []);
 }
 
 #[test]
