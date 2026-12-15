@@ -1,7 +1,5 @@
 package com.pgmigrationlint;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import org.json.JSONException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,10 +23,10 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * To regenerate golden files after intentional changes, run the bridge
  * against each fixture XML and capture stdout as the .expected.json file.
+ * For full-changelog.expected.json, {@code make bridge-golden} in the
+ * repository root does that. No test and no image build writes a golden file.
  */
 class GoldenFileTest {
-
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     @ParameterizedTest(name = "golden file: {0}")
     @ValueSource(strings = {
@@ -46,7 +44,7 @@ class GoldenFileTest {
 
         List<LiquibaseBridge.ChangesetEntry> entries =
             LiquibaseBridge.processChangelog(xmlPath);
-        String actualJson = GSON.toJson(entries);
+        String actualJson = LiquibaseBridge.toJson(entries, false);
 
         try {
             JSONAssert.assertEquals(expectedJson, actualJson, JSONCompareMode.STRICT);
@@ -91,7 +89,7 @@ class GoldenFileTest {
 
         List<LiquibaseBridge.ChangesetEntry> entries =
             LiquibaseBridge.processChangelog(masterXml.toString());
-        String actualJson = GSON.toJson(entries);
+        String actualJson = LiquibaseBridge.toJson(entries, false);
 
         String expectedJson = loadResource("fixtures/" + goldenName + ".expected.json");
 

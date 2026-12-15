@@ -80,6 +80,37 @@ docker cp bridge-extract:/app/liquibase-bridge.jar tools/
 docker rm bridge-extract
 ```
 
+## Tests and golden files
+
+The Java tests need no local Java either. From the repository root:
+
+```bash
+make bridge-verify
+```
+
+This builds `Dockerfile.test`, then runs every Rust test with `--features bridge-tests` and clippy in the image. The build runs the Java tests. `GoldenFileTest` compares what the bridge prints for a fixture changelog with the committed `src/test/resources/fixtures/*.expected.json`. A difference fails the build. Nothing in the build writes a golden file.
+
+`full-changelog.expected.json` is the output for `tests/fixtures/repos/liquibase-xml`. After an intended change to the bridge's output or to that fixture repo, regenerate it:
+
+```bash
+make bridge-golden
+```
+
+This overwrites the committed file with the bridge's output and compares nothing. Read the diff before you commit it. `make bridge-generate` does the same and then also rewrites the snapshots of the Rust bridge tests under `tests/snapshots/`.
+
+The other golden files have no make target. Edit them by hand, or run the JAR in the image that `make bridge-golden` builds and save what it prints. For `rollback-changelog.expected.json`, the output for `tests/fixtures/repos/liquibase-rollback`:
+
+```bash
+docker build -f Dockerfile.test --target bridge-build -t pg-migration-lint-test-bridge-jar .
+docker run --rm pg-migration-lint-test-bridge-jar \
+    java -XX:-UsePerfData -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr \
+    -jar target/liquibase-bridge-1.0.0.jar \
+    --changelog /build/tests/fixtures/repos/liquibase-rollback/changelog/master.xml \
+    > bridge/src/test/resources/fixtures/rollback-changelog.expected.json
+```
+
+The first line is the build `make bridge-golden` does, so you can skip it if you've just run that. Read the diff here too.
+
 ## Usage
 
 Once the JAR is built, `pg-migration-lint` reads Liquibase changelogs with it. It is the only Liquibase loader: pg-migration-lint never starts the Liquibase CLI.
