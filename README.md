@@ -144,9 +144,11 @@ pg-migration-lint [OPTIONS] [COMMAND]
 OPTIONS:
   -c, --config <path>              Path to configuration file
                                    (default: ./pg-migration-lint.toml)
-  --changed-files <list>           Comma-separated list of changed files to lint
+  --changed-files <list>           Comma-separated list of changed files to
+                                   lint, added to those of --changed-files-from
   --changed-files-from <path>      Path to file containing changed file paths
-                                   (one per line)
+                                   (one per line), added to those of
+                                   --changed-files
   --format <format>                Override output format with one of
                                    sarif, text (in any letter case)
   --fail-on <severity>             Override exit code threshold:
@@ -170,7 +172,7 @@ COMMANDS:
   help                             Print help for the tool or for a subcommand
 ```
 
-Without `--changed-files`, every migration file is linted. With it, the rest of the history is still replayed, so the linter knows the schema the changed files run against.
+Without `--changed-files` or `--changed-files-from`, every migration file is linted. With one of them, the rest of the history is still replayed, so the linter knows the schema the changed files run against.
 
 `--changed-files` picks a migration by its full path. A relative path is tried from the working directory and from the repository root, so `git diff --name-only` output works in a subdirectory. [Changed files](https://robert-sjoblom.github.io/pg-migration-lint/configuration#changed-files) has the details.
 
