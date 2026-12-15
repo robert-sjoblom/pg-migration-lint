@@ -3,38 +3,38 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
-    <!-- Drop unused indexes -->
+    <!-- Drop an index of an existing table without CONCURRENTLY: PGM002 (and PGM401 when enabled) -->
     <changeSet id="010-drop-unused-indexes" author="alice">
         <dropIndex indexName="idx_products_name_article" tableName="products"/>
     </changeSet>
 
-    <!-- Truncate a table before dropping it -->
+    <!-- Truncate a table before dropping it: PGM203, at MAJOR because of the CASCADE -->
     <changeSet id="010-truncate-event-log" author="alice">
         <sql>TRUNCATE TABLE event_log CASCADE;</sql>
     </changeSet>
 
-    <!-- Drop a table -->
+    <!-- Drop a table: PGM201 (and PGM401 when enabled) -->
     <changeSet id="010-drop-event-log" author="alice">
         <dropTable tableName="event_log"/>
     </changeSet>
 
-    <!-- Drop with IF EXISTS via raw SQL — should NOT trigger PGM401 -->
+    <!-- Drop an index with IF EXISTS via raw SQL: no PGM401, and no PGM002 for an index no changeset creates -->
     <changeSet id="010-drop-index-if-exists" author="alice">
         <sql>DROP INDEX IF EXISTS idx_nonexistent;</sql>
     </changeSet>
-
+    <!-- Drop a table with IF EXISTS via raw SQL: no PGM401. PGM201: no changeset creates the table, and the linter assumes it exists -->
     <changeSet id="010-drop-table-if-exists" author="alice">
         <sql>DROP TABLE IF EXISTS nonexistent_table;</sql>
     </changeSet>
 
-    <!-- Add a primary key to subscription_invoices (fixing PGM502 from 006) -->
+    <!-- Add a primary key to subscription_invoices (PGM502 in 006) without USING INDEX: PGM016 -->
     <changeSet id="010-add-pk-subscription-invoices" author="alice">
         <addPrimaryKey tableName="subscription_invoices"
                        columnNames="subscription_id, invoiced_from"
                        constraintName="pk_subscription_invoices"/>
     </changeSet>
 
-    <!-- Add a covering index for the subscriptions.account_id FK from 005 -->
+    <!-- Index subscriptions.account_id a second time: PGM508, a duplicate of idx_subscriptions_account_id from 004 -->
     <changeSet id="010-add-missing-fk-index" author="alice" runInTransaction="false">
         <sql>
             CREATE INDEX CONCURRENTLY IF NOT EXISTS

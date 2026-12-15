@@ -3,7 +3,7 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
-    <!-- Raw SQL: add CHECK constraints (clean, informational) -->
+    <!-- Raw SQL: add CHECK constraints to existing tables without NOT VALID (PGM015 twice; the second is reported on line 10: line 7 plus its line in the SQL of the changeSet) -->
     <changeSet id="009-add-check-constraints" author="charlie">
         <sql>
             ALTER TABLE subscription_invoices
@@ -17,7 +17,7 @@
         </sql>
     </changeSet>
 
-    <!-- Raw SQL: CONCURRENTLY index with runInTransaction=false (clean) -->
+    <!-- Raw SQL: CONCURRENTLY index with runInTransaction=false (no finding) -->
     <changeSet id="009-add-concurrent-index" author="charlie" runInTransaction="false">
         <sql>
             CREATE INDEX CONCURRENTLY IF NOT EXISTS
@@ -25,14 +25,14 @@
         </sql>
     </changeSet>
 
-    <!-- Raw SQL: Add a primary key to event_log (fixing PGM502 from earlier) -->
+    <!-- Raw SQL: Add a primary key to event_log (PGM503 in 006) without USING INDEX: PGM016 -->
     <changeSet id="009-add-pk-to-event-log" author="charlie">
         <sql>
             ALTER TABLE event_log ADD PRIMARY KEY (event_id);
         </sql>
     </changeSet>
 
-    <!-- Raw SQL using CDATA for complex queries -->
+    <!-- Raw SQL in CDATA: another CHECK constraint without NOT VALID (PGM015) -->
     <changeSet id="009-add-subscription-type-constraint" author="charlie">
         <sql><![CDATA[
             ALTER TABLE subscriptions

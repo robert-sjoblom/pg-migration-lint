@@ -5,8 +5,8 @@
 
     <!--
         PGM008 VIOLATION: ADD COLUMN NOT NULL without a default value.
-        Adding a NOT NULL column without a default to an existing table with rows
-        may fail on PostgreSQL because existing rows might have no value.
+        Adding a NOT NULL column without a default to an existing table fails
+        on PostgreSQL when the table has rows, as they have no value for it.
     -->
 
     <!-- NOT NULL column without default on existing table (PGM008) -->

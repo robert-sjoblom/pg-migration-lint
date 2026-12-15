@@ -3,7 +3,7 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
-    <!-- Orders table with PK and inline FK via raw SQL -->
+    <!-- Orders table with a primary key. PGM101: created and updated are timestamps without time zone -->
     <changeSet id="002-create-orders" author="bob">
         <createTable tableName="orders">
             <column name="id" type="BIGINT">
@@ -28,7 +28,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Order actions table -->
+    <!-- Order actions table. PGM101: created -->
     <changeSet id="002-create-order-actions" author="bob">
         <createTable tableName="order_actions">
             <column name="id" type="UUID">
@@ -50,7 +50,7 @@
             </column>
         </createTable>
 
-        <!-- Indexes on the new tables (clean, since they are created in the same changeset) -->
+        <!-- Indexes on tables this file creates: no PGM001, as the tables are new -->
         <createIndex indexName="idx_order_actions_order_id" tableName="order_actions">
             <column name="order_id"/>
         </createIndex>
@@ -59,7 +59,7 @@
         </createIndex>
     </changeSet>
 
-    <!-- Subscription items table -->
+    <!-- Subscription items table. PGM101: created. Its foreign key has an index: no PGM501 -->
     <changeSet id="002-create-subscription-items" author="bob">
         <createTable tableName="subscription_items">
             <column name="id" type="UUID">
