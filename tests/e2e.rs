@@ -4607,6 +4607,67 @@ fn index_duplicating_many_others_shows_their_total_in_the_grouped_text_and_sarif
     );
 }
 
+fn report_bytes_for_one_file_adding_a_partition_to_each_of(parent_count: usize) -> usize {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir(&migrations).expect("create migrations dir");
+    let parents: String = (1..=parent_count)
+        .map(|n| format!("CREATE TABLE parent_{n} (id bigint) PARTITION BY RANGE (id);\n"))
+        .collect();
+    std::fs::write(migrations.join("V001__parents.sql"), parents).expect("write history");
+    let partitions: String = (1..=parent_count)
+        .map(|n| {
+            format!(
+                "CREATE TABLE parent_{n}_low PARTITION OF parent_{n} FOR VALUES FROM (0) TO (10);\n"
+            )
+        })
+        .collect();
+    let changed = migrations.join("V002__partitions.sql");
+    std::fs::write(&changed, partitions).expect("write changed migration");
+    let config = write_temp_config(
+        tmp.path(),
+        &migrations.to_string_lossy(),
+        &tmp.path().join("output").to_string_lossy(),
+        &["text", "sarif"],
+        "none",
+    );
+
+    let output = run_lint_in(
+        tmp.path(),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--changed-files",
+            &changed.to_string_lossy(),
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let named_and_counted = format!(
+        "takes ACCESS EXCLUSIVE on {parent_count} partitioned parents ('parent_1', 'parent_2', \
+         'parent_3', 'parent_4', 'parent_5', 'parent_6', 'parent_7', 'parent_8', 'parent_9', \
+         'parent_10', and {} more)",
+        parent_count - 10
+    );
+    assert!(stdout.contains(&named_and_counted), "stdout: {stdout}");
+    let sarif = std::fs::read(tmp.path().join("output").join("findings.sarif")).expect("report");
+    output.stdout.len() + sarif.len()
+}
+
+#[test]
+fn report_of_one_file_locking_many_parents_grows_in_proportion_to_the_file() {
+    let bytes_for_200_parents = report_bytes_for_one_file_adding_a_partition_to_each_of(200);
+    let bytes_for_400_parents = report_bytes_for_one_file_adding_a_partition_to_each_of(400);
+
+    assert!(
+        bytes_for_400_parents < bytes_for_200_parents * 5 / 2,
+        "twice the statements made the report {bytes_for_400_parents} bytes, up from \
+         {bytes_for_200_parents}: more than in proportion"
+    );
+}
+
 fn stderr_of_linting_paired_downs(changed_file_names: Option<&[&str]>) -> String {
     let output = lint_paired_downs(changed_file_names, "none");
 

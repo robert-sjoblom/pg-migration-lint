@@ -3,6 +3,7 @@
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TableConstraint};
+use crate::rules::listing::listed_columns;
 use crate::rules::using_index::{UsingIndex, has_using_index};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -77,7 +78,7 @@ fn statement_findings(
                      on column(s) [{columns}]. Create a UNIQUE index CONCURRENTLY \
                      first, then use ADD PRIMARY KEY USING INDEX.",
                     table = at.name.display_name(),
-                    columns = columns.join(", "),
+                    columns = listed_columns(columns),
                 )),
             }
         };
@@ -121,7 +122,7 @@ fn partitioned_table_message(
              holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
              while it builds an index on each, and USING INDEX is not supported on a \
              partitioned table. {ONLINE_PATH}",
-            columns = columns.join(", "),
+            columns = listed_columns(columns),
         )),
     }
 }
@@ -164,7 +165,7 @@ fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) 
                      will implicitly SET NOT NULL under ACCESS EXCLUSIVE \
                      lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
                      constraint first.",
-                    cols = nullable_cols.join(", "),
+                    cols = listed_columns(nullable_cols),
                 )
             })
         }
@@ -917,5 +918,32 @@ mod tests {
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("nullable"));
+    }
+
+    #[test]
+    fn columns_beyond_the_thirty_second_are_counted_and_not_written_in_each_message_that_lists_columns()
+     {
+        let columns: Vec<String> = (1..=34).map(|n| format!("c{n}")).collect();
+        let column_definitions = columns
+            .iter()
+            .map(|column| format!("{column} int"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key = columns.join(", ");
+        let history = format!(
+            "CREATE TABLE wide ({column_definitions});
+             CREATE TABLE wide_indexed ({column_definitions});
+             CREATE UNIQUE INDEX wide_indexed_key ON wide_indexed ({key});
+             CREATE TABLE wide_parts ({column_definitions}) PARTITION BY RANGE (c1);"
+        );
+        let messages = messages_for_change(
+            &history,
+            &format!(
+                "ALTER TABLE wide ADD PRIMARY KEY ({key});
+                 ALTER TABLE wide_indexed ADD PRIMARY KEY USING INDEX wide_indexed_key;
+                 ALTER TABLE wide_parts ADD PRIMARY KEY ({key});"
+            ),
+        );
+        insta::assert_yaml_snapshot!(messages);
     }
 }

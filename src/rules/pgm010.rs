@@ -2,6 +2,7 @@
 
 use crate::catalog::types::ConstraintState;
 use crate::parser::ir::{AlterTableAction, IndexColumn, IrNode, Located};
+use crate::rules::listing::listed_columns;
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
 
 pub(super) const DESCRIPTION: &str = "DROP COLUMN silently removes unique constraint";
@@ -46,8 +47,8 @@ pub(super) fn check(
                          [{remaining}] lose that uniqueness guarantee. Add a unique \
                          constraint or index on them if it is still needed.",
                         table = at.name.display_name(),
-                        key = key.join(", "),
-                        remaining = remaining.join(", "),
+                        key = listed_columns(key),
+                        remaining = listed_columns(remaining),
                     ),
                     ctx.file,
                     &stmt.span,
@@ -821,5 +822,25 @@ mod tests {
                 "Dropping column 'email' from table 'users' silently removes unique index 'users_tenant_email_idx' on (tenant, email). The remaining column(s) [tenant] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."
             ]
         );
+    }
+
+    #[test]
+    fn key_and_remaining_columns_beyond_the_thirty_second_are_counted_and_not_written() {
+        let columns: Vec<String> = (1..=35).map(|n| format!("c{n}")).collect();
+        let history = format!(
+            "CREATE TABLE wide ({}, CONSTRAINT wide_key UNIQUE ({}));",
+            columns
+                .iter()
+                .map(|column| format!("{column} int"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            columns.join(", ")
+        );
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm010,
+            &history,
+            "ALTER TABLE wide DROP COLUMN c35;",
+        );
+        insta::assert_yaml_snapshot!(messages);
     }
 }

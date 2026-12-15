@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm024.md")]
 
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::listing::listed_quoted;
 use crate::rules::partition_parent_lock::{
     LockedParent, ParentLock, ParentLockingStatement, ParentLocks,
 };
@@ -92,11 +93,7 @@ fn several_parents_held_together<'p>(
     if distinct.len() < 2 {
         return None;
     }
-    let names = distinct
-        .iter()
-        .map(|parent| format!("'{}'", parent.display_name))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = listed_quoted(distinct.iter().map(|parent| &parent.display_name));
     Some(format!(
         "The same transaction takes ACCESS EXCLUSIVE on {count} partitioned parents \
          ({names}) and holds each lock until it ends: each parent stays locked while the \
@@ -963,5 +960,24 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn parents_beyond_the_tenth_are_counted_and_not_named() {
+        let history: String = (1..=12)
+            .map(|n| format!("CREATE TABLE parent_{n} (id bigint) PARTITION BY RANGE (id);\n"))
+            .collect();
+        let change: String = (1..=12)
+            .map(|n| {
+                format!(
+                    "CREATE TABLE parent_{n}_low PARTITION OF parent_{n} \
+                     FOR VALUES FROM (0) TO (10);\n"
+                )
+            })
+            .collect();
+        let messages =
+            crate::rules::test_helpers::messages_for_change(RuleId::Pgm024, &history, &change);
+        assert_eq!(messages.len(), 12);
+        insta::assert_yaml_snapshot!(messages.first());
     }
 }

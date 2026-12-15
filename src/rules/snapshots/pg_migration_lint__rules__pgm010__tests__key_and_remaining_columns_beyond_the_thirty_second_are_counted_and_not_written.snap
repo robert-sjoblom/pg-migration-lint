@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm010.rs
+expression: messages
+---
+- "Dropping column 'c35' from table 'wide' silently removes unique constraint 'wide_key' on (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 3 more). The remaining column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed."

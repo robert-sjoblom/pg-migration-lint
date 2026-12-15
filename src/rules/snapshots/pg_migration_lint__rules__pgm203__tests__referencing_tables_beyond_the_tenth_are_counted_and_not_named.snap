@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm203.rs
+expression: messages
+---
+- "TRUNCATE TABLE 'customers' CASCADE removes all rows from an existing table and silently extends to all tables with foreign key references to 'customers', and recursively to their dependents. This is irreversible and does not fire ON DELETE triggers. Known FK dependencies from: orders_1, orders_10, orders_11, orders_12, orders_2, orders_3, orders_4, orders_5, orders_6, orders_7, and 2 more."

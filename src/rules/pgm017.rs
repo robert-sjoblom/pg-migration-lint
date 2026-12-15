@@ -3,6 +3,7 @@
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TableConstraint};
+use crate::rules::listing::listed_columns;
 use crate::rules::using_index::{UsingIndex, has_using_index};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -77,7 +78,7 @@ fn statement_findings(
                      on column(s) [{columns}]. Create a unique index CONCURRENTLY \
                      first, then use ADD CONSTRAINT ... UNIQUE USING INDEX.",
                     table = at.name.display_name(),
-                    columns = columns.join(", "),
+                    columns = listed_columns(columns),
                 )),
             }
         };
@@ -120,7 +121,7 @@ fn partitioned_table_message(
              holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
              while it builds an index on each, and USING INDEX is not supported on a \
              partitioned table. {ONLINE_PATH}",
-            columns = columns.join(", "),
+            columns = listed_columns(columns),
         )),
     }
 }
@@ -763,5 +764,29 @@ mod tests {
 
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn columns_beyond_the_thirty_second_are_counted_and_not_written_in_each_message_that_lists_columns()
+     {
+        let columns: Vec<String> = (1..=34).map(|n| format!("c{n}")).collect();
+        let column_definitions = columns
+            .iter()
+            .map(|column| format!("{column} int"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key = columns.join(", ");
+        let messages = crate::rules::test_helpers::messages_for_change(
+            RuleId::Pgm017,
+            &format!(
+                "CREATE TABLE wide ({column_definitions});
+                 CREATE TABLE wide_parts ({column_definitions}) PARTITION BY RANGE (c1);"
+            ),
+            &format!(
+                "ALTER TABLE wide ADD CONSTRAINT wide_key UNIQUE ({key});
+                 ALTER TABLE wide_parts ADD CONSTRAINT wide_parts_key UNIQUE ({key});"
+            ),
+        );
+        insta::assert_yaml_snapshot!(messages);
     }
 }

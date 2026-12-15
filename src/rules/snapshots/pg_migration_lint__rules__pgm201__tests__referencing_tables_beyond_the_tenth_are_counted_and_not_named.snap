@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm201.rs
+expression: messages
+---
+- "DROP TABLE 'customers' CASCADE removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Known FK dependencies from: orders_1, orders_10, orders_11, orders_12, orders_2, orders_3, orders_4, orders_5, orders_6, orders_7, and 2 more."

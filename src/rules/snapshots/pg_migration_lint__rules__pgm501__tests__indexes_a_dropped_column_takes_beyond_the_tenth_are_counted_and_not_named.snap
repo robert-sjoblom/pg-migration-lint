@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm501.rs
+expression: messages
+---
+- "Dropping column 'note' drops indexes 'idx_1', 'idx_2', 'idx_3', 'idx_4', 'idx_5', 'idx_6', 'idx_7', 'idx_8', 'idx_9', 'idx_10', and 2 more, which leaves foreign key 'wide_fk' on 'wide_child(c1, c2)' without a covering index. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table."

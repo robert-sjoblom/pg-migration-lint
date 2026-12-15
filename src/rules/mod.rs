@@ -31,6 +31,9 @@ mod fn_volatility;
 #[cfg(test)]
 mod fn_volatility_tests;
 mod lint_context;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 mod partition_parent_lock;
 mod removed;
 mod reserved_keywords;

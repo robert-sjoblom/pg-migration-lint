@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm205.rs
+expression: messages
+---
+- "DROP SCHEMA 'audit' CASCADE drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible. Known affected tables: audit.events_1, audit.events_10, audit.events_11, audit.events_12, audit.events_2, audit.events_3, audit.events_4, audit.events_5, audit.events_6, audit.events_7, and 2 more."

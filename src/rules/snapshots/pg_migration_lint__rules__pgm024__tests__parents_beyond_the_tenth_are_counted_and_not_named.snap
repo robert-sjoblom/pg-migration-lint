@@ -1,0 +1,5 @@
+---
+source: src/rules/pgm024.rs
+expression: messages.first()
+---
+"CREATE TABLE 'parent_1_low' PARTITION OF 'parent_1' acquires ACCESS EXCLUSIVE on 'parent_1' for the duration, blocking all reads and writes routed through it until commit. Create 'parent_1_low' as a standalone table and ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE EXCLUSIVE on the parent. The same transaction takes ACCESS EXCLUSIVE on 12 partitioned parents ('parent_1', 'parent_2', 'parent_3', 'parent_4', 'parent_5', 'parent_6', 'parent_7', 'parent_8', 'parent_9', 'parent_10', and 2 more) and holds each lock until it ends: each parent stays locked while the transaction waits for the next, and if a lock times out, the work on every parent rolls back. If these locks are acceptable, change one parent per transaction, for example one migration per parent."

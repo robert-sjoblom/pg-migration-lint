@@ -2,6 +2,7 @@
 
 use crate::names::ResolvedName;
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity, existing_table_check};
 
 pub(super) const DESCRIPTION: &str = "TRUNCATE TABLE on existing table";
@@ -66,7 +67,7 @@ fn cascade_message(table: &ResolvedName, ctx: &LintContext<'_>) -> String {
     } else {
         format!(
             "{truncated_with_it} Known FK dependencies from: {}.",
-            referencing.join(", ")
+            listed(referencing)
         )
     }
 }
@@ -307,5 +308,21 @@ mod tests {
             "{}",
             messages[0]
         );
+    }
+
+    #[test]
+    fn referencing_tables_beyond_the_tenth_are_counted_and_not_named() {
+        let history: String = ["CREATE TABLE customers (id bigint PRIMARY KEY);\n".to_string()]
+            .into_iter()
+            .chain((1..=12).map(|n| {
+                format!(
+                    "CREATE TABLE orders_{n} (id bigint PRIMARY KEY, \
+                     customer_id bigint REFERENCES customers (id));\n"
+                )
+            }))
+            .collect();
+        let messages =
+            messages_for_change(rule_id(), &history, "TRUNCATE TABLE customers CASCADE;");
+        insta::assert_yaml_snapshot!(messages);
     }
 }
