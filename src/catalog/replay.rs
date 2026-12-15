@@ -509,18 +509,33 @@ pub(crate) fn map_with_state_before<'s, T>(
     statements: &'s [Located<IrNode>],
     mut visit: impl FnMut(&Catalog, &'s Located<IrNode>) -> T,
 ) -> Vec<T> {
-    if statements.len() <= 1 {
-        return statements.iter().map(|only| visit(catalog, only)).collect();
+    let mut visited = Vec::with_capacity(statements.len());
+    for_each_with_state_before(catalog, statements, |state, _, stmt| {
+        visited.push(visit(state, stmt));
+    });
+    visited
+}
+
+/// [`map_with_state_before`] for a `visit` that keeps what it needs itself
+/// and so leaves nothing per statement behind. `visit` also gets the
+/// statement's index in `statements`.
+pub(crate) fn for_each_with_state_before<'s>(
+    catalog: &Catalog,
+    statements: &'s [Located<IrNode>],
+    mut visit: impl FnMut(&Catalog, usize, &'s Located<IrNode>),
+) {
+    if let [only] = statements {
+        visit(catalog, 0, only);
+        return;
+    }
+    if statements.is_empty() {
+        return;
     }
     let mut replayed = catalog.clone();
-    statements
-        .iter()
-        .map(|stmt| {
-            let visited = visit(&replayed, stmt);
-            let _warning = apply_node(&mut replayed, &stmt.node);
-            visited
-        })
-        .collect()
+    for (index, stmt) in statements.iter().enumerate() {
+        visit(&replayed, index, stmt);
+        let _warning = apply_node(&mut replayed, &stmt.node);
+    }
 }
 
 /// [`map_with_state_before`] for a `visit` whose result depends on the

@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm501.md")]
 
-use crate::catalog::replay::map_with_state_before;
+use crate::catalog::replay::for_each_with_state_before;
 use crate::catalog::{Catalog, IndexState, TableState};
 use crate::input::MigrationUnit;
 use crate::names::RelationName;
@@ -258,6 +258,10 @@ impl FkAfterUnit {
 /// drops no covering index, as with `DETACH PARTITION`, which PGM501 does not
 /// judge. A unit without a statement that can drop an index, or that loses no
 /// key's coverage, is not replayed.
+///
+/// Each key is followed through the unit one statement at a time
+/// ([`CoverageThroughUnit`]), so what is kept is a bounded amount per key,
+/// whatever the number of statements and of indexes they drop.
 fn fks_left_without_coverage_by_drops(
     rule: &impl Rule,
     statements: &[Located<IrNode>],
@@ -271,22 +275,20 @@ fn fks_left_without_coverage_by_drops(
     if losing_coverage.is_empty() {
         return Vec::new();
     }
-    let before_each_statement: Vec<Vec<FkBeforeStatement<'_>>> =
-        map_with_state_before(ctx.catalog_before, statements, |state, stmt| {
-            let drops = index_drops(state, stmt);
-            losing_coverage
-                .iter()
-                .map(|fk| fk.before_statement(state, &drops))
-                .collect()
-        });
+    let mut coverage_of_each_fk: Vec<CoverageThroughUnit> = losing_coverage
+        .iter()
+        .map(|_| CoverageThroughUnit::default())
+        .collect();
+    for_each_with_state_before(ctx.catalog_before, statements, |state, stmt_index, stmt| {
+        let drops = index_drops(state, stmt);
+        for (fk, coverage) in losing_coverage.iter().zip(&mut coverage_of_each_fk) {
+            coverage.reach(stmt_index, fk.before_statement(state, &drops));
+        }
+    });
 
     let mut findings: Vec<(usize, Finding)> = Vec::new();
-    for (position, fk) in losing_coverage.iter().enumerate() {
-        let fk_before_each_statement: Vec<&FkBeforeStatement<'_>> = before_each_statement
-            .iter()
-            .filter_map(|fks| fks.get(position))
-            .collect();
-        let Some((stmt_index, drop)) = last_drop_ending_coverage(&fk_before_each_statement) else {
+    for (fk, coverage) in losing_coverage.iter().zip(coverage_of_each_fk) {
+        let Some((stmt_index, dropping)) = coverage.last_drop_ending_coverage() else {
             continue;
         };
         let Some(stmt) = statements.get(stmt_index) else {
@@ -296,7 +298,6 @@ fn fks_left_without_coverage_by_drops(
             format!(
                 "{dropping} leaves foreign key '{fk_name}' on '{table}({cols})' without a \
                  covering index. {SEQUENTIAL_SCAN_COST}",
-                dropping = drop.cause.describe(&drop.index_names),
                 fk_name = fk.name,
                 table = fk.table.display_name,
                 cols = listed_columns(fk.columns),
@@ -355,30 +356,47 @@ fn fks_losing_coverage<'a>(
     losing_coverage
 }
 
-/// The statement that ends a foreign key's coverage for the last time in the
-/// unit, by its index, and the covering indexes it drops. `before_each` holds
-/// the key just before each statement, so the key just after a statement is
-/// as the next one sees it, and after the last as `catalog_after` holds it:
-/// not covered, as [`fks_losing_coverage`] requires. `None` when no
-/// statement ends the key's coverage, or the last that does drops no index
-/// covering it.
-fn last_drop_ending_coverage<'f, 's>(
-    before_each: &[&'f FkBeforeStatement<'s>],
-) -> Option<(usize, &'f CoveringDrop<'s>)> {
-    let covered_after_each = before_each
-        .iter()
-        .skip(1)
-        .map(|fk| fk.covered)
-        .chain([Some(false)]);
-    let (stmt_index, (ending, _)) = before_each
-        .iter()
-        .zip(covered_after_each)
-        .enumerate()
-        .filter(|(_, (before, covered_after))| {
-            before.covered == Some(true) && *covered_after == Some(false)
-        })
-        .last()?;
-    Some((stmt_index, ending.covering_drop.as_ref()?))
+/// One foreign key losing coverage, followed through the statements of its
+/// unit in order. It keeps the key as it was just before the latest statement
+/// and the latest statement to end its coverage, and nothing of the
+/// statements before those.
+#[derive(Default)]
+struct CoverageThroughUnit {
+    before_latest_statement: Option<(usize, FkBeforeStatement)>,
+    last_statement_ending_coverage: Option<(usize, Option<String>)>,
+}
+
+impl CoverageThroughUnit {
+    /// Take the key as it is just before the statement at `stmt_index`,
+    /// which is also the key just after the statement before it.
+    fn reach(&mut self, stmt_index: usize, fk: FkBeforeStatement) {
+        self.leave_latest_statement(fk.covered);
+        self.before_latest_statement = Some((stmt_index, fk));
+    }
+
+    /// Record the latest statement as one that ends the key's coverage when
+    /// the key was covered just before it and is not just after it
+    /// (`covered_after`).
+    fn leave_latest_statement(&mut self, covered_after: Option<bool>) {
+        let Some((stmt_index, before)) = self.before_latest_statement.take() else {
+            return;
+        };
+        if before.covered == Some(true) && covered_after == Some(false) {
+            self.last_statement_ending_coverage = Some((stmt_index, before.dropping));
+        }
+    }
+
+    /// The statement that ends the key's coverage for the last time in the
+    /// unit, by its index, with its drop of the covering indexes as a
+    /// finding describes it ([`DropCause::describe`]). After the last
+    /// statement the key is as `catalog_after` holds it: not covered, as
+    /// [`fks_losing_coverage`] requires. `None` when no statement ends the
+    /// key's coverage, or the last that does drops no index covering it.
+    fn last_drop_ending_coverage(mut self) -> Option<(usize, String)> {
+        self.leave_latest_statement(Some(false));
+        let (stmt_index, dropping) = self.last_statement_ending_coverage?;
+        Some((stmt_index, dropping?))
+    }
 }
 
 /// True for a statement [`index_drops`] can find a drop in. In a unit
@@ -438,7 +456,7 @@ enum DropCause<'s> {
 impl DropCause<'_> {
     /// The start of a finding's message: the statement, and which of the
     /// indexes it drops, `index_names`, covered the foreign key.
-    fn describe(&self, index_names: &[String]) -> String {
+    fn describe(&self, index_names: &[&str]) -> String {
         let quoted = listed_quoted(index_names);
         let noun = if index_names.len() == 1 {
             "index"
@@ -465,25 +483,28 @@ struct IndexDrop<'c, 's> {
     indexes: Vec<&'c IndexState>,
 }
 
-impl<'s> IndexDrop<'_, 's> {
-    /// The indexes of this drop that cover a foreign key over `fk_columns` on
+impl IndexDrop<'_, '_> {
+    /// This drop as a finding describes it ([`DropCause::describe`]), with
+    /// the indexes of it that cover a foreign key over `fk_columns` on
     /// `fk_table`, as the same catalog holds the key. `None` when none does,
     /// or the dropped indexes' table does not count for the key
-    /// ([`index_table_counts_for`]).
-    fn covering(&self, fk_table: &TableState, fk_columns: &[String]) -> Option<CoveringDrop<'s>> {
+    /// ([`index_table_counts_for`]). The description holds a bounded number
+    /// of index names, and no name outlives the call.
+    fn described_if_covering(
+        &self,
+        fk_table: &TableState,
+        fk_columns: &[String],
+    ) -> Option<String> {
         if !index_table_counts_for(self.table, fk_table) {
             return None;
         }
-        let index_names: Vec<String> = self
+        let index_names: Vec<&str> = self
             .indexes
             .iter()
             .filter(|idx| idx.covers_fk_column(fk_columns))
-            .map(|idx| idx.name.clone())
+            .map(|idx| idx.name.as_str())
             .collect();
-        (!index_names.is_empty()).then_some(CoveringDrop {
-            cause: self.cause,
-            index_names,
-        })
+        (!index_names.is_empty()).then(|| self.cause.describe(&index_names))
     }
 }
 
@@ -599,43 +620,38 @@ impl FkLosingCoverage<'_> {
 
     /// The key as `state`, the catalog just before a statement, holds it,
     /// with the last of the statement's `drops` that takes indexes covering
-    /// it.
-    fn before_statement<'s>(
-        &self,
-        state: &Catalog,
-        drops: &[IndexDrop<'_, 's>],
-    ) -> FkBeforeStatement<'s> {
+    /// it. The drop is looked for only while the key is covered, as no
+    /// statement ends the coverage of a key that has none.
+    fn before_statement(&self, state: &Catalog, drops: &[IndexDrop<'_, '_>]) -> FkBeforeStatement {
         let Some((table, columns)) = self.in_catalog(state) else {
             return FkBeforeStatement {
                 covered: None,
-                covering_drop: None,
+                dropping: None,
             };
         };
-        FkBeforeStatement {
-            covered: fk_coverage(state, table, columns),
-            covering_drop: drops
+        let covered = fk_coverage(state, table, columns);
+        let dropping = if covered == Some(true) {
+            drops
                 .iter()
                 .rev()
-                .find_map(|drop| drop.covering(table, columns)),
-        }
+                .find_map(|drop| drop.described_if_covering(table, columns))
+        } else {
+            None
+        };
+        FkBeforeStatement { covered, dropping }
     }
 }
 
 /// A foreign key losing coverage, as the catalog holds it just before one
 /// statement of the unit.
-struct FkBeforeStatement<'s> {
+struct FkBeforeStatement {
     /// Whether a usable index covers the key ([`fk_coverage`]). `None` when
     /// the catalog has no such key just then, or cannot tell.
     covered: Option<bool>,
-    /// The last drop of the statement that takes indexes covering the key.
-    covering_drop: Option<CoveringDrop<'s>>,
-}
-
-/// The indexes covering a foreign key that one drop takes, by name, for a
-/// finding's message.
-struct CoveringDrop<'s> {
-    cause: DropCause<'s>,
-    index_names: Vec<String>,
+    /// The last drop of the statement that takes indexes covering the key,
+    /// as a finding describes it ([`IndexDrop::described_if_covering`]).
+    /// `None` also for a key that is not covered.
+    dropping: Option<String>,
 }
 
 /// A foreign key added in the current migration unit, with enough context
@@ -3169,5 +3185,195 @@ mod tests {
             "ALTER TABLE wide_child DROP COLUMN note;",
         );
         insta::assert_yaml_snapshot!(messages);
+    }
+
+    #[test]
+    fn eleven_indexes_a_dropped_column_takes_are_all_named() {
+        let indexes: String = (1..=11)
+            .map(|n| format!("CREATE INDEX idx_{n} ON orders (legacy_code, customer_id);\n"))
+            .collect();
+        let history = format!(
+            "CREATE TABLE customers (id int PRIMARY KEY);
+             CREATE TABLE orders (
+                 id int PRIMARY KEY,
+                 customer_id int,
+                 legacy_code int,
+                 CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id)
+             );
+             {indexes}"
+        );
+
+        let messages = messages_for_change(&history, "ALTER TABLE orders DROP COLUMN legacy_code;");
+        assert_eq!(
+            messages,
+            [format!(
+                "Dropping column 'legacy_code' drops indexes 'idx_1', 'idx_2', 'idx_3', 'idx_4', \
+                 'idx_5', 'idx_6', 'idx_7', 'idx_8', 'idx_9', 'idx_10', 'idx_11', which leaves \
+                 foreign key 'fk_orders_customer' on 'orders(customer_id)' without a covering \
+                 index. {SCAN_COST}"
+            )]
+        );
+    }
+
+    const ORDERS_WITH_TWO_COVERED_FKS: &str = "
+        CREATE TABLE customers (id int PRIMARY KEY);
+        CREATE TABLE warehouses (id int PRIMARY KEY);
+        CREATE TABLE orders (
+            id int PRIMARY KEY,
+            customer_id int,
+            warehouse_id int,
+            legacy_code int,
+            batch_code int,
+            CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id),
+            CONSTRAINT fk_orders_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouses (id)
+        );
+        CREATE INDEX idx_orders_customer_id ON orders (customer_id);
+        CREATE INDEX idx_orders_warehouse_id ON orders (warehouse_id);";
+
+    #[test]
+    fn two_foreign_keys_losing_coverage_at_different_statements_are_each_reported_on_their_own_drop()
+     {
+        let reported = lines_and_messages_for_change(
+            ORDERS_WITH_TWO_COVERED_FKS,
+            "DROP INDEX idx_orders_warehouse_id;
+             ALTER TABLE orders ADD COLUMN note text;
+             DROP INDEX idx_orders_customer_id;",
+        );
+        assert_eq!(
+            reported,
+            [
+                (
+                    1,
+                    format!(
+                        "Dropping index 'idx_orders_warehouse_id' leaves foreign key \
+                         'fk_orders_warehouse' on 'orders(warehouse_id)' without a covering \
+                         index. {SCAN_COST}"
+                    )
+                ),
+                (
+                    3,
+                    format!(
+                        "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                         'fk_orders_customer' on 'orders(customer_id)' without a covering \
+                         index. {SCAN_COST}"
+                    )
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_statement_dropping_two_columns_names_the_indexes_the_last_of_them_takes() {
+        let history = "
+            CREATE TABLE customers (id int PRIMARY KEY);
+            CREATE TABLE orders (
+                id int PRIMARY KEY,
+                customer_id int,
+                legacy_code int,
+                batch_code int,
+                CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id)
+            );
+            CREATE INDEX idx_orders_legacy_customer ON orders (legacy_code, customer_id);
+            CREATE INDEX idx_orders_batch_customer ON orders (batch_code, customer_id);";
+
+        let messages = messages_for_change(
+            history,
+            "ALTER TABLE orders DROP COLUMN legacy_code, DROP COLUMN batch_code;",
+        );
+        assert_eq!(
+            messages,
+            [format!(
+                "Dropping column 'batch_code' drops index 'idx_orders_batch_customer', which \
+                 leaves foreign key 'fk_orders_customer' on 'orders(customer_id)' without a \
+                 covering index. {SCAN_COST}"
+            )]
+        );
+    }
+
+    #[test]
+    fn coverage_dropped_while_the_key_is_already_uncovered_is_reported_on_the_earlier_drop() {
+        let reported = lines_and_messages_for_change(
+            ORDERS_WITH_COVERED_FK,
+            "DROP INDEX idx_orders_customer_id;
+             DROP INDEX IF EXISTS idx_orders_customer_id;",
+        );
+        assert_eq!(
+            reported,
+            [(
+                1,
+                format!(
+                    "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                     'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                     {SCAN_COST}"
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn dropped_column_names_only_the_index_that_covered_the_key_among_the_indexes_it_takes() {
+        let history = "
+            CREATE TABLE customers (id int PRIMARY KEY);
+            CREATE TABLE orders (
+                id int PRIMARY KEY,
+                customer_id int,
+                legacy int,
+                CONSTRAINT fk_c FOREIGN KEY (customer_id) REFERENCES customers (id)
+            );
+            CREATE INDEX idx_cover ON orders (legacy, customer_id);
+            CREATE INDEX idx_other ON orders (legacy);";
+
+        let messages = messages_for_change(history, "ALTER TABLE orders DROP COLUMN legacy;");
+        assert_eq!(
+            messages,
+            [format!(
+                "Dropping column 'legacy' drops index 'idx_cover', which leaves foreign key \
+                 'fk_c' on 'orders(customer_id)' without a covering index. {SCAN_COST}"
+            )]
+        );
+    }
+
+    #[test]
+    fn coverage_lost_again_while_the_table_is_renamed_away_is_reported_on_the_earlier_drop() {
+        let reported = lines_and_messages_for_change(
+            ORDERS_WITH_COVERED_FK,
+            "DROP INDEX idx_orders_customer_id;
+             CREATE INDEX idx_orders_customer_backfill ON orders (customer_id);
+             ALTER TABLE orders RENAME TO orders_moving;
+             DROP INDEX idx_orders_customer_backfill;
+             ALTER TABLE orders_moving RENAME TO orders;",
+        );
+        assert_eq!(
+            reported,
+            [(
+                1,
+                format!(
+                    "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                     'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                     {SCAN_COST}"
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn dropped_covering_index_is_reported_when_the_table_is_then_renamed_away_and_back() {
+        let reported = lines_and_messages_for_change(
+            ORDERS_WITH_COVERED_FK,
+            "DROP INDEX idx_orders_customer_id;
+             ALTER TABLE orders RENAME TO orders_moving;
+             ALTER TABLE orders_moving RENAME TO orders;",
+        );
+        assert_eq!(
+            reported,
+            [(
+                1,
+                format!(
+                    "Dropping index 'idx_orders_customer_id' leaves foreign key \
+                     'fk_orders_customer' on 'orders(customer_id)' without a covering index. \
+                     {SCAN_COST}"
+                )
+            )]
+        );
     }
 }
