@@ -334,7 +334,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `suppressed/` - All violations suppressed, expect 0 findings
 - `transaction-modes/` - `[migrations] transaction_mode`: a file that holds one `CREATE INDEX CONCURRENTLY` (PGM003 under `one_transaction_per_file` only) and a file that holds a `SET` before one (PGM003 under `one_transaction_per_file` and under `one_query_per_file`, which is also the run without the key, not under `one_statement_at_a_time`)
 - `unseen-tables/` - A history that starts after its first tables exist, run through the binary by `tests/unseen_tables.rs` as text and SARIF: a finding with the unseen-table note, a suppressed one, a file whose findings with and without the note group separately, two table swaps, `CREATE TABLE IF NOT EXISTS` of an unseen name, `ALTER TABLE` on a view and a sequence the history creates (no finding), and `DROP TABLE IF EXISTS` of a name before the `CREATE TEMP TABLE` of it (no finding)
-- `unpadded-versions/` - File order: `V10__index_orders.sql` indexes without CONCURRENTLY the table `V2__create_orders.sql` creates, and gets PGM001 because `V2` is replayed before `V10`
+- `unpadded-versions/` - File order: `V10__index_orders.sql` indexes without CONCURRENTLY the table `V2__create_orders.sql` creates, and its PGM001 finding has no unseen-table note because `V2` is replayed before `V10`
 
 ## Important Constraints
 
