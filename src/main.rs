@@ -743,6 +743,69 @@ mod load_migrations_tests {
 }
 
 #[cfg(test)]
+mod parse_changed_files_tests {
+    use super::*;
+    use rstest::rstest;
+
+    fn paths(expected: &[&str]) -> Vec<PathBuf> {
+        expected.iter().map(PathBuf::from).collect()
+    }
+
+    fn entries_of_the_comma_list(list: &str) -> Vec<PathBuf> {
+        let args = Args::try_parse_from(["pg-migration-lint", "--changed-files", list])
+            .expect("the arguments should parse");
+        parse_changed_files(&args).expect("the list should parse")
+    }
+
+    fn entries_of_the_list_file(contents: &str) -> Vec<PathBuf> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let list = dir.path().join("changed.txt");
+        std::fs::write(&list, contents).expect("write list");
+        let args = Args::try_parse_from([
+            "pg-migration-lint".as_ref(),
+            "--changed-files-from".as_ref(),
+            list.as_os_str(),
+        ])
+        .expect("the arguments should parse");
+        parse_changed_files(&args).expect("the list should parse")
+    }
+
+    #[rstest]
+    #[case::no_whitespace("db/a.sql,db/b.sql", &["db/a.sql", "db/b.sql"])]
+    #[case::a_space_after_each_comma("db/a.sql, db/b.sql, db/c.sql", &["db/a.sql", "db/b.sql", "db/c.sql"])]
+    #[case::a_space_before_each_comma("db/a.sql ,db/b.sql", &["db/a.sql", "db/b.sql"])]
+    #[case::a_line_break_after_each_comma("db/a.sql,\n  db/b.sql\n", &["db/a.sql", "db/b.sql"])]
+    #[case::a_carriage_return_and_line_break_at_the_end("db/a.sql,db/b.sql\r\n", &["db/a.sql", "db/b.sql"])]
+    #[case::a_tab_after_each_comma("db/a.sql,\tdb/b.sql", &["db/a.sql", "db/b.sql"])]
+    #[case::a_comma_at_the_end("db/a.sql,db/b.sql,", &["db/a.sql", "db/b.sql"])]
+    #[case::a_space_inside_a_path("db/my migrations/a.sql, db/b.sql", &["db/my migrations/a.sql", "db/b.sql"])]
+    #[case::only_whitespace_and_commas(" , ,\n", &[])]
+    fn the_comma_list_gives_its_entries_without_the_whitespace_around_them_and_no_empty_entry(
+        #[case] list: &str,
+        #[case] expected: &[&str],
+    ) {
+        assert_eq!(entries_of_the_comma_list(list), paths(expected));
+    }
+
+    #[rstest]
+    #[case::a_line_break_after_each_path("db/a.sql\ndb/b.sql\n", &["db/a.sql", "db/b.sql"])]
+    #[case::carriage_return_and_line_break_line_ends("db/a.sql\r\ndb/b.sql\r\n", &["db/a.sql", "db/b.sql"])]
+    #[case::a_tab_at_the_end_of_a_line("db/a.sql\t\ndb/b.sql\n", &["db/a.sql", "db/b.sql"])]
+    #[case::spaces_at_the_start_of_a_line("  db/a.sql\n  db/b.sql\n", &["db/a.sql", "db/b.sql"])]
+    #[case::spaces_before_a_carriage_return("db/a.sql \r\ndb/b.sql \r\n", &["db/a.sql", "db/b.sql"])]
+    #[case::a_line_of_only_spaces_and_tabs("db/a.sql\n \t \ndb/b.sql\n", &["db/a.sql", "db/b.sql"])]
+    #[case::a_space_inside_a_path("db/my migrations/a.sql\n", &["db/my migrations/a.sql"])]
+    #[case::a_comma_inside_a_file_name("db/a,b.sql\n", &["db/a,b.sql"])]
+    #[case::only_blank_lines("\n\r\n  \n", &[])]
+    fn the_list_file_gives_one_entry_per_line_that_is_not_blank_without_the_whitespace_around_it(
+        #[case] contents: &str,
+        #[case] expected: &[&str],
+    ) {
+        assert_eq!(entries_of_the_list_file(contents), paths(expected));
+    }
+}
+
+#[cfg(test)]
 mod suppression_before_dedup_tests {
     use super::*;
     use pg_migration_lint::Severity;

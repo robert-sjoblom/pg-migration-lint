@@ -5087,6 +5087,42 @@ fn a_changed_files_list_of_the_whole_monorepo_lints_only_the_files_of_this_servi
 }
 
 #[test]
+fn a_changed_files_list_with_carriage_return_line_ends_lints_the_file_it_names() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+    let list = repo.path().join("changed.txt");
+    std::fs::write(
+        &list,
+        "README.md\r\n\
+         services/a/db/migrations/V002__index.sql\r\n\
+         services/b/db/migrations/V002__index.sql\r\n",
+    )
+    .expect("write list");
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &["--changed-files-from", &list.to_string_lossy()],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
+fn a_comma_list_with_a_space_after_each_comma_lints_the_file_it_names() {
+    let repo = monorepo_of_two_services_with_the_same_migration_file_names();
+
+    let output = lint_service_a_of(
+        repo.path(),
+        &[
+            "--changed-files",
+            "README.md, services/a/db/migrations/V002__index.sql, \
+             services/b/db/migrations/V002__index.sql",
+        ],
+    );
+
+    assert_only_the_index_migration_of_service_a_was_linted(&output);
+}
+
+#[test]
 fn a_changed_file_in_the_wrong_letter_case_is_not_linted_and_warned_about() {
     let repo = monorepo_of_two_services_with_the_same_migration_file_names();
 
