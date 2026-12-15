@@ -44,6 +44,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      # Dockerfile.test ends with this command too:
+      # scripts/tests/test-release-scripts.sh (scenario JP) fails when the
+      # two differ.
       - name: Run Clippy
         run: cargo clippy --all-targets --features bridge-tests,docgen -- -D warnings
 
