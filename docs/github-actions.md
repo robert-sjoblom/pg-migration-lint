@@ -331,7 +331,7 @@ None of this has been tested against a real Enterprise Server installation.
 
 ## Uploading SARIF to Code Scanning
 
-This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. The action writes the report whatever `[output] formats` says. That setting applies to the plain `pg-migration-lint` run only, not to the action. Upload the report with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
+This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. The action writes the report whatever formats `[output] formats` lists. That setting applies to the plain `pg-migration-lint` run only, not to the action. Upload the report with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
 
 ```yaml
 name: PostgreSQL Migration Lint

@@ -2124,6 +2124,99 @@ fn a_config_file_without_output_formats_prints_text_and_writes_no_file() {
     assert_eq!(entries_of(project.path()), ["db", "pg-migration-lint.toml"]);
 }
 
+const EMPTY_OUTPUT_FORMATS_ERROR: &str = "Error: Failed to load configuration from \
+    pg-migration-lint.toml: Invalid configuration: output.formats is empty. \
+    List at least one format. Valid values: sarif, text\n";
+
+#[rstest::rstest]
+#[case::a_lint_run(&[])]
+#[case::validate_config(&["--validate-config"])]
+#[case::list_rules(&["--list-rules"])]
+#[case::a_lint_run_with_the_format_flag(&["--format", "text"])]
+#[case::a_lint_run_with_the_format_flag_asking_for_sarif(&["--format", "sarif"])]
+fn an_empty_output_formats_list_exits_2_naming_the_formats_and_reports_nothing(
+    #[case] flags: &[&str],
+) {
+    let project = project_with_one_migration_in_the_default_path();
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        "[output]\nformats = []\n",
+    )
+    .expect("write config");
+    let mut args = vec!["--config", "pg-migration-lint.toml"];
+    args.extend_from_slice(flags);
+
+    let output = run_lint_in(project.path(), &args);
+
+    assert_exits_2_with_stderr(&output, EMPTY_OUTPUT_FORMATS_ERROR);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(entries_of(project.path()), ["db", "pg-migration-lint.toml"]);
+}
+
+#[test]
+fn an_empty_output_formats_list_in_the_config_file_of_the_working_directory_exits_2() {
+    let project = project_with_one_migration_in_the_default_path();
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        "[output]\nformats = []\n",
+    )
+    .expect("write config");
+
+    let output = run_lint_in(project.path(), &[]);
+
+    assert_exits_2_with_stderr(&output, EMPTY_OUTPUT_FORMATS_ERROR);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn the_format_flag_given_twice_exits_2_naming_the_flag() {
+    let project = project_with_one_migration_in_the_default_path();
+
+    let output = run_lint_in(project.path(), &["--format", "text", "--format", "sarif"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("--format"), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(entries_of(project.path()), ["db"]);
+}
+
+#[rstest::rstest]
+#[case::each_name_twice("\"text\", \"text\", \"sarif\", \"sarif\"")]
+#[case::in_another_letter_case("\"text\", \"TEXT\", \"sarif\", \"SARIF\"")]
+#[case::sarif_first("\"Sarif\", \"text\", \"sarif\", \"Text\", \"text\"")]
+fn output_formats_listed_more_than_once_print_one_text_report_and_write_one_sarif_report(
+    #[case] formats: &str,
+) {
+    let project = project_with_one_migration_in_the_default_path();
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        format!("[output]\nformats = [{formats}]\ndir = \"reports\"\n"),
+    )
+    .expect("write config");
+
+    let output = run_lint_in(project.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "MAJOR PGM502 db/migrations/V001__events.sql:1\n  Table 'events' has no primary key.\n"
+    );
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("pg-migration-lint: wrote "))
+            .collect::<Vec<_>>(),
+        ["pg-migration-lint: wrote reports/findings.sarif"],
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        entries_of(&project.path().join("reports")),
+        ["findings.sarif"]
+    );
+}
+
 #[rstest::rstest]
 #[case::asked_for_by_the_config(&["sarif"], &[])]
 #[case::asked_for_by_the_format_flag(&["text"], &["--format", "sarif"])]

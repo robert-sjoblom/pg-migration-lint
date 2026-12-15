@@ -121,8 +121,9 @@ expression: stdout
   formats = ["text"]
     Output formats to produce. "text" prints the findings on stdout.
     "sarif" writes findings.sarif to dir. With the default no report
-    file is written. Names are read in any letter case. An unknown name
-    is a config error.
+    file is written. Names are read in any letter case. A name listed
+    more than once counts once. An unknown name is a config error, and
+    so is an empty list.
     Type: list of strings
     Values: "sarif", "text"
     Default: ["text"]
