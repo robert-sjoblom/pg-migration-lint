@@ -403,7 +403,6 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
             summary: &summary,
             severity_counts,
             rule_ids: &rule_ids,
-            paths: &paths,
         },
         fail_on,
         &mut ReviewStreams {
@@ -429,9 +428,6 @@ struct RoutedFindings<'a> {
     severity_counts: filter::SeverityCounts,
     /// The rules the summary comment explains.
     rule_ids: &'a [pg_migration_lint::RuleId],
-    /// What the findings were routed with; spells a summary-routed
-    /// finding's path the way GitHub does.
-    paths: &'a filter::PathNormalizer,
 }
 
 /// Where [`post_review_and_conclude`] writes: [`run`] passes the process's
@@ -537,9 +533,7 @@ async fn post_review_and_conclude(
                 single_line(&format!("{:#}", failure.error)),
             );
             let _ = writeln!(streams.log, "{}", terminal::lines(&warning));
-            for annotation in
-                workflow_annotations(findings.inline, findings.summary, findings.paths)
-            {
+            for annotation in workflow_annotations(findings.inline, findings.summary) {
                 let _ = writeln!(streams.annotations, "{annotation}");
             }
         }
@@ -598,24 +592,17 @@ fn files_under_no_one_directory_warning(
 /// One GitHub workflow command per finding that annotates its lines on the
 /// workflow run, at the level its SARIF level maps to.
 ///
-/// `file` is the path as GitHub spells it: an inline entry's own `path`,
-/// and for a summary entry the finding's path made relative to the
-/// repository root.
+/// `file` is the entry's own `path`, the one its comment names the file by.
 fn workflow_annotations(
     inline: &[filter::InlineEntry],
     summary: &[filter::SummaryEntry],
-    paths: &filter::PathNormalizer,
 ) -> Vec<String> {
     let inline_annotations = inline
         .iter()
         .map(|entry| workflow_annotation(&entry.path, &entry.finding));
-    let summary_annotations = summary.iter().map(|entry| {
-        let finding = &entry.finding;
-        let path = paths
-            .repo_relative_finding_path(&finding.file)
-            .unwrap_or_else(|| finding.file.clone());
-        workflow_annotation(&github_path(&path), finding)
-    });
+    let summary_annotations = summary
+        .iter()
+        .map(|entry| workflow_annotation(&entry.path, &entry.finding));
     inline_annotations.chain(summary_annotations).collect()
 }
 
@@ -789,23 +776,26 @@ fn routing_log_lines(
 ) -> Vec<String> {
     let inline_lines = inline
         .iter()
-        .map(|entry| routing_log_line("inline", &entry.finding));
-    let summary_lines = summary
-        .iter()
-        .map(|entry| routing_log_line(&format!("summary:{:?}", entry.reason), &entry.finding));
+        .map(|entry| routing_log_line("inline", &entry.path, &entry.finding));
+    let summary_lines = summary.iter().map(|entry| {
+        routing_log_line(
+            &format!("summary:{:?}", entry.reason),
+            &entry.path,
+            &entry.finding,
+        )
+    });
     inline_lines.chain(summary_lines).collect()
 }
 
-fn routing_log_line(route: &str, finding: &pg_migration_lint::Finding) -> String {
+fn routing_log_line(route: &str, path: &str, finding: &pg_migration_lint::Finding) -> String {
     let other_lines =
         pg_migration_lint::output::also_at_lines(finding.start_line, &finding.additional_locations)
             .map(|also_at| format!(" {also_at}"))
             .unwrap_or_default();
     format!(
-        "  [{route}] {} {} {}:{}-{} -- {}{other_lines}",
+        "  [{route}] {} {} {path}:{}-{} -- {}{other_lines}",
         finding.severity,
         finding.rule_id,
-        finding.file.display(),
         finding.start_line,
         finding.end_line,
         single_line(&finding.message),
@@ -1151,10 +1141,10 @@ mod tests {
             path: "db/a.sql".to_string(),
             anchor_line: 3,
         }];
-        let summary = [filter::SummaryEntry {
-            finding: routed_finding("DROP TABLE 'orders'"),
-            reason: filter::SummaryReason::OutsideDiff,
-        }];
+        let summary = [summary_entry_for(
+            routed_finding("DROP TABLE 'orders'"),
+            filter::SummaryReason::OutsideDiff,
+        )];
 
         assert_eq!(
             routing_log_lines(&inline, &summary),
@@ -1167,10 +1157,10 @@ mod tests {
 
     #[test]
     fn routing_log_line_of_a_multi_line_message_stays_on_one_line() {
-        let summary = [filter::SummaryEntry {
-            finding: routed_finding("first line\r\n  second line\nthird"),
-            reason: filter::SummaryReason::PatchTooLarge,
-        }];
+        let summary = [summary_entry_for(
+            routed_finding("first line\r\n  second line\nthird"),
+            filter::SummaryReason::PatchTooLarge,
+        )];
 
         assert_eq!(
             routing_log_lines(&[], &summary),
@@ -1195,10 +1185,10 @@ mod tests {
             })
             .collect();
         let grouped = pg_migration_lint::rules::group_repeated_findings(findings, 3).remove(0);
-        let summary = [filter::SummaryEntry {
-            finding: grouped,
-            reason: filter::SummaryReason::OutsideDiff,
-        }];
+        let summary = [summary_entry_for(
+            grouped,
+            filter::SummaryReason::OutsideDiff,
+        )];
 
         assert_eq!(
             routing_log_lines(&[], &summary),
@@ -1425,20 +1415,24 @@ mod tests {
         )
     }
 
-    fn summary_entry(finding: pg_migration_lint::Finding) -> filter::SummaryEntry {
+    fn summary_entry_for(
+        finding: pg_migration_lint::Finding,
+        reason: filter::SummaryReason,
+    ) -> filter::SummaryEntry {
         filter::SummaryEntry {
+            path: github_path(&finding.file),
             finding,
-            reason: filter::SummaryReason::OutsideDiff,
+            reason,
         }
+    }
+
+    fn summary_entry(finding: pg_migration_lint::Finding) -> filter::SummaryEntry {
+        summary_entry_for(finding, filter::SummaryReason::OutsideDiff)
     }
 
     #[test]
     fn workflow_annotations_use_the_command_of_each_sarif_level() {
         use pg_migration_lint::{RuleId, Severity};
-        let paths = filter::PathNormalizer::new(
-            std::path::Path::new("/repo"),
-            std::path::Path::new("/repo"),
-        );
         let summary = [
             summary_entry(finding_of(RuleId::Pgm001, Severity::Critical, "a.sql", "m")),
             summary_entry(finding_of(RuleId::Pgm501, Severity::Major, "a.sql", "m")),
@@ -1447,7 +1441,7 @@ mod tests {
         ];
 
         assert_eq!(
-            workflow_annotations(&[], &summary, &paths),
+            workflow_annotations(&[], &summary),
             [
                 "::error file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m",
                 "::warning file=a.sql,line=3,endLine=4,title=pg-migration-lint PGM501::m",
@@ -1460,10 +1454,6 @@ mod tests {
     #[test]
     fn workflow_annotation_of_an_inline_finding_uses_the_path_github_gave() {
         use pg_migration_lint::{RuleId, Severity};
-        let paths = filter::PathNormalizer::new(
-            std::path::Path::new("/repo"),
-            std::path::Path::new("/repo/backend"),
-        );
         let inline = [filter::InlineEntry {
             finding: finding_of(RuleId::Pgm001, Severity::Critical, "./db/a.sql", "m"),
             path: "backend/db/a.sql".to_string(),
@@ -1471,38 +1461,53 @@ mod tests {
         }];
 
         assert_eq!(
-            workflow_annotations(&inline, &[], &paths),
+            workflow_annotations(&inline, &[]),
             ["::error file=backend/db/a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m"]
         );
     }
 
     #[test]
-    fn workflow_annotation_of_a_summary_finding_uses_its_repository_relative_path() {
+    fn workflow_annotation_of_a_summary_finding_uses_the_path_of_its_entry() {
         use pg_migration_lint::{RuleId, Severity};
-        let paths = filter::PathNormalizer::new(
-            std::path::Path::new("/repo"),
-            std::path::Path::new("/repo/backend"),
-        );
-        let summary = [summary_entry(finding_of(
-            RuleId::Pgm001,
-            Severity::Critical,
-            "./db/a.sql",
-            "m",
-        ))];
+        let summary = [filter::SummaryEntry {
+            finding: finding_of(RuleId::Pgm001, Severity::Critical, "./db/a.sql", "m"),
+            path: "backend/db/a.sql".to_string(),
+            reason: filter::SummaryReason::OutsideDiff,
+        }];
 
         assert_eq!(
-            workflow_annotations(&[], &summary, &paths),
+            workflow_annotations(&[], &summary),
             ["::error file=backend/db/a.sql,line=3,endLine=4,title=pg-migration-lint PGM001::m"]
+        );
+    }
+
+    #[test]
+    fn routing_log_lines_name_a_file_by_the_path_of_its_entry() {
+        use pg_migration_lint::{RuleId, Severity};
+        let finding = finding_of(RuleId::Pgm001, Severity::Critical, "./db/a.sql", "m");
+        let inline = [filter::InlineEntry {
+            finding: finding.clone(),
+            path: "backend/db/a.sql".to_string(),
+            anchor_line: 3,
+        }];
+        let summary = [filter::SummaryEntry {
+            finding,
+            path: "backend/db/a.sql".to_string(),
+            reason: filter::SummaryReason::PatchTooLarge,
+        }];
+
+        assert_eq!(
+            routing_log_lines(&inline, &summary),
+            [
+                "  [inline] CRITICAL PGM001 backend/db/a.sql:3-4 -- m",
+                "  [summary:PatchTooLarge] CRITICAL PGM001 backend/db/a.sql:3-4 -- m",
+            ]
         );
     }
 
     #[test]
     fn workflow_annotation_escapes_its_path_and_message() {
         use pg_migration_lint::{RuleId, Severity};
-        let paths = filter::PathNormalizer::new(
-            std::path::Path::new("/repo"),
-            std::path::Path::new("/repo"),
-        );
         let summary = [summary_entry(finding_of(
             RuleId::Pgm001,
             Severity::Critical,
@@ -1511,7 +1516,7 @@ mod tests {
         ))];
 
         assert_eq!(
-            workflow_annotations(&[], &summary, &paths),
+            workflow_annotations(&[], &summary),
             [
                 "::error file=db/a%2Cb.sql,line=3,endLine=4,title=pg-migration-lint PGM001::\
                  100%25 of 'orders': locked\\n::warning::second line"
@@ -1521,10 +1526,6 @@ mod tests {
 
     #[test]
     fn workflow_annotation_of_a_grouped_finding_names_its_other_lines() {
-        let paths = filter::PathNormalizer::new(
-            std::path::Path::new("/repo"),
-            std::path::Path::new("/repo"),
-        );
         let findings = [3, 8, 13]
             .into_iter()
             .map(|line| {
@@ -1540,7 +1541,7 @@ mod tests {
         let grouped = pg_migration_lint::rules::group_repeated_findings(findings, 3).remove(0);
 
         assert_eq!(
-            workflow_annotations(&[], &[summary_entry(grouped)], &paths),
+            workflow_annotations(&[], &[summary_entry(grouped)]),
             [
                 "::notice file=a.sql,line=3,endLine=3,title=pg-migration-lint PGM401::\
                  DROP TABLE without IF EXISTS Also at lines 8, 13."
@@ -1866,10 +1867,6 @@ mod tests {
                 anchor_line: 3,
             }];
             let summary = [summary_entry(summary_finding)];
-            let paths = filter::PathNormalizer::new(
-                std::path::Path::new("/repo"),
-                std::path::Path::new("/repo"),
-            );
             let outputs_file = tempfile::NamedTempFile::new().expect("tempfile");
             let mut log = Vec::new();
             let mut annotations = Vec::new();
@@ -1889,7 +1886,6 @@ mod tests {
                     summary: &summary,
                     severity_counts: filter::count_by_severity(&all),
                     rule_ids: &filter::unique_rule_ids(&all),
-                    paths: &paths,
                 },
                 fail_on,
                 &mut ReviewStreams {

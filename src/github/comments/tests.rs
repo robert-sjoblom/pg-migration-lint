@@ -1,5 +1,6 @@
 use super::reconcile::{RESOLVED_MARKER, UNKEYED_INLINE_MARKER, finding_key};
 use super::*;
+use crate::github::github_path;
 use pg_migration_lint::Severity;
 use pg_migration_lint::parser::SourceSpan;
 use std::path::Path;
@@ -74,11 +75,16 @@ fn inline_entry(finding: Finding, path: &str, anchor_line: usize) -> InlineEntry
     }
 }
 
-fn outside_diff(finding: Finding) -> SummaryEntry {
+fn summary_entry(finding: Finding, reason: SummaryReason) -> SummaryEntry {
     SummaryEntry {
+        path: github_path(&finding.file),
         finding,
-        reason: SummaryReason::OutsideDiff,
+        reason,
     }
+}
+
+fn outside_diff(finding: Finding) -> SummaryEntry {
+    summary_entry(finding, SummaryReason::OutsideDiff)
 }
 
 fn finding_with_message_of_len(severity: Severity, file: &str, message_len: usize) -> Finding {
@@ -344,10 +350,10 @@ mod pure_body_tests {
 
     #[test]
     fn summary_body_entry_of_a_group_lists_the_other_lines() {
-        let summary = vec![SummaryEntry {
-            finding: grouped_finding(&[3, 8, 13]),
-            reason: SummaryReason::OutsideDiff,
-        }];
+        let summary = vec![summary_entry(
+            grouped_finding(&[3, 8, 13]),
+            SummaryReason::OutsideDiff,
+        )];
 
         let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
 
@@ -360,18 +366,18 @@ mod pure_body_tests {
     #[test]
     fn summary_body_per_entry_badges_use_sarif_vocabulary_not_severity_names() {
         let summary = vec![
-            SummaryEntry {
-                finding: finding(RuleId::Pgm001, Severity::Critical, "a.sql", 1, 1),
-                reason: SummaryReason::OutsideDiff,
-            },
-            SummaryEntry {
-                finding: finding(RuleId::Pgm501, Severity::Major, "b.sql", 2, 2),
-                reason: SummaryReason::OutsideDiff,
-            },
-            SummaryEntry {
-                finding: finding(RuleId::Pgm101, Severity::Info, "c.sql", 3, 3),
-                reason: SummaryReason::OutsideDiff,
-            },
+            summary_entry(
+                finding(RuleId::Pgm001, Severity::Critical, "a.sql", 1, 1),
+                SummaryReason::OutsideDiff,
+            ),
+            summary_entry(
+                finding(RuleId::Pgm501, Severity::Major, "b.sql", 2, 2),
+                SummaryReason::OutsideDiff,
+            ),
+            summary_entry(
+                finding(RuleId::Pgm101, Severity::Info, "c.sql", 3, 3),
+                SummaryReason::OutsideDiff,
+            ),
         ];
 
         let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
@@ -396,16 +402,46 @@ mod pure_body_tests {
     }
 
     #[test]
+    fn summary_body_names_a_file_by_the_path_of_its_entry_and_not_by_the_path_of_the_finding() {
+        let summary = vec![SummaryEntry {
+            finding: finding(RuleId::Pgm101, Severity::Minor, "./db/a.sql", 5, 5),
+            path: "backend/db/a.sql".to_string(),
+            reason: SummaryReason::OutsideDiff,
+        }];
+        let unposted = inline_entry(
+            finding(RuleId::Pgm001, Severity::Critical, "./db/b.sql", 7, 7),
+            "backend/db/b.sql",
+            7,
+        );
+        let failure = InlineFailure {
+            error: "refused",
+            unposted: &[&unposted],
+        };
+
+        let body = summary_comment_body(&summary, SeverityCounts::default(), &[], Some(failure));
+
+        assert_eq!(
+            finding_lines(&body),
+            [
+                "- **note** `PGM101` backend/db/a.sql:5-5 -- PGM101 test finding \
+                 (outside this pull request's diff)",
+                "- **error** `PGM001` backend/db/b.sql:7-7 -- PGM001 test finding \
+                 (inline comment could not be posted)",
+            ]
+        );
+    }
+
+    #[test]
     fn summary_body_lists_every_entry_with_its_reason() {
         let summary = vec![
-            SummaryEntry {
-                finding: finding(RuleId::Pgm101, Severity::Minor, "a.sql", 5, 5),
-                reason: SummaryReason::OutsideDiff,
-            },
-            SummaryEntry {
-                finding: finding(RuleId::Pgm201, Severity::Critical, "b.sql", 9, 9),
-                reason: SummaryReason::PatchTooLarge,
-            },
+            summary_entry(
+                finding(RuleId::Pgm101, Severity::Minor, "a.sql", 5, 5),
+                SummaryReason::OutsideDiff,
+            ),
+            summary_entry(
+                finding(RuleId::Pgm201, Severity::Critical, "b.sql", 9, 9),
+                SummaryReason::PatchTooLarge,
+            ),
         ];
 
         let body = summary_comment_body(&summary, SeverityCounts::default(), &[], None);
@@ -425,18 +461,18 @@ mod pure_body_tests {
     #[test]
     fn summary_body_has_one_details_block_per_unique_rule_even_with_duplicate_findings() {
         let summary = vec![
-            SummaryEntry {
-                finding: finding(RuleId::Pgm501, Severity::Major, "a.sql", 1, 1),
-                reason: SummaryReason::OutsideDiff,
-            },
-            SummaryEntry {
-                finding: finding(RuleId::Pgm501, Severity::Major, "b.sql", 2, 2),
-                reason: SummaryReason::OutsideDiff,
-            },
-            SummaryEntry {
-                finding: finding(RuleId::Pgm501, Severity::Major, "c.sql", 3, 3),
-                reason: SummaryReason::OutsideDiff,
-            },
+            summary_entry(
+                finding(RuleId::Pgm501, Severity::Major, "a.sql", 1, 1),
+                SummaryReason::OutsideDiff,
+            ),
+            summary_entry(
+                finding(RuleId::Pgm501, Severity::Major, "b.sql", 2, 2),
+                SummaryReason::OutsideDiff,
+            ),
+            summary_entry(
+                finding(RuleId::Pgm501, Severity::Major, "c.sql", 3, 3),
+                SummaryReason::OutsideDiff,
+            ),
         ];
         let rule_ids = [RuleId::Pgm501];
 

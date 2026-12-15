@@ -151,6 +151,8 @@ A run that only prints text doesn't check `dir`.
 
 Report paths are relative to the working directory, with no leading `./`. The prefix is matched against that path by whole path components, so `db` matches `db/x.sql` and leaves `database/x.sql` alone. Use it when you run from the project root but the reader of the report expects paths relative to a module.
 
+Pull request comments from `github-review` name a file by its path from the repository root, and `strip_prefix` doesn't change them. See [Several jobs on one pull request](github-actions#several-jobs-on-one-pull-request).
+
 ### group_threshold
 
 Twenty `DROP TABLE` statements in one file would give twenty findings of the same rule. With the default of 5 they're reported as one finding at the lowest line, and its message names the other lines. In SARIF that's one result with every location.
