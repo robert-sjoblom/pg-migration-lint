@@ -5,6 +5,7 @@ use crate::catalog::{Catalog, IndexState, TableState};
 use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan, TableConstraint};
+use crate::rules::listing::{listed_columns, listed_quoted};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Foreign key without covering index on referencing columns";
@@ -110,7 +111,7 @@ fn added_fks_without_coverage(
                         "Foreign key on '{table}({cols})' {no_covering_index}. \
                          {SEQUENTIAL_SCAN_COST}",
                         table = fk.display_name,
-                        cols = fk.columns.join(", "),
+                        cols = listed_columns(&fk.columns),
                     ),
                     ctx.file,
                     &fk.span,
@@ -298,7 +299,7 @@ fn fks_left_without_coverage_by_drops(
                 dropping = drop.cause.describe(&drop.index_names),
                 fk_name = fk.name,
                 table = fk.table.display_name,
-                cols = fk.columns.join(", "),
+                cols = listed_columns(fk.columns),
             ),
             ctx.file,
             &stmt.span,
@@ -438,11 +439,7 @@ impl DropCause<'_> {
     /// The start of a finding's message: the statement, and which of the
     /// indexes it drops, `index_names`, covered the foreign key.
     fn describe(&self, index_names: &[String]) -> String {
-        let quoted = index_names
-            .iter()
-            .map(|name| format!("'{name}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let quoted = listed_quoted(index_names);
         let noun = if index_names.len() == 1 {
             "index"
         } else {
@@ -3106,5 +3103,71 @@ mod tests {
         );
 
         assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
+    }
+
+    fn numbered_columns(count: usize) -> Vec<String> {
+        (1..=count).map(|n| format!("c{n}")).collect()
+    }
+
+    fn int_columns(columns: &[String]) -> String {
+        columns
+            .iter()
+            .map(|column| format!("{column} int"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[test]
+    fn foreign_key_columns_beyond_the_thirty_second_are_counted_and_not_written() {
+        let columns = numbered_columns(34);
+        let key = columns.join(", ");
+        let messages = messages_for_change(
+            &format!(
+                "CREATE TABLE wide_parent ({}, UNIQUE ({key}));",
+                int_columns(&columns)
+            ),
+            &format!(
+                "CREATE TABLE wide_child ({}, CONSTRAINT wide_fk FOREIGN KEY ({key}) \
+                 REFERENCES wide_parent ({key}));",
+                int_columns(&columns)
+            ),
+        );
+        insta::assert_yaml_snapshot!(messages);
+    }
+
+    fn wide_child_with_a_fk_covered_by_twelve_indexes(fk_column_count: usize) -> String {
+        let columns = numbered_columns(fk_column_count);
+        let key = columns.join(", ");
+        let indexes: String = (1..=12)
+            .map(|n| format!("CREATE INDEX idx_{n} ON wide_child (note, c1);\n"))
+            .collect();
+        format!(
+            "CREATE TABLE wide_parent ({parent_columns}, UNIQUE ({key}));
+             CREATE TABLE wide_child ({child_columns}, note text, CONSTRAINT wide_fk \
+             FOREIGN KEY ({key}) REFERENCES wide_parent ({key}));
+             {indexes}",
+            parent_columns = int_columns(&columns),
+            child_columns = int_columns(&columns),
+        )
+    }
+
+    #[test]
+    fn key_columns_beyond_the_thirty_second_are_counted_and_not_written_where_a_drop_index_ends_the_coverage()
+     {
+        let messages = messages_for_change(
+            &wide_child_with_a_fk_covered_by_twelve_indexes(34),
+            "DROP INDEX idx_1, idx_2, idx_3, idx_4, idx_5, idx_6, idx_7, idx_8, idx_9, idx_10, \
+             idx_11, idx_12;",
+        );
+        insta::assert_yaml_snapshot!(messages);
+    }
+
+    #[test]
+    fn indexes_a_dropped_column_takes_beyond_the_tenth_are_counted_and_not_named() {
+        let messages = messages_for_change(
+            &wide_child_with_a_fk_covered_by_twelve_indexes(2),
+            "ALTER TABLE wide_child DROP COLUMN note;",
+        );
+        insta::assert_yaml_snapshot!(messages);
     }
 }

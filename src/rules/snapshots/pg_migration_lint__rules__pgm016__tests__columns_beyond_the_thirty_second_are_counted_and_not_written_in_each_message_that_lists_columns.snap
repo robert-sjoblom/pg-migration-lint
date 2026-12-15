@@ -1,0 +1,7 @@
+---
+source: src/rules/pgm016.rs
+expression: messages
+---
+- "ADD PRIMARY KEY on existing table 'wide' without USING INDEX on column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more]. Create a UNIQUE index CONCURRENTLY first, then use ADD PRIMARY KEY USING INDEX."
+- "ADD PRIMARY KEY USING INDEX 'wide_indexed_key' on table 'wide_indexed': column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more] are nullable. PostgreSQL will implicitly SET NOT NULL under ACCESS EXCLUSIVE lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK constraint first."
+- "ADD PRIMARY KEY on partitioned table 'wide_parts' on column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more] holds ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an index on each, and USING INDEX is not supported on a partitioned table. Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent, which builds nothing; the key columns must already be NOT NULL on the parent and on every partition. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and ADD PRIMARY KEY USING INDEX, and ALTER INDEX ... ATTACH PARTITION the partition's index to the parent's."

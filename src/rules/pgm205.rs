@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm205.md")]
 
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "DROP SCHEMA CASCADE";
@@ -44,7 +45,7 @@ pub(super) fn check(
                      — tables, views, sequences, functions, and types. \
                      This is irreversible. Known affected tables: {}.",
                     ds.schema_name,
-                    affected_tables.join(", ")
+                    listed(affected_tables)
                 )
             };
 
@@ -181,5 +182,19 @@ mod tests {
             findings.is_empty(),
             "DROP SCHEMA without CASCADE should not fire"
         );
+    }
+
+    #[test]
+    fn tables_of_the_schema_beyond_the_tenth_are_counted_and_not_named() {
+        let history: String = ["CREATE SCHEMA audit;\n".to_string()]
+            .into_iter()
+            .chain((1..=12).map(|n| format!("CREATE TABLE audit.events_{n} (id bigint);\n")))
+            .collect();
+        let messages = crate::rules::test_helpers::messages_for_change(
+            rule_id(),
+            &history,
+            "DROP SCHEMA audit CASCADE;",
+        );
+        insta::assert_yaml_snapshot!(messages);
     }
 }

@@ -3,6 +3,7 @@
 use crate::catalog::replay::created_index_names;
 use crate::catalog::types::IndexState;
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::listing::listed_columns;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str =
@@ -21,11 +22,6 @@ const MAX_LISTED_OVERLAPS_PER_INDEX: usize = 10;
 /// [`MAX_LISTED_OVERLAPS_PER_INDEX`], because a summary finding in place of a
 /// single name would save nothing.
 const MAX_OVERLAPS_ALL_LISTED: usize = MAX_LISTED_OVERLAPS_PER_INDEX + 1;
-
-/// The most columns of one list a message writes. PostgreSQL allows an index
-/// 32 columns, so every index it can create is written in full, and an index
-/// it rejects does not put its whole column list into each message.
-const MAX_COLUMNS_WRITTEN: usize = 32;
 
 pub(super) fn check(
     rule: impl Rule,
@@ -238,7 +234,7 @@ fn same_include_columns(a: &IndexState, b: &IndexState) -> bool {
 
 /// The key columns of `index` as a message writes them.
 fn key_columns(index: &IndexState) -> String {
-    column_list(index.column_names())
+    listed_columns(index.column_names())
 }
 
 /// The key columns of `index` in parentheses, followed by its `INCLUDE`
@@ -248,25 +244,9 @@ fn columns_with_include(index: &IndexState) -> String {
     if index.include_columns.is_empty() {
         format!("({keys})")
     } else {
-        let included = column_list(index.include_columns.iter().map(String::as_str));
+        let included = listed_columns(&index.include_columns);
         format!("({keys}) INCLUDE ({included})")
     }
-}
-
-/// `columns` separated by commas: the first [`MAX_COLUMNS_WRITTEN`] of them,
-/// then `and {n} more` for the rest.
-fn column_list<'c>(columns: impl Iterator<Item = &'c str>) -> String {
-    let mut columns = columns;
-    let mut written = columns
-        .by_ref()
-        .take(MAX_COLUMNS_WRITTEN)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let left_out = columns.count();
-    if left_out > 0 {
-        written.push_str(&format!(", and {left_out} more"));
-    }
-    written
 }
 
 #[cfg(test)]
@@ -277,6 +257,7 @@ mod tests {
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
+    use crate::rules::listing::MAX_COLUMNS_LISTED;
     use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, located, normalized};
 
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {
@@ -1193,7 +1174,7 @@ mod tests {
 
     #[test]
     fn index_of_as_many_columns_as_postgres_allows_is_written_in_full() {
-        let columns = numbered_columns(MAX_COLUMNS_WRITTEN);
+        let columns = numbered_columns(MAX_COLUMNS_LISTED);
         let all_columns = columns.join(", ");
         let messages = messages_for_change(
             &format!(
@@ -1213,7 +1194,7 @@ mod tests {
 
     #[test]
     fn column_list_of_a_wider_other_index_is_cut_after_the_columns_postgres_allows() {
-        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 968);
+        let columns = numbered_columns(MAX_COLUMNS_LISTED + 968);
         let messages = messages_for_change(
             &format!(
                 "{} CREATE INDEX wide_idx ON wide ({});",
@@ -1227,16 +1208,16 @@ mod tests {
             [format!(
                 "Index 'narrow_idx' on 'wide' (c1) is redundant — \
                  index 'wide_idx' ({}, and 968 more) covers the same prefix.",
-                columns[..MAX_COLUMNS_WRITTEN].join(", ")
+                columns[..MAX_COLUMNS_LISTED].join(", ")
             )]
         );
     }
 
     #[test]
     fn column_list_of_a_wider_new_index_is_cut_in_every_message_that_writes_it() {
-        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 1);
+        let columns = numbered_columns(MAX_COLUMNS_LISTED + 2);
         let all_columns = columns.join(", ");
-        let written = format!("{}, and 1 more", columns[..MAX_COLUMNS_WRITTEN].join(", "));
+        let written = format!("{}, and 2 more", columns[..MAX_COLUMNS_LISTED].join(", "));
         let messages = messages_for_change(
             &format!(
                 "{} CREATE INDEX narrow_idx ON wide (c1);
@@ -1264,13 +1245,13 @@ mod tests {
          c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32";
 
     #[test]
-    fn thirty_two_columns_are_written_in_full_and_the_thirty_third_is_counted() {
-        let table = table_wide_with_int_columns(&numbered_columns(33));
+    fn thirty_three_columns_are_written_in_full_and_of_thirty_four_the_last_two_are_counted() {
+        let table = table_wide_with_int_columns(&numbered_columns(34));
         let messages = messages_for_change(
             &format!(
                 "{table}
-                 CREATE INDEX idx_32 ON wide ({THIRTY_TWO_COLUMNS});
-                 CREATE INDEX idx_33 ON wide ({THIRTY_TWO_COLUMNS}, c33);"
+                 CREATE INDEX idx_33 ON wide ({THIRTY_TWO_COLUMNS}, c33);
+                 CREATE INDEX idx_34 ON wide ({THIRTY_TWO_COLUMNS}, c33, c34);"
             ),
             "CREATE INDEX narrow_idx ON wide (c1);",
         );
@@ -1279,11 +1260,11 @@ mod tests {
             [
                 format!(
                     "Index 'narrow_idx' on 'wide' (c1) is redundant — \
-                     index 'idx_32' ({THIRTY_TWO_COLUMNS}) covers the same prefix."
+                     index 'idx_33' ({THIRTY_TWO_COLUMNS}, c33) covers the same prefix."
                 ),
                 format!(
                     "Index 'narrow_idx' on 'wide' (c1) is redundant — \
-                     index 'idx_33' ({THIRTY_TWO_COLUMNS}, and 1 more) covers the same prefix."
+                     index 'idx_34' ({THIRTY_TWO_COLUMNS}, and 2 more) covers the same prefix."
                 ),
             ]
         );
@@ -1291,7 +1272,7 @@ mod tests {
 
     #[test]
     fn include_list_wider_than_postgres_allows_is_cut_too() {
-        let columns = numbered_columns(MAX_COLUMNS_WRITTEN + 3);
+        let columns = numbered_columns(MAX_COLUMNS_LISTED + 3);
         let messages = messages_for_change(
             &format!(
                 "{} CREATE INDEX covering_idx ON wide (c1) INCLUDE ({});",
@@ -1305,7 +1286,7 @@ mod tests {
             [format!(
                 "Index 'plain_idx' on 'wide' (c1) is redundant — index 'covering_idx' (c1) \
                  INCLUDE ({}, and 2 more) covers the same columns.",
-                columns[1..=MAX_COLUMNS_WRITTEN].join(", ")
+                columns[1..=MAX_COLUMNS_LISTED].join(", ")
             )]
         );
     }

@@ -1,0 +1,6 @@
+---
+source: src/rules/pgm017.rs
+expression: messages
+---
+- "ADD UNIQUE on existing table 'wide' without USING INDEX on column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more]. Create a unique index CONCURRENTLY first, then use ADD CONSTRAINT ... UNIQUE USING INDEX."
+- "ADD UNIQUE on partitioned table 'wide_parts' on column(s) [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, and 2 more] holds ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an index on each, and USING INDEX is not supported on a partitioned table. Use ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE on the parent, which builds nothing. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and ADD CONSTRAINT ... UNIQUE USING INDEX, and ALTER INDEX ... ATTACH PARTITION the partition's index to the parent's."
