@@ -727,12 +727,41 @@ mod tests {
 
     #[test]
     fn relative_path_is_taken_from_the_working_directory_of_the_process() {
-        let working_dir = std::env::current_dir().expect("working dir");
-        let files = ProjectFiles::new(&working_dir, None, &[]).expect("roots");
+        let working_dir = std::env::current_dir()
+            .and_then(fs::canonicalize)
+            .expect("working dir");
+        let temp = tempfile::tempdir().expect("temp dir");
+        let base = fs::canonicalize(temp.path()).expect("canonical temp dir");
+        let project_root = nested_deeper_than(&working_dir, &base);
+        let file = project_root.join("001.sql");
+        write(&file, "SELECT 1;");
+        let files = ProjectFiles::new(&project_root, None, &[]).expect("roots");
 
-        let content = files.read(Path::new("Cargo.toml"));
+        let content = files.read(&relative_from(&working_dir, &file));
 
         assert!(content.is_ok(), "{content:?}");
+    }
+
+    /// A directory under `base` with more ancestors than `shallower` has, so
+    /// that a `..` for each ancestor of `shallower` does not lead from it to
+    /// the file system root.
+    fn nested_deeper_than(shallower: &Path, base: &Path) -> PathBuf {
+        shallower
+            .components()
+            .fold(base.to_path_buf(), |directory, _| directory.join("d"))
+    }
+
+    fn relative_from(working_dir: &Path, absolute: &Path) -> PathBuf {
+        let up_to_the_file_system_root = working_dir
+            .ancestors()
+            .skip(1)
+            .map(|_| Component::ParentDir);
+        let down_from_the_file_system_root = absolute
+            .components()
+            .filter(|component| matches!(component, Component::Normal(_)));
+        up_to_the_file_system_root
+            .chain(down_from_the_file_system_root)
+            .collect()
     }
 
     #[cfg(unix)]

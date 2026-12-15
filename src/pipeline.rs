@@ -880,6 +880,7 @@ mod tests {
 
     mod catalog_before_matches_a_copy_of_the_catalog {
         use super::*;
+        use crate::input::project_files::ProjectFiles;
         use crate::input::sql::SqlLoader;
 
         /// Which units of a history are linted; the rest are replayed.
@@ -1003,9 +1004,12 @@ mod tests {
             linted_units
         }
 
+        fn fixture_repos_dir() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos")
+        }
+
         fn fixture_repos() -> Vec<PathBuf> {
-            let repos = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
-            let mut repos: Vec<PathBuf> = std::fs::read_dir(&repos)
+            let mut repos: Vec<PathBuf> = std::fs::read_dir(fixture_repos_dir())
                 .expect("the fixture repos directory")
                 .map(|entry| entry.expect("a fixture repo").path())
                 .collect();
@@ -1027,8 +1031,11 @@ mod tests {
                 .collect();
             assert!(sql_repos.len() >= 18, "{sql_repos:?}");
 
+            let files_of_every_repo =
+                ProjectFiles::new(&fixture_repos_dir(), None, &[]).expect("roots");
             for repo in sql_repos {
                 let history = SqlLoader::default()
+                    .reading(files_of_every_repo.clone())
                     .load(&[repo.join("migrations")])
                     .unwrap_or_else(|error| panic!("{}: {error}", repo.display()));
                 let units = resolve_units(history.units, TEST_DEFAULT_SCHEMA);
