@@ -21,17 +21,16 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let parent_locks = ParentLocks::of_unit(statements);
+    let parent_locks = ParentLocks::of_unit(statements, ctx);
     ctx.transaction_windows(statements)
         .iter()
         .flat_map(|window| {
             let reported: Vec<_> = window
-                .statements_in(statements)
-                .iter()
-                .filter_map(|stmt| {
-                    let lock = parent_locks.taken_by(&stmt.node, ctx)?;
+                .statement_range()
+                .filter_map(|index| {
+                    let lock = parent_locks.taken_by(index, ctx)?;
                     let message = locked_parent_message(&lock);
-                    Some((stmt, lock.parent, message))
+                    Some((&statements[index], lock.parent, message))
                 })
                 .collect();
             let held_together =

@@ -132,13 +132,11 @@ fn set_not_null_on_a_column_that_was_created_not_null_is_not_reported() {
 }
 
 #[test]
-fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_and_as_locked_existing_tables_though_the_rename_above_freed_their_names()
+fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_though_the_rename_above_freed_their_names_and_reports_no_lock_on_them()
  {
     assert_eq!(
         reported("000007_partition_loans.up.sql"),
         [
-            (RuleId::Pgm024, 19),
-            (RuleId::Pgm024, 41),
             (RuleId::Pgm302, 52),
             (RuleId::Pgm402, 19),
             (RuleId::Pgm402, 23),
@@ -152,21 +150,10 @@ fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_an
             (RuleId::Pgm502, 31),
         ]
     );
-    assert_eq!(
-        pgm024_several_parents_sentences(
-            "000007_partition_loans.up.sql",
-            TransactionMode::DEFAULT_FOR_PLAIN_SQL
-        ),
-        [
-            holds_together("'loans', 'loan_notes'"),
-            holds_together("'loans', 'loan_notes'"),
-        ]
-    );
 }
 
 #[test]
-fn a_repartition_by_swap_with_plain_create_table_gets_no_lock_finding_though_it_differs_from_the_one_above_only_by_if_not_exists()
- {
+fn a_repartition_by_swap_with_plain_create_table_gets_no_lock_finding_either() {
     assert_eq!(
         reported("000008_partition_holds.up.sql"),
         [

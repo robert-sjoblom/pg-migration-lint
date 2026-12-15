@@ -43,38 +43,6 @@ where
     )
 }
 
-/// [`check_alter_actions`] that takes the altered table to be the one its
-/// name means in `catalog_before`, whatever the unit's earlier statements
-/// renamed ([`LintContext::table_matches_scope`]). For PGM005, which looks
-/// the parent and the child up in `catalog_before` by the names written and
-/// so cannot use an answer about another table.
-pub fn check_alter_actions_by_name_before_unit<F>(
-    statements: &[Located<IrNode>],
-    ctx: &LintContext<'_>,
-    scope: TableScope,
-    mut check_action: F,
-) -> Vec<Finding>
-where
-    F: FnMut(&AlterTable, &AlterTableAction, &Located<IrNode>, &LintContext<'_>) -> Vec<Finding>,
-{
-    statements
-        .iter()
-        .flat_map(|stmt| {
-            let IrNode::AlterTable(ref at) = stmt.node else {
-                return Vec::new();
-            };
-            if !ctx.table_matches_scope(at.name.relation(), scope) {
-                return Vec::new();
-            }
-            at.actions
-                .iter()
-                .flat_map(|action| check_action(at, action, stmt, ctx))
-                .map(|finding| ctx.with_unseen_table_note(&at.name, finding))
-                .collect()
-        })
-        .collect()
-}
-
 /// [`check_alter_actions`] for a rule that judges some actions by the schema
 /// as it stands when their statement runs. `check_action` also gets the
 /// catalog just before the statement: `catalog_before` with the unit's

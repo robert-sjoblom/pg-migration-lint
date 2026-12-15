@@ -1,9 +1,9 @@
 //! Statements on a table that an earlier statement of the same file
 //! renamed. The rules behind `alter_table_check::check_alter_actions`, and
-//! PGM201 and PGM203, judge the table the name means when the statement
-//! runs: the renamed table under its new name, and whatever took its old
-//! name under the old one. A name no rename of the file touches is judged
-//! as in a file without a rename.
+//! PGM005, PGM024, PGM201 and PGM203, judge the table the name means when
+//! the statement runs: the renamed table under its new name, and whatever
+//! took its old name under the old one. A name no rename of the file
+//! touches is judged as in a file without a rename.
 
 use rstest::rstest;
 
@@ -500,23 +500,6 @@ fn a_rollback_in_a_file_without_a_rename_changes_no_finding() {
 
     assert_eq!(reported(&with_a_rollback), reported(statements));
     assert_eq!(reported(statements).len(), 2);
-}
-
-#[test]
-fn attach_partition_to_a_renamed_parent_is_still_judged_by_the_names_before_the_file() {
-    let findings = findings(
-        &[RuleId::Pgm005],
-        &[
-            "CREATE TABLE events (id bigint, at date) PARTITION BY RANGE (at);",
-            "CREATE TABLE events_2024 (id bigint, at date);",
-        ],
-        &[
-            "ALTER TABLE events RENAME TO happenings;
-             ALTER TABLE happenings ATTACH PARTITION events_2024 FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');",
-        ],
-    );
-
-    assert!(findings.is_empty(), "{findings:?}");
 }
 
 const DROP_AND_TRUNCATE_RULES: [RuleId; 2] = [RuleId::Pgm201, RuleId::Pgm203];
@@ -1033,4 +1016,583 @@ fn two_history_tables_dropped_under_one_name_in_one_file_are_both_reported_after
         reported,
         [(1, RuleId::Pgm201, message), (3, RuleId::Pgm201, message)]
     );
+}
+
+const PARTITION_RULES: [RuleId; 2] = [RuleId::Pgm005, RuleId::Pgm024];
+
+const PARTITIONED_HISTORY: &[&str] = &[
+    "CREATE TABLE events (id bigint, at date) PARTITION BY RANGE (at);",
+    "CREATE TABLE events_2023 PARTITION OF events FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');",
+    "CREATE TABLE events_2024 PARTITION OF events FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');",
+    "CREATE TABLE readings (id bigint, at date) PARTITION BY RANGE (at);",
+    "CREATE TABLE readings_2023 PARTITION OF readings FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');",
+    "CREATE TABLE loose (id bigint, at date);",
+    "CREATE TABLE checked (id bigint, at date, CONSTRAINT checked_at CHECK (at >= '2025-01-01' AND at < '2026-01-01'));",
+    "CREATE TABLE y (id bigint);",
+    "CREATE SCHEMA audit;",
+    "CREATE TABLE audit.trail (id bigint, at date) PARTITION BY RANGE (at);",
+    "CREATE TABLE audit.trail_2023 PARTITION OF audit.trail FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');",
+    "CREATE TABLE audit.other (id bigint);",
+];
+
+fn partition_findings(change: &str) -> Vec<Finding> {
+    findings(&PARTITION_RULES, PARTITIONED_HISTORY, &[change])
+}
+
+fn partition_findings_one_statement_at_a_time(change: &str) -> Vec<Finding> {
+    let change = ChangedMigration {
+        sql: change,
+        transaction_mode: TransactionMode::OneStatementAtATime,
+    };
+    findings_per_changed_migration(&PARTITION_RULES, PARTITIONED_HISTORY, &[change])
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn lines_and_rules(findings: &[Finding]) -> Vec<(usize, RuleId)> {
+    findings
+        .iter()
+        .map(|finding| (finding.start_line, finding.rule_id))
+        .collect()
+}
+
+#[test]
+fn dropping_a_partition_of_a_parent_renamed_earlier_in_the_file_names_the_parent_as_renamed() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         DROP TABLE events_2023;",
+    );
+
+    let reported: Vec<(usize, RuleId, Severity, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.rule_id, f.severity, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            2,
+            RuleId::Pgm024,
+            Severity::Major,
+            "DROP TABLE 'events_2023' is a partition of 'happenings': this acquires ACCESS \
+             EXCLUSIVE on 'happenings' for the duration, blocking all reads and writes \
+             routed through it until commit \u{2014} and the data is permanently lost. \
+             DETACH PARTITION 'events_2023' CONCURRENTLY first, then drop the \
+             now-standalone table."
+        )]
+    );
+}
+
+#[test]
+fn dropping_a_partition_before_its_parent_is_renamed_names_the_parent_as_it_was() {
+    let findings = partition_findings(
+        "DROP TABLE events_2023;
+         ALTER TABLE events RENAME TO happenings;
+         DROP TABLE events_2024;",
+    );
+
+    let parents: Vec<(usize, bool, bool)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.start_line,
+                f.message.contains("is a partition of 'events'"),
+                f.message.contains("is a partition of 'happenings'"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        parents,
+        [(1, true, false), (3, false, true)],
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn a_parent_renamed_twice_is_named_by_its_last_name_before_the_statement() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         ALTER TABLE happenings RENAME TO occurrences;
+         DROP TABLE events_2023;
+         ALTER TABLE occurrences RENAME TO events;
+         DROP TABLE events_2024;",
+    );
+
+    let parents: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, parent_named_by(f)))
+        .collect();
+    assert_eq!(parents, [(3, "occurrences"), (5, "events")], "{findings:?}");
+}
+
+#[test]
+fn a_parent_in_a_written_schema_is_named_by_its_bare_new_name_after_a_rename() {
+    let findings = partition_findings(
+        "DROP TABLE audit.trail_2023;
+         ALTER TABLE audit.trail RENAME TO log;
+         DROP TABLE audit.trail_2023;",
+    );
+
+    let parents: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, parent_named_by(f)))
+        .collect();
+    assert_eq!(parents, [(1, "audit.trail"), (3, "log")], "{findings:?}");
+}
+
+fn parent_named_by(finding: &Finding) -> &str {
+    finding.message.split('\'').nth(3).unwrap_or_default()
+}
+
+#[test]
+fn a_rejected_rename_onto_the_parents_name_leaves_the_parent_named_as_before_the_file() {
+    let findings = partition_findings(
+        "ALTER TABLE audit.other RENAME TO trail;
+         DROP TABLE audit.trail_2023;",
+    );
+
+    let parents: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, parent_named_by(f)))
+        .collect();
+    assert_eq!(parents, [(2, "audit.trail")], "{findings:?}");
+}
+
+#[test]
+fn a_parent_renamed_away_and_back_is_named_as_before_the_file() {
+    let findings = partition_findings(
+        "ALTER TABLE audit.trail RENAME TO log;
+         ALTER TABLE audit.log RENAME TO trail;
+         DROP TABLE audit.trail_2023;",
+    );
+
+    let parents: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, parent_named_by(f)))
+        .collect();
+    assert_eq!(parents, [(3, "audit.trail")], "{findings:?}");
+}
+
+#[test]
+fn dropping_a_renamed_partition_that_an_earlier_changed_file_created_is_reported() {
+    let findings = findings(
+        &PARTITION_RULES,
+        PARTITIONED_HISTORY,
+        &[
+            "CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+            "ALTER TABLE events_2026 RENAME TO e26;
+             DROP TABLE e26;",
+        ],
+    );
+
+    let reported: Vec<(&str, usize, RuleId, &str)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.file.to_str().unwrap_or_default(),
+                f.start_line,
+                f.rule_id,
+                parent_named_by(f),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("migrations/013.sql", 1, RuleId::Pgm024, "events"),
+            ("migrations/014.sql", 2, RuleId::Pgm024, "events"),
+        ],
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn dropping_a_partition_renamed_earlier_in_the_file_is_reported_under_its_new_name() {
+    let findings = partition_findings(
+        "ALTER TABLE events_2023 RENAME TO events_2023_old;
+         DROP TABLE events_2023_old;
+         DROP TABLE events_2023;",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(2, RuleId::Pgm024)]);
+    assert!(
+        findings[0]
+            .message
+            .starts_with("DROP TABLE 'events_2023_old' is a partition of 'events':"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn creating_a_partition_of_a_parent_renamed_earlier_in_the_file_is_reported() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         CREATE TABLE happenings_2025 PARTITION OF happenings FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(2, RuleId::Pgm024)]);
+    assert!(
+        findings[0].message.starts_with(
+            "CREATE TABLE 'happenings_2025' PARTITION OF 'happenings' acquires ACCESS EXCLUSIVE"
+        ),
+        "{findings:?}"
+    );
+    assert!(
+        !findings[0].message.contains("has not seen"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn one_parent_locked_under_two_names_in_one_transaction_is_one_parent() {
+    let findings = partition_findings(
+        "DROP TABLE events_2023;
+         ALTER TABLE events RENAME TO happenings;
+         CREATE TABLE happenings_2025 PARTITION OF happenings FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    let reported: Vec<(usize, Severity, Option<&str>)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.start_line,
+                f.severity,
+                f.dedup_key.as_ref().map(|key| key.name.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (1, Severity::Major, Some("events")),
+            (3, Severity::Major, Some("events"))
+        ],
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn two_parents_locked_in_one_transaction_are_listed_by_their_names_as_of_each_first_lock() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         DROP TABLE events_2023;
+         DROP TABLE readings_2023;",
+    );
+
+    let reported: Vec<(usize, Severity, bool)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.start_line,
+                f.severity,
+                f.message
+                    .contains("on 2 partitioned parents ('happenings', 'readings')"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [(2, Severity::Critical, true), (3, Severity::Critical, true)],
+        "{findings:?}"
+    );
+}
+
+#[rstest]
+#[case::under_its_new_name(
+    "ALTER TABLE events RENAME TO happenings;
+     DROP TABLE events_2023;
+     DROP TABLE happenings;"
+)]
+#[case::under_its_new_name_before_the_partition(
+    "ALTER TABLE events RENAME TO happenings;
+     DROP TABLE happenings;
+     DROP TABLE IF EXISTS events_2023;"
+)]
+#[case::after_a_swap(
+    "CREATE TABLE events_new (id bigint, at date) PARTITION BY RANGE (at);
+     ALTER TABLE events RENAME TO events_old;
+     ALTER TABLE events_new RENAME TO events;
+     DROP TABLE events_2023;
+     DROP TABLE events_old;"
+)]
+#[case::created_into_then_dropped(
+    "ALTER TABLE events RENAME TO happenings;
+     CREATE TABLE happenings_2025 PARTITION OF happenings FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     DROP TABLE happenings;"
+)]
+fn no_parent_lock_is_reported_when_the_file_drops_the_renamed_parent(#[case] change: &str) {
+    let findings = partition_findings(change);
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn dropping_the_new_table_under_a_parents_old_name_leaves_the_lock_on_the_old_parent_reported() {
+    let findings = partition_findings(
+        "CREATE TABLE events_new (id bigint, at date) PARTITION BY RANGE (at);
+         ALTER TABLE events RENAME TO events_old;
+         ALTER TABLE events_new RENAME TO events;
+         DROP TABLE events_2023;
+         DROP TABLE events;",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(4, RuleId::Pgm024)]);
+    assert!(
+        findings[0]
+            .message
+            .contains("is a partition of 'events_old'"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn after_a_swap_a_partition_of_the_new_table_locks_no_existing_parent() {
+    let findings = partition_findings(
+        "CREATE TABLE events_new (id bigint, at date) PARTITION BY RANGE (at);
+         ALTER TABLE events RENAME TO events_old;
+         ALTER TABLE events_new RENAME TO events;
+         CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE TABLE events_old_2025 PARTITION OF events_old FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(5, RuleId::Pgm024)]);
+}
+
+#[test]
+fn a_partition_of_a_parent_renamed_away_and_created_again_still_locks_the_old_parent() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO events_old;
+         CREATE TABLE events (id bigint, at date) PARTITION BY RANGE (at);
+         DROP TABLE events_2023;
+         CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(3, RuleId::Pgm024)]);
+    assert!(
+        findings[0]
+            .message
+            .contains("is a partition of 'events_old'"),
+        "{findings:?}"
+    );
+}
+
+#[rstest]
+#[case::detached_under_its_new_name(
+    "ALTER TABLE events_2023 RENAME TO events_2023_old;
+     ALTER TABLE events DETACH PARTITION events_2023_old CONCURRENTLY;
+     DROP TABLE events_2023_old;"
+)]
+#[case::detached_then_renamed(
+    "ALTER TABLE events DETACH PARTITION events_2023 CONCURRENTLY;
+     ALTER TABLE events_2023 RENAME TO events_2023_old;
+     DROP TABLE events_2023_old;"
+)]
+#[case::detached_from_the_renamed_parent(
+    "ALTER TABLE events RENAME TO happenings;
+     ALTER TABLE happenings DETACH PARTITION events_2023 CONCURRENTLY;
+     DROP TABLE events_2023;"
+)]
+fn dropping_a_partition_the_file_detached_first_is_not_reported_whatever_was_renamed(
+    #[case] change: &str,
+) {
+    let findings = partition_findings_one_statement_at_a_time(change);
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn detaching_another_table_under_a_partitions_old_name_does_not_excuse_the_partitions_drop() {
+    let findings = partition_findings_one_statement_at_a_time(
+        "ALTER TABLE events_2023 RENAME TO events_2023_old;
+         ALTER TABLE events_2024 RENAME TO events_2023;
+         ALTER TABLE events DETACH PARTITION events_2023 CONCURRENTLY;
+         DROP TABLE events_2023_old;
+         DROP TABLE events_2023;",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(4, RuleId::Pgm024)]);
+}
+
+#[test]
+fn attaching_to_a_parent_renamed_earlier_in_the_file_is_reported_under_the_new_name() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         ALTER TABLE happenings ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    let reported: Vec<(usize, RuleId, Severity)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.rule_id, f.severity))
+        .collect();
+    assert_eq!(reported, [(2, RuleId::Pgm005, Severity::Major)]);
+    assert!(
+        findings[0]
+            .message
+            .starts_with("ATTACH PARTITION of existing table 'loose' to 'happenings' will scan"),
+        "{findings:?}"
+    );
+    assert!(
+        !findings[0].message.contains("has not seen"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn attaching_a_table_renamed_earlier_in_the_file_is_reported_under_its_new_name() {
+    let findings = partition_findings(
+        "ALTER TABLE loose RENAME TO events_2025;
+         ALTER TABLE events ATTACH PARTITION events_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    assert_eq!(lines_and_rules(&findings), [(2, RuleId::Pgm005)]);
+    assert!(
+        findings[0]
+            .message
+            .starts_with("ATTACH PARTITION of existing table 'events_2025' to 'events' will scan"),
+        "{findings:?}"
+    );
+}
+
+#[rstest]
+#[case::child_renamed(
+    "ALTER TABLE checked RENAME TO events_2025;
+     ALTER TABLE events ATTACH PARTITION events_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::parent_renamed(
+    "ALTER TABLE events RENAME TO happenings;
+     ALTER TABLE happenings ATTACH PARTITION checked FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::both_renamed(
+    "ALTER TABLE events RENAME TO happenings;
+     ALTER TABLE checked RENAME TO happenings_2025;
+     ALTER TABLE happenings ATTACH PARTITION happenings_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+fn attaching_a_table_with_a_validated_check_on_the_partition_key_is_not_reported_after_a_rename(
+    #[case] change: &str,
+) {
+    let findings = partition_findings(change);
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[rstest]
+#[case::child_created_and_renamed(
+    "CREATE TABLE fresh (id bigint, at date);
+     ALTER TABLE fresh RENAME TO events_2025;
+     ALTER TABLE events ATTACH PARTITION events_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::parent_created_and_renamed(
+    "CREATE TABLE fresh (id bigint, at date) PARTITION BY RANGE (at);
+     ALTER TABLE fresh RENAME TO fresher;
+     ALTER TABLE fresher ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::new_table_under_an_existing_tables_old_name(
+    "ALTER TABLE loose RENAME TO loose_old;
+     CREATE TABLE loose (id bigint, at date);
+     ALTER TABLE events ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::new_parent_under_an_existing_parents_old_name(
+    "CREATE TABLE events_new (id bigint, at date) PARTITION BY RANGE (at);
+     ALTER TABLE events RENAME TO events_old;
+     ALTER TABLE events_new RENAME TO events;
+     ALTER TABLE events ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+fn attaching_a_new_table_or_to_a_new_parent_is_not_reported_after_a_rename(#[case] change: &str) {
+    let findings = partition_findings(change);
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn attaching_under_a_name_the_table_no_longer_has_is_not_reported() {
+    let findings = partition_findings(
+        "ALTER TABLE events RENAME TO happenings;
+         ALTER TABLE loose RENAME TO looser;
+         ALTER TABLE events ATTACH PARTITION looser FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         ALTER TABLE happenings ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+    );
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[rstest]
+#[case::rollback(
+    "BEGIN;
+     ALTER TABLE events RENAME TO happenings;
+     ROLLBACK;
+     DROP TABLE events_2023;
+     ALTER TABLE happenings ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     ALTER TABLE events ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+fn the_partition_rules_do_not_follow_a_rename_in_a_file_that_rolls_something_back(
+    #[case] change: &str,
+) {
+    let findings = partition_findings(change);
+
+    assert_eq!(
+        lines_and_rules(&findings),
+        [(6, RuleId::Pgm005), (4, RuleId::Pgm024)]
+    );
+    assert!(
+        findings[1].message.contains("is a partition of 'events'"),
+        "{findings:?}"
+    );
+}
+
+#[rstest]
+#[case::partition_dropped("DROP TABLE events_2023;")]
+#[case::partitions_of_two_parents_dropped(
+    "DROP TABLE events_2023;
+     DROP TABLE readings_2023, audit.trail_2023;"
+)]
+#[case::parent_dropped_after_its_partition(
+    "DROP TABLE events_2023;
+     DROP TABLE events;"
+)]
+#[case::partition_detached_then_dropped(
+    "ALTER TABLE events DETACH PARTITION events_2023;
+     DROP TABLE events_2023;"
+)]
+#[case::partition_created_and_dropped_again(
+    "CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     DROP TABLE events_2025;
+     CREATE TABLE legacy_2025 PARTITION OF legacy FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+)]
+#[case::schema_dropped(
+    "DROP TABLE audit.trail_2023;
+     DROP SCHEMA audit CASCADE;"
+)]
+#[case::attached(
+    "ALTER TABLE events ATTACH PARTITION loose FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     ALTER TABLE readings ATTACH PARTITION checked FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     ALTER TABLE legacy ATTACH PARTITION legacy_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+     CREATE TABLE fresh (id bigint, at date);
+     ALTER TABLE events ATTACH PARTITION fresh FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+)]
+fn a_rename_of_another_table_in_the_file_changes_no_partition_finding(
+    #[case] partition_statements: &str,
+) {
+    let with_a_rename_first = format!("ALTER TABLE y RENAME TO z;\n{partition_statements}");
+    let with_a_rename_last = format!("{partition_statements}\nALTER TABLE y RENAME TO z;");
+    let lint = |change: &str, line_offset: usize| -> Vec<_> {
+        partition_findings(change)
+            .into_iter()
+            .map(|f| {
+                (
+                    f.start_line - line_offset,
+                    f.rule_id,
+                    f.severity,
+                    f.message,
+                    f.dedup_key,
+                    f.has_unseen_table_note,
+                )
+            })
+            .collect()
+    };
+
+    let without = lint(partition_statements, 0);
+
+    assert_eq!(lint(&with_a_rename_first, 1), without);
+    assert_eq!(lint(&with_a_rename_last, 0), without);
 }

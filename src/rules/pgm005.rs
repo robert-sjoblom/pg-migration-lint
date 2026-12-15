@@ -2,7 +2,7 @@
 
 use crate::catalog::types::ConstraintState;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
-use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
+use crate::rules::{Finding, LintContext, Rule, Severity, TableBeforeUnit};
 
 pub(super) const DESCRIPTION: &str =
     "ATTACH PARTITION of existing table without pre-validated CHECK";
@@ -20,54 +20,28 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    alter_table_check::check_alter_actions_by_name_before_unit(
-        statements,
-        ctx,
-        TableScope::ExcludeCreatedInChange,
-        |at, action, stmt, ctx| {
-            if let AlterTableAction::AttachPartition { child } = action {
-                let child_key = child.relation();
-
-                if !ctx.is_existing_table(child_key) {
-                    return vec![];
-                }
-
-                if let Some(table) = ctx.catalog_before.get_table(child_key) {
-                    // Look up the parent's partition key columns to verify
-                    // the CHECK references the right columns.
-                    let parent_key = at.name.relation();
-                    let partition_columns = ctx
-                        .catalog_before
-                        .get_table(parent_key)
-                        .and_then(|parent| parent.partition_by.as_ref())
-                        .map(|pb| &pb.columns);
-
-                    if let Some(columns) = partition_columns {
-                        // Parent has partition info — require CHECK to
-                        // reference all partition key columns.
-                        if table.has_check_referencing_columns(columns) {
-                            return vec![];
-                        }
-                    } else {
-                        // Parent not in catalog or lacks partition info
-                        // (incremental CI). Fall back to any validated CHECK.
-                        if table.constraints.iter().any(|c| {
-                            matches!(
-                                c,
-                                ConstraintState::Check {
-                                    not_valid: false,
-                                    ..
-                                }
-                            )
-                        }) {
-                            return vec![];
-                        }
-                    }
-                }
-
-                vec![ctx.with_unseen_table_note(
-                    child,
-                    rule.make_finding(
+    statements
+        .iter()
+        .enumerate()
+        .flat_map(|(index, stmt)| {
+            let IrNode::AlterTable(at) = &stmt.node else {
+                return Vec::new();
+            };
+            let parent = ctx.table_before_unit(index, at.name.relation());
+            if !parent.is_existing() {
+                return Vec::new();
+            }
+            at.actions
+                .iter()
+                .filter_map(|action| match action {
+                    AlterTableAction::AttachPartition { child } => Some(child),
+                    _ => None,
+                })
+                .filter(|child| {
+                    attach_scans_the_child(parent, ctx.table_before_unit(index, child.relation()))
+                })
+                .map(|child| {
+                    let finding = rule.make_finding(
                         format!(
                             "ATTACH PARTITION of existing table '{}' to '{}' will \
                              scan the entire child table under ACCESS EXCLUSIVE lock \
@@ -79,13 +53,40 @@ pub(super) fn check(
                         ),
                         ctx.file,
                         &stmt.span,
-                    ),
-                )]
-            } else {
-                vec![]
-            }
-        },
-    )
+                    );
+                    let finding = ctx.with_unseen_table_note(child, finding);
+                    ctx.with_unseen_table_note(&at.name, finding)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn attach_scans_the_child(parent: TableBeforeUnit<'_>, child: TableBeforeUnit<'_>) -> bool {
+    let child = match child {
+        TableBeforeUnit::InHistory(child) => child,
+        TableBeforeUnit::Unseen => return true,
+        TableBeforeUnit::CreatedInChange | TableBeforeUnit::NoTable => return false,
+    };
+    let partition_columns = match parent {
+        TableBeforeUnit::InHistory(parent) => parent.partition_by.as_ref().map(|pb| &pb.columns),
+        _ => None,
+    };
+    match partition_columns {
+        Some(columns) => !child.has_check_referencing_columns(columns),
+        // Without a partition key for the parent (an unseen parent, or one
+        // the catalog does not hold as partitioned) the CHECK cannot be
+        // matched to it, so any validated CHECK on the child passes.
+        None => !child.constraints.iter().any(|c| {
+            matches!(
+                c,
+                ConstraintState::Check {
+                    not_valid: false,
+                    ..
+                }
+            )
+        }),
+    }
 }
 
 #[cfg(test)]
