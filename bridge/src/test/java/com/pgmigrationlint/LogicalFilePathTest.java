@@ -5,14 +5,13 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static com.pgmigrationlint.ChangesetEntries.entry;
+import static com.pgmigrationlint.ChangesetEntries.fileLineOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,23 +41,8 @@ class LogicalFilePathTest {
         return LiquibaseBridge.processChangelog(write(file, content).toString());
     }
 
-    private static LiquibaseBridge.ChangesetEntry entry(
-            List<LiquibaseBridge.ChangesetEntry> entries, String changesetId) {
-        return entries.stream()
-            .filter(e -> changesetId.equals(e.changeset_id))
-            .findFirst()
-            .orElseThrow(() -> new AssertionError("No entry for changeset " + changesetId));
-    }
-
     private static List<String> filesOf(List<LiquibaseBridge.ChangesetEntry> entries) {
         return entries.stream().map(e -> e.xml_file).collect(Collectors.toList());
-    }
-
-    private static int fileLineOf(LiquibaseBridge.ChangesetEntry entry, String statementStart) {
-        int at = entry.sql.indexOf(statementStart);
-        assertTrue(at >= 0, "'" + statementStart + "' is not in the sql: " + entry.sql);
-        int newlinesBefore = (int) entry.sql.substring(0, at).chars().filter(c -> c == '\n').count();
-        return entry.xml_line + newlinesBefore;
     }
 
     @Test
@@ -352,16 +336,7 @@ class LogicalFilePathTest {
             + "    </changeSet>\n"
             + "</databaseChangeLog>\n");
 
-        PrintStream stderr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
-        try {
-            LiquibaseBridge.processChangelog(changelog.toString());
-        } finally {
-            System.setErr(stderr);
-        }
-
-        String warnings = captured.toString(StandardCharsets.UTF_8);
+        String warnings = BridgeRun.of(changelog).stderr;
         assertTrue(warnings.contains("'index-notes' (changes.xml): file not found"), warnings);
     }
 }

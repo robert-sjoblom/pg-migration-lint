@@ -7,8 +7,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -93,33 +91,6 @@ class ClassOfAnIncludeAllTest {
                 + "</databaseChangeLog>\n");
     }
 
-    private static final class Run {
-        final List<String> sql;
-        final List<String> warnings;
-
-        Run(List<String> sql, List<String> warnings) {
-            this.sql = sql;
-            this.warnings = warnings;
-        }
-    }
-
-    private static Run run(Path changelog) throws Exception {
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured));
-        try {
-            List<String> sql = LiquibaseBridge.processChangelog(changelog.toString()).stream()
-                .flatMap(entry -> entry.sql.lines())
-                .filter(line -> !line.isBlank())
-                .toList();
-            return new Run(sql, captured.toString().lines()
-                .filter(line -> line.startsWith("Warning: "))
-                .toList());
-        } finally {
-            System.setErr(originalErr);
-        }
-    }
-
     private static void assertRefusedWithoutConstructing(Path changelog) {
         Exception failure = assertThrows(Exception.class,
             () -> LiquibaseBridge.processChangelog(changelog.toString()));
@@ -153,11 +124,11 @@ class ClassOfAnIncludeAllTest {
         Path changelog = directory.resolve(format.fileName);
         Files.writeString(changelog, format.includeAll(attribute, RECORDER));
 
-        Run run = run(changelog);
+        BridgeRun run = BridgeRun.of(changelog);
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get(), "the class was constructed");
-        assertEquals(List.of(CREATE_ORDERS), run.sql);
-        assertEquals(List.of(COMPARATOR_WARNING), run.warnings);
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
+        assertEquals(List.of(COMPARATOR_WARNING), run.warnings());
     }
 
     @ParameterizedTest
@@ -166,10 +137,10 @@ class ClassOfAnIncludeAllTest {
         Path changelog = directory.resolve(format.fileName);
         Files.writeString(changelog, format.includeAll("errorIfMissingOrEmpty", "true"));
 
-        Run run = run(changelog);
+        BridgeRun run = BridgeRun.of(changelog);
 
-        assertEquals(List.of(CREATE_ORDERS), run.sql);
-        assertEquals(List.of(), run.warnings);
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
+        assertEquals(List.of(), run.warnings());
     }
 
     @ParameterizedTest
@@ -222,11 +193,11 @@ class ClassOfAnIncludeAllTest {
             + "      - path: included\n"
             + "      - resourceComparator: " + RECORDER + "\n");
 
-        Run run = run(changelog);
+        BridgeRun run = BridgeRun.of(changelog);
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get(), "the class was constructed");
-        assertEquals(List.of(CREATE_ORDERS), run.sql);
-        assertEquals(List.of(COMPARATOR_WARNING), run.warnings);
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
+        assertEquals(List.of(COMPARATOR_WARNING), run.warnings());
     }
 
     @Test

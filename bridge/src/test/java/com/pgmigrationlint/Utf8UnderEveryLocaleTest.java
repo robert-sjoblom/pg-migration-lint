@@ -28,7 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The bridge writes UTF-8 whatever the locale and the default charset of
@@ -43,6 +42,10 @@ class Utf8UnderEveryLocaleTest {
     private static final Map<String, String> POSIX_LOCALE = Map.of("LC_ALL", "POSIX");
     private static final List<String> NO_OPTIONS = List.of();
 
+    private static final String NEEDS_LOCALEDEF =
+        "the tests under an ISO-8859-1 locale compile it with localedef, from the locale"
+        + " en_US and the charmap ISO-8859-1 (on Debian and Ubuntu, the package locales)";
+
     @TempDir
     static Path project;
 
@@ -50,7 +53,7 @@ class Utf8UnderEveryLocaleTest {
 
     /**
      * The environment of an ISO-8859-1 locale that localedef compiled into
-     * the project directory, or null where it could not.
+     * the project directory.
      */
     private static Map<String, String> singleByteLocale;
 
@@ -268,23 +271,20 @@ class Utf8UnderEveryLocaleTest {
         singleByteLocale = compiledSingleByteLocale();
     }
 
-    private static Map<String, String> compiledSingleByteLocale() throws InterruptedException {
+    private static Map<String, String> compiledSingleByteLocale()
+            throws IOException, InterruptedException {
+        Files.createDirectories(project.resolve("locales"));
+        Run compiled;
         try {
-            Files.createDirectories(project.resolve("locales"));
-            Run compiled = started("localedef", Map.of(), List.of("localedef", "-i", "en_US",
+            compiled = started("localedef", Map.of(), List.of("localedef", "-i", "en_US",
                 "-f", "ISO-8859-1", project.resolve("locales/en_US.ISO-8859-1").toString()));
-            return compiled.exitStatus == 0
-                ? Map.of("LOCPATH", project.resolve("locales").toString(),
-                    "LC_ALL", "en_US.ISO-8859-1")
-                : null;
         } catch (IOException e) {
-            return null;
+            throw new AssertionError(NEEDS_LOCALEDEF + ", which did not start", e);
         }
-    }
-
-    private static Map<String, String> aSingleByteLocale() {
-        assumeTrue(singleByteLocale != null, "localedef could not compile an ISO-8859-1 locale");
-        return singleByteLocale;
+        assertEquals(0, compiled.exitStatus, NEEDS_LOCALEDEF + ", which failed: "
+            + new String(compiled.stderr, StandardCharsets.ISO_8859_1));
+        return Map.of("LOCPATH", project.resolve("locales").toString(),
+            "LC_ALL", "en_US.ISO-8859-1");
     }
 
     @Test
@@ -338,7 +338,7 @@ class Utf8UnderEveryLocaleTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     void jsonAndStderrUnderASingleByteLocaleAreWhatTheyAreUnderAUtf8Locale() throws Exception {
-        Run run = bridge(aSingleByteLocale(), NO_OPTIONS, "--changelog", "content/master.xml");
+        Run run = bridge(singleByteLocale, NO_OPTIONS, "--changelog", "content/master.xml");
 
         assertArrayEquals(underAUtf8Locale.stdout, run.stdout);
         assertArrayEquals(underAUtf8Locale.stderr, run.stderr);
@@ -483,7 +483,7 @@ class Utf8UnderEveryLocaleTest {
     @EnabledOnOs(OS.LINUX)
     void directoryOfAnIncludeAllIsRefusedForAChangelogNamedOutsideAsciiUnderASingleByteLocale()
             throws Exception {
-        Run run = bridge(aSingleByteLocale(), NO_OPTIONS, "--changelog", "names/include-all.xml");
+        Run run = bridge(singleByteLocale, NO_OPTIONS, "--changelog", "names/include-all.xml");
 
         assertRefusedWith(run,
             "refused to read '" + FilesNamedOutsideAscii.DIRECTORY_OF_AN_INCLUDE_ALL
@@ -515,8 +515,7 @@ class Utf8UnderEveryLocaleTest {
     }
 
     static Stream<Map<String, String>> localesThatAreNotUtf8() {
-        return singleByteLocale == null
-            ? Stream.of(POSIX_LOCALE) : Stream.of(POSIX_LOCALE, singleByteLocale);
+        return Stream.of(POSIX_LOCALE, singleByteLocale);
     }
 
     @ParameterizedTest
@@ -619,7 +618,7 @@ class Utf8UnderEveryLocaleTest {
             UTF_8_LOCALE, ".", CHANGELOG_IN_A_DIRECTORY_NAMED_OUTSIDE_ASCII);
 
         Run run = bridgeStartedByAShell(
-            aSingleByteLocale(), ".", CHANGELOG_IN_A_DIRECTORY_NAMED_OUTSIDE_ASCII);
+            singleByteLocale, ".", CHANGELOG_IN_A_DIRECTORY_NAMED_OUTSIDE_ASCII);
 
         assertEquals(0, run.exitStatus, run.stderrAsUtf8());
         assertArrayEquals(underUtf8.stdout, run.stdout);
@@ -628,7 +627,7 @@ class Utf8UnderEveryLocaleTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     void changelogNamedOutsideAsciiIsRefusedUnderASingleByteLocaleAndNotQuoted() throws Exception {
-        Run run = bridgeStartedByAShell(aSingleByteLocale(), ".",
+        Run run = bridgeStartedByAShell(singleByteLocale, ".",
             "names/" + FilesNamedOutsideAscii.CHANGELOG_NAMED_OUTSIDE_ASCII);
 
         assertRefusedWith(run, "refused to read files: the name of the changelog, in the"

@@ -7,9 +7,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -286,7 +283,7 @@ class FilesOutsideTheProjectTest {
             + "--changeset alice:probe logicalFilePath:../outside/lines.sql\n"
             + "SELECT 'guess';\n");
 
-        String stderr = stderrOf(() -> {
+        String stderr = Stderr.writtenBy(() -> {
             List<LiquibaseBridge.ChangesetEntry> entries =
                 LiquibaseBridge.processChangelog(master.toString());
             assertEquals(1, entries.size());
@@ -305,7 +302,7 @@ class FilesOutsideTheProjectTest {
         Files.writeString(lines, "--liquibase formatted sql\n--changeset alice:probe\nSELECT 1;\n");
         ProjectFiles files = ProjectFiles.under(List.of(project));
 
-        String stderr = stderrOf(() -> assertNull(files.readForLines(lines)));
+        String stderr = Stderr.writtenBy(() -> assertNull(files.readForLines(lines)));
 
         assertTrue(stderr.startsWith("Warning: refused to read '"), stderr);
         assertTrue(stderr.stripTrailing().endsWith(
@@ -390,21 +387,5 @@ class FilesOutsideTheProjectTest {
         String refusal = LiquibaseBridge.refusalIn(failure);
         assertNotNull(refusal, "not a refusal: " + failure);
         return refusal;
-    }
-
-    private interface Work {
-        void run() throws Exception;
-    }
-
-    private static String stderrOf(Work work) throws Exception {
-        PrintStream stderr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
-        try {
-            work.run();
-        } finally {
-            System.setErr(stderr);
-        }
-        return captured.toString(StandardCharsets.UTF_8);
     }
 }

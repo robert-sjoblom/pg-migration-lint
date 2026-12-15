@@ -4,13 +4,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 
+import static com.pgmigrationlint.ChangesetEntries.entry;
+import static com.pgmigrationlint.ChangesetEntries.fileLineOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,61 +20,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SkippedChangeTest {
 
-    private static final String XML_HEADER =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        + "<databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n"
-        + "    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
-        + "    xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n"
-        + "    http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n";
-
     private static List<LiquibaseBridge.ChangesetEntry> fixtureEntries;
     private static String fixtureStderr;
 
-    private static final class Run {
-        final List<LiquibaseBridge.ChangesetEntry> entries;
-        final String stderr;
-
-        Run(List<LiquibaseBridge.ChangesetEntry> entries, String stderr) {
-            this.entries = entries;
-            this.stderr = stderr;
-        }
-    }
-
-    private static Run run(Path changelog) throws Exception {
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured));
-        try {
-            List<LiquibaseBridge.ChangesetEntry> entries =
-                LiquibaseBridge.processChangelog(changelog.toString());
-            return new Run(entries, captured.toString());
-        } finally {
-            System.setErr(originalErr);
-        }
-    }
-
-    private static Run runXml(Path directory, String changeSets) throws Exception {
+    private static BridgeRun runXml(Path directory, String changeSets) throws Exception {
         Path changelog = directory.resolve("changelog.xml");
-        Files.writeString(changelog, XML_HEADER + changeSets + "</databaseChangeLog>\n");
-        return run(changelog);
+        Files.writeString(changelog,
+            ChangelogText.XML_HEADER + changeSets + "</databaseChangeLog>\n");
+        return BridgeRun.of(changelog);
     }
 
     @BeforeAll
     static void loadFixture() throws Exception {
-        // Maven CWD is bridge/, so parent is the project root
-        Path master = Paths.get("").toAbsolutePath().getParent()
-            .resolve("tests/fixtures/repos/liquibase-skipped-change/changelog/master.yaml");
-        Run fixture = run(master);
+        BridgeRun fixture = BridgeRun.of(
+            FixtureRepos.file("liquibase-skipped-change", "changelog/master.yaml"));
         fixtureEntries = fixture.entries;
         fixtureStderr = fixture.stderr;
-    }
-
-    private static LiquibaseBridge.ChangesetEntry entry(
-            List<LiquibaseBridge.ChangesetEntry> entries, String changesetId) {
-        return entries.stream()
-            .filter(e -> changesetId.equals(e.changeset_id))
-            .findFirst()
-            .orElseThrow(() -> new AssertionError("No entry for changeset " + changesetId));
     }
 
     private static int fixtureLineOf(String changesetId, String statementStart) {
@@ -96,7 +56,7 @@ class SkippedChangeTest {
         + "        </loadData>\n"
         + "    </changeSet>\n";
 
-    private static void assertOnlyTheTableIsCreated(Run run) {
+    private static void assertOnlyTheTableIsCreated(BridgeRun run) {
         assertEquals(1, run.entries.size(), run.stderr);
         assertEquals("CREATE TABLE countries (code VARCHAR(2));", run.entries.get(0).sql);
     }
@@ -130,7 +90,7 @@ class SkippedChangeTest {
     void createTableBesideALoadUpdateDataIsEmitted(@TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("countries.csv"), "code\nSE\n");
 
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create-and-upsert\" author=\"alice\">\n"
             + "        <createTable tableName=\"countries\">\n"
             + "            <column name=\"code\" type=\"varchar(2)\"/>\n"
@@ -148,7 +108,7 @@ class SkippedChangeTest {
 
     @Test
     void createTableBesideAStopIsEmitted(@TempDir Path directory) throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create-and-stop\" author=\"alice\">\n"
             + "        <createTable tableName=\"countries\">\n"
             + "            <column name=\"code\" type=\"varchar(2)\"/>\n"
@@ -178,7 +138,7 @@ class SkippedChangeTest {
             @TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("here.sql"), "CREATE INDEX i ON countries (code);\n");
 
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create-and-run-files\" author=\"alice\">\n"
             + "        <createTable tableName=\"countries\">\n"
             + "            <column name=\"code\" type=\"varchar(2)\"/>\n"
@@ -208,7 +168,7 @@ class SkippedChangeTest {
             @TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("view.sql"), "SELECT code FROM countries\n");
 
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"views-and-functions\" author=\"alice\">\n"
             + "        <createView viewName=\"from_file\" path=\"view.sql\"/>\n"
             + "        <createProcedure path=\"function.sql\"/>\n"
@@ -232,7 +192,7 @@ class SkippedChangeTest {
     @Test
     void reasonThatLiquibaseWritesOnSeveralLinesIsPrintedOnOne(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create-and-stop\" author=\"alice\">\n"
             + "        <createTable tableName=\"countries\">\n"
             + "            <column name=\"code\" type=\"varchar(2)\"/>\n"
@@ -250,7 +210,7 @@ class SkippedChangeTest {
 
     @Test
     void changesAndChangesetsAfterAStopAreEmitted(@TempDir Path directory) throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"stop-then-create\" author=\"alice\">\n"
             + "        <stop>halt</stop>\n"
             + "        <createTable tableName=\"countries\">\n"
@@ -272,7 +232,7 @@ class SkippedChangeTest {
     @Test
     void changeWithoutSqlBesideASkippedChangeGetsNoWarningAndIsNotCounted(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create-announce-load\" author=\"alice\">\n"
             + "        <createTable tableName=\"countries\">\n"
             + "            <column name=\"code\" type=\"varchar(2)\"/>\n"
@@ -353,20 +313,13 @@ class SkippedChangeTest {
         + "  ]\n"
         + "}\n";
 
-    private static int fileLineOf(LiquibaseBridge.ChangesetEntry entry, String statementStart) {
-        int at = entry.sql.indexOf(statementStart);
-        assertTrue(at >= 0, "'" + statementStart + "' is not in the sql: " + entry.sql);
-        int newlinesBefore = (int) entry.sql.substring(0, at).chars().filter(c -> c == '\n').count();
-        return entry.xml_line + newlinesBefore;
-    }
-
     @Test
     void yamlStatementsAroundTwoSkippedChangesInARowAndASkippedLastChangeAreOnTheirLines(
             @TempDir Path directory) throws Exception {
         Path changelog = directory.resolve("changelog.yaml");
         Files.writeString(changelog, YAML_CREATE_SKIP_SKIP_INDEX_SKIP);
 
-        Run run = run(changelog);
+        BridgeRun run = BridgeRun.of(changelog);
 
         assertEquals(1, run.entries.size(), run.stderr);
         LiquibaseBridge.ChangesetEntry entry = run.entries.get(0);
@@ -383,7 +336,7 @@ class SkippedChangeTest {
         Path changelog = directory.resolve("changelog.json");
         Files.writeString(changelog, JSON_CREATE_SKIP_SKIP_INDEX_SKIP);
 
-        Run run = run(changelog);
+        BridgeRun run = BridgeRun.of(changelog);
 
         assertEquals(1, run.entries.size(), run.stderr);
         LiquibaseBridge.ChangesetEntry entry = run.entries.get(0);

@@ -6,11 +6,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 
+import static com.pgmigrationlint.ChangesetEntries.entry;
+import static com.pgmigrationlint.ChangesetEntries.fileLineOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The line of the changelog file that each statement of an entry stands on:
@@ -22,25 +22,8 @@ class ChangelogLineNumbersTest {
 
     @BeforeAll
     static void loadFixture() throws Exception {
-        // Maven CWD is bridge/, so parent is the project root
-        Path master = Paths.get("").toAbsolutePath().getParent()
-            .resolve("tests/fixtures/repos/liquibase-line-numbers/changelog/master.yaml");
+        Path master = FixtureRepos.file("liquibase-line-numbers", "changelog/master.yaml");
         fixtureEntries = LiquibaseBridge.processChangelog(master.toString());
-    }
-
-    private static LiquibaseBridge.ChangesetEntry entry(
-            List<LiquibaseBridge.ChangesetEntry> entries, String changesetId) {
-        return entries.stream()
-            .filter(e -> changesetId.equals(e.changeset_id))
-            .findFirst()
-            .orElseThrow(() -> new AssertionError("No entry for changeset " + changesetId));
-    }
-
-    private static int fileLineOf(LiquibaseBridge.ChangesetEntry entry, String statementStart) {
-        int at = entry.sql.indexOf(statementStart);
-        assertTrue(at >= 0, "'" + statementStart + "' is not in the sql: " + entry.sql);
-        int newlinesBefore = (int) entry.sql.substring(0, at).chars().filter(c -> c == '\n').count();
-        return entry.xml_line + newlinesBefore;
     }
 
     private static int fixtureLineOf(String changesetId, String statementStart) {

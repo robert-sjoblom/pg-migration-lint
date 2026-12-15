@@ -2,8 +2,6 @@ package com.pgmigrationlint;
 
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -32,31 +30,19 @@ class LiquibaseBridgeTest {
         assertEquals("1", entry.changeset_id);
         assertEquals("testauthor", entry.author);
         assertTrue(entry.run_in_transaction);
-        assertTrue(entry.sql.toUpperCase().contains("CREATE TABLE"),
-            "Expected CREATE TABLE in SQL: " + entry.sql);
-        assertTrue(entry.sql.toLowerCase().contains("widgets"),
-            "Expected 'widgets' in SQL: " + entry.sql);
+        assertEquals("CREATE TABLE widgets (id BIGINT NOT NULL, name VARCHAR(200) NOT NULL,"
+            + " description TEXT, CONSTRAINT widgets_pkey PRIMARY KEY (id));", entry.sql);
     }
 
     @Test
     void unsupportedChangesetIsSkippedOthersSucceed() throws Exception {
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream errCapture = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(errCapture));
+        BridgeRun run = BridgeRun.of(
+            () -> LiquibaseBridge.processChangelog(fixturePath("skip-unsupported.xml")));
 
-        List<LiquibaseBridge.ChangesetEntry> entries;
-        try {
-            entries = LiquibaseBridge.processChangelog(fixturePath("skip-unsupported.xml"));
-        } finally {
-            System.setErr(originalErr);
-        }
+        List<String> ids = run.entries.stream().map(e -> e.changeset_id).toList();
+        assertEquals(List.of("skip-1", "skip-3"), ids, "loadData changeset should be skipped");
 
-        List<String> ids = entries.stream().map(e -> e.changeset_id).toList();
-        assertTrue(ids.contains("skip-1"), "skip-1 should be present");
-        assertTrue(ids.contains("skip-3"), "skip-3 should be present");
-        assertFalse(ids.contains("skip-2"), "loadData changeset should be skipped");
-
-        String stderr = errCapture.toString();
+        String stderr = run.stderr;
         assertTrue(stderr.contains("skip-2"), "Warning should mention skipped changeset id");
         for (String expected : List.of(
                 "Skipped change 'loadData' of changeset 'skip-2'", "1 change(s) were skipped")) {
@@ -87,8 +73,7 @@ class LiquibaseBridgeTest {
 
         assertEquals("1", entry.changeset_id);
         assertEquals("testauthor", entry.author);
-        assertTrue(entry.xml_file.contains("basic-create-table.xml"),
-            "xml_file should reference the changelog file, got: " + entry.xml_file);
+        assertEquals("basic-create-table.xml", entry.xml_file);
         assertEquals(7, entry.xml_line, "Should resolve to the <changeSet> line in the XML");
         assertTrue(entry.run_in_transaction);
     }
@@ -100,10 +85,9 @@ class LiquibaseBridgeTest {
 
         assertEquals(1, entries.size());
 
-        String sql = entries.get(0).sql.toUpperCase();
-        assertTrue(sql.contains("CREATE TABLE"), "Should contain CREATE TABLE");
-        assertTrue(sql.contains("CREATE INDEX"), "Should contain CREATE INDEX");
-        assertTrue(sql.contains("IDX_ORDERS_CUSTOMER"), "Should reference the index name");
+        assertEquals("CREATE TABLE orders (id BIGINT NOT NULL, customer_id BIGINT NOT NULL,"
+            + " CONSTRAINT orders_pkey PRIMARY KEY (id));\n"
+            + "CREATE INDEX idx_orders_customer ON orders(customer_id);", entries.get(0).sql);
     }
 
     @Test
@@ -114,12 +98,12 @@ class LiquibaseBridgeTest {
         assertEquals(2, entries.size());
 
         assertEquals("raw-1", entries.get(0).changeset_id);
-        assertTrue(entries.get(0).sql.contains("CONCURRENTLY"),
-            "First raw SQL should contain CONCURRENTLY");
+        assertEquals("CREATE INDEX CONCURRENTLY idx_foo ON bar (baz);", entries.get(0).sql);
 
         assertEquals("raw-2", entries.get(1).changeset_id);
-        assertTrue(entries.get(1).sql.contains("CHECK"),
-            "Second raw SQL should contain CHECK");
+        assertEquals("ALTER TABLE orders\n"
+            + "            ADD CONSTRAINT check_status\n"
+            + "            CHECK (status IN ('ACTIVE', 'CLOSED'));", entries.get(1).sql);
     }
 
     @Test
@@ -156,14 +140,12 @@ class LiquibaseBridgeTest {
         LiquibaseBridge.ChangesetEntry master = entries.stream()
             .filter(e -> "master-1".equals(e.changeset_id))
             .findFirst().orElseThrow();
-        assertTrue(master.xml_file.contains("include-directive.xml"),
-            "Master changeset should reference master file, got: " + master.xml_file);
+        assertEquals("include-directive.xml", master.xml_file);
 
         LiquibaseBridge.ChangesetEntry child = entries.stream()
             .filter(e -> "child-1".equals(e.changeset_id))
             .findFirst().orElseThrow();
-        assertTrue(child.xml_file.contains("include-child.xml"),
-            "Child changeset should reference child file, got: " + child.xml_file);
+        assertEquals("include-child.xml", child.xml_file);
     }
 
     @Test
@@ -202,14 +184,10 @@ class LiquibaseBridgeTest {
 
     @Test
     void xmlLineNumbersResolvedForSkippedChangesets() throws Exception {
-        PrintStream originalErr = System.err;
-        System.setErr(new PrintStream(new ByteArrayOutputStream()));
-        List<LiquibaseBridge.ChangesetEntry> entries;
-        try {
-            entries = LiquibaseBridge.processChangelog(fixturePath("skip-unsupported.xml"));
-        } finally {
-            System.setErr(originalErr);
-        }
+        List<LiquibaseBridge.ChangesetEntry> entries =
+            BridgeRun.of(
+                () -> LiquibaseBridge.processChangelog(fixturePath("skip-unsupported.xml")))
+            .entries;
 
         Map<String, Integer> lineById = entries.stream()
             .collect(Collectors.toMap(e -> e.changeset_id, e -> e.xml_line));
@@ -220,9 +198,7 @@ class LiquibaseBridgeTest {
     }
 
     private static Path springBootLayoutResourceRoot() {
-        // Maven CWD is bridge/, so parent is the project root
-        return Paths.get("").toAbsolutePath().getParent()
-            .resolve("tests/fixtures/repos/liquibase-search-path/src/main/resources");
+        return FixtureRepos.file("liquibase-search-path", "src/main/resources");
     }
 
     private static String springBootLayoutMaster() {
