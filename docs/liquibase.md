@@ -5,22 +5,54 @@ title: Liquibase Support
 
 # Liquibase Support
 
-If your migrations are managed by Liquibase changelogs, set the strategy in your config file:
+The linter reads Liquibase changelogs with the bridge. That's a Java program, `liquibase-bridge.jar`, that comes with every release.
+
+## Quick start
+
+Put this in a file named `pg-migration-lint.toml` at the root of your repository:
 
 ```toml
 [migrations]
 paths = ["db/changelog/migrations.xml"]
 strategy = "liquibase"
-
-[liquibase]
-bridge_jar_path = "tools/liquibase-bridge.jar"
 ```
 
-With the [GitHub Action](github-actions#liquibase-changelogs) and its `bridge: true` input, leave `bridge_jar_path` out: the action installs the JAR and the linter finds it.
+`paths` is the master changelog file. Don't point it at the directory. The linter follows the includes from there.
 
-`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`. `[liquibase] strategy` has one value, `"bridge"`, which is also the default, so the key can be left out: the bridge JAR is the only Liquibase loader. Any other value in either is a config error (exit 2). For `"auto"` and `"update-sql"`, which 2.x had, see [Upgrading from update-sql or auto](#upgrading-from-update-sql-or-auto).
+Then add `bridge: true` to the action step in your workflow. The whole workflow is in [Liquibase changelogs](github-actions#liquibase-changelogs).
 
-For Liquibase, `paths` must point to the root changelog file (e.g. `migrations.xml`), not the directory containing it. The tool follows `<include>` elements from this entrypoint to discover changesets in order.
+```yaml
+      - name: Lint changed migrations
+        uses: robert-sjoblom/pg-migration-lint@v3
+        with:
+          bridge: true
+          fail-on: major
+```
+
+The action then installs the bridge from the same release as the linter. The bridge needs Java 17 or newer. GitHub-hosted `ubuntu-latest` runners have it.
+
+The linter looks for `pg-migration-lint.toml` in the directory it runs in. That's the repository root unless you set `working-directory`. If your config file has another name or is somewhere else, set `config-path`.
+
+Don't set `bridge_jar_path` when you use `bridge: true`. The path in the config file wins over the bridge the action installed. If there's no bridge at that path, the run fails with `Bridge JAR not found at: <path>`.
+
+### Spring Boot layout
+
+In a Spring Boot project the includes are relative to `src/main/resources`. Tell the linter:
+
+```toml
+[liquibase]
+search_paths = ["src/main/resources"]
+```
+
+`paths` is still the full path to the master changelog, like `src/main/resources/db/changelog/db.changelog-master.yaml`. More in [Where includes are resolved from](#where-includes-are-resolved-from).
+
+### Without the action
+
+Download `liquibase-bridge.jar` from the same [release](https://github.com/robert-sjoblom/pg-migration-lint/releases) as your binary. Put it at `tools/liquibase-bridge.jar` next to the config file. If you want it somewhere else, set `bridge_jar_path` under `[liquibase]`. You also need Java 17 or newer on `PATH`. More in [Which JAR is used](#which-jar-is-used) and [Java](#java).
+
+## The strategy keys
+
+`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`. `[liquibase] strategy` has one value, `"bridge"`. It's the default, so you can leave the key out. Any other value in either key is a config error (exit 2). `"auto"` and `"update-sql"` are gone, see [Upgrading from update-sql or auto](#upgrading-from-update-sql-or-auto).
 
 ## Where includes are resolved from
 
