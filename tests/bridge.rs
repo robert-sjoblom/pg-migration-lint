@@ -2,7 +2,6 @@ mod common;
 
 #[cfg(feature = "bridge-tests")]
 mod tests {
-    use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::LazyLock;
 
@@ -477,47 +476,48 @@ mod tests {
     // --- Fresh repo tests (all changesets changed, no prior history) ---
 
     fn lint_bridge_fresh(changed_changelogs: &[&str]) -> Vec<Finding> {
-        lint_fixture_changelog("liquibase-fresh", changed_changelogs)
+        lint_run_of_the_fresh_fixture(changed_changelogs).findings
     }
 
-    /// Fresh Liquibase repo where every changeset is "changed" (first PR).
-    /// The pipeline starts with an empty catalog. DDL-safety rules like PGM001
-    /// must not fire because every table is brand new.
-    ///
-    /// PGM402 (missing IF NOT EXISTS) is expected because Liquibase-generated
-    /// SQL does not include IF NOT EXISTS guards.
-    #[test]
-    fn test_bridge_fresh_repo_all_changesets_changed() {
-        let findings = lint_bridge_fresh(&["001-base-tables.xml"]);
+    fn lint_run_of_the_fresh_fixture(changed_changelogs: &[&str]) -> LintRun {
+        let master_xml = master_changelog_of("liquibase-fresh");
+        lint_loaded_units_under(
+            load_via_bridge(&master_xml),
+            &master_xml,
+            changed_changelogs,
+            &common::every_rule(),
+        )
+    }
 
-        let rule_ids: HashSet<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
-
-        // DDL-safety rules must NOT fire — all tables are brand new.
-        assert!(
-            !rule_ids.contains("PGM001"),
-            "PGM001 should not fire on a fresh repo. Got:\n  {}",
-            common::format_findings(&findings)
-        );
-        assert!(
-            !rule_ids.contains("PGM002"),
-            "PGM002 should not fire on a fresh repo. Got:\n  {}",
-            common::format_findings(&findings)
-        );
-
-        // Only PGM402 (missing IF NOT EXISTS) should fire — expected for
-        // Liquibase-generated SQL.
-        let non_402: Vec<_> = findings
+    fn rule_file_name_and_line_of_each_finding(run: &LintRun) -> Vec<(RuleId, String, usize)> {
+        let mut reported: Vec<(RuleId, String, usize)> = run
+            .findings
             .iter()
-            .filter(|f| f.rule_id.as_str() != "PGM402")
+            .map(|finding| {
+                let file_name = finding.file.file_name().expect("a finding names a file");
+                (
+                    finding.rule_id,
+                    file_name.to_string_lossy().into_owned(),
+                    finding.start_line,
+                )
+            })
             .collect();
-        assert!(
-            non_402.is_empty(),
-            "Only PGM402 should fire on a clean fresh repo, but also got:\n  {}",
-            non_402
-                .iter()
-                .map(|f| format!("{} {} (line {})", f.rule_id, f.message, f.start_line))
-                .collect::<Vec<_>>()
-                .join("\n  ")
+        reported.sort();
+        reported
+    }
+
+    #[test]
+    fn test_bridge_fresh_repo_with_its_only_included_changelog_changed_is_reported_for_the_create_table_without_if_not_exists_that_no_comment_suppresses()
+     {
+        let run = lint_run_of_the_fresh_fixture(&["001-base-tables.xml"]);
+
+        assert_eq!(
+            run.linted_files.summary(),
+            "pg-migration-lint: linted 1 of 1 migration file(s)"
+        );
+        assert_eq!(
+            rule_file_name_and_line_of_each_finding(&run),
+            [(RuleId::Pgm402, "001-base-tables.xml".to_string(), 7)]
         );
     }
 
@@ -543,37 +543,31 @@ mod tests {
         );
     }
 
-    /// master.xml in --changed-files should be a no-op: the bridge maps
-    /// every changeset to its actual XML file, not the master changelog.
-    /// Including master.xml must not cause extra findings or panics.
     #[test]
-    fn test_bridge_fresh_repo_master_xml_in_changed_files_is_noop() {
+    fn test_bridge_fresh_repo_with_only_its_master_changelog_changed_lints_no_file_as_each_changeset_is_of_the_included_file()
+     {
         let master_xml = master_changelog_of("liquibase-fresh");
         let raw_units = load_via_bridge(&master_xml);
+        let included_changelog = master_xml.with_file_name("001-base-tables.xml");
 
-        // Sanity: no unit should have master.xml as its source file.
-        assert!(
+        assert_eq!(
             raw_units
                 .iter()
-                .all(|u| !u.source_file.ends_with("master.xml")),
-            "No changeset should map to master.xml, but found: {:?}",
-            raw_units
-                .iter()
-                .map(|u| u.source_file.display().to_string())
-                .collect::<Vec<_>>()
+                .map(|unit| (unit.id.as_str(), unit.source_file.as_path()))
+                .collect::<Vec<_>>(),
+            [
+                ("001-create-users", included_changelog.as_path()),
+                ("001-create-orders", included_changelog.as_path()),
+            ]
         );
 
-        // With only master.xml as "changed", nothing should be linted.
-        let findings = lint_loaded_units(raw_units, &master_xml, &["master.xml"]);
-        assert!(
-            findings.is_empty(),
-            "master.xml in changed files should produce 0 findings, got:\n  {}",
-            findings
-                .iter()
-                .map(|f| format!("{} {} (line {})", f.rule_id, f.message, f.start_line))
-                .collect::<Vec<_>>()
-                .join("\n  ")
+        let run = lint_run_of_the_fresh_fixture(&["master.xml"]);
+
+        assert_eq!(
+            run.linted_files.summary(),
+            "pg-migration-lint: linted 0 of 1 migration file(s)"
         );
+        assert_eq!(rule_file_name_and_line_of_each_finding(&run), []);
     }
 
     fn rollback_fixture_changelog() -> PathBuf {
@@ -642,7 +636,9 @@ mod tests {
         "src/main/resources/db/migration/003-index-invoices-account.sql",
     ];
 
-    fn copy_of_search_path_fixture_with_config(liquibase_section: &str) -> tempfile::TempDir {
+    fn copy_of_search_path_fixture_with_config(
+        liquibase_keys_and_later_tables: &str,
+    ) -> tempfile::TempDir {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/repos/liquibase-search-path");
         let repo = tempfile::tempdir().expect("tempdir");
@@ -657,7 +653,7 @@ mod tests {
                 "[migrations]\n\
                  paths = [\"src/main/resources/db/changelog/db.changelog-master.yaml\"]\n\
                  strategy = \"liquibase\"\n\
-                 [liquibase]\n{liquibase_section}"
+                 [liquibase]\n{liquibase_keys_and_later_tables}"
             ),
         )
         .expect("write config");
@@ -705,6 +701,14 @@ mod tests {
             .collect()
     }
 
+    fn linted_files_lines_of(output: &std::process::Output) -> Vec<String> {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("pg-migration-lint: linted "))
+            .map(str::to_string)
+            .collect()
+    }
+
     #[test]
     fn test_bridge_search_path_changed_file_under_the_resource_root_is_the_only_file_linted() {
         let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
@@ -733,20 +737,43 @@ mod tests {
 
     #[test]
     fn test_bridge_search_path_every_file_is_reported_by_its_path_on_disk() {
-        let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
+        let repo = copy_of_search_path_fixture_with_config(&format!(
+            "{}[rules]\nenabled = [\"PGM402\"]\n",
+            bridge_with_search_path()
+        ));
 
         let output = run_lint_in(repo.path(), &[]);
 
-        let files: HashSet<String> = reported_rules_and_files(&output)
-            .into_iter()
-            .map(|(_rule, file)| file)
-            .collect();
-        assert!(
-            !files.is_empty()
-                && files
-                    .iter()
-                    .all(|file| SEARCH_PATH_FIXTURE_FILES.contains(&file.as_str())),
-            "{files:?}"
+        assert_eq!(
+            reported_findings(&output),
+            [
+                finding(
+                    "PGM101",
+                    "src/main/resources/db/changelog/001-create-accounts.sql",
+                    4
+                ),
+                finding(
+                    "PGM402",
+                    "src/main/resources/db/changelog/001-create-accounts.sql",
+                    4
+                ),
+                finding(
+                    "PGM402",
+                    "src/main/resources/db/migration/002-create-invoices.sql",
+                    4
+                ),
+                finding(
+                    "PGM402",
+                    "src/main/resources/db/migration/003-index-invoices-account.sql",
+                    4
+                ),
+            ],
+            "{output:?}"
+        );
+        assert_eq!(
+            linted_files_lines_of(&output),
+            ["pg-migration-lint: linted 3 of 3 migration file(s)"],
+            "{output:?}"
         );
     }
 
@@ -1519,10 +1546,10 @@ databaseChangeLog:
             "changelog/001-create-members-and-loans.xml",
         ]);
 
-        assert!(
-            reported_findings(&output)
-                .iter()
-                .all(|(_rule, file, _line)| file == "changelog/001-create-members-and-loans.xml"),
+        assert_eq!(reported_findings(&output), [], "{output:?}");
+        assert_eq!(
+            linted_files_lines_of(&output),
+            ["pg-migration-lint: linted 1 of 12 migration file(s)"],
             "{output:?}"
         );
     }
@@ -1532,6 +1559,11 @@ databaseChangeLog:
         let output = lint_changed_files_of_the_sql_file_fixture(&["changelog/sql/unused.sql"]);
 
         assert_eq!(reported_findings(&output), [], "{output:?}");
+        assert_eq!(
+            linted_files_lines_of(&output),
+            ["pg-migration-lint: linted 0 of 12 migration file(s)"],
+            "{output:?}"
+        );
     }
 
     #[test]
@@ -1584,6 +1616,16 @@ databaseChangeLog:
         assert_eq!(
             reported_findings(&only_the_file_with_the_key),
             [],
+            "{only_the_file_with_the_key:?}"
+        );
+        assert_eq!(
+            linted_files_lines_of(&whole_changelog),
+            ["pg-migration-lint: linted 4 of 12 migration file(s)"],
+            "{whole_changelog:?}"
+        );
+        assert_eq!(
+            linted_files_lines_of(&only_the_file_with_the_key),
+            ["pg-migration-lint: linted 1 of 12 migration file(s)"],
             "{only_the_file_with_the_key:?}"
         );
     }
