@@ -1260,14 +1260,20 @@ async fn a_post_github_answers_with_a_server_error_or_429_is_sent_once(
 }
 
 #[rstest::rstest]
-#[case::the_files(FILES)]
-#[case::the_pull_request(PULL_REQUEST)]
-#[case::the_review_comments(REVIEW_COMMENTS)]
-#[case::the_issue_comments(ISSUE_COMMENTS)]
+#[case::the_files(FILES, 500)]
+#[case::the_files(FILES, 503)]
+#[case::the_files(FILES, 429)]
+#[case::the_pull_request(PULL_REQUEST, 500)]
+#[case::the_pull_request(PULL_REQUEST, 503)]
+#[case::the_pull_request(PULL_REQUEST, 429)]
+#[case::the_review_comments(REVIEW_COMMENTS, 500)]
+#[case::the_review_comments(REVIEW_COMMENTS, 503)]
+#[case::the_issue_comments(ISSUE_COMMENTS, 500)]
+#[case::the_issue_comments(ISSUE_COMMENTS, 503)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_get_github_keeps_answering_with_a_server_error_or_429_is_sent_four_times(
+async fn a_get_github_keeps_answering_with_a_server_error_or_429_is_sent_four_times_and_ends_the_run_with_exit_code_2(
     #[case] route: &str,
-    #[values(500, 503, 429)] status: u16,
+    #[case] status: u16,
 ) {
     let checkout = Checkout::with_an_index_created_without_concurrently();
     let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
@@ -1283,6 +1289,106 @@ async fn a_get_github_keeps_answering_with_a_server_error_or_429_is_sent_four_ti
         run.requests_sent()
     );
     run.assert_exit_code(2);
+}
+
+#[rstest::rstest]
+#[case::the_review_comments(REVIEW_COMMENTS, "no comments were posted on PR #7")]
+#[case::the_issue_comments(
+    ISSUE_COMMENTS,
+    "posting comments on PR #7 stopped part-way: 1 inline comment(s) were posted, 0 updated \
+     and 0 removed before it"
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_of_comments_github_keeps_answering_with_429_is_sent_four_times_and_ends_the_run_as_a_rate_limit_403_does(
+    #[case] route: &str,
+    #[case] what_was_posted: &str,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    api.refuses("GET", route, 429, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("GET", route),
+        4,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+    assert!(
+        run.stderr.contains(&format!(
+            "{RATE_LIMIT_WARNING}Warning: {what_was_posted}. Its 1 finding(s) are"
+        )),
+        "stderr: {}",
+        run.stderr
+    );
+    run.assert_exit_code(1);
+    assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_the_summary_comment_github_keeps_answering_with_429_ends_the_run_with_the_rate_limit_warning_and_the_exit_code_of_the_findings()
+ {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let summary = issue_comment(200, &summary_comment_of_an_earlier_run());
+    api.answers("GET", ISSUE_COMMENTS, 200, json!([summary]))
+        .await;
+    api.refuses("PATCH", ISSUE_COMMENT_200, 429, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("PATCH", ISSUE_COMMENT_200),
+        4,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+    assert!(
+        run.stderr.contains(&format!(
+            "{RATE_LIMIT_WARNING}Warning: posting comments on PR #7 stopped part-way: \
+             1 inline comment(s) were posted, 0 updated and 0 removed before it. \
+             Its 1 finding(s) are"
+        )),
+        "stderr: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(EARLIER_COMMENTS_MAY_REMAIN),
+        "stderr: {}",
+        run.stderr
+    );
+    run.assert_exit_code(1);
+    assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_of_the_summary_comment_of_a_clean_pull_request_github_keeps_answering_with_429_exits_0_and_warns_that_earlier_comments_may_remain()
+ {
+    let checkout = Checkout::with_an_index_created_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let summary = issue_comment(200, &summary_comment_of_an_earlier_run());
+    api.answers("GET", ISSUE_COMMENTS, 200, json!([summary]))
+        .await;
+    api.refuses("DELETE", ISSUE_COMMENT_200, 429, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert!(
+        run.stderr.contains(&format!(
+            "{RATE_LIMIT_WARNING}Warning: no comments were posted on PR #7. Its 0 finding(s) are \
+             the [inline] and [summary] lines above and annotations on this workflow run; the \
+             exit code follows --fail-on as usual. {EARLIER_COMMENTS_MAY_REMAIN} Cause: "
+        )),
+        "stderr: {}",
+        run.stderr
+    );
+    run.assert_exit_code(0);
+    assert_eq!(run.github_output, "exit-code=0\nfindings-count=0\n");
+    assert_eq!(run.stdout, "");
 }
 
 #[rstest::rstest]
@@ -1456,6 +1562,56 @@ async fn a_token_that_may_not_comment_gets_annotations_the_outputs_and_the_exit_
 
     let run = api.run_the_workflow_step(&checkout).await;
 
+    run.assert_exit_code(1);
+    assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "::error file={INDEX_ORDERS},line=1,endLine=1,title=pg-migration-lint PGM001::\
+             {INDEX_FINDING}\n"
+        )
+    );
+}
+
+const RATE_LIMIT_WARNING: &str = "Warning: Posting PR comments was refused by a GitHub rate limit (HTTP 403 or 429). \
+     Run the job again later; if this keeps happening, fewer runs should post to GitHub at the \
+     same time.\n";
+
+const EARLIER_COMMENTS_MAY_REMAIN: &str =
+    "Comments of an earlier run may still be on the pull request.";
+
+const NOTHING_POSTED_WARNING: &str = "Warning: no comments were posted on PR #7. Its 1 finding(s) are the [inline] and [summary] \
+     lines above and annotations on this workflow run; the exit code follows --fail-on as usual. \
+     Comments of an earlier run may still be on the pull request. Cause: ";
+
+#[rstest::rstest]
+#[case::a_403_that_names_a_rate_limit(403, "You have exceeded a secondary rate limit.")]
+#[case::a_429_that_names_a_rate_limit(429, "You have exceeded a secondary rate limit.")]
+#[case::a_429_that_names_none(429, "Too Many Requests")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limit_on_posting_gets_the_rate_limit_warning_annotations_the_outputs_and_the_exit_code_of_the_findings(
+    #[case] status: u16,
+    #[case] message: &str,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    for posting in [REVIEWS, ISSUE_COMMENTS] {
+        api.refuses("POST", posting, status, message).await;
+    }
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert!(
+        run.stderr
+            .contains(&format!("{RATE_LIMIT_WARNING}{NOTHING_POSTED_WARNING}")),
+        "stderr: {}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("permission error"),
+        "stderr: {}",
+        run.stderr
+    );
     run.assert_exit_code(1);
     assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
     assert_eq!(
