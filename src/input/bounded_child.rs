@@ -19,6 +19,9 @@
 //! all the same: at the timeout, or, when the child itself has exited,
 //! [`Limits::wait_for_output_after_exit`] later
 //! ([`Failure::OutputHeldOpen`]). The bridge starts no process.
+//!
+//! The child gets no process group of its own. It stays in the caller's, so
+//! a signal sent to that group, such as a terminal's interrupt, reaches it.
 
 use std::collections::VecDeque;
 use std::io::Read;

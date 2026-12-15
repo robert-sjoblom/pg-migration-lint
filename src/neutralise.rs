@@ -226,6 +226,10 @@ pub mod markdown {
     /// Left as they are, since they do nothing inside a line: `_` between
     /// letters or digits (`created_at`), brackets that no `(` follows
     /// (`[id]`), `|`, `>`, `!`, quotes and parentheses.
+    ///
+    /// Also left as they are, though GitHub renders or links them: an emoji
+    /// shortcode (`:warning:`), `$...$` math, a commit hash and a reference
+    /// such as `GH-123`.
     pub fn text(text: &str) -> String {
         let characters: Vec<char> = super::on_one_line(text).chars().collect();
         let mut rendered = String::with_capacity(characters.len());

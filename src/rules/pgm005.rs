@@ -11,6 +11,10 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm005.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Major;
 
+/// A child passes when it has a validated CHECK that references every
+/// partition key column of the parent. The CHECK's expression is never
+/// compared with the partition bound. When the catalog has no partition key
+/// for the parent, any validated CHECK on the child passes.
 pub(super) fn check(
     rule: impl Rule,
     statements: &[Located<IrNode>],

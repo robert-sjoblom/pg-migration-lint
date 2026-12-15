@@ -1,5 +1,5 @@
 //! The order of plain SQL migration files whose version numbers differ in
-//! width (SPEC §2.3): what the loader returns, and what a run of the binary
+//! width: what the loader returns, and what a run of the binary
 //! reports when a finding depends on that order.
 
 use std::path::{Path, PathBuf};

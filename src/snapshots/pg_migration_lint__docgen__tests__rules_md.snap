@@ -100,6 +100,10 @@ The linter knows nothing of such a table's columns, indexes or constraints, whic
 - Rules that report what the schema shows a statement breaks have nothing to report: PGM002, PGM010, PGM011, PGM508, `USING INDEX` in PGM016 and PGM017, and PGM107 for a key column the statement does not add itself.
 - A table created where the linter cannot see it, in a `DO` block or by a function the migration calls, looks the same as one created before the history starts.
 
+The linter keeps nothing about such a table, also not what your own migrations add to it. An index, a `CHECK` or a column that an earlier migration added is unknown too. So PGM501 reports a foreign key on it even when an earlier migration created the covering index.
+
+A table that an earlier migration dropped or renamed away is not an existing table, and these rules skip statements on its old name. A statement on a table that no migration creates isn't reported either when a later statement of the same migration renames another table to its name. PGM006 is the exception and reports on every table the changed files don't create.
+
 When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
 
 ### Suppression
@@ -163,6 +167,8 @@ CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);
 
 Does not fire when the table is created in the same set of changed files (locking an empty table is harmless).
 
+On a partitioned table `CONCURRENTLY` isn't possible, and the finding says what to do there: create the index `ON ONLY` the parent, build each partition's index with `CONCURRENTLY`, and attach it with `ALTER INDEX ... ATTACH PARTITION`. `CREATE INDEX ... ON ONLY` isn't reported.
+
 ---
 
 ### PGM002 — Missing CONCURRENTLY on DROP INDEX
@@ -171,6 +177,10 @@ Does not fire when the table is created in the same set of changed files (lockin
 **Severity**: Major
 
 Detects `DROP INDEX` without the `CONCURRENTLY` option, where the index belongs to a pre-existing table. Without `CONCURRENTLY`, PostgreSQL acquires an ACCESS EXCLUSIVE lock on the table. The statement waits behind any transaction that still holds a lock on the table, such as a long-running query, and every other query on the table waits behind it; the lock is held until the migration's transaction ends.
+
+The rule reports nothing when the linter doesn't know the index, or when the changed files create its table.
+
+On a partitioned table the finding doesn't suggest `CONCURRENTLY`. PostgreSQL doesn't support `DROP INDEX CONCURRENTLY` on an index of a partitioned table, so the finding says that the drop locks every partition. An index created `ON ONLY` the partitioned table that has no partition index attached isn't reported.
 
 **Example** (bad):
 ```sql
@@ -329,6 +339,8 @@ The attach gets a migration of its own because this rule judges the child's CHEC
 
 On a child table the migration history never creates, the rule knows none of the child's constraints, so it reports every attach of it. The finding says that the linter has not seen the table created.
 
+Nothing is reported when the changed files create the parent. PostgreSQL still scans a child that has rows.
+
 ---
 
 ### PGM006 — Volatile default, identity or stored generated column on existing table
@@ -351,6 +363,8 @@ A virtual generated column (`GENERATED ALWAYS AS (expression) VIRTUAL`, PostgreS
 `ALTER TABLE ONLY parent ALTER COLUMN ... SET EXPRESSION` on a partitioned table is the one form that rewrites nothing for a stored column, and it is not reported. It changes the expression of the parent alone: every existing partition keeps the old expression, for the rows it has and for the rows inserted into it later, and only a partition created afterwards gets the new one. The exception is a partitioned table with an index that involves the column: as a key column, in a key expression, in `INCLUDE`, in the `WHERE` clause of a partial index, or as the index of a `PRIMARY KEY` or `UNIQUE` constraint. There the statement succeeds and leaves that index unreadable on every existing partition. With a btree index, reads and writes on such a partition then fail, a plain `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `VACUUM` included, until the partition's index is rebuilt with `REINDEX`; `ANALYZE` still works. To use the form safely, first drop the index, or the constraint it belongs to. No data is lost. This is a defect in PostgreSQL, measured on PostgreSQL 17 to 19. That form is reported, with a message of its own. `ONLY` on a table that is not partitioned changes nothing: the table is rewritten.
 
 Note: `now()` and `current_timestamp` are **STABLE** in PostgreSQL, not volatile. They are evaluated once at ALTER TABLE time and the single value is stored in the catalog, so no table rewrite occurs.
+
+A function is looked up by its bare name, without schema or argument types. A function of your own that is named like a built-in gets the built-in's volatility.
 
 **Severity levels per finding**:
 - **Critical**: `ADD COLUMN` with a known volatile function (`random`, `gen_random_uuid`, `clock_timestamp`, `timeofday`, `nextval`, etc.)
@@ -445,8 +459,9 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 
 **Safe casts** (no finding):
 - `varchar(N)` → `varchar(M)` where M > N
-- `varchar(N)` → `text`
+- `varchar(N)` → `text`, or `varchar` with no length
 - `numeric(P,S)` → `numeric(P2,S)` where P2 > P and same scale
+- `numeric(P,S)` → `numeric` with no precision
 - `varbit(N)` → `varbit(M)` where M > N
 
 A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, also for a safe cast and for a change to the same type, and is always reported. `USING` that is just the column, alone, qualified by its table or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`), converts as no `USING` does and is judged by the types.
@@ -487,6 +502,8 @@ The second migration is one batch. Repeat its `UPDATE` per id range, each in its
 Detects `ALTER TABLE ... ADD COLUMN ... NOT NULL` without a `DEFAULT` clause on a pre-existing table. This will fail immediately if the table has any rows.
 
 An identity column (`GENERATED ... AS IDENTITY`) and a generated column (`GENERATED ALWAYS AS (...)`) are not reported: PostgreSQL computes a value for every existing row. A `NOT NULL` generated column still fails when its expression is NULL for some row, which the rule cannot know. Adding an identity or a stored generated column to an existing table rewrites the table under an ACCESS EXCLUSIVE lock, which [PGM006](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm006) reports.
+
+A column with an inline `PRIMARY KEY` counts as `NOT NULL`, so `ADD COLUMN id bigint PRIMARY KEY` is reported. A `serial` column has a default and isn't.
 
 **Example** (bad):
 ```sql
@@ -538,6 +555,8 @@ Dropping the only column of a unique constraint or index is not reported, and ne
 
 Dropping a column that the constraint or index holds only as an `INCLUDE` column, or that only the `WHERE` clause of a partial unique index references, is not reported either, although PostgreSQL drops the constraint or index with it.
 
+Nothing is reported when the migration drops the constraint or index itself in an earlier statement, or drops the constraint by name in the same `ALTER TABLE`. Nothing is reported on a table the same migration creates.
+
 **Example** (bad):
 ```sql
 -- Table has UNIQUE (tenant_id, email)
@@ -557,6 +576,8 @@ See also [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 **Severity**: Major
 
 Detects `ALTER TABLE ... DROP COLUMN` where the dropped column participates in the table's primary key. The table loses its row identity, affecting replication, ORMs, query planning, and data integrity.
+
+Nothing is reported when the migration drops the primary key itself in an earlier statement or in the same `ALTER TABLE`, or on a table the same migration creates.
 
 **Example** (bad):
 ```sql
@@ -643,6 +664,8 @@ ALTER TABLE orders VALIDATE CONSTRAINT fk_customer;
 
 Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, which is why it has a migration of its own above, as in [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013). `NOT VALID` skips the scan but not the lock: PostgreSQL's documentation gives `ADD FOREIGN KEY` a SHARE ROW EXCLUSIVE lock on both tables either way, and a transaction holds its locks until it ends, so when both statements run in one transaction, such as the one a migration tool runs a migration in by default, the validation scan runs with writes to both tables blocked. A runner that commits each statement on its own, such as golang-migrate with `x-multi-statement=true`, is not affected. This rule does not report the two statements in one transaction.
 
+A constraint added `NOT ENFORCED` (PostgreSQL 18) is read as `NOT VALID`, since PostgreSQL never validates it. The rule doesn't report it.
+
 See also [PGM015](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm015).
 
 ---
@@ -673,6 +696,8 @@ ALTER TABLE orders VALIDATE CONSTRAINT orders_status_check;
 ```
 
 Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, which is why it has a migration of its own above, as in [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013). `NOT VALID` skips the scan but not the lock: PostgreSQL's documentation gives `ADD CONSTRAINT ... CHECK` an ACCESS EXCLUSIVE lock either way, and a transaction holds its locks until it ends, so when both statements run in one transaction, such as the one a migration tool runs a migration in by default, the validation scan runs with reads and writes blocked. A runner that commits each statement on its own, such as golang-migrate with `x-multi-statement=true`, is not affected. This rule does not report the two statements in one transaction.
+
+A constraint added `NOT ENFORCED` (PostgreSQL 18) is read as `NOT VALID`, since PostgreSQL never validates it. The rule doesn't report it.
 
 See also [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013), [PGM014](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm014).
 
@@ -728,6 +753,8 @@ Then build the unique index and add the primary key in two further migrations, a
 
 The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built, and columns made NOT NULL, earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does. An index of that name that belongs to another table in the table's schema is judged as if it were the table's own, with its columns looked up on the altered table, although PostgreSQL rejects the statement.
 
+With `USING INDEX` the rule also reports an index that the migration history doesn't have, one that isn't unique, and one that isn't a B-tree index. On a table the history never creates it reports none of these.
+
 **Example** (bad, partitioned table):
 ```sql
 ALTER TABLE events ADD CONSTRAINT events_pkey PRIMARY KEY (id, at);
@@ -763,6 +790,8 @@ The parent's index becomes valid when the last partition is attached. `ALTER TAB
 
 Detects `ALTER TABLE ... ADD CONSTRAINT ... UNIQUE` on an existing table without `USING INDEX`. Without `USING INDEX`, PostgreSQL builds a new unique index under ACCESS EXCLUSIVE lock. `NOT VALID` does **not** apply to UNIQUE constraints.
 
+The rule doesn't look for a unique index that already covers the same columns. Without `USING INDEX` PostgreSQL builds a new index whether one exists or not.
+
 **Example** (bad):
 ```sql
 ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE (email);
@@ -782,6 +811,8 @@ ALTER TABLE orders ADD CONSTRAINT uq_email UNIQUE USING INDEX idx_orders_email;
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere); [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports Migration 1 even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
 The rule checks `USING INDEX` against the schema as the migration's earlier statements leave it, so it also accepts an index built earlier in the same migration. That is a statement about this rule, not advice to put the index build there: `CREATE INDEX CONCURRENTLY` in the same migration only works when that migration does not run in a transaction, and PGM003 reports it when it does. An index of that name that belongs to another table in the table's schema is judged as if it were the table's own, although PostgreSQL rejects the statement.
+
+With `USING INDEX` the rule reports an index that the migration history doesn't have, one that isn't unique, and one that isn't a B-tree index. On a table the history never creates it reports none of these.
 
 **Example** (bad, partitioned table):
 ```sql
@@ -943,6 +974,8 @@ For `DROP TABLE`, the safe alternative is `DETACH PARTITION ... CONCURRENTLY` (P
 For `CREATE TABLE ... PARTITION OF`, there is no `CONCURRENTLY` form. Instead, create the table standalone and `ATTACH PARTITION` it: `ATTACH` takes only `SHARE UPDATE EXCLUSIVE` on the parent, plus a brief `ACCESS EXCLUSIVE` on the new table itself, which nothing is using yet and so is uncontended. See PGM005 for the `CHECK` constraint that lets the attach skip a full scan of the child.
 
 The rule does not fire when the same migration also drops the parent, whether by name, along with a partitioned table above it, or with `DROP SCHEMA ... CASCADE`: reads and writes routed through the parent fail once the migration has run, so detaching the partition first would protect none of them. [PGM201](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm201) still reports each `DROP TABLE`.
+
+A `DROP TABLE` of a partition that the same migration detaches isn't reported either, whatever form the `DETACH PARTITION` has. The table is no partition when it is dropped. [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004) reports a plain `DETACH PARTITION`.
 
 Both fixes below assume the parent has no `DEFAULT` partition, which the linter does not track. PostgreSQL's documentation says that `DETACH PARTITION ... CONCURRENTLY` is not allowed while the partitioned table has a default partition. With one, the detach has to be the plain form, which takes ACCESS EXCLUSIVE on the parent: give it a short migration of its own so that the lock is held as briefly as possible. [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004) reports that plain detach all the same. The documentation also says that `ATTACH PARTITION` takes ACCESS EXCLUSIVE on the default partition, and scans it for rows that belong in the new partition unless a `CHECK` constraint on the default partition already excludes the new partition's bounds.
 
@@ -1137,6 +1170,8 @@ Not reported, although the key can run out: a primary key of several columns wit
 
 Detects columns declared as `varchar(n)` or `character varying(n)`. In PostgreSQL, `varchar(n)` has zero performance benefit over `text` — they share identical `varlena` storage. The length constraint adds an artificial limit that may require future schema changes.
 
+A `varchar` with no length isn't reported.
+
 This rule is opt-in: it is off by default, because a length limit is often a deliberate constraint. To turn it on, list it in the configuration file under `[rules]`, as in `enabled = ["PGM108"]`.
 
 **Example** (bad):
@@ -1286,6 +1321,8 @@ Detects `UPDATE` and `DELETE` targeting a table that already exists in the datab
 The finding is MINOR when the statement has a `WHERE` clause and MAJOR when it has none, because a statement without one changes or deletes every row of the table. The condition is not evaluated: `WHERE true` counts as a `WHERE` clause. `UPDATE ... FROM` and `DELETE ... USING` without `WHERE` are reported at MAJOR like any other statement without one.
 
 At MINOR a table is reported once per migration, at its first filtered `UPDATE` or `DELETE`. Every statement without a `WHERE` clause is reported.
+
+A `DELETE` or `UPDATE` written inside a `WITH` clause of another statement isn't reported.
 
 **Example** (flagged, MINOR):
 ```sql
@@ -1446,6 +1483,8 @@ On a table the migration history never creates, the rule knows none of the table
 
 **Known limitation**: the schema built from the migration history does not record the index PostgreSQL gives each partition for an index on its partitioned parent, so a partition's foreign key counts as covered through the parent's index instead. After `ALTER TABLE ... DETACH PARTITION`, the rule no longer counts the parent's index for the detached table, though PostgreSQL leaves the table its own copy of it. So the rule does not report the detach, nor a drop that leaves the foreign key covered through the parent until a later `DETACH PARTITION` in the same file. Once a partition is detached, dropping its own covering index is reported even when the copy of the parent's index still covers the foreign key.
 
+**Usable index**: a B-tree or hash index that isn't partial. GIN, GiST and BRIN indexes don't count. An expression in an index never matches an FK column. An index created `ON ONLY` a partitioned table doesn't count until `ALTER INDEX ... ATTACH PARTITION` attaches a partition's index to it. When a partition's parent is a table no migration creates, the rule can't see the parent's indexes and reports nothing for the partition's foreign key.
+
 **Column matching**: FK columns `(a, b)` count as covered by any usable index that contains at least one of `a` or `b`, in any position: `(a, b)`, `(b, a)`, `(a)` and `(c, b)` all count. An index that leads with an FK column avoids the sequential scan even when it holds only some of the FK columns, as `(a)` does: PostgreSQL uses it for the column it has and filters on the rest, though an index on all the FK columns performs better (`verify/tests/fk/pgm501_fk_seqscan_without_index.sql`). An index that holds the FK columns only after another column, such as `(c, b)`, counts too, though it often does not avoid the scan; see the known limitation below. The check uses the catalog state after the entire file is processed, so creating the index later in the same file avoids a false positive. That holds across the changesets of one Liquibase changelog file too: a foreign key added in one changeset is not reported when a later changeset of the same file gives it a covering index. The key is followed through later renames of its table, its constraint and its columns, and is not reported when it or its table is dropped by the end of the file. An index counts when it exists after the last changeset of the key's file; one created after that, in a later file, does not. A SQL file that a changeset runs (a Liquibase `sqlFile`, read by the bridge) is part of the changelog file that runs it: a key added in such a file is covered by an index a later changeset of that changelog creates, in the changelog or in a SQL file of its own. A `CREATE INDEX` whose name a table or index in the schema already has creates nothing, as PostgreSQL rejects it, so it does not count.
 
 **Known limitation**: the rule accepts an index that holds the FK columns only in a non-leading position, and stays silent where PostgreSQL still reads the whole table. Measured on PostgreSQL 14 to 19 in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`, for a foreign key on `b` whose only index is `(c, b)`, and for one on `(a, b)` whose only index is `(c, a, b)`:
@@ -1503,6 +1542,10 @@ CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO (
 
 Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 does not fire for the same table.
 
+`CREATE TABLE IF NOT EXISTS` of a table that already exists is judged like any `CREATE TABLE`: the table is reported when it has no primary key.
+
+**Known limitation**: a table that the same migration renames after creating it is reported under its first name, also when it has a primary key ([#434](https://github.com/robert-sjoblom/pg-migration-lint/issues/434)).
+
 ---
 
 ### PGM503 — UNIQUE NOT NULL used instead of PRIMARY KEY
@@ -1533,6 +1576,8 @@ CREATE TABLE users (
 A partition is not reported when its partitioned parent has a primary key once the file is processed: the partition gets that key from its parent. This holds for a table created with `PARTITION OF` and for one that the file creates, attaches with `ATTACH PARTITION` and leaves attached. A table created with `PARTITION OF` is not reported either when no table has its parent's name once the file is processed: the parent is one that no migration creates, or one that the file renames or drops afterwards. The linter cannot then see whether the parent has a key. A partition whose parent has no primary key of its own is reported like any other table, also when that parent is itself a partition of a table with a key. So is a table that the file creates and then attaches to a parent that no migration creates, as the linter does not record that attach.
 
 Temporary tables are excluded. When PGM503 fires, [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502) does not fire for the same table.
+
+`CREATE TABLE IF NOT EXISTS` of a table that already exists is judged like any `CREATE TABLE`: the table is reported when it has no primary key and a UNIQUE NOT NULL key.
 
 ---
 

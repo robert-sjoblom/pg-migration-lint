@@ -4,7 +4,7 @@
 //! [`RuleId`] and each rule's body from [`Rule::explain`] (the markdown in
 //! `src/rules/docs/`), renders them through a minijinja template, and
 //! exposes an insta snapshot test that fails when the generated output
-//! drifts. The same module also checks `SPEC.md` against the binary.
+//! drifts.
 
 use std::path::Path;
 
@@ -301,107 +301,6 @@ mod tests {
             page.contains("| CREATE INDEX a\\|b |\n"),
             "the row of {} does not escape the pipe",
             context.all_rules[0].id
-        );
-    }
-
-    /// Rule sections of `SPEC.md`, keyed by rule ID: heading title and the
-    /// section body up to the next `###`/`####` heading.
-    fn spec_rule_sections(spec: &str) -> std::collections::HashMap<&str, (&str, String)> {
-        let mut sections = std::collections::HashMap::new();
-        let mut current: Option<(&str, &str)> = None;
-        let mut body = String::new();
-
-        for line in spec.lines() {
-            if line.starts_with("### ") || line.starts_with("#### ") {
-                if let Some((id, title)) = current.take() {
-                    let previous = sections.insert(id, (title, std::mem::take(&mut body)));
-                    assert!(previous.is_none(), "SPEC.md has two `#### {id}` headings");
-                }
-                if let Some(rest) = line.strip_prefix("#### PGM")
-                    && let (Some(digits), Some(tail)) = (rest.get(..3), rest.get(3..))
-                    && digits.chars().all(|c| c.is_ascii_digit())
-                    && let Some(title) = tail.strip_prefix(" — ")
-                {
-                    current = Some((&line[5..11], title));
-                }
-                continue;
-            }
-            if current.is_some() {
-                body.push_str(line);
-                body.push('\n');
-            }
-        }
-        if let Some((id, title)) = current {
-            let previous = sections.insert(id, (title, body));
-            assert!(previous.is_none(), "SPEC.md has two `#### {id}` headings");
-        }
-        sections
-    }
-
-    #[test]
-    fn spec_rule_sections_match_the_binary() {
-        let spec =
-            std::fs::read_to_string(project_root().join("SPEC.md")).expect("SPEC.md readable");
-        let sections = spec_rule_sections(&spec);
-        let mut failures = Vec::new();
-
-        if sections.len() != RuleId::iter().count() {
-            failures.push(format!(
-                "SPEC.md has {} rule headings, RuleId has {} variants",
-                sections.len(),
-                RuleId::iter().count()
-            ));
-        }
-
-        for id in RuleId::iter() {
-            let Some((title, body)) = sections.get(id.as_str()) else {
-                failures.push(format!("{id}: no `#### {id} — ...` heading in SPEC.md"));
-                continue;
-            };
-
-            if body
-                .lines()
-                .any(|l| l.trim_start().starts_with("- **Why**"))
-            {
-                failures.push(format!(
-                    "{id}: SPEC section has a **Why** bullet; rationale lives only in src/rules/docs/{}.md",
-                    id.as_str().to_lowercase()
-                ));
-            }
-
-            let plain_title = title.replace('`', "");
-            if plain_title != id.description() {
-                failures.push(format!(
-                    "{id}: SPEC heading {plain_title:?} != DESCRIPTION {:?}",
-                    id.description()
-                ));
-            }
-
-            match body
-                .lines()
-                .find_map(|l| l.strip_prefix("- **Severity**: "))
-            {
-                None => failures.push(format!("{id}: no `- **Severity**:` bullet")),
-                Some(rest) => {
-                    let first = rest
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches(['.', ',', ';']);
-                    let expected = id.default_severity().to_string();
-                    if first != expected {
-                        failures.push(format!(
-                            "{id}: SPEC severity {first:?} != DEFAULT_SEVERITY {expected:?}"
-                        ));
-                    }
-                }
-            }
-        }
-
-        assert!(
-            failures.is_empty(),
-            "SPEC.md drifted from the binary:\n{}",
-            failures.join("\n")
         );
     }
 }

@@ -13,7 +13,7 @@
 //! `config_dir`) produces `unit.source_file`s like `./migrations/foo.sql`.
 //!
 //! [`report_path`] is the one rule for the path a report names a finding's
-//! file by (SPEC §7.4). It runs after changed-file matching, which never
+//! file by. It runs after changed-file matching, which never
 //! sees its result.
 
 use std::path::{Component, Path, PathBuf};
