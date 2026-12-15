@@ -19,13 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ClassConstructingValueTest {
 
-    private static final String XML_HEADER =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        + "<databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n"
-        + "    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
-        + "    xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n"
-        + "    http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n";
-
     private static final String VALUE = "orders!{" + ConstructionRecorder.class.getName() + "}";
 
     @BeforeEach
@@ -40,7 +33,8 @@ class ClassConstructingValueTest {
     }
 
     private static Path xml(Path directory, String fileName, String body) throws Exception {
-        return write(directory, fileName, XML_HEADER + body + "</databaseChangeLog>\n");
+        return write(
+            directory, fileName, ChangelogText.XML_HEADER + body + "</databaseChangeLog>\n");
     }
 
     private static void assertRefusedWithoutConstructing(Path changelog, String fileNamed) {

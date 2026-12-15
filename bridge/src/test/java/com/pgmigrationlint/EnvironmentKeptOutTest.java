@@ -38,19 +38,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class EnvironmentKeptOutTest {
 
-    private static final String XML_HEADER =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        + "<databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n"
-        + "    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
-        + "    xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n"
-        + "    http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n";
-
     private static final String SYSTEM_PROPERTY = "bridge.test.deploy.token";
     private static final String SYSTEM_PROPERTY_VALUE = "value-of-the-system-property";
 
     /** A variable every environment the tests run in has, with its value. */
     private static final String VARIABLE = "PATH";
     private static final String VARIABLE_VALUE = System.getenv(VARIABLE);
+
+    /** A variable that pom.xml sets in the environment of the tests, with its value. */
+    private static final String VARIABLE_NOT_PASSED = "BRIDGE_TEST_VARIABLE_NOT_PASSED";
+    private static final String VARIABLE_NOT_PASSED_VALUE = "value-of-the-variable-not-passed";
 
     @BeforeEach
     void setTheSystemProperty() {
@@ -71,7 +68,8 @@ class EnvironmentKeptOutTest {
     }
 
     private static Path xml(Path directory, String body) throws Exception {
-        return write(directory, "changelog.xml", XML_HEADER + body + "</databaseChangeLog>\n");
+        return write(directory, "changelog.xml",
+            ChangelogText.XML_HEADER + body + "</databaseChangeLog>\n");
     }
 
     private static String commentOnOrders(String remarks) {
@@ -160,7 +158,8 @@ class EnvironmentKeptOutTest {
     void systemPropertyInAnIncludedChangelogIsNotFilledIn(@TempDir Path directory)
             throws Exception {
         write(directory, "included.xml",
-            XML_HEADER + commentOnOrders("${" + SYSTEM_PROPERTY + "} ${" + VARIABLE + "}")
+            ChangelogText.XML_HEADER
+                + commentOnOrders("${" + SYSTEM_PROPERTY + "} ${" + VARIABLE + "}")
             + "</databaseChangeLog>\n");
 
         String sql = sqlOf(xml(directory, "    <include file=\"included.xml\"/>\n"));
@@ -330,25 +329,14 @@ class EnvironmentKeptOutTest {
         assertEquals(Map.of(VARIABLE, VARIABLE_VALUE), variables);
     }
 
-    /** A variable of the tests' environment other than VARIABLE, whose value is long enough to look for. */
-    private static Map.Entry<String, String> anotherVariable() {
-        return System.getenv().entrySet().stream()
-            .filter(variable -> !variable.getKey().equalsIgnoreCase(VARIABLE)
-                && variable.getKey().matches("[A-Za-z_][A-Za-z0-9_]*")
-                && variable.getValue().length() >= 4
-                && !VARIABLE_VALUE.contains(variable.getValue())
-                && !variable.getValue().contains("'"))
-            .findFirst()
-            .orElseThrow(() -> new AssertionError(
-                "the tests need a second variable in their environment"));
-    }
-
     @Test
     void runWithAPassEnvArgumentFillsInThatVariableAndNoOtherOneOfItsEnvironment(
             @TempDir Path directory) throws Exception {
-        Map.Entry<String, String> other = anotherVariable();
+        assertEquals(VARIABLE_NOT_PASSED_VALUE, System.getenv(VARIABLE_NOT_PASSED),
+            "the tests need " + VARIABLE_NOT_PASSED + " in their environment, as the"
+                + " maven-surefire-plugin of pom.xml sets it");
         Path changelog = xml(directory,
-            commentOnOrders("${" + VARIABLE + "} ${" + other.getKey() + "}"));
+            commentOnOrders("${" + VARIABLE + "} ${" + VARIABLE_NOT_PASSED + "}"));
 
         String json = LiquibaseBridge.outputFor(LiquibaseBridge.Arguments.parse(
             new String[] {"--changelog", changelog.toString(), "--pass-env", VARIABLE}));
@@ -357,27 +345,22 @@ class EnvironmentKeptOutTest {
             new Gson().fromJson(json, LiquibaseBridge.ChangesetEntry[].class);
         assertEquals(1, changesets.length);
         String sql = changesets[0].sql;
-        assertTrue(sql.contains("'" + VARIABLE_VALUE + " ${" + other.getKey() + "}'"), sql);
-        assertFalse(sql.contains(other.getValue()), sql);
+        assertTrue(sql.contains("'" + VARIABLE_VALUE + " ${" + VARIABLE_NOT_PASSED + "}'"), sql);
+        assertFalse(sql.contains(VARIABLE_NOT_PASSED_VALUE), sql);
     }
 
     @Test
-    void protocolArgumentIsAnsweredWithTheProtocolLineAndNothingElseIsPrinted() {
-        PrintStream stderr = System.err;
+    void protocolArgumentIsAnsweredWithTheProtocolLineAndNothingElseIsPrinted()
+            throws Exception {
         ByteArrayOutputStream printed = new ByteArrayOutputStream();
-        ByteArrayOutputStream reported = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
-        try {
-            LiquibaseBridge.run(new String[] {"--bridge-protocol"},
-                new PrintStream(printed, true, StandardCharsets.UTF_8));
-        } finally {
-            System.setErr(stderr);
-        }
+        String reported = Stderr.writtenBy(
+            () -> LiquibaseBridge.run(new String[] {"--bridge-protocol"},
+                new PrintStream(printed, true, StandardCharsets.UTF_8)));
 
         assertEquals(
             "pg-migration-lint bridge protocol 3" + System.lineSeparator(),
             printed.toString(StandardCharsets.UTF_8));
-        assertEquals("", reported.toString(StandardCharsets.UTF_8));
+        assertEquals("", reported);
     }
 
     @Test

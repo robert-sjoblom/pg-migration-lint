@@ -79,13 +79,7 @@ class GoldenFileTest {
 
     private void assertRepoChangelogMatchesGolden(String fixtureRepo, String goldenName)
             throws Exception {
-        // Maven CWD is bridge/, so parent is the project root
-        Path projectRoot = Paths.get("").toAbsolutePath().getParent();
-        Path masterXml = projectRoot.resolve(
-            "tests/fixtures/repos/" + fixtureRepo + "/changelog/master.xml");
-
-        assertTrue(masterXml.toFile().exists(),
-            "Master XML fixture not found at: " + masterXml);
+        Path masterXml = FixtureRepos.file(fixtureRepo, "changelog/master.xml");
 
         List<LiquibaseBridge.ChangesetEntry> entries =
             LiquibaseBridge.processChangelog(masterXml.toString());

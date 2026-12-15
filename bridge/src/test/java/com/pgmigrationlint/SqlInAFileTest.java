@@ -6,8 +6,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,31 +34,6 @@ class SqlInAFileTest {
         project = Files.createDirectories(directory.toRealPath().resolve("project"));
     }
 
-    private static final class Run {
-        final List<LiquibaseBridge.ChangesetEntry> entries;
-        final String stderr;
-
-        Run(List<LiquibaseBridge.ChangesetEntry> entries, String stderr) {
-            this.entries = entries;
-            this.stderr = stderr;
-        }
-    }
-
-    private interface Bridge {
-        List<LiquibaseBridge.ChangesetEntry> entries() throws Exception;
-    }
-
-    private static Run run(Bridge bridge) throws Exception {
-        PrintStream stderr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
-        try {
-            return new Run(bridge.entries(), captured.toString(StandardCharsets.UTF_8));
-        } finally {
-            System.setErr(stderr);
-        }
-    }
-
     private Path xml(String changeSets) throws Exception {
         Path changelog = project.resolve("changelog.xml");
         Files.writeString(changelog,
@@ -68,9 +41,9 @@ class SqlInAFileTest {
         return changelog;
     }
 
-    private Run runXml(String changeSets) throws Exception {
+    private BridgeRun runXml(String changeSets) throws Exception {
         Path changelog = xml(changeSets);
-        return run(() -> LiquibaseBridge.processChangelog(changelog.toString()));
+        return BridgeRun.of(changelog);
     }
 
     private static String changeSet(String changes) {
@@ -85,7 +58,7 @@ class SqlInAFileTest {
         return (LiquibaseBridge.SqlFileEntry) entry;
     }
 
-    private static LiquibaseBridge.SqlFileEntry onlyEntryInAFile(Run run) {
+    private static LiquibaseBridge.SqlFileEntry onlyEntryInAFile(BridgeRun run) {
         assertEquals(1, run.entries.size(), run.stderr);
         return inAFile(run.entries.get(0));
     }
@@ -110,7 +83,7 @@ class SqlInAFileTest {
         Files.writeString(project.resolve("index.sql"),
             "CREATE INDEX countries_code_idx ON countries (code);\n");
 
-        Run run = runXml(changeSet("        <sqlFile path=\"index.sql\"/>\n"));
+        BridgeRun run = runXml(changeSet("        <sqlFile path=\"index.sql\"/>\n"));
 
         assertEquals(1, run.entries.size(), run.stderr);
         assertEquals("CREATE INDEX countries_code_idx ON countries (code);",
@@ -158,7 +131,7 @@ class SqlInAFileTest {
             + changeSet("        <sqlFile path=\"index.sql\" relativeToChangelogFile=\"true\"/>\n")
             + "</databaseChangeLog>\n");
 
-        Run run = runXml(
+        BridgeRun run = runXml(
             "    <include file=\"changes/001.xml\"/>\n");
 
         LiquibaseBridge.SqlFileEntry entry = onlyEntryInAFile(run);
@@ -179,7 +152,7 @@ class SqlInAFileTest {
                 + " relativeToChangelogFile=\"true\"/>\n")
             + "</databaseChangeLog>\n");
 
-        Run run = run(() -> LiquibaseBridge.processChangelog(
+        BridgeRun run = BridgeRun.of(() -> LiquibaseBridge.processChangelog(
             changelog.toString(), List.of(resources.toString()), java.util.Map.of(),
             List.of(project.toString())));
 
@@ -201,7 +174,7 @@ class SqlInAFileTest {
             + changeSet("        <sqlFile path=\"sql/index.sql\"/>\n")
             + "</databaseChangeLog>\n");
 
-        Run run = run(() -> LiquibaseBridge.processChangelog(
+        BridgeRun run = BridgeRun.of(() -> LiquibaseBridge.processChangelog(
             changelog.toString(), List.of(changelogs.toString(), scripts.toString())));
 
         LiquibaseBridge.SqlFileEntry entry = onlyEntryInAFile(run);
@@ -265,7 +238,7 @@ class SqlInAFileTest {
 
     @Test
     void sqlFileForAnotherDatabaseEmitsNothingAndIsNotRead() throws Exception {
-        Run run = runXml(
+        BridgeRun run = runXml(
             changeSet("        <sqlFile path=\"no-such-file.sql\" dbms=\"oracle\"/>\n"));
 
         assertEquals(List.of(), run.entries);
@@ -276,7 +249,8 @@ class SqlInAFileTest {
     void sqlFileThatRulesPostgresOutEmitsNothing() throws Exception {
         Files.writeString(project.resolve("index.sql"), "CREATE INDEX i ON countries (code);\n");
 
-        Run run = runXml(changeSet("        <sqlFile path=\"index.sql\" dbms=\"!postgresql\"/>\n"));
+        BridgeRun run =
+            runXml(changeSet("        <sqlFile path=\"index.sql\" dbms=\"!postgresql\"/>\n"));
 
         assertEquals(List.of(), run.entries);
         assertEquals("", run.stderr);
@@ -292,7 +266,7 @@ class SqlInAFileTest {
         Files.writeString(project.resolve("index.sql"), "SELECT code FROM countries\n");
         String dbms = change.replaceAll(".*dbms=\"([^\"]*)\".*", "$1");
 
-        Run run = runXml(changeSet("        " + change + "\n"));
+        BridgeRun run = runXml(changeSet("        " + change + "\n"));
 
         assertEquals(List.of(), run.entries);
         List<String> lines = run.stderr.lines().toList();
@@ -307,7 +281,7 @@ class SqlInAFileTest {
     void sqlFileForPostgresAmongOtherDatabasesIsEmitted() throws Exception {
         Files.writeString(project.resolve("index.sql"), "CREATE INDEX i ON countries (code);\n");
 
-        Run run = runXml(
+        BridgeRun run = runXml(
             changeSet("        <sqlFile path=\"index.sql\" dbms=\"oracle, postgresql\"/>\n"));
 
         assertEquals("CREATE INDEX i ON countries (code);", onlyEntryInAFile(run).sql);
@@ -317,7 +291,7 @@ class SqlInAFileTest {
     void createProcedureForAnotherDatabaseEmitsNothing() throws Exception {
         Files.writeString(project.resolve("function.sql"), "CREATE PROCEDURE p() AS BEGIN END;\n");
 
-        Run run = runXml(
+        BridgeRun run = runXml(
             changeSet("        <createProcedure path=\"function.sql\" dbms=\"mssql\"/>\n"));
 
         assertEquals(List.of(), run.entries);
@@ -328,7 +302,7 @@ class SqlInAFileTest {
         Files.writeString(project.resolve("index.sql"),
             "CREATE INDEX CONCURRENTLY i ON countries (code);\n");
 
-        Run run = runXml(
+        BridgeRun run = runXml(
             "    <changeSet id=\"concurrently\" author=\"alice\" runInTransaction=\"false\">\n"
             + "        <sqlFile path=\"index.sql\"/>\n"
             + "    </changeSet>\n"
@@ -431,7 +405,7 @@ class SqlInAFileTest {
     void changesAroundASqlFileAreEntriesOfTheirOwnInTheOrderLiquibaseRunsThem() throws Exception {
         Files.writeString(project.resolve("function.sql"), FUNCTION);
 
-        Run run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
+        BridgeRun run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
 
         assertEquals(3, run.entries.size(), run.stderr);
         assertFalse(run.entries.get(0) instanceof LiquibaseBridge.SqlFileEntry);
@@ -449,7 +423,7 @@ class SqlInAFileTest {
     void xmlStatementsAfterASqlFileFollowThoseBeforeItOneLineEach() throws Exception {
         Files.writeString(project.resolve("function.sql"), FUNCTION);
 
-        Run run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
+        BridgeRun run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
 
         assertEquals(
             "\nCREATE INDEX countries_code_idx ON countries(code);\n"
@@ -483,7 +457,7 @@ class SqlInAFileTest {
             + "              - column:\n"
             + "                  name: code\n");
 
-        Run run = run(() -> LiquibaseBridge.processChangelog(changelog.toString()));
+        BridgeRun run = BridgeRun.of(changelog);
 
         assertEquals(3, run.entries.size(), run.stderr);
         assertEquals("", run.stderr);
@@ -499,7 +473,7 @@ class SqlInAFileTest {
     @Test
     void sqlFileThatDoesNotExistIsSkippedAsAFileNotFoundAndItsChangesetIsStillRead()
             throws Exception {
-        Run run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
+        BridgeRun run = runXml(changeSet(TABLE_THEN_FILE_THEN_INDEX));
 
         assertEquals(1, run.entries.size(), run.stderr);
         assertEquals(
@@ -523,7 +497,7 @@ class SqlInAFileTest {
     })
     void missingFileRelativeToTheChangelogFileIsSkippedAsAFileNotFound(String change)
             throws Exception {
-        Run run = runXml(changeSet("        " + change + "\n"));
+        BridgeRun run = runXml(changeSet("        " + change + "\n"));
 
         assertEquals(List.of(), run.entries);
         List<String> lines = run.stderr.lines().toList();
@@ -544,7 +518,7 @@ class SqlInAFileTest {
         Files.writeString(project.resolve("index.sql"), "SELECT code FROM countries\n");
         String encoding = change.replaceAll(".*encoding=\"([^\"]*)\".*", "$1");
 
-        Run run = runXml(changeSet("        " + change + "\n"));
+        BridgeRun run = runXml(changeSet("        " + change + "\n"));
 
         assertEquals(List.of(), run.entries);
         List<String> lines = run.stderr.lines().toList();
@@ -571,7 +545,7 @@ class SqlInAFileTest {
     void sqlFileWithoutAnyStatementHasNoEntry() throws Exception {
         Files.writeString(project.resolve("empty.sql"), "-- nothing yet\n");
 
-        Run run = runXml(changeSet("        <sqlFile path=\"empty.sql\"/>\n"));
+        BridgeRun run = runXml(changeSet("        <sqlFile path=\"empty.sql\"/>\n"));
 
         assertEquals(List.of(), run.entries);
         assertEquals("", run.stderr);
@@ -586,7 +560,7 @@ class SqlInAFileTest {
     void sqlFileOfCommentsAloneHasNoEntry(String comments) throws Exception {
         Files.writeString(project.resolve("comments.sql"), comments);
 
-        Run run = runXml(changeSet("        <sqlFile path=\"comments.sql\"/>\n"));
+        BridgeRun run = runXml(changeSet("        <sqlFile path=\"comments.sql\"/>\n"));
 
         assertEquals(List.of(), run.entries);
         assertEquals("", run.stderr);
@@ -596,7 +570,7 @@ class SqlInAFileTest {
     void blockCommentThatIsNotClosedIsEmittedForTheLinterToReport() throws Exception {
         Files.writeString(project.resolve("comments.sql"), "/* not closed\nSELECT 1\n");
 
-        Run run = runXml(changeSet("        <sqlFile path=\"comments.sql\"/>\n"));
+        BridgeRun run = runXml(changeSet("        <sqlFile path=\"comments.sql\"/>\n"));
 
         String sql = onlyEntryInAFile(run).sql;
         assertTrue(sql.contains("not closed\nSELECT 1"), sql);
@@ -607,7 +581,7 @@ class SqlInAFileTest {
         Files.writeString(project.resolve("index.sql"),
             "/* the index */ CREATE INDEX i ON countries (code);\n/* done */\n");
 
-        Run run = runXml(changeSet("        <sqlFile path=\"index.sql\"/>\n"));
+        BridgeRun run = runXml(changeSet("        <sqlFile path=\"index.sql\"/>\n"));
 
         assertEquals("/* the index */ CREATE INDEX i ON countries (code);",
             onlyEntryInAFile(run).sql);
@@ -617,7 +591,7 @@ class SqlInAFileTest {
     void sqlFileReadTwiceIsEmittedTwice() throws Exception {
         Files.writeString(project.resolve("index.sql"), "CREATE INDEX i ON countries (code);\n");
 
-        Run run = runXml(changeSet(
+        BridgeRun run = runXml(changeSet(
             "        <sqlFile path=\"index.sql\"/>\n        <sqlFile path=\"index.sql\"/>\n"));
 
         assertEquals(2, run.entries.size(), run.stderr);
@@ -644,8 +618,8 @@ class SqlInAFileTest {
             "    <changeSet id=\"inline\" author=\"alice\"><sql>SELECT 1</sql></changeSet>\n"
             + changeSet("        <sqlFile path=\"index.sql\"/>\n"));
 
-        Run withoutSearchPaths = run(() -> LiquibaseBridge.processChangelog(changelog.toString()));
-        Run withSearchPaths = run(() -> LiquibaseBridge.processChangelog(
+        BridgeRun withoutSearchPaths = BridgeRun.of(changelog);
+        BridgeRun withSearchPaths = BridgeRun.of(() -> LiquibaseBridge.processChangelog(
             changelog.toString(), List.of(project.toString())));
 
         assertFalse(LiquibaseBridge.toJson(withoutSearchPaths.entries.subList(0, 1), false)
@@ -665,7 +639,7 @@ class SqlInAFileTest {
     void loadDataIsStillSkippedWithoutBeingRead() throws Exception {
         Files.writeString(project.resolve("countries.csv"), "code\nSE\n");
 
-        Run run = runXml(changeSet(
+        BridgeRun run = runXml(changeSet(
             "        <loadData tableName=\"countries\" file=\"countries.csv\"/>\n"));
 
         assertEquals(List.of(), run.entries);

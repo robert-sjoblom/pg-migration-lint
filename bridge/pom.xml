@@ -188,6 +188,13 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
+                <configuration>
+                    <!-- EnvironmentKeptOutTest writes this variable into a
+                         changelog and passes another one to the bridge. -->
+                    <environmentVariables>
+                        <BRIDGE_TEST_VARIABLE_NOT_PASSED>value-of-the-variable-not-passed</BRIDGE_TEST_VARIABLE_NOT_PASSED>
+                    </environmentVariables>
+                </configuration>
             </plugin>
 
             <!-- Shade plugin to produce a fat/uber JAR with all dependencies -->

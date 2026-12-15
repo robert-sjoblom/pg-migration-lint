@@ -9,8 +9,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -103,34 +101,6 @@ class ClasspathPrefixTest {
         return notFound(changelog, path, withoutThePrefix);
     }
 
-    private static final class Run {
-        final List<String> sql;
-        final List<String> warnings;
-
-        Run(List<String> sql, List<String> warnings) {
-            this.sql = sql;
-            this.warnings = warnings;
-        }
-    }
-
-    private static Run run(Path changelog, List<String> searchPaths) throws Exception {
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured));
-        try {
-            List<String> sql = LiquibaseBridge.processChangelog(changelog.toString(), searchPaths)
-                .stream()
-                .flatMap(entry -> entry.sql.lines())
-                .filter(line -> !line.isBlank())
-                .toList();
-            return new Run(sql, captured.toString().lines()
-                .filter(line -> line.startsWith("Warning: Skipped change "))
-                .toList());
-        } finally {
-            System.setErr(originalErr);
-        }
-    }
-
     private static String refusalOf(Path changelog, List<String> searchPaths) {
         Exception failure = assertThrows(Exception.class,
             () -> LiquibaseBridge.processChangelog(changelog.toString(), searchPaths));
@@ -213,7 +183,8 @@ class ClasspathPrefixTest {
             ChangelogText.include(prefix + "001-orders.sql", true),
             ChangelogText.includeAll(prefix + "included", true)));
 
-        assertEquals(List.of(CREATE_ORDERS, CREATE_INVOICES), run(master, List.of()).sql);
+        assertEquals(List.of(CREATE_ORDERS, CREATE_INVOICES),
+            BridgeRun.of(master, List.of()).sqlLines());
     }
 
     @Test
@@ -465,7 +436,7 @@ class ClasspathPrefixTest {
 
         assertEquals(
             List.of("CREATE TABLE shipments (id integer);"),
-            run(master, List.of(resourceRoot.toString())).sql);
+            BridgeRun.of(master, List.of(resourceRoot.toString())).sqlLines());
     }
 
     private static String changeSetWithAnUnknownChangeNamed(ChangelogText format, String name) {
@@ -594,15 +565,17 @@ class ClasspathPrefixTest {
             + "    </changeSet>\n"
             + "</databaseChangeLog>\n");
 
-        Run run = run(master, List.of(resourceRoot.toString()));
+        BridgeRun run = BridgeRun.of(master, List.of(resourceRoot.toString()));
 
-        assertEquals(List.of(), run.sql);
+        assertEquals(List.of(), run.sqlLines());
         assertEquals(
             List.of("Warning: Skipped change 'sqlFile' of changeset 'payments'"
                 + " (db/changelog/master.xml): file not found: " + writtenPath + ", " + kindOfPath
                 + "; the bridge does not resolve the " + prefix + " prefix. Write the path"
                 + " without the prefix, '" + withoutThePrefix + "', which Liquibase resolves"
                 + " the same way at run time"),
-            run.warnings);
+            run.warnings().stream()
+                .filter(warning -> warning.startsWith("Warning: Skipped change "))
+                .toList());
     }
 }

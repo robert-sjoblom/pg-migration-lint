@@ -4,8 +4,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -21,51 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NothingIsRunTest {
 
-    private static final String XML_HEADER =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        + "<databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n"
-        + "    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
-        + "    xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n"
-        + "    http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n";
-
     private static final String CREATE_ORDERS = "CREATE TABLE orders (id BIGINT);";
     private static final String INDEX_ORDERS = "CREATE INDEX orders_id_idx ON orders(id);";
 
     private static final String RECORDER = ConstructionRecorder.class.getName();
 
-    private static final class Run {
-        final List<LiquibaseBridge.ChangesetEntry> entries;
-        final String stderr;
-
-        Run(List<LiquibaseBridge.ChangesetEntry> entries, String stderr) {
-            this.entries = entries;
-            this.stderr = stderr;
-        }
-    }
-
-    private static Run run(Path changelog) throws Exception {
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured));
-        try {
-            List<LiquibaseBridge.ChangesetEntry> entries =
-                LiquibaseBridge.processChangelog(changelog.toString());
-            return new Run(entries, captured.toString());
-        } finally {
-            System.setErr(originalErr);
-        }
-    }
-
-    private static Run runXml(Path directory, String changeSets) throws Exception {
+    private static BridgeRun runXml(Path directory, String changeSets) throws Exception {
         Path changelog = directory.resolve("changelog.xml");
-        Files.writeString(changelog, XML_HEADER + changeSets + "</databaseChangeLog>\n");
-        return run(changelog);
+        Files.writeString(changelog,
+            ChangelogText.XML_HEADER + changeSets + "</databaseChangeLog>\n");
+        return BridgeRun.of(changelog);
     }
 
-    private static Run runYaml(Path directory, String changeSets) throws Exception {
+    private static BridgeRun runYaml(Path directory, String changeSets) throws Exception {
         Path changelog = directory.resolve("changelog.yaml");
         Files.writeString(changelog, "databaseChangeLog:\n" + changeSets);
-        return run(changelog);
+        return BridgeRun.of(changelog);
     }
 
     private static String xmlTouch(Path marker) {
@@ -120,14 +89,8 @@ class NothingIsRunTest {
             + changes;
     }
 
-    private static List<String> sqlOf(Run run) {
-        return run.entries.stream()
-            .flatMap(entry -> entry.sql.lines())
-            .filter(line -> !line.isBlank())
-            .toList();
-    }
-
-    private static void assertSaysTheChangeIsNotRun(Run run, String change, String changesetId) {
+    private static void assertSaysTheChangeIsNotRun(
+            BridgeRun run, String change, String changesetId) {
         List<String> lines = run.stderr.lines()
             .filter(line -> line.contains("'" + changesetId + "'"))
             .toList();
@@ -150,7 +113,7 @@ class NothingIsRunTest {
     void xmlExecuteCommandAloneInItsChangesetIsNotRun(@TempDir Path directory) throws Exception {
         Path marker = directory.resolve("ran");
 
-        Run run = runXml(directory, xmlChangeSet("touch-alone", xmlTouch(marker)));
+        BridgeRun run = runXml(directory, xmlChangeSet("touch-alone", xmlTouch(marker)));
 
         assertFalse(Files.exists(marker), "the command ran");
         assertEquals(List.of(), run.entries);
@@ -162,11 +125,11 @@ class NothingIsRunTest {
             throws Exception {
         Path marker = directory.resolve("ran");
 
-        Run run = runXml(directory, xmlChangeSet("create-touch-index",
+        BridgeRun run = runXml(directory, xmlChangeSet("create-touch-index",
             XML_CREATE_ORDERS + xmlTouch(marker) + XML_INDEX_ORDERS));
 
         assertFalse(Files.exists(marker), "the command ran");
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
         assertSaysTheChangeIsNotRun(run, "executeCommand", "create-touch-index");
     }
 
@@ -174,7 +137,7 @@ class NothingIsRunTest {
     void yamlExecuteCommandAloneInItsChangesetIsNotRun(@TempDir Path directory) throws Exception {
         Path marker = directory.resolve("ran");
 
-        Run run = runYaml(directory, yamlChangeSet("touch-alone", yamlTouch(marker)));
+        BridgeRun run = runYaml(directory, yamlChangeSet("touch-alone", yamlTouch(marker)));
 
         assertFalse(Files.exists(marker), "the command ran");
         assertEquals(List.of(), run.entries);
@@ -186,11 +149,11 @@ class NothingIsRunTest {
             throws Exception {
         Path marker = directory.resolve("ran");
 
-        Run run = runYaml(directory, yamlChangeSet("create-touch-index",
+        BridgeRun run = runYaml(directory, yamlChangeSet("create-touch-index",
             YAML_CREATE_ORDERS + yamlTouch(marker) + YAML_INDEX_ORDERS));
 
         assertFalse(Files.exists(marker), "the command ran");
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
         assertSaysTheChangeIsNotRun(run, "executeCommand", "create-touch-index");
     }
 
@@ -198,19 +161,19 @@ class NothingIsRunTest {
     void executeCommandInALaterChangesetIsNotRunEither(@TempDir Path directory) throws Exception {
         Path marker = directory.resolve("ran");
 
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             xmlChangeSet("create", XML_CREATE_ORDERS)
             + xmlChangeSet("touch", xmlTouch(marker))
             + xmlChangeSet("index", XML_INDEX_ORDERS));
 
         assertFalse(Files.exists(marker), "the command ran");
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
     }
 
     @Test
     void classOfAnXmlCustomChangeIsNotConstructedAndTheOtherChangesAreEmitted(
             @TempDir Path directory) throws Exception {
-        Run run = runXml(directory, xmlChangeSet("create-custom-index",
+        BridgeRun run = runXml(directory, xmlChangeSet("create-custom-index",
             XML_CREATE_ORDERS
             + "        <customChange class=\"" + RECORDER + "\">\n"
             + "            <param name=\"table\" value=\"orders\"/>\n"
@@ -218,14 +181,14 @@ class NothingIsRunTest {
             + XML_INDEX_ORDERS));
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get());
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
         assertSaysTheChangeIsNotRun(run, "customChange", "create-custom-index");
     }
 
     @Test
     void classOfAYamlCustomChangeIsNotConstructedAndTheOtherChangesAreEmitted(
             @TempDir Path directory) throws Exception {
-        Run run = runYaml(directory, yamlChangeSet("create-custom-index",
+        BridgeRun run = runYaml(directory, yamlChangeSet("create-custom-index",
             YAML_CREATE_ORDERS
             + "        - customChange:\n"
             + "            class: " + RECORDER + "\n"
@@ -233,24 +196,24 @@ class NothingIsRunTest {
             + YAML_INDEX_ORDERS));
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get());
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
         assertSaysTheChangeIsNotRun(run, "customChange", "create-custom-index");
     }
 
     @Test
     void customChangeWhoseClassIsNotOnTheClasspathDoesNotFailTheChangelog(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory, xmlChangeSet("create-and-custom",
+        BridgeRun run = runXml(directory, xmlChangeSet("create-and-custom",
             XML_CREATE_ORDERS + "        <customChange class=\"com.example.NotThere\"/>\n"));
 
-        assertEquals(List.of(CREATE_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
         assertSaysTheChangeIsNotRun(run, "customChange", "create-and-custom");
     }
 
     @Test
     void classOfACustomChangeInARollbackIsNotConstructed(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"create\" author=\"alice\">\n"
             + XML_CREATE_ORDERS
             + "        <rollback>\n"
@@ -259,13 +222,14 @@ class NothingIsRunTest {
             + "    </changeSet>\n");
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get());
-        assertEquals(List.of(CREATE_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
     }
 
     private static void writeIncludedChangelog(Path directory) throws Exception {
         Files.createDirectories(directory.resolve("included"));
         Files.writeString(directory.resolve("included/001-orders.xml"),
-            XML_HEADER + xmlChangeSet("create", XML_CREATE_ORDERS) + "</databaseChangeLog>\n");
+            ChangelogText.XML_HEADER + xmlChangeSet("create", XML_CREATE_ORDERS)
+                + "</databaseChangeLog>\n");
     }
 
     @Test
@@ -296,22 +260,22 @@ class NothingIsRunTest {
             @TempDir Path directory) throws Exception {
         writeIncludedChangelog(directory);
 
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <includeAll path=\"included\" resourceComparator=\"" + RECORDER + "\"/>\n");
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get());
-        assertEquals(List.of(CREATE_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
         assertEquals(
             List.of("Warning: the bridge does not load the class '" + RECORDER + "' that an"
                 + " includeAll names as its resourceComparator; the files are read in"
                 + " Liquibase's standard order"),
-            run.stderr.lines().filter(line -> line.startsWith("Warning: ")).toList());
+            run.warnings());
     }
 
     @Test
     void classOfACustomPreconditionIsNotConstructedAndItsChangesetIsEmitted(
             @TempDir Path directory) throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"guarded\" author=\"alice\">\n"
             + "        <preConditions onFail=\"HALT\">\n"
             + "            <customPrecondition className=\"" + RECORDER + "\"/>\n"
@@ -320,13 +284,13 @@ class NothingIsRunTest {
             + "    </changeSet>\n");
 
         assertEquals(0, ConstructionRecorder.CONSTRUCTED.get());
-        assertEquals(List.of(CREATE_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
     }
 
     @Test
     void sqlCheckPreconditionIsNotEvaluatedAndItsChangesetIsEmitted(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory,
+        BridgeRun run = runXml(directory,
             "    <changeSet id=\"guarded\" author=\"alice\">\n"
             + "        <preConditions onFail=\"HALT\">\n"
             + "            <sqlCheck expectedResult=\"1\">SELECT count(*) FROM no_such_table</sqlCheck>\n"
@@ -334,26 +298,26 @@ class NothingIsRunTest {
             + XML_CREATE_ORDERS
             + "    </changeSet>\n");
 
-        assertEquals(List.of(CREATE_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS), run.sqlLines());
         assertFalse(run.stderr.contains("no_such_table"), run.stderr);
     }
 
     @Test
     void messageOfAnOutputChangeIsNotPrintedAndTheOtherChangesAreEmitted(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory, xmlChangeSet("create-and-announce",
+        BridgeRun run = runXml(directory, xmlChangeSet("create-and-announce",
             XML_CREATE_ORDERS
             + "        <output target=\"STDERR\">orders-are-here</output>\n"
             + XML_INDEX_ORDERS));
 
-        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), sqlOf(run));
+        assertEquals(List.of(CREATE_ORDERS, INDEX_ORDERS), run.sqlLines());
         assertEquals("", run.stderr);
     }
 
     @Test
     void changesetOfOnlyAnOutputChangeHasNoEntryAndNoWarning(@TempDir Path directory)
             throws Exception {
-        Run run = runXml(directory, xmlChangeSet("announce",
+        BridgeRun run = runXml(directory, xmlChangeSet("announce",
             "        <output target=\"STDERR\">orders-are-here</output>\n"));
 
         assertEquals(List.of(), run.entries);
