@@ -1165,7 +1165,8 @@ mod tests {
 
         /// The Liquibase fixture repos, read through the bridge JAR. The
         /// module is named `bridge` because the CI job that has the JAR
-        /// selects its tests by that word in the test path.
+        /// selects the gated unit tests by a module of that name in their
+        /// path (`BRIDGE_TESTS_FILTER` in `.github/workflows/ci.yml`).
         #[cfg(feature = "bridge-tests")]
         mod bridge {
             use super::*;

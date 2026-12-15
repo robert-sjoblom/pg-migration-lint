@@ -11,8 +11,9 @@
 //! stderr.
 //!
 //! The tests need Java and the bridge JAR, so they are gated like those in
-//! `tests/bridge.rs`. The module is named `bridge` because the CI job that has
-//! the JAR selects its tests by that word in the test path.
+//! `tests/bridge.rs`. The CI job that has the JAR runs this whole test binary
+//! (`BRIDGE_TESTS_FILTER` in `.github/workflows/ci.yml`), so every test of
+//! this file is in the gated module.
 
 mod common;
 
