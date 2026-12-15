@@ -3,7 +3,7 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
-    <!-- Baseline: users table with primary key -->
+    <!-- Baseline: users table with primary key. PGM101: created is a timestamp without time zone -->
     <changeSet id="001-create-users" author="alice">
         <createTable tableName="users">
             <column name="id" type="BIGINT">
@@ -22,7 +22,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Baseline: accounts table -->
+    <!-- Baseline: accounts table. PGM101: created -->
     <changeSet id="001-create-accounts" author="alice">
         <createTable tableName="accounts">
             <column name="id" type="BIGINT">
@@ -41,7 +41,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Baseline: subscriptions table -->
+    <!-- Baseline: subscriptions table. PGM101: created -->
     <changeSet id="001-create-subscriptions" author="alice">
         <createTable tableName="subscriptions">
             <column name="id" type="UUID">
@@ -60,7 +60,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Baseline: products table with PK -->
+    <!-- Baseline: products table. PGM106: price_structure is json. No PGM107: no sequence fills the integer key -->
     <changeSet id="001-create-products" author="alice">
         <createTable tableName="products">
             <column name="id" type="INT">

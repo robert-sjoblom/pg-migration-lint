@@ -17,7 +17,7 @@
         </addColumn>
     </changeSet>
 
-    <!-- PGM104: money type -->
+    <!-- No PGM104: Liquibase writes MONEY as DECIMAL for PostgreSQL -->
     <changeSet id="011-add-balance" author="dave">
         <addColumn tableName="accounts">
             <column name="balance" type="MONEY"/>

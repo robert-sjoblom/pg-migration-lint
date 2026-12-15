@@ -4,9 +4,9 @@
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
     <!--
-        PGM501 VIOLATION: Foreign key constraints without covering indexes.
-        orders.user_id references users.id but there is no index on orders(user_id).
-        orders.account_id has an index (idx_orders_account_id from 002), so that FK is safe.
+        PGM014 VIOLATION, three times: each foreign key is added to an existing table without NOT VALID.
+        PGM501 VIOLATION, once: orders.user_id references users.id but there is no index on orders(user_id).
+        The other two foreign keys have an index on their column, from 002 and from 004.
     -->
 
     <!-- FK on orders.user_id -> users.id (NO covering index on orders.user_id) -->
@@ -18,7 +18,7 @@
                                  referencedColumnNames="id"/>
     </changeSet>
 
-    <!-- FK on subscriptions.account_id -> accounts.id (NO covering index yet) -->
+    <!-- FK on subscriptions.account_id -> accounts.id (HAS covering index from 004) -->
     <changeSet id="005-add-fk-subscriptions-account" author="bob">
         <addForeignKeyConstraint constraintName="fk_subscriptions_account"
                                  baseTableName="subscriptions"

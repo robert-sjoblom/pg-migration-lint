@@ -3,7 +3,7 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
-    <!-- Add multiple columns to orders (clean; all nullable) -->
+    <!-- Add multiple columns to orders (no finding under the default rules; all nullable) -->
     <changeSet id="003-add-order-details" author="charlie">
         <addColumn tableName="orders">
             <column name="invoice_reference" type="VARCHAR(100)"/>
@@ -12,7 +12,7 @@
         </addColumn>
     </changeSet>
 
-    <!-- Add columns to accounts (clean; nullable with defaults) -->
+    <!-- Add columns to accounts (no finding under the default rules; nullable, one with a literal default) -->
     <changeSet id="003-add-account-fields" author="charlie">
         <addColumn tableName="accounts">
             <column name="billing_email" type="VARCHAR(255)"/>
@@ -21,7 +21,7 @@
         </addColumn>
     </changeSet>
 
-    <!-- Add a nullable column to subscriptions -->
+    <!-- Add a nullable column to subscriptions (no finding under the default rules) -->
     <changeSet id="003-add-subscription-type" author="charlie">
         <addColumn tableName="subscriptions">
             <column name="subscription_type" type="VARCHAR(50)"/>

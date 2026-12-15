@@ -4,10 +4,10 @@
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
     <!--
-        PGM502 VIOLATION: Tables created without primary keys.
+        PGM502 and PGM503 VIOLATIONS: Tables created without primary keys.
     -->
 
-    <!-- Event log table without PK -->
+    <!-- Event log table without PK, with a UNIQUE NOT NULL column: PGM503, not PGM502. PGM101: created -->
     <changeSet id="006-create-event-log" author="charlie">
         <createTable tableName="event_log">
             <column name="event_id" type="UUID">
@@ -23,7 +23,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Subscription invoices table without PK -->
+    <!-- Subscription invoices table without PK: PGM502 -->
     <changeSet id="006-create-subscription-invoices" author="charlie">
         <createTable tableName="subscription_invoices">
             <column name="subscription_id" type="UUID">
@@ -43,7 +43,7 @@
             </column>
         </createTable>
 
-        <!-- FK on subscription_invoices without covering index -> also PGM501 -->
+        <!-- FK on subscription_invoices without covering index -> also PGM501, on the line after the changeSet line -->
         <addForeignKeyConstraint constraintName="fk_subscription_invoices_subscription"
                                  baseTableName="subscription_invoices"
                                  baseColumnNames="subscription_id"

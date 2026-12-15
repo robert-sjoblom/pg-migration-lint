@@ -4,14 +4,14 @@
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.5.xsd">
 
     <!--
-        PGM006 VIOLATION: Volatile defaults (NOW(), CURRENT_TIMESTAMP).
+        No finding: defaults of NOW().
         The defaultValueComputed attribute generates DEFAULT <expr> in the SQL.
-        When applied to existing tables via addColumn, NOW() is volatile and
-        can force a table rewrite on large tables.
+        NOW() is stable, not volatile: added to an existing table it is computed once and rewrites nothing, so PGM006
+        does not report it. No PGM501 for price_plan_id, the second column of its only index: a known limitation of the rule.
     -->
 
-    <!-- Create price_plans table with volatile defaults (new table, may or may not trigger PGM006
-         depending on whether the rule checks tables_created_in_change) -->
+    <!-- Create price_plans table with a NOW() default (no finding; PGM006 does not look at
+         CREATE TABLE, and no sequence fills the integer key, so no PGM107) -->
     <changeSet id="007-create-price-plans" author="alice">
         <createTable tableName="price_plans">
             <column name="id" type="INT">
@@ -26,7 +26,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Add volatile default columns to existing tables -->
+    <!-- Add columns with a NOW() default to an existing table (no PGM006, and no PGM008: the NOT NULL column has a default) -->
     <changeSet id="007-add-timestamps-to-products" author="alice">
         <addColumn tableName="products">
             <column name="created_at" type="TIMESTAMPTZ" defaultValueComputed="NOW()">
@@ -36,7 +36,7 @@
         </addColumn>
     </changeSet>
 
-    <!-- Create price_plan_products with multiple FKs and volatile default -->
+    <!-- Create price_plan_products with two FKs (no PGM501: the UNIQUE constraint holds both columns) and a NOW() default -->
     <changeSet id="007-create-price-plan-products" author="alice">
         <createTable tableName="price_plan_products">
             <column name="id" type="INT">

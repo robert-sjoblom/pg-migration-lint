@@ -4,14 +4,15 @@ mod common;
 mod tests {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+    use std::sync::LazyLock;
 
     use pg_migration_lint::changed_files::ChangedFiles;
     use pg_migration_lint::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
     use pg_migration_lint::input::{MigrationHistory, RawMigrationUnit};
     use pg_migration_lint::paths::RunDirectories;
-    use pg_migration_lint::pipeline::lint_history;
+    use pg_migration_lint::pipeline::{LintRun, lint_history};
     use pg_migration_lint::rules::Severity;
-    use pg_migration_lint::{Finding, IrNode, RuleId};
+    use pg_migration_lint::{Config, Finding, IrNode, RuleId};
 
     use super::common;
 
@@ -47,7 +48,23 @@ mod tests {
         master_xml: &Path,
         changed_changelogs: &[&str],
     ) -> Vec<Finding> {
-        let mut config = common::every_rule();
+        lint_loaded_units_under(
+            raw_units,
+            master_xml,
+            changed_changelogs,
+            &common::every_rule(),
+        )
+        .findings
+    }
+
+    /// [`lint_loaded_units`] under the rules of `config`.
+    fn lint_loaded_units_under(
+        raw_units: Vec<RawMigrationUnit>,
+        master_xml: &Path,
+        changed_changelogs: &[&str],
+        config: &Config,
+    ) -> LintRun {
+        let mut config = config.clone();
         config.migrations.strategy = "liquibase".to_string();
         config.migrations.paths = vec![master_xml.to_path_buf()];
 
@@ -78,7 +95,7 @@ mod tests {
             "changed changelogs that match no changeset: {:?}",
             run.unmatched_changed_files
         );
-        run.findings
+        run
     }
 
     fn lint_fixture_changelog(fixture_name: &str, changed_changelogs: &[&str]) -> Vec<Finding> {
@@ -103,25 +120,234 @@ mod tests {
         });
     }
 
+    static XML_FIXTURE_CHANGESETS: LazyLock<Vec<RawMigrationUnit>> =
+        LazyLock::new(|| load_via_bridge(&master_changelog_of("liquibase-xml")));
+
     #[test]
-    fn test_bridge_parses_all_changesets() {
-        let master_xml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-xml/changelog/master.xml");
+    fn test_bridge_emits_a_unit_for_each_of_the_42_changesets_of_the_xml_fixture() {
+        assert_eq!(XML_FIXTURE_CHANGESETS.len(), 42);
+    }
 
-        let loader = BridgeLoader::new(bridge_jar_path());
-        let raw_units = loader.load(&master_xml).expect("Failed to load via bridge");
-
+    fn severity_rule_and_line_of_each_finding_in_only(
+        xml_fixture_file: &str,
+        config: &Config,
+    ) -> Vec<(Severity, RuleId, usize)> {
+        let run = lint_loaded_units_under(
+            XML_FIXTURE_CHANGESETS.clone(),
+            &master_changelog_of("liquibase-xml"),
+            &[xml_fixture_file],
+            config,
+        );
+        assert_eq!(
+            run.linted_files.summary(),
+            "pg-migration-lint: linted 1 of 13 migration file(s)",
+            "{xml_fixture_file}"
+        );
         assert!(
-            !raw_units.is_empty(),
-            "Bridge should produce at least one changeset"
+            run.findings
+                .iter()
+                .all(|finding| finding.file.ends_with(xml_fixture_file)),
+            "{:?}",
+            run.findings
+        );
+        let mut reported: Vec<(Severity, RuleId, usize)> = run
+            .findings
+            .iter()
+            .map(|finding| (finding.severity, finding.rule_id, finding.start_line))
+            .collect();
+        reported.sort_by_key(|(_severity, rule, line)| (*rule, *line));
+        reported
+    }
+
+    #[rstest::rstest]
+    #[case::tables_created_are_reported_for_their_timestamp_columns_and_a_json_column_and_not_for_an_integer_key_no_sequence_fills(
+        "001-base-tables.xml",
+        &[
+            (Severity::Minor, RuleId::Pgm101, 7),
+            (Severity::Minor, RuleId::Pgm101, 26),
+            (Severity::Minor, RuleId::Pgm101, 45),
+            (Severity::Minor, RuleId::Pgm106, 64),
+        ]
+    )]
+    #[case::tables_created_with_their_indexes_and_an_indexed_foreign_key_are_reported_for_their_timestamp_columns_only(
+        "002-orders.xml",
+        &[
+            (Severity::Minor, RuleId::Pgm101, 7),
+            (Severity::Minor, RuleId::Pgm101, 7),
+            (Severity::Minor, RuleId::Pgm101, 32),
+            (Severity::Minor, RuleId::Pgm101, 63),
+        ]
+    )]
+    #[case::nullable_columns_added_to_existing_tables_one_with_a_literal_default_get_no_finding(
+        "003-add-columns.xml",
+        &[]
+    )]
+    #[case::each_create_index_on_an_existing_table_is_reported_for_lacking_concurrently(
+        "004-create-indexes.xml",
+        &[
+            (Severity::Critical, RuleId::Pgm001, 13),
+            (Severity::Critical, RuleId::Pgm001, 19),
+            (Severity::Critical, RuleId::Pgm001, 26),
+        ]
+    )]
+    #[case::each_foreign_key_added_to_an_existing_table_is_reported_for_lacking_not_valid_and_only_the_one_without_an_index_for_that(
+        "005-add-fk.xml",
+        &[
+            (Severity::Critical, RuleId::Pgm014, 13),
+            (Severity::Critical, RuleId::Pgm014, 22),
+            (Severity::Critical, RuleId::Pgm014, 31),
+            (Severity::Major, RuleId::Pgm501, 13),
+        ]
+    )]
+    #[case::a_table_is_reported_for_unique_not_null_in_place_of_a_primary_key_and_one_for_no_key_and_its_unindexed_foreign_key(
+        "006-table-no-pk.xml",
+        &[
+            (Severity::Minor, RuleId::Pgm101, 11),
+            (Severity::Major, RuleId::Pgm501, 28),
+            (Severity::Major, RuleId::Pgm502, 27),
+            (Severity::Info, RuleId::Pgm503, 11),
+        ]
+    )]
+    #[case::columns_that_default_to_now_and_foreign_keys_whose_columns_a_unique_constraint_holds_get_no_finding(
+        "007-volatile-defaults.xml",
+        &[]
+    )]
+    #[case::each_not_null_column_added_to_an_existing_table_without_a_default_is_reported_and_the_one_with_a_default_is_not(
+        "008-add-not-null.xml",
+        &[
+            (Severity::Critical, RuleId::Pgm008, 13),
+            (Severity::Critical, RuleId::Pgm008, 31),
+        ]
+    )]
+    #[case::raw_sql_check_constraints_without_not_valid_and_a_primary_key_without_using_index_are_reported_and_the_concurrent_index_is_not(
+        "009-raw-sql.xml",
+        &[
+            (Severity::Critical, RuleId::Pgm015, 7),
+            (Severity::Critical, RuleId::Pgm015, 10),
+            (Severity::Critical, RuleId::Pgm015, 36),
+            (Severity::Critical, RuleId::Pgm016, 29),
+        ]
+    )]
+    #[case::drops_a_truncate_cascade_a_primary_key_without_using_index_and_an_index_that_duplicates_an_earlier_one(
+        "010-cleanup.xml",
+        &[
+            (Severity::Major, RuleId::Pgm002, 7),
+            (Severity::Critical, RuleId::Pgm016, 31),
+            (Severity::Minor, RuleId::Pgm201, 17),
+            (Severity::Minor, RuleId::Pgm201, 26),
+            (Severity::Major, RuleId::Pgm203, 12),
+            (Severity::Minor, RuleId::Pgm508, 38),
+        ]
+    )]
+    #[case::a_timestamp_and_a_char_column_are_reported_and_the_money_column_liquibase_writes_as_decimal_is_not(
+        "011-dont-do-this-types.xml",
+        &[
+            (Severity::Minor, RuleId::Pgm101, 7),
+            (Severity::Minor, RuleId::Pgm103, 14),
+        ]
+    )]
+    #[case::a_file_whose_suppress_file_comment_names_both_rules_it_breaks_gets_no_finding(
+        "012-suppressed.xml",
+        &[]
+    )]
+    #[case::create_table_if_not_exists_for_an_existing_and_for_a_new_table_gets_no_finding(
+        "013-if-not-exists.xml",
+        &[]
+    )]
+    fn test_bridge_linting_only_the_xml_fixture_file_under_the_default_rules_reports(
+        #[case] file_name: &str,
+        #[case] expected: &[(Severity, RuleId, usize)],
+    ) {
+        assert_eq!(
+            severity_rule_and_line_of_each_finding_in_only(file_name, &Config::default()),
+            expected
+        );
+    }
+
+    #[test]
+    fn test_bridge_with_pgm403_enabled_too_create_table_if_not_exists_is_reported_for_the_existing_table_only()
+     {
+        let mut config = Config::default();
+        config.rules.enabled.push(RuleId::Pgm403);
+
+        assert_eq!(
+            severity_rule_and_line_of_each_finding_in_only("013-if-not-exists.xml", &config),
+            [(Severity::Minor, RuleId::Pgm403, 12)]
+        );
+    }
+
+    const SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE: &str =
+        "<!-- pgm-lint:suppress-file PGM001,PGM502 -->";
+
+    const XML_FIXTURE_FILES: [&str; 14] = [
+        "master.xml",
+        "001-base-tables.xml",
+        "002-orders.xml",
+        "003-add-columns.xml",
+        "004-create-indexes.xml",
+        "005-add-fk.xml",
+        "006-table-no-pk.xml",
+        "007-volatile-defaults.xml",
+        "008-add-not-null.xml",
+        "009-raw-sql.xml",
+        "010-cleanup.xml",
+        "011-dont-do-this-types.xml",
+        "012-suppressed.xml",
+        "013-if-not-exists.xml",
+    ];
+
+    fn lint_only_the_suppressed_changelog_of_the_xml_fixture_with_its_comment_replaced_by(
+        comment: &str,
+    ) -> std::process::Output {
+        let repo = copy_of_edited_fixture_changelog(
+            "liquibase-xml",
+            &XML_FIXTURE_FILES,
+            |name, content| {
+                if name == "012-suppressed.xml" {
+                    assert!(content.contains(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE));
+                    content.replace(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE, comment)
+                } else {
+                    content
+                }
+            },
+            repo_with_bridge_config_and_an_xml_master,
         );
 
-        // The fixture contains 39 changesets. The bridge may produce fewer if
-        // some changesets generate no SQL. Assert a reasonable range.
+        run_lint_in(
+            repo.path(),
+            &["--changed-files", "changelog/012-suppressed.xml"],
+        )
+    }
+
+    #[rstest::rstest]
+    #[case::both_rules_as_the_fixture_has_it(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE, &[])]
+    #[case::only_pgm001(
+        "<!-- pgm-lint:suppress-file PGM001 -->",
+        &["MAJOR PGM502 line 21"]
+    )]
+    #[case::no_rule(
+        "<!-- no suppression -->",
+        &["CRITICAL PGM001 line 11", "MAJOR PGM502 line 21"]
+    )]
+    fn test_bridge_binary_reports_of_the_suppressed_xml_changelog_what_its_suppress_file_comment_does_not_name(
+        #[case] comment: &str,
+        #[case] expected: &[&str],
+    ) {
+        let output =
+            lint_only_the_suppressed_changelog_of_the_xml_fixture_with_its_comment_replaced_by(
+                comment,
+            );
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            common::severity_rule_and_line_of_each_text_finding(&output),
+            expected,
+            "{output:?}"
+        );
         assert!(
-            raw_units.len() >= 30 && raw_units.len() <= 45,
-            "Expected 30-45 changesets from bridge, got {}",
-            raw_units.len()
+            String::from_utf8_lossy(&output.stderr)
+                .contains("pg-migration-lint: linted 1 of 13 migration file(s)"),
+            "{output:?}"
         );
     }
 
@@ -712,6 +938,23 @@ mod tests {
         fixture_repo: &str,
         changelog_files: &[&str],
     ) -> tempfile::TempDir {
+        copy_of_edited_fixture_changelog(
+            fixture_repo,
+            changelog_files,
+            |_name, content| content,
+            repo_with_bridge_config,
+        )
+    }
+
+    /// A copy of `changelog_files` of a fixture repo, each with the content
+    /// `edit` gives it from its name and its content in the fixture, in the
+    /// repo `repo_with_config` makes of them.
+    fn copy_of_edited_fixture_changelog(
+        fixture_repo: &str,
+        changelog_files: &[&str],
+        edit: impl Fn(&str, String) -> String,
+        repo_with_config: fn(&[(&str, &str)]) -> tempfile::TempDir,
+    ) -> tempfile::TempDir {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/repos")
             .join(fixture_repo)
@@ -721,14 +964,14 @@ mod tests {
             .map(|name| {
                 let content =
                     std::fs::read_to_string(fixture.join(name)).expect("read fixture file");
-                (name.to_string(), content)
+                (name.to_string(), edit(name, content))
             })
             .collect();
         let files: Vec<(&str, &str)> = files
             .iter()
             .map(|(name, content)| (name.as_str(), content.as_str()))
             .collect();
-        repo_with_bridge_config(&files)
+        repo_with_config(&files)
     }
 
     fn copy_of_line_number_fixture_with_bridge_config() -> tempfile::TempDir {

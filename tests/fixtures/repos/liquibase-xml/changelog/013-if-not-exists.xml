@@ -8,7 +8,7 @@
          IF NOT EXISTS through to the generated SQL, and that the catalog
          replay handles it correctly. -->
 
-    <!-- Re-create an already-existing table with ifNotExists — should be a no-op in PG. -->
+    <!-- Re-create an already-existing table with ifNotExists: a no-op in PG. PGM403 when enabled. -->
     <changeSet id="013-users-if-not-exists" author="carol">
         <createTable tableName="users" ifNotExists="true">
             <column name="id" type="BIGINT">
@@ -18,7 +18,7 @@
         </createTable>
     </changeSet>
 
-    <!-- Create a genuinely new table with ifNotExists — should succeed. -->
+    <!-- Create a genuinely new table with ifNotExists: no finding. -->
     <changeSet id="013-audit-log-if-not-exists" author="carol">
         <createTable tableName="audit_log" ifNotExists="true">
             <column name="id" type="UUID">
