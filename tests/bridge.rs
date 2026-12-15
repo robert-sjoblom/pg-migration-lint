@@ -3,6 +3,7 @@ mod common;
 #[cfg(feature = "bridge-tests")]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
     use std::sync::LazyLock;
 
     use pg_migration_lint::changed_files::ChangedFiles;
@@ -13,29 +14,37 @@ mod tests {
     use pg_migration_lint::rules::Severity;
     use pg_migration_lint::{Config, Finding, IrNode, RuleId};
 
-    use super::common;
+    use super::common::{self, BRIDGE_STRATEGY};
 
-    fn bridge_jar_path() -> PathBuf {
-        if let Ok(path) = std::env::var("BRIDGE_JAR_PATH") {
-            PathBuf::from(path)
-        } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("bridge/target/liquibase-bridge-1.0.0.jar")
-        }
+    fn changelog_directory_of(fixture_name: &str) -> PathBuf {
+        common::fixture_repos().join(fixture_name).join("changelog")
     }
 
     fn master_changelog_of(fixture_name: &str) -> PathBuf {
-        common::fixture_repos()
-            .join(fixture_name)
-            .join("changelog/master.xml")
+        changelog_directory_of(fixture_name).join("master.xml")
     }
 
-    fn load_via_bridge(master_xml: &Path) -> Vec<RawMigrationUnit> {
-        let base_dir = master_xml.parent().unwrap();
-        let loader = BridgeLoader::new(bridge_jar_path());
-        let mut raw_units = loader.load(master_xml).expect("Failed to load via bridge");
+    fn yaml_master_changelog_of(fixture_name: &str) -> PathBuf {
+        changelog_directory_of(fixture_name).join("master.yaml")
+    }
+
+    fn units_as_the_bridge_emits_them(master_changelog: &Path) -> Vec<RawMigrationUnit> {
+        BridgeLoader::new(common::bridge_jar_path())
+            .load(master_changelog)
+            .expect("Failed to load via bridge")
+    }
+
+    fn load_via_bridge(master_changelog: &Path) -> Vec<RawMigrationUnit> {
+        let base_dir = master_changelog.parent().unwrap();
+        let mut raw_units = units_as_the_bridge_emits_them(master_changelog);
         resolve_source_paths(&mut raw_units, base_dir);
         raw_units
+    }
+
+    fn bridge_jar_command() -> Command {
+        let mut command = Command::new("java");
+        command.arg("-jar").arg(common::bridge_jar_path());
+        command
     }
 
     /// Runs `lint_history`, the function the binary runs, with every rule
@@ -107,7 +116,23 @@ mod tests {
     }
 
     fn lint_via_bridge(changed_changelogs: &[&str]) -> Vec<Finding> {
-        lint_fixture_changelog("liquibase-xml", changed_changelogs)
+        lint_loaded_units(
+            XML_FIXTURE_CHANGESETS.clone(),
+            &master_changelog_of("liquibase-xml"),
+            changed_changelogs,
+        )
+    }
+
+    fn file_name_in_place_of_the_path() -> insta::internals::Redaction {
+        insta::dynamic_redaction(|value, _path| {
+            let s = value.as_str().unwrap();
+            let filename = std::path::Path::new(s)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap();
+            filename.to_string()
+        })
     }
 
     fn sort_findings(findings: &mut [Finding]) {
@@ -278,41 +303,21 @@ mod tests {
     const SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE: &str =
         "<!-- pgm-lint:suppress-file PGM001,PGM502 -->";
 
-    const XML_FIXTURE_FILES: [&str; 14] = [
-        "master.xml",
-        "001-base-tables.xml",
-        "002-orders.xml",
-        "003-add-columns.xml",
-        "004-create-indexes.xml",
-        "005-add-fk.xml",
-        "006-table-no-pk.xml",
-        "007-volatile-defaults.xml",
-        "008-add-not-null.xml",
-        "009-raw-sql.xml",
-        "010-cleanup.xml",
-        "011-dont-do-this-types.xml",
-        "012-suppressed.xml",
-        "013-if-not-exists.xml",
-    ];
-
     fn lint_only_the_suppressed_changelog_of_the_xml_fixture_with_its_comment_replaced_by(
         comment: &str,
-    ) -> std::process::Output {
-        let repo = copy_of_edited_fixture_changelog(
-            "liquibase-xml",
-            &XML_FIXTURE_FILES,
-            |name, content| {
-                if name == "012-suppressed.xml" {
-                    assert!(content.contains(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE));
-                    content.replace(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE, comment)
-                } else {
-                    content
-                }
-            },
-            repo_with_bridge_config_and_an_xml_master,
-        );
+    ) -> Output {
+        let repo = copy_of_the_changelog_of("liquibase-xml");
+        let suppressed_changelog = repo.path().join("changelog/012-suppressed.xml");
+        let content = std::fs::read_to_string(&suppressed_changelog).expect("read changelog");
+        assert!(content.contains(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE));
+        std::fs::write(
+            suppressed_changelog,
+            content.replace(SUPPRESS_FILE_COMMENT_OF_THE_XML_FIXTURE, comment),
+        )
+        .expect("write changelog");
+        common::write_bridge_config(repo.path(), "changelog/master.xml", "");
 
-        run_lint_in(
+        lint_for_a_text_report_in(
             repo.path(),
             &["--changed-files", "changelog/012-suppressed.xml"],
         )
@@ -356,11 +361,7 @@ mod tests {
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -370,11 +371,7 @@ mod tests {
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -384,11 +381,7 @@ mod tests {
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -398,11 +391,7 @@ mod tests {
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -412,11 +401,7 @@ mod tests {
         sort_findings(&mut findings);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -457,11 +442,7 @@ mod tests {
         assert_eq!(pgm203_bridge[0].severity, Severity::Major);
 
         insta::assert_yaml_snapshot!(findings, {
-            "[].file" => insta::dynamic_redaction(|value, _path| {
-                let s = value.as_str().unwrap();
-                let filename = std::path::Path::new(s).file_name().unwrap().to_str().unwrap();
-                filename.to_string()
-            })
+            "[].file" => file_name_in_place_of_the_path()
         });
     }
 
@@ -479,11 +460,13 @@ mod tests {
         lint_run_of_the_fresh_fixture(changed_changelogs).findings
     }
 
+    static FRESH_FIXTURE_CHANGESETS: LazyLock<Vec<RawMigrationUnit>> =
+        LazyLock::new(|| load_via_bridge(&master_changelog_of("liquibase-fresh")));
+
     fn lint_run_of_the_fresh_fixture(changed_changelogs: &[&str]) -> LintRun {
-        let master_xml = master_changelog_of("liquibase-fresh");
         lint_loaded_units_under(
-            load_via_bridge(&master_xml),
-            &master_xml,
+            FRESH_FIXTURE_CHANGESETS.clone(),
+            &master_changelog_of("liquibase-fresh"),
             changed_changelogs,
             &common::every_rule(),
         )
@@ -546,12 +529,11 @@ mod tests {
     #[test]
     fn test_bridge_fresh_repo_with_only_its_master_changelog_changed_lints_no_file_as_each_changeset_is_of_the_included_file()
      {
-        let master_xml = master_changelog_of("liquibase-fresh");
-        let raw_units = load_via_bridge(&master_xml);
-        let included_changelog = master_xml.with_file_name("001-base-tables.xml");
+        let included_changelog =
+            changelog_directory_of("liquibase-fresh").join("001-base-tables.xml");
 
         assert_eq!(
-            raw_units
+            FRESH_FIXTURE_CHANGESETS
                 .iter()
                 .map(|unit| (unit.id.as_str(), unit.source_file.as_path()))
                 .collect::<Vec<_>>(),
@@ -568,11 +550,6 @@ mod tests {
             "pg-migration-lint: linted 0 of 1 migration file(s)"
         );
         assert_eq!(rule_file_name_and_line_of_each_finding(&run), []);
-    }
-
-    fn rollback_fixture_changelog() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-rollback/changelog/master.xml")
     }
 
     // 001-rollback-without-changes holds only a <rollback>, so it has no unit.
@@ -621,90 +598,79 @@ mod tests {
 
     #[test]
     fn test_bridge_units_hold_no_rollback_sql() {
-        let raw_units = BridgeLoader::new(bridge_jar_path())
-            .load(&rollback_fixture_changelog())
-            .expect("Failed to load rollback fixture via bridge");
+        let raw_units = units_as_the_bridge_emits_them(&master_changelog_of("liquibase-rollback"));
 
         assert_units_hold_only_forward_sql(raw_units);
     }
 
-    const SEARCH_PATH_FIXTURE_FILES: [&str; 5] = [
-        "shared-changelogs/db/migration/002b-create-payments.sql",
-        "src/main/resources/db/changelog/db.changelog-master.yaml",
-        "src/main/resources/db/changelog/001-create-accounts.sql",
-        "src/main/resources/db/migration/002-create-invoices.sql",
-        "src/main/resources/db/migration/003-index-invoices-account.sql",
-    ];
-
     fn copy_of_search_path_fixture_with_config(
         liquibase_keys_and_later_tables: &str,
     ) -> tempfile::TempDir {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-search-path");
         let repo = tempfile::tempdir().expect("tempdir");
-        for file in SEARCH_PATH_FIXTURE_FILES {
-            let target = repo.path().join(file);
-            std::fs::create_dir_all(target.parent().expect("parent")).expect("create dirs");
-            std::fs::copy(fixture.join(file), target).expect("copy fixture file");
-        }
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\n\
-                 paths = [\"src/main/resources/db/changelog/db.changelog-master.yaml\"]\n\
-                 strategy = \"liquibase\"\n\
-                 [liquibase]\n{liquibase_keys_and_later_tables}"
-            ),
-        )
-        .expect("write config");
+        common::copy_directory(
+            &common::fixture_repos().join("liquibase-search-path"),
+            repo.path(),
+        );
+        common::write_bridge_config(
+            repo.path(),
+            "src/main/resources/db/changelog/db.changelog-master.yaml",
+            liquibase_keys_and_later_tables,
+        );
         repo
     }
 
     fn bridge_with_search_path() -> String {
-        format!(
-            "strategy = \"bridge\"\nbridge_jar_path = {:?}\nsearch_paths = [\"src/main/resources\"]\n",
-            bridge_jar_path()
-        )
+        format!("{BRIDGE_STRATEGY}search_paths = [\"src/main/resources\"]\n")
     }
 
-    /// The linter binary. A nextest archive run on another machine names it
-    /// at run time; the path compiled in is the build machine's.
-    fn lint_binary() -> std::path::PathBuf {
-        std::env::var_os("CARGO_BIN_EXE_pg-migration-lint")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
+    const TEXT_REPORT_THAT_NO_FINDING_FAILS: [&str; 4] = ["--format", "text", "--fail-on", "none"];
+
+    fn lint_command_for_a_text_report_in(repo: &Path, args: &[&str]) -> Command {
+        let mut command = common::lint_command_in(repo, args);
+        command.args(TEXT_REPORT_THAT_NO_FINDING_FAILS);
+        command
     }
 
-    fn run_lint_in(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
-        std::process::Command::new(lint_binary())
-            .args(args)
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(repo)
-            .output()
-            .expect("failed to execute pg-migration-lint binary")
+    fn lint_for_a_text_report_in(repo: &Path, args: &[&str]) -> Output {
+        common::output_of(&mut lint_command_for_a_text_report_in(repo, args))
     }
 
-    /// The rule and file of each finding of a text report, whose headings
-    /// read `SEVERITY RULE path:line`.
-    fn reported_rules_and_files(output: &std::process::Output) -> Vec<(String, String)> {
+    fn findings_of_the_run_that_succeeded(output: &Output) -> Vec<common::TextFinding> {
         assert_eq!(output.status.code(), Some(0), "{output:?}");
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with(' '))
-            .map(|heading| {
-                let mut parts = heading.splitn(3, ' ');
-                let rule = parts.nth(1).expect("rule");
-                let location = parts.next().expect("location");
-                let (path, _line) = location.rsplit_once(':').expect("path:line");
-                (rule.to_string(), path.to_string())
-            })
+        common::text_findings(output)
+    }
+
+    fn reported_rules_and_files(output: &Output) -> Vec<(String, String)> {
+        findings_of_the_run_that_succeeded(output)
+            .into_iter()
+            .map(|finding| (finding.rule, finding.file))
             .collect()
     }
 
-    fn linted_files_lines_of(output: &std::process::Output) -> Vec<String> {
-        String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .filter(|line| line.starts_with("pg-migration-lint: linted "))
+    fn reported_lines(output: &Output, rule: &str, file: &str) -> Vec<usize> {
+        findings_of_the_run_that_succeeded(output)
+            .into_iter()
+            .filter(|finding| finding.rule == rule && finding.file == file)
+            .map(|finding| finding.line)
+            .collect()
+    }
+
+    fn reported_findings(output: &Output) -> Vec<(String, String, usize)> {
+        let mut findings: Vec<(String, String, usize)> = findings_of_the_run_that_succeeded(output)
+            .into_iter()
+            .map(|finding| (finding.rule, finding.file, finding.line))
+            .collect();
+        findings.sort();
+        findings
+    }
+
+    fn finding(rule: &str, file: &str, line: usize) -> (String, String, usize) {
+        (rule.to_string(), file.to_string(), line)
+    }
+
+    fn linted_files_lines_of(output: &Output) -> Vec<String> {
+        common::linted_files_summaries(&String::from_utf8_lossy(&output.stderr))
+            .into_iter()
             .map(str::to_string)
             .collect()
     }
@@ -714,7 +680,7 @@ mod tests {
         let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
         let changed = "src/main/resources/db/changelog/001-create-accounts.sql";
 
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+        let output = lint_for_a_text_report_in(repo.path(), &["--changed-files", changed]);
 
         assert_eq!(
             reported_rules_and_files(&output),
@@ -727,7 +693,7 @@ mod tests {
         let repo = copy_of_search_path_fixture_with_config(&bridge_with_search_path());
         let changed = "src/main/resources/db/migration/003-index-invoices-account.sql";
 
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+        let output = lint_for_a_text_report_in(repo.path(), &["--changed-files", changed]);
 
         assert_eq!(
             reported_rules_and_files(&output),
@@ -742,7 +708,7 @@ mod tests {
             bridge_with_search_path()
         ));
 
-        let output = run_lint_in(repo.path(), &[]);
+        let output = lint_for_a_text_report_in(repo.path(), &[]);
 
         assert_eq!(
             reported_findings(&output),
@@ -779,12 +745,9 @@ mod tests {
 
     #[test]
     fn test_bridge_without_search_paths_cannot_load_includes_relative_to_the_resource_root() {
-        let repo = copy_of_search_path_fixture_with_config(&format!(
-            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-            bridge_jar_path()
-        ));
+        let repo = copy_of_search_path_fixture_with_config(BRIDGE_STRATEGY);
 
-        let output = run_lint_in(repo.path(), &[]);
+        let output = lint_for_a_text_report_in(repo.path(), &[]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(
@@ -795,10 +758,9 @@ mod tests {
     }
 
     fn files_loaded_from_two_search_paths() -> Vec<PathBuf> {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-search-path");
+        let fixture = common::fixture_repos().join("liquibase-search-path");
         let config = pg_migration_lint::config::LiquibaseConfig {
-            bridge_jar_path: Some(bridge_jar_path()),
+            bridge_jar_path: Some(common::bridge_jar_path()),
             search_paths: vec![
                 fixture.join("src/main/resources"),
                 fixture.join("shared-changelogs"),
@@ -834,11 +796,8 @@ mod tests {
         );
     }
 
-    fn lint_with_one_file_in_both_search_paths() -> std::process::Output {
-        let repo = copy_of_search_path_fixture_with_config(&format!(
-            "bridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}",
-            bridge_jar_path()
-        ));
+    fn lint_with_one_file_in_both_search_paths() -> Output {
+        let repo = copy_of_search_path_fixture_with_config(TWO_SEARCH_PATHS);
         let duplicate = repo
             .path()
             .join("shared-changelogs/db/changelog/001-create-accounts.sql");
@@ -850,7 +809,7 @@ mod tests {
         )
         .expect("copy duplicate");
 
-        run_lint_in(repo.path(), &[])
+        lint_for_a_text_report_in(repo.path(), &[])
     }
 
     const TWO_SEARCH_PATHS: &str =
@@ -859,12 +818,11 @@ mod tests {
     #[test]
     fn test_bridge_changed_file_in_the_second_search_path_is_the_only_file_linted() {
         let repo = copy_of_search_path_fixture_with_config(&format!(
-            "strategy = \"bridge\"\nbridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}",
-            bridge_jar_path()
+            "{BRIDGE_STRATEGY}{TWO_SEARCH_PATHS}"
         ));
         let changed = "shared-changelogs/db/migration/002b-create-payments.sql";
 
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+        let output = lint_for_a_text_report_in(repo.path(), &["--changed-files", changed]);
 
         assert_eq!(
             reported_rules_and_files(&output),
@@ -873,11 +831,9 @@ mod tests {
     }
 
     fn lint_in_duplicate_file_mode_warn_with_a_second_accounts_file_that_pgm101_does_not_report()
-    -> std::process::Output {
+    -> Output {
         let repo = copy_of_search_path_fixture_with_config(&format!(
-            "bridge_jar_path = {:?}\n{TWO_SEARCH_PATHS}\
-             pass_env = [\"LIQUIBASE_DUPLICATE_FILE_MODE\"]\n",
-            bridge_jar_path()
+            "{TWO_SEARCH_PATHS}pass_env = [\"LIQUIBASE_DUPLICATE_FILE_MODE\"]\n"
         ));
         let duplicate = repo
             .path()
@@ -890,13 +846,13 @@ mod tests {
         )
         .expect("write duplicate");
 
-        std::process::Command::new(lint_binary())
-            .args(["--changed-files", ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH])
-            .args(["--format", "text", "--fail-on", "none"])
-            .env("LIQUIBASE_DUPLICATE_FILE_MODE", "WARN")
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary")
+        common::output_of(
+            lint_command_for_a_text_report_in(
+                repo.path(),
+                &["--changed-files", ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH],
+            )
+            .env("LIQUIBASE_DUPLICATE_FILE_MODE", "WARN"),
+        )
     }
 
     const ACCOUNTS_FILE_IN_THE_FIRST_SEARCH_PATH: &str =
@@ -937,7 +893,7 @@ mod tests {
         "changelog/003-shipments.json",
     ];
 
-    fn repo_with_bridge_config(changelog_files: &[(&str, &str)]) -> tempfile::TempDir {
+    fn repo_with_changelog_files(changelog_files: &[(&str, &str)]) -> tempfile::TempDir {
         let repo = tempfile::tempdir().expect("tempdir");
         for (name, content) in changelog_files {
             let file = repo.path().join("changelog").join(name);
@@ -945,111 +901,57 @@ mod tests {
                 .expect("create changelog dir");
             std::fs::write(file, content).expect("write changelog file");
         }
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\n\
-                 paths = [\"changelog/master.yaml\"]\n\
-                 strategy = \"liquibase\"\n\
-                 [liquibase]\n\
-                 strategy = \"bridge\"\n\
-                 bridge_jar_path = {:?}\n",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
         repo
     }
 
-    fn copy_of_fixture_changelog_with_bridge_config(
-        fixture_repo: &str,
-        changelog_files: &[&str],
-    ) -> tempfile::TempDir {
-        copy_of_edited_fixture_changelog(
-            fixture_repo,
-            changelog_files,
-            |_name, content| content,
-            repo_with_bridge_config,
-        )
+    fn repo_with_bridge_config(changelog_files: &[(&str, &str)]) -> tempfile::TempDir {
+        let repo = repo_with_changelog_files(changelog_files);
+        common::write_bridge_config(repo.path(), "changelog/master.yaml", BRIDGE_STRATEGY);
+        repo
     }
 
-    /// A copy of `changelog_files` of a fixture repo, each with the content
-    /// `edit` gives it from its name and its content in the fixture, in the
-    /// repo `repo_with_config` makes of them.
-    fn copy_of_edited_fixture_changelog(
-        fixture_repo: &str,
-        changelog_files: &[&str],
-        edit: impl Fn(&str, String) -> String,
-        repo_with_config: fn(&[(&str, &str)]) -> tempfile::TempDir,
-    ) -> tempfile::TempDir {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos")
-            .join(fixture_repo)
-            .join("changelog");
-        let files: Vec<(String, String)> = changelog_files
-            .iter()
-            .map(|name| {
-                let content =
-                    std::fs::read_to_string(fixture.join(name)).expect("read fixture file");
-                (name.to_string(), edit(name, content))
-            })
-            .collect();
-        let files: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(name, content)| (name.as_str(), content.as_str()))
-            .collect();
-        repo_with_config(&files)
+    fn copy_of_the_changelog_of(fixture_name: &str) -> tempfile::TempDir {
+        let repo = tempfile::tempdir().expect("tempdir");
+        common::copy_directory(
+            &changelog_directory_of(fixture_name),
+            &repo.path().join("changelog"),
+        );
+        repo
+    }
+
+    fn copy_of_fixture_changelog_with_bridge_config(fixture_name: &str) -> tempfile::TempDir {
+        let repo = copy_of_the_changelog_of(fixture_name);
+        common::write_bridge_config(repo.path(), "changelog/master.yaml", BRIDGE_STRATEGY);
+        repo
     }
 
     fn copy_of_line_number_fixture_with_bridge_config() -> tempfile::TempDir {
-        copy_of_fixture_changelog_with_bridge_config(
-            "liquibase-line-numbers",
-            &[
-                "master.yaml",
-                "000-customers.sql",
-                "001-accounts.sql",
-                "002-orders.yaml",
-                "003-shipments.json",
-            ],
-        )
+        copy_of_fixture_changelog_with_bridge_config("liquibase-line-numbers")
     }
 
-    /// The lines of the findings of `rule` in `file`, from a text report
-    /// whose headings read `SEVERITY RULE path:line`.
-    fn reported_lines(output: &std::process::Output, rule: &str, file: &str) -> Vec<usize> {
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        let heading_start = format!("{rule} {file}:");
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| !line.starts_with(' '))
-            .filter_map(|heading| heading.split_once(' '))
-            .filter_map(|(_severity, rest)| rest.strip_prefix(&heading_start))
-            .map(|line| line.trim().parse().expect("a line number"))
-            .collect()
-    }
-
-    fn lint_changed_files_of_the_line_number_fixture() -> std::process::Output {
-        let repo = copy_of_line_number_fixture_with_bridge_config();
-        run_lint_in(
-            repo.path(),
-            &[
-                "--changed-files",
-                &LINE_NUMBER_FIXTURE_CHANGED_FILES.join(","),
-            ],
-        )
-    }
+    static RUN_ON_THE_CHANGED_FILES_OF_THE_LINE_NUMBER_FIXTURE: LazyLock<Output> =
+        LazyLock::new(|| {
+            let repo = copy_of_line_number_fixture_with_bridge_config();
+            lint_for_a_text_report_in(
+                repo.path(),
+                &[
+                    "--changed-files",
+                    &LINE_NUMBER_FIXTURE_CHANGED_FILES.join(","),
+                ],
+            )
+        });
 
     #[test]
     fn test_bridge_formatted_sql_findings_are_on_the_lines_of_their_statements() {
-        let output = lint_changed_files_of_the_line_number_fixture();
+        let output = &*RUN_ON_THE_CHANGED_FILES_OF_THE_LINE_NUMBER_FIXTURE;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
+            reported_lines(output, "PGM001", "changelog/001-accounts.sql"),
             [45, 48],
             "{output:?}"
         );
         assert_eq!(
-            reported_lines(&output, "PGM508", "changelog/001-accounts.sql"),
+            reported_lines(output, "PGM508", "changelog/001-accounts.sql"),
             [36, 41],
             "{output:?}"
         );
@@ -1057,10 +959,10 @@ mod tests {
 
     #[test]
     fn test_bridge_yaml_findings_are_on_the_lines_of_their_changes_and_sql_statements() {
-        let output = lint_changed_files_of_the_line_number_fixture();
+        let output = &*RUN_ON_THE_CHANGED_FILES_OF_THE_LINE_NUMBER_FIXTURE;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/002-orders.yaml"),
+            reported_lines(output, "PGM001", "changelog/002-orders.yaml"),
             [44, 53],
             "{output:?}"
         );
@@ -1068,10 +970,10 @@ mod tests {
 
     #[test]
     fn test_bridge_json_findings_are_on_the_lines_of_their_changes() {
-        let output = lint_changed_files_of_the_line_number_fixture();
+        let output = &*RUN_ON_THE_CHANGED_FILES_OF_THE_LINE_NUMBER_FIXTURE;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/003-shipments.json"),
+            reported_lines(output, "PGM001", "changelog/003-shipments.json"),
             [53],
             "{output:?}"
         );
@@ -1158,28 +1060,28 @@ databaseChangeLog:
             sql: CREATE INDEX customers_id_city_idx ON customers (id, city)
 ";
 
-    fn lint_changed_files_with_suppressions() -> std::process::Output {
+    static RUN_ON_THE_CHANGED_FILES_WITH_SUPPRESSIONS: LazyLock<Output> = LazyLock::new(|| {
         let repo = repo_with_bridge_config(&[
             ("master.yaml", MASTER_OF_CUSTOMERS_AND_INDEXES),
             ("000-customers.sql", CUSTOMERS_TABLE),
             ("001-indexes.sql", FORMATTED_SQL_WITH_SUPPRESSIONS),
             ("002-indexes.yaml", YAML_WITH_SUPPRESSIONS),
         ]);
-        run_lint_in(
+        lint_for_a_text_report_in(
             repo.path(),
             &[
                 "--changed-files",
                 "changelog/001-indexes.sql,changelog/002-indexes.yaml",
             ],
         )
-    }
+    });
 
     #[test]
     fn test_bridge_comment_above_a_formatted_sql_changeset_or_statement_suppresses_it() {
-        let output = lint_changed_files_with_suppressions();
+        let output = &*RUN_ON_THE_CHANGED_FILES_WITH_SUPPRESSIONS;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/001-indexes.sql"),
+            reported_lines(output, "PGM001", "changelog/001-indexes.sql"),
             [10, 15],
             "{output:?}"
         );
@@ -1187,10 +1089,10 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_comment_above_a_yaml_change_set_or_change_suppresses_it() {
-        let output = lint_changed_files_with_suppressions();
+        let output = &*RUN_ON_THE_CHANGED_FILES_WITH_SUPPRESSIONS;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/002-indexes.yaml"),
+            reported_lines(output, "PGM001", "changelog/002-indexes.yaml"),
             [22, 43],
             "{output:?}"
         );
@@ -1248,43 +1150,44 @@ databaseChangeLog:
         "changelog/003-indexes.yaml",
     ];
 
-    fn lint_changed_changelogs_that_set_a_logical_file_path() -> std::process::Output {
-        let xml = format!(
-            "{}{XML_CHANGESETS_ONE_OF_THEM_SUPPRESSED}",
-            XML_CHANGELOG_HEADER.replace(
-                "<databaseChangeLog ",
-                "<databaseChangeLog logicalFilePath=\"legacy/002-indexes.xml\" "
+    static RUN_ON_THE_CHANGED_CHANGELOGS_THAT_SET_A_LOGICAL_FILE_PATH: LazyLock<Output> =
+        LazyLock::new(|| {
+            let xml = format!(
+                "{}{XML_CHANGESETS_ONE_OF_THEM_SUPPRESSED}",
+                XML_CHANGELOG_HEADER.replace(
+                    "<databaseChangeLog ",
+                    "<databaseChangeLog logicalFilePath=\"legacy/002-indexes.xml\" "
+                )
+            );
+            let repo = repo_with_bridge_config(&[
+                ("master.yaml", MASTER_OF_CUSTOMERS_AND_MOVED_CHANGELOGS),
+                ("000-customers.sql", CUSTOMERS_TABLE),
+                ("001-indexes.sql", FORMATTED_SQL_WITH_A_LOGICAL_FILE_PATH),
+                ("002-indexes.xml", &xml),
+                ("003-indexes.yaml", YAML_WITH_A_LOGICAL_FILE_PATH),
+            ]);
+            lint_for_a_text_report_in(
+                repo.path(),
+                &[
+                    "--changed-files",
+                    &CHANGELOGS_WITH_A_LOGICAL_FILE_PATH.join(","),
+                ],
             )
-        );
-        let repo = repo_with_bridge_config(&[
-            ("master.yaml", MASTER_OF_CUSTOMERS_AND_MOVED_CHANGELOGS),
-            ("000-customers.sql", CUSTOMERS_TABLE),
-            ("001-indexes.sql", FORMATTED_SQL_WITH_A_LOGICAL_FILE_PATH),
-            ("002-indexes.xml", &xml),
-            ("003-indexes.yaml", YAML_WITH_A_LOGICAL_FILE_PATH),
-        ]);
-        run_lint_in(
-            repo.path(),
-            &[
-                "--changed-files",
-                &CHANGELOGS_WITH_A_LOGICAL_FILE_PATH.join(","),
-            ],
-        )
-    }
+        });
 
     #[test]
     fn test_bridge_changed_changelog_that_sets_a_logical_file_path_is_linted_on_the_lines_of_its_file()
      {
-        let output = lint_changed_changelogs_that_set_a_logical_file_path();
+        let output = &*RUN_ON_THE_CHANGED_CHANGELOGS_THAT_SET_A_LOGICAL_FILE_PATH;
 
         let unsuppressed_lines = CHANGELOGS_WITH_A_LOGICAL_FILE_PATH
-            .map(|changelog| reported_lines(&output, "PGM001", changelog));
+            .map(|changelog| reported_lines(output, "PGM001", changelog));
         assert_eq!(unsuppressed_lines, [[4], [6], [8]], "{output:?}");
     }
 
     #[test]
     fn test_bridge_nothing_is_reported_under_a_logical_file_path_and_no_changed_file_is_left_out() {
-        let output = lint_changed_changelogs_that_set_a_logical_file_path();
+        let output = &*RUN_ON_THE_CHANGED_CHANGELOGS_THAT_SET_A_LOGICAL_FILE_PATH;
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1325,7 +1228,7 @@ databaseChangeLog:
             ("002-indexes.xml", &xml),
         ]);
 
-        let output = run_lint_in(
+        let output = lint_for_a_text_report_in(
             repo.path(),
             &["--changed-files", "changelog/002-indexes.xml"],
         );
@@ -1337,34 +1240,20 @@ databaseChangeLog:
         );
     }
 
-    fn skipped_change_fixture_changelog() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-skipped-change/changelog/master.yaml")
+    fn lint_changed_files_of_the_skipped_change_fixture(changed_files: &[&str]) -> Output {
+        let repo = copy_of_fixture_changelog_with_bridge_config("liquibase-skipped-change");
+        lint_for_a_text_report_in(repo.path(), &["--changed-files", &changed_files.join(",")])
     }
 
-    fn lint_changed_files_of_the_skipped_change_fixture(
-        changed_files: &[&str],
-    ) -> std::process::Output {
-        let repo = copy_of_fixture_changelog_with_bridge_config(
-            "liquibase-skipped-change",
-            &[
-                "master.yaml",
-                "000-countries.xml",
-                "001-regions.yaml",
-                "002-country-indexes.json",
-                "003-region-indexes.xml",
-                "data/countries.csv",
-                "data/regions.csv",
-            ],
-        );
-        run_lint_in(repo.path(), &["--changed-files", &changed_files.join(",")])
-    }
+    static RUN_ON_THE_CHANGED_REGIONS_CHANGELOG_OF_THE_SKIPPED_CHANGE_FIXTURE: LazyLock<Output> =
+        LazyLock::new(|| {
+            lint_changed_files_of_the_skipped_change_fixture(&["changelog/001-regions.yaml"])
+        });
 
     #[test]
     fn test_bridge_changeset_with_a_load_data_keeps_its_create_table_and_create_index() {
-        let raw_units = BridgeLoader::new(bridge_jar_path())
-            .load(&skipped_change_fixture_changelog())
-            .expect("Failed to load via bridge");
+        let raw_units =
+            units_as_the_bridge_emits_them(&yaml_master_changelog_of("liquibase-skipped-change"));
 
         let unit = raw_units
             .into_iter()
@@ -1387,11 +1276,10 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_table_created_beside_a_load_data_is_not_reported_as_never_seen_created() {
-        let output =
-            lint_changed_files_of_the_skipped_change_fixture(&["changelog/001-regions.yaml"]);
+        let output = &*RUN_ON_THE_CHANGED_REGIONS_CHANGELOG_OF_THE_SKIPPED_CHANGE_FIXTURE;
 
         assert_eq!(
-            reported_lines(&output, "PGM001", "changelog/001-regions.yaml"),
+            reported_lines(output, "PGM001", "changelog/001-regions.yaml"),
             [49],
             "{output:?}"
         );
@@ -1428,8 +1316,7 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_skipped_change_is_named_with_its_changeset_on_stderr() {
-        let output =
-            lint_changed_files_of_the_skipped_change_fixture(&["changelog/001-regions.yaml"]);
+        let output = &*RUN_ON_THE_CHANGED_REGIONS_CHANGELOG_OF_THE_SKIPPED_CHANGE_FIXTURE;
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -1441,66 +1328,9 @@ databaseChangeLog:
         );
     }
 
-    const SQL_FILE_FIXTURE_FILES: [&str; 17] = [
-        "master.yaml",
-        "001-create-members-and-loans.xml",
-        "002-index-members.xml",
-        "003-reports.yaml",
-        "004-index-loans.xml",
-        "005-reservations-and-fines.xml",
-        "sql/002-index-members.sql",
-        "sql/003-member-loan-count.sql",
-        "sql/003-overdue-loans.sql",
-        "sql/003-move-returned-loans.sql",
-        "sql/004-index-loans-member.sql",
-        "sql/004-index-loans-due-on.sql",
-        "sql/004-index-loans-due-on.oracle.sql",
-        "sql/005-create-reservations.sql",
-        "sql/005-index-reservations.sql",
-        "sql/005-index-fines.sql",
-        "sql/unused.sql",
-    ];
-
-    fn sql_file_fixture_changelog() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/repos/liquibase-sql-file/changelog/master.yaml")
-    }
-
-    fn lint_changed_files_of_the_sql_file_fixture(changed_files: &[&str]) -> std::process::Output {
-        let repo = copy_of_fixture_changelog_with_bridge_config(
-            "liquibase-sql-file",
-            &SQL_FILE_FIXTURE_FILES,
-        );
-        run_lint_in(repo.path(), &["--changed-files", &changed_files.join(",")])
-    }
-
-    /// The rule, file and line of each finding of a text report.
-    fn reported_findings(output: &std::process::Output) -> Vec<(String, String, usize)> {
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        let mut findings: Vec<(String, String, usize)> = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with(' '))
-            .map(|heading| {
-                let mut parts = heading.splitn(3, ' ');
-                let rule = parts.nth(1).expect("rule");
-                let (path, line) = parts
-                    .next()
-                    .expect("location")
-                    .rsplit_once(':')
-                    .expect("path:line");
-                (
-                    rule.to_string(),
-                    path.to_string(),
-                    line.trim().parse().expect("a line number"),
-                )
-            })
-            .collect();
-        findings.sort();
-        findings
-    }
-
-    fn finding(rule: &str, file: &str, line: usize) -> (String, String, usize) {
-        (rule.to_string(), file.to_string(), line)
+    fn lint_changed_files_of_the_sql_file_fixture(changed_files: &[&str]) -> Output {
+        let repo = copy_of_fixture_changelog_with_bridge_config("liquibase-sql-file");
+        lint_for_a_text_report_in(repo.path(), &["--changed-files", &changed_files.join(",")])
     }
 
     fn findings_of_the_index_members_sql_file() -> Vec<(String, String, usize)> {
@@ -1644,12 +1474,9 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_units_of_sql_files_name_the_file_and_the_changelog_and_parse() {
-        let master = sql_file_fixture_changelog();
+        let master = yaml_master_changelog_of("liquibase-sql-file");
         let directory = master.parent().expect("the fixture has a directory");
-        let mut raw_units = BridgeLoader::new(bridge_jar_path())
-            .load(&master)
-            .expect("Failed to load via bridge");
-        resolve_source_paths(&mut raw_units, directory);
+        let raw_units = load_via_bridge(&master);
 
         let in_files: Vec<(String, PathBuf, Option<PathBuf>, usize)> = raw_units
             .into_iter()
@@ -1779,18 +1606,10 @@ databaseChangeLog:
             "shared/db/sql/index-parcels.sql",
             "\nCREATE INDEX parcels_depot_idx ON parcels (depot);\n",
         );
-        write(
-            "pg-migration-lint.toml",
-            &format!(
-                "[migrations]\n\
-                 paths = [\"src/main/resources/db/changelog/master.yaml\"]\n\
-                 strategy = \"liquibase\"\n\
-                 [liquibase]\n\
-                 strategy = \"bridge\"\n\
-                 bridge_jar_path = {:?}\n\
-                 search_paths = [\"src/main/resources\", \"shared\"]\n",
-                bridge_jar_path()
-            ),
+        common::write_bridge_config(
+            repo.path(),
+            "src/main/resources/db/changelog/master.yaml",
+            &format!("{BRIDGE_STRATEGY}search_paths = [\"src/main/resources\", \"shared\"]\n"),
         );
         repo
     }
@@ -1803,7 +1622,7 @@ databaseChangeLog:
     ) {
         let repo = repo_with_a_sql_file_under_a_second_search_path();
 
-        let output = run_lint_in(repo.path(), &["--changed-files", changed]);
+        let output = lint_for_a_text_report_in(repo.path(), &["--changed-files", changed]);
 
         assert_eq!(
             reported_findings(&output),
@@ -1834,31 +1653,15 @@ databaseChangeLog:
         std::fs::write(
             repo.join("changelog/master.xml"),
             format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-                 <databaseChangeLog xmlns=\"http://www.liquibase.org/xml/ns/dbchangelog\"\n\
-                 \x20   xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n\
-                 \x20   xsi:schemaLocation=\"http://www.liquibase.org/xml/ns/dbchangelog\n\
-                 \x20   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd\">\n\
+                "{XML_CHANGELOG_HEADER}\
                  <changeSet id=\"read\" author=\"mallory\">{change}</changeSet>\n\
                  </databaseChangeLog>\n"
             ),
         )
         .expect("write changelog");
-        std::fs::write(
-            repo.join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\
-                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+        common::write_bridge_config(&repo, "changelog/master.xml", BRIDGE_STRATEGY);
 
-        let output = std::process::Command::new(lint_binary())
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(&repo)
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+        let output = lint_for_a_text_report_in(&repo, &[]);
 
         let printed = format!(
             "{}{}",
@@ -1905,7 +1708,8 @@ databaseChangeLog:
         )
         .expect("write changelog");
 
-        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
+        let output =
+            lint_for_a_text_report_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(!marker.exists(), "the command ran: {output:?}");
@@ -1940,7 +1744,8 @@ databaseChangeLog:
 ",
         )]);
 
-        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
+        let output =
+            lint_for_a_text_report_in(repo.path(), &["--changed-files", "changelog/master.yaml"]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1969,7 +1774,7 @@ databaseChangeLog:
             ("000-customers.sql", CUSTOMERS_TABLE),
         ]);
 
-        let output = run_lint_in(repo.path(), &[]);
+        let output = lint_for_a_text_report_in(repo.path(), &[]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1991,21 +1796,14 @@ databaseChangeLog:
     fn repo_with_bridge_config_and_an_xml_master(
         changelog_files: &[(&str, &str)],
     ) -> tempfile::TempDir {
-        let repo = repo_with_bridge_config(changelog_files);
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                 [liquibase]\nbridge_jar_path = {:?}\n",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+        let repo = repo_with_changelog_files(changelog_files);
+        common::write_bridge_config(repo.path(), "changelog/master.xml", "");
         repo
     }
 
     fn assert_refused(repo: &tempfile::TempDir, refusal: &str) {
-        let output = run_lint_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
+        let output =
+            lint_for_a_text_report_in(repo.path(), &["--changed-files", "changelog/master.xml"]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2097,9 +1895,7 @@ databaseChangeLog:
 ",
         )]);
 
-        let output = std::process::Command::new("java")
-            .arg("-jar")
-            .arg(bridge_jar_path())
+        let output = bridge_jar_command()
             .arg("--changelog")
             .arg(repo.path().join("changelog/master.yaml"))
             .output()
@@ -2145,42 +1941,32 @@ databaseChangeLog:
 
     fn repo_whose_changelog_reads_the_environment(liquibase_keys: &str) -> tempfile::TempDir {
         let repo =
-            repo_with_bridge_config(&[("master.xml", &changelog_that_reads_the_environment())]);
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\
-                 [output]\ndir = \"reports\"\n\
-                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n{liquibase_keys}",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+            repo_with_changelog_files(&[("master.xml", &changelog_that_reads_the_environment())]);
+        common::write_bridge_config(
+            repo.path(),
+            "changelog/master.xml",
+            &format!("{BRIDGE_STRATEGY}{liquibase_keys}[output]\ndir = \"reports\"\n"),
+        );
         repo
     }
 
-    fn lint_with_the_variable_and_the_system_property_set(
-        repo: &std::path::Path,
-        format: &str,
-    ) -> std::process::Output {
-        std::process::Command::new(lint_binary())
-            .args(["--changed-files", "changelog/master.xml"])
-            .args(["--format", format, "--fail-on", "none"])
-            .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE)
-            .env("HOME", VALUE_OF_HOME)
-            .env(
-                "JAVA_TOOL_OPTIONS",
-                format!("-D{SYSTEM_PROPERTY_OF_THE_JVM}={VALUE_OF_THE_SYSTEM_PROPERTY}"),
-            )
-            .current_dir(repo)
-            .output()
-            .expect("failed to execute pg-migration-lint binary")
+    fn lint_with_the_variable_and_the_system_property_set(repo: &Path, format: &str) -> Output {
+        common::output_of(
+            common::lint_command_in(repo, &["--changed-files", "changelog/master.xml"])
+                .args(["--format", format, "--fail-on", "none"])
+                .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE)
+                .env("HOME", VALUE_OF_HOME)
+                .env(
+                    "JAVA_TOOL_OPTIONS",
+                    format!("-D{SYSTEM_PROPERTY_OF_THE_JVM}={VALUE_OF_THE_SYSTEM_PROPERTY}"),
+                ),
+        )
     }
 
     /// Everything a run wrote: stdout, stderr and its report files. The
     /// JVM's own note of the options it was started with is left out: it
     /// repeats what the caller set, whatever the changelog holds.
-    fn everything_written_by(output: &std::process::Output, repo: &std::path::Path) -> String {
+    fn everything_written_by(output: &Output, repo: &Path) -> String {
         let mut written = String::from_utf8_lossy(&output.stdout).into_owned();
         written.extend(
             String::from_utf8_lossy(&output.stderr)
@@ -2282,12 +2068,10 @@ databaseChangeLog:
             "databaseChangeLog:\n  - include:\n      file: ${PGML_TEST_DEPLOY_TOKEN}/001.yaml\n",
         )]);
 
-        let output = std::process::Command::new(lint_binary())
-            .args(["--format", "text", "--fail-on", "none"])
-            .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE)
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+        let output = common::output_of(
+            lint_command_for_a_text_report_in(repo.path(), &[])
+                .env(VARIABLE_OF_THE_LINT_JOB, VALUE_OF_THE_VARIABLE),
+        );
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2319,12 +2103,10 @@ databaseChangeLog:
                 .expect("write file");
         }
 
-        let output = std::process::Command::new("java")
+        let output = bridge_jar_command()
             .env_remove("JAVA_TOOL_OPTIONS")
             .env_remove("JDK_JAVA_OPTIONS")
             .env_remove("_JAVA_OPTIONS")
-            .arg("-jar")
-            .arg(bridge_jar_path())
             .arg("--bridge-protocol")
             .current_dir(directory.path())
             .output()
@@ -2340,9 +2122,7 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_jar_takes_the_protocol_argument_only_alone() {
-        let output = std::process::Command::new("java")
-            .arg("-jar")
-            .arg(bridge_jar_path())
+        let output = bridge_jar_command()
             .args(["--bridge-protocol", "--changelog", "master.xml"])
             .output()
             .expect("failed to execute java");
@@ -2351,19 +2131,19 @@ databaseChangeLog:
         assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     }
 
-    fn lint_a_changelog_with_jvm_option_in(variable: &str, option: &str) -> std::process::Output {
+    fn lint_a_changelog_with_jvm_option_in(variable: &str, option: &str) -> Output {
         let repo = repo_whose_changelog_reads_the_environment("");
 
-        std::process::Command::new(lint_binary())
-            .args(["--changed-files", "changelog/master.xml"])
-            .args(["--format", "text", "--fail-on", "none"])
+        common::output_of(
+            lint_command_for_a_text_report_in(
+                repo.path(),
+                &["--changed-files", "changelog/master.xml"],
+            )
             .env_remove("JAVA_TOOL_OPTIONS")
             .env_remove("JDK_JAVA_OPTIONS")
             .env_remove("_JAVA_OPTIONS")
-            .env(variable, option)
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary")
+            .env(variable, option),
+        )
     }
 
     #[rstest::rstest]
@@ -2404,9 +2184,7 @@ databaseChangeLog:
 
     #[test]
     fn test_bridge_jar_rejects_an_argument_it_does_not_know() {
-        let output = std::process::Command::new("java")
-            .arg("-jar")
-            .arg(bridge_jar_path())
+        let output = bridge_jar_command()
             .args(["--changelog", "master.xml", "--resource-root", "src"])
             .output()
             .expect("failed to execute java");
@@ -2445,15 +2223,7 @@ databaseChangeLog:
                 outside,
             };
             files.write_changelog("changelog/master.xml", changes_of_the_master);
-            std::fs::write(
-                files.project.join("pg-migration-lint.toml"),
-                format!(
-                    "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                     [liquibase]\nbridge_jar_path = {:?}\n",
-                    bridge_jar_path()
-                ),
-            )
-            .expect("write config");
+            common::write_bridge_config(&files.project, "changelog/master.xml", "");
             files
         }
 
@@ -2474,8 +2244,8 @@ databaseChangeLog:
             file
         }
 
-        fn lint(&self) -> std::process::Output {
-            run_lint_in(&self.project, &[])
+        fn lint(&self) -> Output {
+            lint_for_a_text_report_in(&self.project, &[])
         }
     }
 
@@ -2494,7 +2264,7 @@ databaseChangeLog:
 ";
 
     #[cfg(unix)]
-    fn outside_the_project(file: &std::path::Path) -> String {
+    fn outside_the_project(file: &Path) -> String {
         format!(
             "it is {}, which is outside the project: a file is read only under the working \
              directory, the directory of the config file when it holds the working \
@@ -2504,7 +2274,7 @@ databaseChangeLog:
     }
 
     #[cfg(unix)]
-    fn everything_printed_by(output: &std::process::Output) -> String {
+    fn everything_printed_by(output: &Output) -> String {
         format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -2560,17 +2330,17 @@ databaseChangeLog:
                 ProjectBesideOtherFiles::SECRET_OF_THE_OUTSIDE_FILE
             ),
         );
-        files.write_outside(
-            "pg-migration-lint.toml",
-            &format!(
-                "[migrations]\npaths = [{:?}]\nstrategy = \"liquibase\"\n\n\
-                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-                files.project.join("changelog/master.xml"),
-                bridge_jar_path()
-            ),
+        common::write_bridge_config(
+            &files.outside,
+            files
+                .project
+                .join("changelog/master.xml")
+                .to_str()
+                .expect("the temporary directory is named in UTF-8"),
+            BRIDGE_STRATEGY,
         );
 
-        let output = run_lint_in(
+        let output = lint_for_a_text_report_in(
             &files.project,
             &["--config", "../outside/pg-migration-lint.toml"],
         );
@@ -2651,15 +2421,7 @@ databaseChangeLog:
             "notes.xml",
             &format!("{XML_CHANGELOG_HEADER}{TABLE_WITHOUT_A_PRIMARY_KEY}</databaseChangeLog>\n"),
         );
-        std::fs::write(
-            files.project.join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\npaths = [\"../outside/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+        common::write_bridge_config(&files.project, "../outside/master.xml", BRIDGE_STRATEGY);
 
         let output = files.lint();
 
@@ -2760,20 +2522,17 @@ databaseChangeLog:
             ),
         )
         .expect("write changelog");
-        std::fs::write(
-            service.join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\npaths = [\"changelog/master.xml\"]\nstrategy = \"liquibase\"\n\n\
-                 [liquibase]\nstrategy = \"bridge\"\nbridge_jar_path = {:?}\n\
-                 search_paths = [\"changelog\", \"../shared\", \"../shared2\"]\n",
-                bridge_jar_path()
+        common::write_bridge_config(
+            &service,
+            "changelog/master.xml",
+            &format!(
+                "{BRIDGE_STRATEGY}search_paths = [\"changelog\", \"../shared\", \"../shared2\"]\n"
             ),
-        )
-        .expect("write config");
+        );
         std::os::unix::fs::symlink(".git", repo.join("shared")).expect("symlink");
         std::os::unix::fs::symlink("../outside", repo.join("shared2")).expect("symlink");
 
-        let output = run_lint_in(&service, &[]);
+        let output = lint_for_a_text_report_in(&service, &[]);
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let printed = everything_printed_by(&output);
@@ -2809,31 +2568,25 @@ databaseChangeLog:
 
     /// Runs the linter, and so the JVM of the bridge, under the given locale
     /// and no other locale setting, whatever locale the tests run under.
-    fn run_lint_under_locale(repo: &std::path::Path, lc_all: &str) -> std::process::Output {
+    fn run_lint_under_locale(repo: &Path, lc_all: &str) -> Output {
         run_lint_under_locale_with(repo, lc_all, &[])
     }
 
     /// [`run_lint_under_locale`] with more variables in the linter's
     /// environment.
-    fn run_lint_under_locale_with(
-        repo: &std::path::Path,
-        lc_all: &str,
-        variables: &[(&str, &str)],
-    ) -> std::process::Output {
-        let mut command = std::process::Command::new(lint_binary());
+    fn run_lint_under_locale_with(repo: &Path, lc_all: &str, variables: &[(&str, &str)]) -> Output {
+        let mut command = lint_command_for_a_text_report_in(repo, &[]);
         for (name, _) in std::env::vars_os() {
             let name_text = name.to_string_lossy();
             if name_text.starts_with("LC_") || name_text == "LANG" || name_text == "LANGUAGE" {
                 command.env_remove(&name);
             }
         }
-        command
-            .env("LC_ALL", lc_all)
-            .envs(variables.iter().copied())
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(repo)
-            .output()
-            .expect("failed to execute pg-migration-lint binary")
+        common::output_of(
+            command
+                .env("LC_ALL", lc_all)
+                .envs(variables.iter().copied()),
+        )
     }
 
     #[rstest::rstest]
@@ -2868,19 +2621,7 @@ databaseChangeLog:
             CHANGELOG_WITH_A_TABLE_NAMED_OUTSIDE_ASCII,
         )
         .expect("write changelog");
-        std::fs::write(
-            repo.path().join("pg-migration-lint.toml"),
-            format!(
-                "[migrations]\n\
-                 paths = [\"ändringar/master.yaml\"]\n\
-                 strategy = \"liquibase\"\n\
-                 [liquibase]\n\
-                 strategy = \"bridge\"\n\
-                 bridge_jar_path = {:?}\n",
-                bridge_jar_path()
-            ),
-        )
-        .expect("write config");
+        common::write_bridge_config(repo.path(), "ändringar/master.yaml", BRIDGE_STRATEGY);
         repo
     }
 
@@ -2925,7 +2666,7 @@ databaseChangeLog:
     fn repo_with_a_formatted_sql_changelog_in_iso_8859_1(
         liquibase_config_line: &str,
     ) -> tempfile::TempDir {
-        let repo = repo_with_bridge_config(&[(
+        let repo = repo_with_changelog_files(&[(
             "master.yaml",
             "databaseChangeLog:\n  - include:\n      file: orders.sql\n      \
              relativeToChangelogFile: true\n",
@@ -2936,10 +2677,11 @@ databaseChangeLog:
               CREATE TABLE \"r\xe4ksm\xf6rg\xe5s\" (id bigint);\n",
         )
         .expect("write changelog");
-        let config = repo.path().join("pg-migration-lint.toml");
-        let mut config_text = std::fs::read_to_string(&config).expect("read config");
-        config_text.push_str(liquibase_config_line);
-        std::fs::write(config, config_text).expect("write config");
+        common::write_bridge_config(
+            repo.path(),
+            "changelog/master.yaml",
+            &format!("{BRIDGE_STRATEGY}{liquibase_config_line}"),
+        );
         repo
     }
 
@@ -3007,10 +2749,8 @@ databaseChangeLog:
     #[test]
     fn test_bridge_hotspot_without_the_options_of_the_linter_warns_on_stdout_about_its_locked_hsperfdata_file()
      {
-        let output = std::process::Command::new("java")
+        let output = bridge_jar_command()
             .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
-            .arg("-jar")
-            .arg(bridge_jar_path())
             .arg("--bridge-protocol")
             .output()
             .expect("failed to execute java");
@@ -3032,13 +2772,13 @@ databaseChangeLog:
     fn test_bridge_changelog_is_linted_when_the_hsperfdata_file_of_each_hotspot_jvm_is_locked() {
         let repo = copy_of_line_number_fixture_with_bridge_config();
 
-        let output = std::process::Command::new(lint_binary())
-            .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
-            .args(["--changed-files", "changelog/001-accounts.sql"])
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+        let output = common::output_of(
+            lint_command_for_a_text_report_in(
+                repo.path(),
+                &["--changed-files", "changelog/001-accounts.sql"],
+            )
+            .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked()),
+        );
 
         assert_eq!(
             reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
@@ -3058,16 +2798,16 @@ databaseChangeLog:
     {
         let repo = copy_of_line_number_fixture_with_bridge_config();
 
-        let output = std::process::Command::new(lint_binary())
+        let output = common::output_of(
+            lint_command_for_a_text_report_in(
+                repo.path(),
+                &["--changed-files", "changelog/001-accounts.sql"],
+            )
             .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
             .env_remove("JAVA_TOOL_OPTIONS")
             .env_remove("JDK_JAVA_OPTIONS")
-            .env("_JAVA_OPTIONS", "-XX:+UsePerfData")
-            .args(["--changed-files", "changelog/001-accounts.sql"])
-            .args(["--format", "text", "--fail-on", "none"])
-            .current_dir(repo.path())
-            .output()
-            .expect("failed to execute pg-migration-lint binary");
+            .env("_JAVA_OPTIONS", "-XX:+UsePerfData"),
+        );
 
         assert_eq!(
             reported_lines(&output, "PGM001", "changelog/001-accounts.sql"),
