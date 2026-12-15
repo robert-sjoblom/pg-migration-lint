@@ -225,7 +225,7 @@ Four levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical`
 5. Add a violation to fixture repo `tests/fixtures/repos/all-rules/` and a suppressed one to `tests/fixtures/repos/suppressed/`; `tests/baseline.rs` fails if any lint rule does not fire in either
 6. Add the rule's section to `SPEC.md`: behaviour only (Severity, Triggers, Does not fire when, Message). The heading title must equal `DESCRIPTION` and the Severity bullet must start with `DEFAULT_SEVERITY`; a test under `--features docgen` checks both.
 7. Update the hand-written rule count and family ranges: the count in `README.md` (twice), `docs/index.md` and the Rules heading above, and the family's range in `README.md`, `docs/rules.md.j2` and this file when the new ID extends it. `docs/rules.md` fills in its count from `{{ rule_count }}`.
-8. Run `cargo test --features docgen`, accept the `rules_md` snapshot along with the rule's own (`cargo insta accept`), then `make docs-sync` to regenerate `docs/rules.md`. Any later change to a rule's markdown needs the same pass.
+8. Run `cargo test --features docgen`, accept the `rules_md` snapshot along with the rule's own and the `--list-rules` snapshot of `tests/e2e.rs` (`cargo insta accept`), then `make docs-sync` to regenerate `docs/rules.md`. Any later change to a rule's markdown needs the same pass.
 
 ### Working with IR
 

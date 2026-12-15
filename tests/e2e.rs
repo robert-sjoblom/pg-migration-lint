@@ -2555,35 +2555,6 @@ fn test_version_flag() {
 }
 
 #[test]
-fn test_explain_known_rule() {
-    let output = run_lint(&["--explain", "PGM001"]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "--explain PGM001 should exit 0. stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("CONCURRENTLY"),
-        "--explain PGM001 should mention CONCURRENTLY. stdout: {}",
-        stdout
-    );
-    assert!(
-        stdout.contains("PGM001"),
-        "--explain PGM001 should mention PGM001. stdout: {}",
-        stdout
-    );
-    assert!(
-        stdout.contains("CRITICAL"),
-        "--explain PGM001 should show severity CRITICAL. stdout: {}",
-        stdout
-    );
-}
-
-#[test]
 fn explain_accepts_a_lower_case_rule_id() {
     let output = run_lint(&["--explain", "pgm001"]);
 
@@ -3077,64 +3048,6 @@ fn list_rules_with_a_config_that_names_a_removed_rule_warns_and_does_not_list_it
 }
 
 #[test]
-fn test_list_rules_all() {
-    let output = run_lint(&["--list-rules"]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "--list-rules should exit 0. stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for id in RuleId::lint_rules() {
-        assert!(
-            stdout.contains(id.as_str()),
-            "--list-rules should list every rule, missing {}. stdout: {}",
-            id,
-            stdout
-        );
-    }
-    assert!(stdout.contains("enabled"), "stdout: {}", stdout);
-    assert!(stdout.contains("disabled"), "stdout: {}", stdout);
-}
-
-#[test]
-fn test_list_rules_enabled_filter() {
-    let output = run_lint(&["--list-rules", "enabled"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    for id in RuleId::lint_rules() {
-        let present = stdout.contains(id.as_str());
-        assert_eq!(
-            present,
-            id.default_enabled(),
-            "--list-rules enabled: {} presence should match default_enabled(). stdout: {}",
-            id,
-            stdout
-        );
-    }
-}
-
-#[test]
-fn test_list_rules_disabled_filter() {
-    let output = run_lint(&["--list-rules", "disabled"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    for id in RuleId::lint_rules() {
-        let present = stdout.contains(id.as_str());
-        assert_eq!(
-            present,
-            !id.default_enabled(),
-            "--list-rules disabled: {} presence should match !default_enabled(). stdout: {}",
-            id,
-            stdout
-        );
-    }
-}
-
-#[test]
 fn test_list_rules_invalid_filter_exits_2() {
     let output = run_lint(&["--list-rules", "garbage"]);
 
@@ -3280,6 +3193,208 @@ fn test_list_rules_missing_config_file_exits_2() {
         "--list-rules --config <missing file> should exit 2, not silently fall back to \
          defaults. stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(args: &[&str]) -> String {
+    let output = run_lint(args);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{args:?} stderr: {stderr} stdout: {stdout}"
+    );
+    assert_eq!(stderr, "", "{args:?}");
+    stdout
+}
+
+fn assert_ends_with_exactly_one_newline(text: &str) {
+    assert!(
+        text.ends_with('\n') && !text.ends_with("\n\n"),
+        "ends with {:?}",
+        text.chars().rev().take(20).collect::<Vec<_>>()
+    );
+}
+
+fn documentation_file_of(rule: RuleId) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/rules/docs")
+        .join(format!("{}.md", rule.as_str().to_lowercase()));
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[rstest::rstest]
+#[case::a_rule_that_is_on_by_default(
+    "PGM001",
+    "Rule: PGM001\n\
+     Severity: CRITICAL\n\
+     Enabled by default: true\n\
+     Description: Missing CONCURRENTLY on CREATE INDEX\n\
+     \n",
+    include_str!("../src/rules/docs/pgm001.md")
+)]
+#[case::an_opt_in_rule(
+    "PGM401",
+    "Rule: PGM401\n\
+     Severity: MINOR\n\
+     Enabled by default: false\n\
+     Description: Missing IF EXISTS on DROP TABLE / DROP INDEX\n\
+     \n",
+    include_str!("../src/rules/docs/pgm401.md")
+)]
+fn explain_prints_the_four_header_lines_a_blank_line_and_the_documentation_file_of_the_rule(
+    #[case] rule: &str,
+    #[case] header: &str,
+    #[case] documentation: &str,
+) {
+    let stdout = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain", rule]);
+
+    assert_eq!(stdout, format!("{header}{documentation}"));
+}
+
+#[test]
+fn explain_of_every_rule_prints_its_own_id_severity_default_title_and_documentation_file() {
+    use pg_migration_lint::Rule as _;
+
+    for rule in RuleId::lint_rules() {
+        let stdout = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&[
+            "--explain",
+            rule.as_str(),
+        ]);
+
+        assert_eq!(
+            stdout,
+            format!(
+                "Rule: {}\nSeverity: {}\nEnabled by default: {}\nDescription: {}\n\n{}",
+                rule.as_str(),
+                rule.default_severity(),
+                rule.default_enabled(),
+                rule.description(),
+                documentation_file_of(rule)
+            )
+        );
+    }
+}
+
+#[test]
+fn explain_needs_no_config_file_and_does_not_read_the_one_named() {
+    let with_a_missing_config = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&[
+        "--explain",
+        "PGM001",
+        "--config",
+        "no-such-config.toml",
+    ]);
+
+    assert_eq!(
+        with_a_missing_config,
+        stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain", "PGM001"])
+    );
+}
+
+#[test]
+fn list_rules_prints_the_id_severity_state_and_title_of_every_rule_in_id_order() {
+    let stdout = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--list-rules"]);
+
+    let listed: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap_or_default())
+        .collect();
+    let every_rule: Vec<&str> = RuleId::lint_rules().map(|rule| rule.as_str()).collect();
+    assert_eq!(listed, every_rule);
+    assert!(listed.is_sorted(), "{listed:?}");
+    assert_ends_with_exactly_one_newline(&stdout);
+    insta::assert_snapshot!(stdout);
+}
+
+#[rstest::rstest]
+#[case::all("all", &["enabled", "disabled"])]
+#[case::enabled("enabled", &["enabled"])]
+#[case::disabled("disabled", &["disabled"])]
+fn list_rules_with_a_filter_prints_the_lines_of_the_whole_list_in_that_state(
+    #[case] filter: &str,
+    #[case] states: &[&str],
+) {
+    let whole_list = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--list-rules"]);
+    let lines_in_those_states: Vec<&str> = whole_list
+        .lines()
+        .filter(|line| {
+            let state = line.split_whitespace().nth(2).unwrap_or_default();
+            states.contains(&state)
+        })
+        .collect();
+
+    let filtered =
+        stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--list-rules", filter]);
+
+    assert_eq!(filtered.lines().collect::<Vec<_>>(), lines_in_those_states);
+    assert!(!lines_in_those_states.is_empty());
+}
+
+const CONFIG_SECTIONS_IN_REFERENCE_ORDER: [&str; 5] =
+    ["migrations", "liquibase", "output", "cli", "rules"];
+
+#[test]
+fn explain_config_without_a_section_prints_the_reference_of_every_section() {
+    let stdout = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain-config"]);
+
+    assert_ends_with_exactly_one_newline(&stdout);
+    insta::assert_snapshot!(stdout);
+}
+
+#[test]
+fn explain_config_all_prints_what_explain_config_without_a_section_prints() {
+    assert_eq!(
+        stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain-config", "all"]),
+        stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain-config"])
+    );
+}
+
+#[test]
+fn explain_config_of_each_section_prints_its_part_of_the_whole_reference() {
+    let references: Vec<String> = CONFIG_SECTIONS_IN_REFERENCE_ORDER
+        .iter()
+        .map(|section| {
+            let reference = stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&[
+                "--explain-config",
+                section,
+            ]);
+            assert!(
+                reference.starts_with(&format!("[{section}]\n")),
+                "{section}: {reference}"
+            );
+            assert_eq!(
+                reference.matches("\n[").count(),
+                0,
+                "{section}: {reference}"
+            );
+            assert_ends_with_exactly_one_newline(&reference);
+            reference
+        })
+        .collect();
+
+    assert_eq!(
+        references.join("\n"),
+        stdout_of_a_run_that_exits_0_and_writes_nothing_on_stderr(&["--explain-config"])
+    );
+}
+
+#[rstest::rstest]
+#[case::a_name_no_section_has("garbage")]
+#[case::an_empty_name("")]
+fn explain_config_of_an_unknown_section_exits_2_lists_the_sections_and_prints_no_reference(
+    #[case] section: &str,
+) {
+    let output = run_lint(&["--explain-config", section]);
+
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: Invalid configuration: unknown config section '{section}'. \
+             Valid sections: {}\n",
+            CONFIG_SECTIONS_IN_REFERENCE_ORDER.join(", ")
+        ),
     );
 }
 
