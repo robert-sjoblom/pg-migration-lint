@@ -18,6 +18,11 @@ env:
   # libclang pre-installed (ubuntu-latest, now 26.04, has no llvm-18).
   # Point bindgen at it so we can skip apt-get install libclang-dev.
   LIBCLANG_PATH: /usr/lib/llvm-18/lib
+  # The tests behind the bridge-tests feature, which need Java and the
+  # bridge JAR. The Test job fails unless this value selects exactly those
+  # tests in the test archive (scripts/ci/check-bridge-test-filter.sh). The
+  # check does not read the command line of the job that runs them.
+  BRIDGE_TESTS_FILTER: binary(=bridge) | binary(=real_world_liquibase) | ((kind(lib) | kind(bin)) & test(/(^|::)bridge::/))
 
 jobs:
   check:
@@ -131,6 +136,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      # scripts/ci/check-bridge-test-filter.sh lists this build with the
+      # same features; with others it would compile everything again.
       - name: Run tests
         run: cargo nextest run --profile ci --features docgen
 
@@ -144,6 +151,9 @@ jobs:
 
       - name: Archive test binaries for bridge tests
         run: cargo nextest archive --archive-file nextest-archive.tar.zst --features bridge-tests
+
+      - name: Check that the bridge test filter selects the tests behind bridge-tests
+        run: scripts/ci/check-bridge-test-filter.sh nextest-archive.tar.zst -E "$BRIDGE_TESTS_FILTER"
 
       - name: Upload test archive
         uses: actions/upload-artifact@v7
@@ -250,7 +260,7 @@ jobs:
       - name: Run Liquibase integration tests
         env:
           BRIDGE_JAR_PATH: ${{ github.workspace }}/bridge/target/liquibase-bridge.jar
-        run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap ${{ github.workspace }} -E 'test(bridge)'
+        run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap ${{ github.workspace }} -E "$BRIDGE_TESTS_FILTER"
 
   coverage:
     name: Coverage
