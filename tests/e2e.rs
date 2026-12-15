@@ -3572,6 +3572,102 @@ fn a_removed_rule_in_rules_enabled_is_accepted_with_a_warning() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+fn merged_rule_warnings(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains("was merged into"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_merged_rule_in_rules_disabled_is_accepted_with_a_warning_that_says_to_disable_its_successor() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"PGM303\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        merged_rule_warnings(&output),
+        [
+            "Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is \
+             ignored. To keep its findings off, disable PGM302. That turns off everything else \
+             PGM302 reports too."
+        ]
+    );
+    assert!(removed_rule_warnings(&output).is_empty());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_merged_rule_in_rules_enabled_is_accepted_with_a_warning_that_its_successor_is_on_by_default() {
+    let output = lint_orders_migrations(
+        "\n[rules]\nenabled = [\"pgm202\"]\n",
+        &[("V001__create_orders.sql", ORDERS_WITH_A_PRIMARY_KEY)],
+    );
+
+    assert_eq!(
+        merged_rule_warnings(&output),
+        [
+            "Warning: rule 'PGM202' in rules.enabled was merged into PGM201 in 3.0 and is \
+             ignored. PGM201 is on by default, so delete the entry."
+        ]
+    );
+    assert!(removed_rule_warnings(&output).is_empty());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_merged_rule_in_rules_disabled_leaves_its_findings_reported_under_its_successor() {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"PGM303\"]\n",
+        &[(
+            "V001__delete_orders.sql",
+            "DELETE FROM orders WHERE id < 100;\n",
+        )],
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PGM302"), "stdout: {stdout}");
+    assert_eq!(merged_rule_warnings(&output).len(), 1);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_merged_rule_in_rules_disabled_next_to_its_successor_is_told_to_delete_the_entry_and_the_findings_stay_off()
+ {
+    let output = lint_orders_migrations(
+        "\n[rules]\ndisabled = [\"PGM303\", \"pgm302\"]\n",
+        &[(
+            "V001__delete_orders.sql",
+            "DELETE FROM orders WHERE id < 100;\n",
+        )],
+    );
+
+    assert_eq!(
+        merged_rule_warnings(&output),
+        [
+            "Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is \
+             ignored. PGM302 is already disabled, so delete the entry."
+        ]
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("PGM302"), "stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn explain_of_a_merged_rule_exits_2_and_points_to_explain_of_its_successor() {
+    let output = run_lint(&["--explain", "PGM303"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: rule PGM303 was merged into PGM302 in 3.0. Run --explain PGM302\n"
+    );
+}
+
 #[test]
 fn a_removed_rule_in_lower_case_in_a_rules_list_gets_the_warning_with_the_canonical_id() {
     let output = lint_orders_migrations(

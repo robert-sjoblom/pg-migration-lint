@@ -93,8 +93,9 @@ PGM012, PGM023, PGM025, PGM027, PGM301, PGM507 and PGM901 are gone and nothing r
 You can leave a removed id where it is, but it does nothing:
 
 - In a suppression comment it's skipped without a warning, and the other ids in the comment still work. So `-- pgm-lint:suppress PGM303` suppresses nothing and the `DELETE` is reported under PGM302. Write the id from the "Use" column.
-- In `rules.disabled` or `rules.enabled` it's ignored and you get `Warning: rule 'PGM303' in rules.disabled was removed in 3.0 and is ignored` on stderr. If you had PGM202, PGM204 or PGM303 disabled, those findings come back under the new id.
-- `--explain PGM303` fails with `rule PGM303 was removed in 3.0`.
+- In `rules.disabled` or `rules.enabled` it's ignored and you get a warning on stderr. For a rule with no replacement that's `Warning: rule 'PGM301' in rules.disabled was removed in 3.0 and is ignored`.
+- For a merged rule the warning names the new id: `Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is ignored. To keep its findings off, disable PGM302. That turns off everything else PGM302 reports too.` If you had PGM202, PGM204 or PGM303 disabled, those findings come back under the new id until you do. PGM026 is the exception. Nothing comes back for it. Its finding is gone, and the PGM024 findings stay Critical when a transaction locks several parents with `DROP TABLE` or `CREATE TABLE ... PARTITION OF`, as they were in 2.x. If the new id is already in `rules.disabled`, the warning tells you to delete the old entry.
+- `--explain PGM301` fails with `rule PGM301 was removed in 3.0`. `--explain PGM303` fails with `rule PGM303 was merged into PGM302 in 3.0. Run --explain PGM302`.
 
 It goes the other way too. If you disable or suppress PGM201, PGM203 or PGM302, you also lose what PGM202, PGM204 and PGM303 used to report.
 

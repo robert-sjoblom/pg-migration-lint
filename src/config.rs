@@ -5,7 +5,9 @@
 use crate::input::TransactionMode;
 use crate::input::project_files::{ProjectFiles, RootError};
 use crate::output::ReportDirectory;
-use crate::rules::{Finding, Severity, WrittenRuleId};
+use crate::rules::{
+    Finding, RemovedRule, RulesList, Severity, SuccessorInRulesDisabled, WrittenRuleId,
+};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -526,16 +528,18 @@ pub struct RulesConfig {
 /// A removed rule that a `[rules]` list names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemovedRuleSetting {
-    /// The list that names the rule: `rules.disabled` or `rules.enabled`.
-    pub setting: &'static str,
+    /// The list that names the rule.
+    pub list: RulesList,
     /// The rule it names.
-    pub rule: &'static crate::rules::RemovedRule,
+    pub rule: &'static RemovedRule,
+    /// Whether `rules.disabled` lists the rule that `rule` was merged into.
+    pub successor: SuccessorInRulesDisabled,
 }
 
 impl RemovedRuleSetting {
     /// The warning that tells the user the setting names a removed rule.
     pub fn warning(&self) -> String {
-        self.rule.warning(self.setting)
+        self.rule.warning(self.list, self.successor)
     }
 }
 
@@ -550,9 +554,26 @@ struct WrittenRulesConfig {
 
 impl From<WrittenRulesConfig> for RulesConfig {
     fn from(written: WrittenRulesConfig) -> Self {
-        let mut removed = Vec::new();
-        let disabled = existing_rule_ids(written.disabled, "rules.disabled", &mut removed);
-        let enabled = existing_rule_ids(written.enabled, "rules.enabled", &mut removed);
+        let (disabled, removed_in_disabled) = existing_and_removed_rules(written.disabled);
+        let (enabled, removed_in_enabled) = existing_and_removed_rules(written.enabled);
+        let successor_of = |rule: &RemovedRule| match rule.merged_into() {
+            Some(successor) if disabled.contains(&successor) => SuccessorInRulesDisabled::Listed,
+            _ => SuccessorInRulesDisabled::NotListed,
+        };
+        let mention = |list, rule| RemovedRuleSetting {
+            list,
+            rule,
+            successor: successor_of(rule),
+        };
+        let removed = removed_in_disabled
+            .into_iter()
+            .map(|rule| mention(RulesList::Disabled, rule))
+            .chain(
+                removed_in_enabled
+                    .into_iter()
+                    .map(|rule| mention(RulesList::Enabled, rule)),
+            )
+            .collect();
         Self {
             disabled,
             enabled,
@@ -561,24 +582,22 @@ impl From<WrittenRulesConfig> for RulesConfig {
     }
 }
 
-fn existing_rule_ids(
+fn existing_and_removed_rules(
     written: Vec<WrittenRuleId>,
-    setting: &'static str,
-    removed: &mut Vec<RemovedRuleSetting>,
-) -> Vec<crate::rules::RuleId> {
+) -> (Vec<crate::rules::RuleId>, Vec<&'static RemovedRule>) {
     let mut existing = Vec::with_capacity(written.len());
+    let mut removed = Vec::new();
     for id in written {
         match id {
             WrittenRuleId::Existing(id) => existing.push(id),
             WrittenRuleId::Removed(rule) => {
-                let mention = RemovedRuleSetting { setting, rule };
-                if !removed.contains(&mention) {
-                    removed.push(mention);
+                if !removed.contains(&rule) {
+                    removed.push(rule);
                 }
             }
         }
     }
-    existing
+    (existing, removed)
 }
 
 impl RulesConfig {
@@ -2717,6 +2736,64 @@ mod tests {
             [
                 "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored",
                 "Warning: rule 'PGM023' in rules.enabled was removed in 3.0 and is ignored",
+            ]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::successor_after_the_merged_rule("disabled = [\"PGM303\", \"PGM302\"]")]
+    #[case::successor_before_the_merged_rule("disabled = [\"PGM302\", \"PGM303\"]")]
+    #[case::successor_in_lower_case("disabled = [\"PGM303\", \"pgm302\"]")]
+    #[case::successor_after_another_rule("disabled = [\"PGM101\", \"PGM303\", \"PGM302\"]")]
+    fn a_merged_rule_in_disabled_next_to_its_successor_is_told_to_delete_the_entry(
+        #[case] disabled: &str,
+    ) {
+        let config = parse_and_validate(&format!("[rules]\n{disabled}")).unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is \
+                 ignored. PGM302 is already disabled, so delete the entry."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merged_rule_in_enabled_whose_successor_is_disabled_keeps_the_rules_enabled_warning() {
+        let toml = "[rules]\nenabled = [\"PGM303\"]\ndisabled = [\"PGM302\"]";
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM303' in rules.enabled was merged into PGM302 in 3.0 and is \
+                 ignored. PGM302 is on by default, so delete the entry."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merged_rule_in_disabled_whose_successor_is_only_in_enabled_is_told_to_disable_it() {
+        let toml = "[rules]\ndisabled = [\"PGM303\"]\nenabled = [\"PGM302\"]";
+        let config = parse_and_validate(toml).unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is \
+                 ignored. To keep its findings off, disable PGM302. That turns off everything \
+                 else PGM302 reports too."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merged_rule_in_disabled_next_to_another_rule_is_told_to_disable_its_successor() {
+        let config = parse_and_validate("[rules]\ndisabled = [\"PGM101\", \"PGM303\"]").unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM303' in rules.disabled was merged into PGM302 in 3.0 and is \
+                 ignored. To keep its findings off, disable PGM302. That turns off everything \
+                 else PGM302 reports too."
             ]
         );
     }

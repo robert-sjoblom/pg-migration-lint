@@ -1728,7 +1728,7 @@ A migration that is not among the changed files gets no finding. A statement of 
 ## Removed rules
 {: #removed-rules}
 
-These ids are gone. You can leave one where it is. In a suppression comment it's skipped. In the config file it's ignored and you get a warning on stderr. [Upgrading to 3.0](upgrading-to-3#rule-ids) says what to change.
+These ids are gone. You can leave one where it is. In a suppression comment it's skipped. In the config file it's ignored and you get a warning on stderr. The warning names the rule under "Replaced by" when there is one. [Upgrading to 3.0](upgrading-to-3#rule-ids) says what to change.
 
 | Removed rule | Removed in | Replaced by |
 |--------------|------------|-------------|
