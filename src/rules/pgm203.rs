@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm203.md")]
 
-use crate::names::ResolvedName;
+use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity, existing_table_check};
@@ -20,24 +20,28 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     statements
         .iter()
-        .filter_map(|stmt| {
+        .enumerate()
+        .filter_map(|(index, stmt)| {
             let IrNode::TruncateTable(truncate) = &stmt.node else {
                 return None;
             };
-            if !ctx.is_existing_table(truncate.name.relation()) {
+            let table = ctx.table_before_unit(index, truncate.name.relation());
+            if !table.is_existing() {
                 return None;
             }
+            let table_name_before_unit =
+                table.key_before_unit().unwrap_or(truncate.name.relation());
             let finding = if truncate.cascade {
                 Finding::new(
                     rule.id(),
                     CASCADE_SEVERITY,
-                    cascade_message(&truncate.name, ctx),
+                    cascade_message(&truncate.name, table_name_before_unit, ctx),
                     ctx.file,
                     &stmt.span,
                 )
             } else {
                 rule.make_finding(plain_message(&truncate.name), ctx.file, &stmt.span)
-                    .with_dedup_key(truncate.name.relation().clone())
+                    .with_dedup_key(table_name_before_unit.clone())
             };
             Some(ctx.with_unseen_table_note(&truncate.name, finding))
         })
@@ -52,16 +56,22 @@ fn plain_message(table: &ResolvedName) -> String {
     )
 }
 
-fn cascade_message(table: &ResolvedName, ctx: &LintContext<'_>) -> String {
-    let table_name = table.display_name();
+fn cascade_message(
+    table_as_written: &ResolvedName,
+    table_name_before_unit: &RelationName,
+    ctx: &LintContext<'_>,
+) -> String {
+    let table_name = table_as_written.display_name();
     let truncated_with_it = format!(
         "TRUNCATE TABLE '{table_name}' CASCADE removes all rows from an existing table and \
          silently extends to all tables with foreign key references to '{table_name}', and \
          recursively to their dependents. This is irreversible and does not fire ON DELETE \
          triggers."
     );
-    let referencing =
-        existing_table_check::tables_with_foreign_key_to(ctx.catalog_before, table.relation());
+    let referencing = existing_table_check::tables_with_foreign_key_to(
+        ctx.catalog_before,
+        table_name_before_unit,
+    );
     if referencing.is_empty() {
         format!("{truncated_with_it} Verify the full cascade chain is intentionally truncated.")
     } else {
