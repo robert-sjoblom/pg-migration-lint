@@ -24,6 +24,9 @@ const PULL_REQUEST: &str = "/repos/o/r/pulls/7";
 const REVIEW_COMMENTS: &str = "/repos/o/r/pulls/7/comments";
 const ISSUE_COMMENTS: &str = "/repos/o/r/issues/7/comments";
 const REVIEWS: &str = "/repos/o/r/pulls/7/reviews";
+const REVIEW_COMMENT_100: &str = "/repos/o/r/pulls/comments/100";
+const ISSUE_COMMENT_200: &str = "/repos/o/r/issues/comments/200";
+const ISSUE_COMMENT_201: &str = "/repos/o/r/issues/comments/201";
 
 const CREATE_ORDERS: &str = "db/migrations/000001_create_orders.up.sql";
 const INDEX_ORDERS: &str = "db/migrations/000002_index_orders.up.sql";
@@ -495,6 +498,13 @@ impl ReviewRun {
 
     fn writes(&self) -> Vec<String> {
         self.routes_of(|request| request.method.as_str() != "GET")
+    }
+
+    fn times_sent(&self, http_method: &str, route: &str) -> usize {
+        self.routes_of(|request| {
+            request.method.as_str() == http_method && request.url.path() == route
+        })
+        .len()
     }
 
     fn bodies_posted_to(&self, route: &str) -> Vec<Value> {
@@ -1052,6 +1062,192 @@ async fn a_review_refused_for_having_no_body_is_posted_again_with_one_and_then_c
         run.last_stderr_line(),
         "github-review: PR #7 comments are up to date -- inline comments: 0 unchanged, 1 new, \
          0 updated, 0 removed; summary comment created"
+    );
+}
+
+#[rstest::rstest]
+#[case::the_review(REVIEWS)]
+#[case::the_summary_comment(ISSUE_COMMENTS)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_github_answers_with_a_server_error_or_429_is_sent_once(
+    #[case] route: &str,
+    #[values(500, 503, 429)] status: u16,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    api.refuses("POST", route, status, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("POST", route),
+        1,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+}
+
+#[rstest::rstest]
+#[case::the_files(FILES)]
+#[case::the_pull_request(PULL_REQUEST)]
+#[case::the_review_comments(REVIEW_COMMENTS)]
+#[case::the_issue_comments(ISSUE_COMMENTS)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_get_github_keeps_answering_with_a_server_error_or_429_is_sent_four_times(
+    #[case] route: &str,
+    #[values(500, 503, 429)] status: u16,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    api.refuses("GET", route, status, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("GET", route),
+        4,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+    run.assert_exit_code(2);
+}
+
+#[rstest::rstest]
+#[case::the_files(FILES)]
+#[case::the_pull_request(PULL_REQUEST)]
+#[case::the_review_comments(REVIEW_COMMENTS)]
+#[case::the_issue_comments(ISSUE_COMMENTS)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_get_github_answers_with_a_server_error_once_is_sent_again_and_the_run_ends_as_usual(
+    #[case] route: &str,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    api.refuses_once("GET", route, 500, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("GET", route),
+        2,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+    assert_eq!(
+        run.writes(),
+        [format!("POST {REVIEWS}"), format!("POST {ISSUE_COMMENTS}")]
+    );
+    assert_eq!(
+        run.last_stderr_line(),
+        "github-review: PR #7 comments are up to date -- inline comments: 0 unchanged, 1 new, \
+         0 updated, 0 removed; summary comment created"
+    );
+    run.assert_exit_code(1);
+    assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+}
+
+#[rstest::rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_sent_again_with_a_body_that_github_answers_with_a_server_error_or_429_is_not_sent_a_third_time(
+    #[values(500, 503, 429)] status: u16,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    api.refuses_once("POST", REVIEWS, 422, "Unprocessable Entity")
+        .await;
+    api.refuses("POST", REVIEWS, status, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent("POST", REVIEWS),
+        2,
+        "requests: {:?}",
+        run.requests_sent()
+    );
+}
+
+fn inline_comment_of_the_index_finding_as_a_warning() -> String {
+    inline_comment_of_the_index_finding(".").replace("**error**", "**warning**")
+}
+
+fn summary_comment_of_an_earlier_run() -> String {
+    "## pg-migration-lint\n\nfindings of an earlier run\n\n\
+     <!-- pg-migration-lint:summary scope=. -->"
+        .to_string()
+}
+
+#[rstest::rstest]
+#[case::editing_a_review_comment(
+    Checkout::with_an_index_created_without_concurrently(),
+    Some(inline_comment_of_the_index_finding_as_a_warning()),
+    0,
+    "PATCH",
+    REVIEW_COMMENT_100
+)]
+#[case::deleting_a_review_comment(
+    Checkout::with_an_index_created_concurrently(),
+    Some(inline_comment_of_the_index_finding(".")),
+    0,
+    "DELETE",
+    REVIEW_COMMENT_100
+)]
+#[case::editing_the_summary_comment(
+    Checkout::with_an_index_created_without_concurrently(),
+    None,
+    1,
+    "PATCH",
+    ISSUE_COMMENT_200
+)]
+#[case::deleting_the_summary_comment(
+    Checkout::with_an_index_created_concurrently(),
+    None,
+    1,
+    "DELETE",
+    ISSUE_COMMENT_200
+)]
+#[case::deleting_a_second_summary_comment(
+    Checkout::with_an_index_created_without_concurrently(),
+    None,
+    2,
+    "DELETE",
+    ISSUE_COMMENT_201
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_or_deletion_github_keeps_answering_with_a_server_error_or_429_is_sent_four_times(
+    #[case] checkout: Checkout,
+    #[case] review_comment_of_an_earlier_run: Option<String>,
+    #[case] summary_comments_of_earlier_runs: u64,
+    #[case] http_method: &str,
+    #[case] route: &str,
+    #[values(500, 503, 429)] status: u16,
+) {
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    if let Some(body) = review_comment_of_an_earlier_run {
+        let comment = review_comment(100, INDEX_ORDERS, 1, &body);
+        api.answers("GET", REVIEW_COMMENTS, 200, json!([comment]))
+            .await;
+    }
+    let summary_comments: Vec<Value> = (200..200 + summary_comments_of_earlier_runs)
+        .map(|id| issue_comment(id, &summary_comment_of_an_earlier_run()))
+        .collect();
+    api.answers("GET", ISSUE_COMMENTS, 200, json!(summary_comments))
+        .await;
+    api.refuses(http_method, route, status, "the message of the API")
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.times_sent(http_method, route),
+        4,
+        "requests: {:?}\nstderr: {}",
+        run.requests_sent(),
+        run.stderr
     );
 }
 

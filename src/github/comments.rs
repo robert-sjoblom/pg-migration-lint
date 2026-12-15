@@ -46,7 +46,7 @@ use pg_migration_lint::rules::DOCS_BASE_URL;
 use pg_migration_lint::{Finding, Rule as _, RuleId, stderr_line};
 
 use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
-use super::{github_path, single_line};
+use super::{ApiClients, github_path, single_line};
 
 mod reconcile;
 mod scope;
@@ -289,7 +289,7 @@ pub enum SummaryChange {
 /// updating or, on a clean run, deleting the summary comment fails. The
 /// error says what the run had written by then.
 pub async fn post_comments(
-    octocrab: &Octocrab,
+    api: &ApiClients,
     pr: PullRequestRef<'_>,
     commit_sha: &str,
     inline: &[InlineEntry],
@@ -297,14 +297,14 @@ pub async fn post_comments(
     severity_counts: SeverityCounts,
     rule_ids: &[RuleId],
 ) -> Result<PostedComments, PostingError> {
-    let existing = list_own_review_comments(octocrab, pr)
+    let existing = list_own_review_comments(api.resending(), pr)
         .await
         .map_err(|error| PostingError {
             written_before: PostedComments::default(),
             error,
         })?;
     let plan = reconcile::plan_inline_comments(&existing, inline, pr.scope);
-    let applied = apply_to_existing_comments(octocrab, pr, &plan).await;
+    let applied = apply_to_existing_comments(api.resending(), pr, &plan).await;
     let without_comment: Vec<&InlineEntry> = plan
         .post
         .iter()
@@ -322,7 +322,7 @@ pub async fn post_comments(
     };
 
     if inline.is_empty() && summary.is_empty() {
-        posted.summary = delete_summary_comments(octocrab, pr)
+        posted.summary = delete_summary_comments(api.resending(), pr)
             .await
             .map_err(|error| PostingError {
                 written_before: posted,
@@ -331,7 +331,7 @@ pub async fn post_comments(
         return Ok(posted);
     }
 
-    let inline_error = match post_inline_review(octocrab, pr, commit_sha, &without_comment).await {
+    let inline_error = match post_inline_review(api, pr, commit_sha, &without_comment).await {
         Ok(()) => None,
         Err(err) => {
             let rendered = format!("{err:#}");
@@ -347,7 +347,7 @@ pub async fn post_comments(
         unposted: &without_comment,
     });
     let body = summary_comment_body(summary, severity_counts, rule_ids, inline_failure, pr.scope);
-    let (summary_change, failed_duplicate_deletions) = upsert_summary_comment(octocrab, pr, &body)
+    let (summary_change, failed_duplicate_deletions) = upsert_summary_comment(api, pr, &body)
         .await
         .map_err(|error| PostingError {
             written_before: posted,
@@ -542,9 +542,10 @@ const REVIEW_BODY_WHEN_REQUIRED: &str = "pg-migration-lint findings";
 /// comments. GitHub's documentation says a `COMMENT` review requires a
 /// body, while the web interface submits reviews without one; when GitHub
 /// answers 422 the review is sent once more with
-/// [`REVIEW_BODY_WHEN_REQUIRED`].
+/// [`REVIEW_BODY_WHEN_REQUIRED`]. Neither of the two is sent again after
+/// any other error ([`ApiClients::sending_once`]).
 async fn post_inline_review(
-    octocrab: &Octocrab,
+    api: &ApiClients,
     pr: PullRequestRef<'_>,
     commit_sha: &str,
     new_findings: &[&InlineEntry],
@@ -576,11 +577,11 @@ async fn post_inline_review(
         pr.owner, pr.repo, pr.number
     );
     let without_body: Result<serde_json::Value, _> =
-        octocrab.post(&route, Some(&request_body)).await;
+        api.sending_once().post(&route, Some(&request_body)).await;
     let result = match without_body {
         Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 422 => {
             request_body["body"] = REVIEW_BODY_WHEN_REQUIRED.into();
-            octocrab.post(&route, Some(&request_body)).await
+            api.sending_once().post(&route, Some(&request_body)).await
         }
         other => other,
     };
@@ -594,12 +595,12 @@ async fn post_inline_review(
 /// again. Extra summary comments are deleted, and the second value counts
 /// the ones GitHub refused to delete, each with a warning on stderr.
 async fn upsert_summary_comment(
-    octocrab: &Octocrab,
+    api: &ApiClients,
     pr: PullRequestRef<'_>,
     body: &str,
 ) -> anyhow::Result<(SummaryChange, usize)> {
     let create = || async {
-        octocrab
+        api.sending_once()
             .issues(pr.owner, pr.repo)
             .create_comment(pr.number, body)
             .await
@@ -607,6 +608,7 @@ async fn upsert_summary_comment(
             .map(|_| SummaryChange::Created)
     };
 
+    let octocrab = api.resending();
     let mut existing = find_summary_comments(octocrab, pr).await?.into_iter();
     let Some(first) = existing.next() else {
         return Ok((create().await?, 0));
