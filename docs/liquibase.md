@@ -117,7 +117,7 @@ The path of a `sqlFile` change, and of a `createProcedure` or `createView` writt
   [bridge] Error processing changelog: db/changelog/master.yaml: the path 'classpath:db/changelog/001.sql' was not found: the bridge does not resolve the classpath: prefix. Write the path without the prefix, 'db/changelog/001.sql', which Liquibase resolves the same way at run time. If the path is relative to a resource root that is not the directory of the master changelog, name that root in [liquibase] search_paths
   ```
 
-  For a path marked `relativeToChangelogFile` the error ends at `at run time`, without the sentence about `search_paths`.
+  For a path marked `relativeToChangelogFile` the error ends at `at run time`, without the sentence about `search_paths`. One exception: an `include` marked `relativeToChangelogFile` and written with `classpath*:`, in a changelog that lies directly in a resource root, keeps the sentence.
 
   A `<property file="...">` path gets the same error. A `<property file="...">` path that's marked `relativeToChangelogFile` doesn't. It fails with Liquibase's own message.
 - A `sqlFile` path written with the prefix, or the `path` of a `createProcedure` or `createView`, isn't found either. The change is skipped with a warning that says the same. Its SQL isn't linted (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
@@ -263,7 +263,7 @@ A `java` on `PATH` that is a wrapper script and starts the JVM without `exec` is
 
 ## What the bridge prints
 
-The linter shows what the bridge prints on stderr. After a run that succeeded, it shows that as lines of its own stderr. After a run that failed, it shows it inside its error. Every such line starts with `[bridge] `:
+The linter shows what the bridge prints on stderr. After a run that succeeded, it shows that as lines of its own stderr. After a run that failed, it shows it inside its error. The short run that asks the JAR for its protocol comes first. What it prints is shown only when it fails. Every such line starts with `[bridge] `, and a blank one is `[bridge]` alone:
 
 ```text
 [bridge] Warning: Skipped change 'loadData' of changeset 'create-and-load-countries' (db/changelog/001-countries.xml): the bridge does not read the file data/countries.csv, so the SQL of the change is not known
@@ -276,7 +276,6 @@ Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR 
 [bridge] liquibase.exception.ChangeLogParseException: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
 [bridge] More locations can be added with the 'searchPath' parameter.
 [bridge] 	at liquibase.parser.core.xml.AbstractChangeLogParser.parse(AbstractChangeLogParser.java:25)
-[bridge] 	at com.pgmigrationlint.LiquibaseBridge.entriesOf(LiquibaseBridge.java:680)
 ```
 
 That's the start of what a run prints for a master changelog that includes a file which doesn't exist. The rest of the Java stack trace follows, about 30 more lines, each marked the same way. When the linter has a hint of its own for the failure, such as `Hint: ${NAME} was not filled in ...`, the hint follows the marked lines without the mark.
@@ -298,7 +297,7 @@ A formatted SQL changelog can't name its encoding. If yours aren't UTF-8, set Li
 File names are the one limit. On Linux the JVM takes the encoding of file names from the locale, and nothing else can set it. Under a locale that isn't UTF-8, a changelog, a search path, an included file or a SQL file whose name holds a character outside ASCII can't be opened or can't be reported under its name. The bridge refuses the changelog (exit 2) with the reason:
 
 ```text
-Error processing changelog: refused to read 'tabeller/smörgås.xml': its name holds characters outside ASCII, and this JVM encodes file names as ANSI_X3.4-1968, not UTF-8, which the locale it runs under decides (LC_ALL, LC_CTYPE, LANG): run it under a UTF-8 locale, such as LC_ALL=C.UTF-8
+[bridge] Error processing changelog: refused to read 'tabeller/smörgås.xml': its name holds characters outside ASCII, and this JVM encodes file names as ANSI_X3.4-1968, not UTF-8, which the locale it runs under decides (LC_ALL, LC_CTYPE, LANG): run it under a UTF-8 locale, such as LC_ALL=C.UTF-8
 ```
 
 A path given on the command line or found in a directory isn't quoted, because the JVM doesn't have it as it's written. The message says which it is:
@@ -306,7 +305,7 @@ A path given on the command line or found in a directory isn't quoted, because t
 - `refused to read files: the --changelog argument holds characters outside ASCII that this JVM could not decode, and ...`
 - `refused to read 'alla': the name of a file under it holds characters outside ASCII, and ...`
 
-The encoding in the message is the JVM's name for that of the locale (`ANSI_X3.4-1968` is ASCII). A file in an `includeAll` directory that Liquibase wouldn't read as a changelog, such as a `LÄSMIG.md`, fails nothing.
+The encoding in the message is the JVM's name for that of the locale (`ANSI_X3.4-1968` is ASCII). A file in an `includeAll` directory that Liquibase wouldn't read as a changelog, such as a `LÄSMIG.md`, fails nothing. A directory that holds only such files is refused, with the message for a name found in a directory.
 
 This also fails a run that used to pass. Under a locale that isn't UTF-8, a `sqlFile`, `createProcedure` or `createView` path outside ASCII was skipped with a warning. It's now refused.
 
@@ -332,12 +331,12 @@ This is what the bridge refuses:
 - **Preconditions** (`sqlCheck`, `customPrecondition` and the others) are read and never evaluated. Every changeset is linted, whatever its preconditions say.
 - **`includeAll`** that names a class:
   - With a `resourceComparator` the files are read in Liquibase's standard order. The class isn't loaded, and the bridge prints `Warning: the bridge does not load the class '<class>' that an includeAll names as its resourceComparator; the files are read in Liquibase's standard order`.
-  - With a `filter` (or `resourceFilter`) the run fails, because the bridge can't apply the filter: `Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
+  - With a `filter` (or `resourceFilter`) the run fails, because the bridge can't apply the filter: `[bridge] Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
   - In an XML changelog both messages name the class as the file writes it, a `${...}` not filled in.
 - **A value of the form `text!{some.Class}`** anywhere in an XML, YAML or JSON changelog fails the run. Liquibase would construct an object of that class from such a value. The form belongs to its snapshot files, and a changelog has no use for it. The error names the file and the value:
 
   ```text
-  Error processing changelog: db/changelog/004-cache.xml: the value 'orders!{some.Class}' has the form 'text!{class}', from which Liquibase constructs an object of that class; the bridge does not read a changelog that holds one. If the value is data, write its change as a sql change of two or more lines, or in a formatted SQL changelog
+  [bridge] Error processing changelog: db/changelog/004-cache.xml: the value 'orders!{some.Class}' has the form 'text!{class}', from which Liquibase constructs an object of that class; the bridge does not read a changelog that holds one. If the value is data, write its change as a sql change of two or more lines, or in a formatted SQL changelog
   ```
 
   The value is judged as Liquibase would read it, with its `${...}` properties filled in.
@@ -349,7 +348,8 @@ This is what the bridge refuses:
   - the `text!{some.Class}` value
   - the `includeAll` `filter`
   - a path written with a `classpath:` prefix that wasn't found (see [Where includes are resolved from](#where-includes-are-resolved-from))
-  - a file outside the project (see [Which files a changelog can read](#which-files-a-changelog-can-read))
+  - a file the bridge may not read (see [Which files a changelog can read](#which-files-a-changelog-can-read))
+  - a file name the JVM can't encode (see [Encoding and locale](#encoding-and-locale))
 - XML is parsed with Liquibase's `secureParsing` on. `LIQUIBASE_SECURE_PARSING`, or the system property, doesn't turn it off for the bridge.
 
 The linter doesn't know what a skipped change does to the database. A table that a `customChange` creates is one the linter hasn't seen created.
@@ -455,7 +455,7 @@ A config file kept in a directory above the checkout is the opposite case. That 
 
 A configured path adds nothing to the list when it's written as a path inside the working directory. The same goes for one written inside a config file's directory that is on the list. When a symbolic link in the repository takes such a path somewhere else, the files behind the link are refused. The link is content of the repository. It isn't configuration.
 
-A configured path that is written outside them must be a path without symbolic links of the repository. With the working directory `repo/svc`, `../shared` is `repo/shared`. A pull request can replace that with a link to any directory, so a link in such a path is a configuration error (exit 2). The error names the path and the link:
+A configured path that is written outside them must be a path without symbolic links of the repository. With the working directory `repo/svc`, `../shared` is `repo/shared`. A pull request can replace that with a link to any directory, so a link in such a path is a configuration error (exit 2). A link that leads nowhere isn't reported this way. The path adds no directory to the list, and the run fails because the path doesn't exist. The error names the path and the link:
 
 ```text
 Error: Configuration error: configured path '../shared' passes the symbolic link '/work/repo/shared', which leads to /work/repo/.git. A configured path outside the working directory may pass a symbolic link only on the way to the working directory: the link is in a directory that holds it, leads to another that holds it, and does not lie in the directory it leads to. Write the path without the link, or name the config file by its real path, or run pg-migration-lint from a directory that holds every configured path
@@ -467,7 +467,7 @@ Such a path may pass only one kind of link. It's a link of the system above the 
 - the directory the link leads to holds the working directory
 - the link doesn't lie in the directory it leads to (`repo/shared -> ..` does)
 
-The directory of a config file kept elsewhere gives a link no pass. Such a path that leads into a `.git` directory or under `/proc`, `/sys` or `/dev` is a configuration error as well. `--validate-config` reports both errors.
+The directory of a config file kept elsewhere gives a link no pass. A configured path written outside them that leads into a `.git` directory or under `/proc`, `/sys` or `/dev` is a configuration error as well. `--validate-config` reports both errors. A path written inside them isn't checked there, and `--validate-config` accepts it. Its files are refused when the run reads them.
 
 This refuses two honest layouts. Each has a remedy:
 
@@ -488,13 +488,13 @@ These are allowed:
 - an absolute path into the project where Liquibase takes one (a `<property file>` with `relativeToChangelogFile`)
 - a symbolic link to a file or directory of the project
 
-A refused file fails loudly. The error is one line. It names the path as the changelog or the directory wrote it, and it gives the reason:
+A refused file fails loudly, with the three exceptions the [Security Model](security#what-linting-does) lists. The error is one line. It names the path as the changelog or the directory wrote it, and it gives the reason:
 
 ```text
-Error processing changelog: refused to read '../../outside/secret.properties': it is /srv/outside/secret.properties, which is outside the project: a file is read only under the working directory, the directory of the config file when it holds the working directory, migrations.paths and liquibase.search_paths
+[bridge] Error processing changelog: refused to read '../../outside/secret.properties': it is /srv/outside/secret.properties, which is outside the project: a file is read only under the working directory, the directory of the config file when it holds the working directory, migrations.paths and liquibase.search_paths
 ```
 
-The other reasons are `which is inside a .git directory`, `which is under /proc` (or `/sys`, `/dev`), `it is not a regular file`, `it is a symbolic link that leads to no file`, `it is larger than 64 MiB` and `it was replaced by another file while it was being opened`. The path in the message is the resolved one, so the message tells where a link leads.
+The other reasons are `which is inside a .git directory`, `which is under /proc` (or `/sys`, `/dev`), `it is not a regular file`, `it is a symbolic link that leads to no file`, `it is larger than 64 MiB` and `it was replaced by another file while it was being opened`. The path in the message is the resolved one, so the message tells where a link leads. A file name the JVM can't encode is refused too, see [Encoding and locale](#encoding-and-locale).
 
 - **A file a changelog includes, a properties file, a file an `includeAll` finds, the SQL file of a `sqlFile`, `createProcedure` or `createView`.** The bridge refuses the changelog and the run ends with exit 2. An `includeAll` passes over a `.git` directory without a word. A directory it would enter through a symbolic link that leaves the project fails the run.
 - **A plain SQL migration file** (a symbolic link among the files of `migrations.paths`). The run ends with exit 2. A migration that is silently left out would change what every later file is linted against. This includes a symbolic link named `*.sql` that leads to no file, which earlier releases passed over. A `migrations.paths` directory that is itself a link out of the project is refused as a directory, and the files in it aren't listed.
@@ -505,7 +505,7 @@ What this doesn't cover:
 - **A secret inside the project.** A file under the directories above is readable as a changelog, a properties file or the SQL file of a `sqlFile`, `createProcedure` or `createView` change, whatever it holds. A file read as SQL is parsed, and words of a statement that fails to parse can appear in the finding. Keep the credentials of the lint job out of the checkout.
 
   The token of `actions/checkout` isn't readable by default. Up to v5 the action keeps it in `.git/config`, which is refused. From v6 on it keeps it in a file under `$RUNNER_TEMP`, which is outside the project unless a configured path names that directory. `persist-credentials: false` keeps it nowhere.
-- **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that doesn't by the error it gets, anywhere on the machine. A refusal names the resolved path of the file it refuses. The `path` of a `sqlFile`, `createProcedure` or `createView` is one more way to ask. A file that exists outside the project is refused, and one that doesn't exist is a skipped change.
+- **Whether a path exists, and where a link leads.** A changelog can tell a file that exists from one that doesn't by the error it gets, anywhere on the machine. A refusal names the resolved path of the file it refuses. The `path` of a `sqlFile`, `createProcedure` or `createView` is one more way to ask. A `..` path to a file that exists outside the project is refused, and one to a file that doesn't exist is a skipped change.
 - **A hard link.** A hard link to a file outside the project is a file of the project and is read. Git doesn't store hard links, so a pull request can't bring one. A step of the job that creates one can.
 - **A link that moves a configured directory inside the repository.** Say the working directory is two or more levels below the repository root (`repo/a/b`) and the config file names a directory outside it (`../../shared`). A pull request can then make that directory a link to a directory that holds the working directory (`repo/shared -> a`). That link passes the test the same way a link of the system above the repository does. The files of `repo/a` become readable. Such a link lies in the checkout and leads further down toward the working directory, so what becomes readable is always files of the same checkout, and `.git` stays refused. Running from the repository root, or keeping the config file there, closes this.
 - **A file that is swapped while it's read.** The linter checks the file it has opened, not only its name. The bridge checks the name again after opening, which leaves a short window. A pull request can't change files during the run unless the job runs its code. Neither asks a file for more than the limit and one byte, whatever the file's size says.
@@ -540,7 +540,7 @@ In YAML and JSON a change that isn't written under `changes:` is on the line of 
 
 A plain SQL file that a changelog includes, one without a `--changeset` line, is reported on its own lines too. So is the file of a `sqlFile` change (see [SQL in a file of its own](#sql-in-a-file-of-its-own)).
 
-A changeset the bridge can't find in its file has every finding on line 1 of the file, never on a line counted from the changeset. The bridge prints `Warning: N changeset(s) of formatted SQL, YAML or JSON changelogs were not found in their files` on stderr.
+A formatted SQL, YAML or JSON changeset the bridge can't find in its file has every finding on line 1 of the file, never on a line counted from the changeset. The bridge prints `Warning: N changeset(s) of formatted SQL, YAML or JSON changelogs were not found in their files` on stderr. An XML changeset whose line it can't find has its first statement on line 1 of the file, and each statement after it one line further down.
 
 - A `logicalFilePath` doesn't cause that. The bridge looks in the file the changeset is written in.
 - A YAML or JSON `id` that YAML reads as a number, a boolean or a date (`002`, `1.10`, `yes`, `2024-01-15`) is found. The bridge compares it the way Liquibase reports it. It takes a changeset by its place in the file when the file holds as many changesets as Liquibase reports for it.
@@ -562,7 +562,7 @@ Before v3.0.0 the bridge skipped these changes ([#623](https://github.com/robert
 
 A changeset is linted as a whole. Say a changed SQL file is run by a changeset that also has changes written in the changelog, or runs other SQL files. Those parts are linted too and their findings are reported, though their file isn't among the changed files.
 
-A changeset is one transaction, and its parts can't be judged apart. A `CREATE INDEX` in the SQL file on a table that a `createTable` of the same changeset creates is an index on a new table, and PGM001 doesn't report it. The other changesets of the changelog aren't linted because of a changed SQL file.
+A changeset is one transaction unless it has `runInTransaction="false"`, and its parts can't be judged apart. A `CREATE INDEX` in the SQL file on a table that a `createTable` of the same changeset creates is an index on a new table, and PGM001 doesn't report it. The other changesets of the changelog aren't linted because of a changed SQL file.
 
 **Rules that look at a whole file** treat the SQL file as part of the changelog that runs it. PGM501 doesn't report a foreign key when a later change or changeset of the same changelog indexes its columns, whether the key and the index are written in the changelog, in one SQL file or in two. An index created by another changelog later doesn't count, as with any changelog.
 
