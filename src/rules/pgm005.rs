@@ -20,7 +20,7 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    alter_table_check::check_alter_actions(
+    alter_table_check::check_alter_actions_by_name_before_unit(
         statements,
         ctx,
         TableScope::ExcludeCreatedInChange,

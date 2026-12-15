@@ -7,6 +7,7 @@ pub mod types;
 
 pub mod builder;
 
+pub use replay::TablesBeforeUnit;
 pub use types::{
     Catalog, ColumnState, ConstraintState, Constraints, IndexState, PartitionByInfo, RenameClash,
     TableState,

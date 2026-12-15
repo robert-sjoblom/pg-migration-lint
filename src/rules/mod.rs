@@ -7,7 +7,7 @@ use crate::parser::ir::{IrNode, Located, SourceSpan};
 pub use crate::rules::finding::{
     Finding, FindingLocation, dedup_findings, group_repeated_findings,
 };
-pub use crate::rules::lint_context::{LintContext, RestOfFile};
+pub use crate::rules::lint_context::{LintContext, RestOfFile, TableBeforeUnit};
 pub use crate::rules::removed::{RemovedRule, RulesList, SuccessorInRulesDisabled};
 pub use crate::rules::rule_id::RuleId;
 pub use crate::rules::severity::Severity;
@@ -36,6 +36,8 @@ mod listing;
 mod listing_tests;
 mod partition_parent_lock;
 mod removed;
+#[cfg(test)]
+mod renamed_table_tests;
 mod reserved_keywords;
 #[cfg(test)]
 mod reserved_keywords_tests;

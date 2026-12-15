@@ -11,8 +11,13 @@ use crate::input::MigrationUnit;
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::*;
 use statement_names::{alter_table_constraint_names, create_table_constraint_names};
+use std::collections::HashSet;
+pub(crate) use tables_before_unit::NamedTable;
+pub use tables_before_unit::TablesBeforeUnit;
+use tables_before_unit::{TableNameJournal, names_statement_can_change};
 
 mod statement_names;
+mod tables_before_unit;
 #[cfg(test)]
 mod tests;
 
@@ -47,6 +52,107 @@ pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
             crate::stderr_line!("Warning: {warning}");
         }
     }
+}
+
+/// [`apply_statements`], which also says which table each name means before
+/// each statement, for the names a table rename of the unit takes or gives
+/// ([`TablesBeforeUnit`]). `created_before_unit` holds the tables the changed
+/// units before this one created.
+///
+/// The catalog is compared before and after each statement that can change
+/// which names have a table, so what is recorded is what replay did. A unit
+/// without an `ALTER TABLE ... RENAME TO` is replayed as [`apply_statements`]
+/// replays it, and nothing is compared. So is a unit that rolls something back
+/// ([`rolls_something_back`]).
+pub(crate) fn apply_statements_tracing(
+    catalog: &mut Catalog,
+    unit: &MigrationUnit,
+    created_before_unit: &HashSet<RelationName>,
+) -> TablesBeforeUnit {
+    let renames_a_table = unit
+        .statements
+        .iter()
+        .any(|located| matches!(located.node, IrNode::RenameTable { .. }));
+    // Replay applies a rename that a ROLLBACK undoes (#371), so what it does
+    // in a unit that rolls something back is no evidence of which table a
+    // name means.
+    if !renames_a_table || rolls_something_back(&unit.statements) {
+        apply_statements(catalog, unit);
+        return TablesBeforeUnit::unchanged();
+    }
+    let mut journal = TableNameJournal::new(created_before_unit);
+    for (index, located) in unit.statements.iter().enumerate() {
+        let names = names_statement_can_change(catalog, &located.node);
+        journal.note_state_before(&names);
+        if let Some(warning) = apply_node(catalog, &located.node) {
+            crate::stderr_line!("Warning: {warning}");
+        }
+        journal.record_statement(catalog, index, &located.node, &names);
+    }
+    journal.finish()
+}
+
+/// True when one of `statements` rolls work back: `ROLLBACK` or `ABORT`,
+/// `ROLLBACK TO SAVEPOINT` or `ROLLBACK PREPARED`. The last two have no IR
+/// node of their own, so a statement the IR ignores, or one that failed to
+/// parse, counts when its text starts with the keyword `ROLLBACK`. It errs
+/// towards true: a unit taken to roll back is only judged without
+/// [`TablesBeforeUnit`].
+fn rolls_something_back(statements: &[Located<IrNode>]) -> bool {
+    statements.iter().any(|located| match &located.node {
+        IrNode::TransactionControl(control) => *control == TransactionControl::Rollback,
+        IrNode::Ignored { raw_sql } | IrNode::Unparseable { raw_sql, .. } => {
+            starts_with_keyword_rollback(raw_sql)
+        }
+        _ => false,
+    })
+}
+
+/// True when the first word of `sql`, after whitespace and comments, is
+/// `ROLLBACK` in any letter case.
+fn starts_with_keyword_rollback(sql: &str) -> bool {
+    const KEYWORD: &str = "rollback";
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after_dashes) = rest.strip_prefix("--") {
+            rest = after_dashes.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(in_comment) = rest.strip_prefix("/*") {
+            rest = after_block_comment(in_comment);
+        } else {
+            break;
+        }
+    }
+    let first_word_ends = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    rest[..first_word_ends].eq_ignore_ascii_case(KEYWORD)
+}
+
+/// What follows the block comment `in_comment` is inside of, just past its
+/// `/*`. Block comments nest in PostgreSQL. Empty for a comment that never
+/// ends. One pass over the text, however deep the nesting.
+fn after_block_comment(in_comment: &str) -> &str {
+    let bytes = in_comment.as_bytes();
+    let mut depth = 1usize;
+    let mut at = 0;
+    while let (Some(first), Some(second)) = (bytes.get(at), bytes.get(at + 1)) {
+        match (first, second) {
+            (b'/', b'*') => {
+                depth += 1;
+                at += 2;
+            }
+            (b'*', b'/') => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    return in_comment.get(at..).unwrap_or_default();
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    ""
 }
 
 /// End the session a unit ran in: its temporary tables go, with their

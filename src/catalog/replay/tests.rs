@@ -3714,6 +3714,7 @@ mod rename_constraint;
 mod rename_index;
 mod rename_onto_taken_name;
 mod schema_scoped_indexes;
+mod tables_before_unit;
 mod temporary_tables;
 mod using_index_of_another_table;
 

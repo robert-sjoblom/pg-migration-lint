@@ -1082,13 +1082,13 @@ mod tests {
     }
 
     #[test]
-    fn a_table_renamed_earlier_in_the_file_is_not_an_existing_table_under_its_new_name() {
+    fn a_table_renamed_earlier_in_the_file_is_the_existing_table_under_its_new_name() {
         assert_eq!(
             type_changes_reported_on_orders(
                 "ALTER TABLE orders RENAME TO purchases;
                  ALTER TABLE purchases ALTER COLUMN id TYPE int;"
             ),
-            []
+            [type_change(Severity::Critical, "'id': int8 \u{2192} int4")]
         );
     }
 

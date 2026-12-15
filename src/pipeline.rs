@@ -112,9 +112,12 @@ impl LintPipeline {
     ///
     /// A name the unit renames a table created in the change to is added to
     /// `tables_created_in_change` after the unit's rules have run. Later
-    /// units see the new table under it. The unit's own rules do not: its
-    /// statements before the rename mean the table that had the name until
-    /// then, and a rule has one answer per name for the whole unit.
+    /// units see the new table under it. The unit's own rules do not find it
+    /// in the set: its statements before the rename mean the table that had
+    /// the name until then. A rule that asks
+    /// [`LintContext::table_before_unit`] gets the answer for each statement
+    /// from what the replay of the unit recorded
+    /// ([`replay::apply_statements_tracing`]).
     ///
     /// `later_units` are the units that follow `unit` in the history, changed
     /// or not: every unit of the history after it, the same history on each
@@ -156,7 +159,13 @@ impl LintPipeline {
             .catalog_before_next_unit
             .take()
             .unwrap_or_else(|| self.catalog.clone());
-        replay::apply_statements(&mut self.catalog, unit);
+        let tables_before_unit = replay::apply_statements_tracing(
+            &mut self.catalog,
+            unit,
+            &self.tables_created_in_change,
+        );
+        #[cfg(test)]
+        tables_before_unit.assert_agrees_with_replay(&catalog_before, &unit.statements);
         self.tables_created_in_change
             .extend(tables_created_by(unit, &catalog_before).cloned());
 
@@ -164,6 +173,7 @@ impl LintPipeline {
             catalog_before: &catalog_before,
             catalog_after: &self.catalog,
             tables_created_in_change: &self.tables_created_in_change,
+            tables_before_unit,
             named_like_temporary_tables_of_unit: names_shared_with_temporary_tables_of(unit),
             transaction_mode: unit.transaction_mode,
             file: &unit.source_file,
