@@ -43,7 +43,9 @@ mod tests {
 
     fn bridge_jar_command() -> Command {
         let mut command = Command::new("java");
-        command.arg("-jar").arg(common::bridge_jar_path());
+        common::in_the_environment_of_the_tests(&mut command)
+            .arg("-jar")
+            .arg(common::bridge_jar_path());
         command
     }
 
@@ -133,6 +135,14 @@ mod tests {
                 .unwrap();
             filename.to_string()
         })
+    }
+
+    /// Runs `assertions` on the snapshots of the repository the tests run
+    /// in: insta looks for them in the one the test binary was built in.
+    fn with_the_snapshots_of_the_repository(assertions: impl FnOnce()) {
+        let mut settings = insta::Settings::clone_current();
+        settings.set_snapshot_path(common::repository_root().join("tests/snapshots"));
+        settings.bind(assertions);
     }
 
     fn sort_findings(findings: &mut [Finding]) {
@@ -360,8 +370,10 @@ mod tests {
         let mut findings = lint_via_bridge(&[]);
         sort_findings(&mut findings);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -370,8 +382,10 @@ mod tests {
         let mut findings = lint_via_bridge(&["004-create-indexes.xml"]);
         sort_findings(&mut findings);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -380,8 +394,10 @@ mod tests {
         let mut findings = lint_via_bridge(&["005-add-fk.xml"]);
         sort_findings(&mut findings);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -390,8 +406,10 @@ mod tests {
         let mut findings = lint_via_bridge(&["006-table-no-pk.xml"]);
         sort_findings(&mut findings);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -400,8 +418,10 @@ mod tests {
         let mut findings = lint_via_bridge(&["008-add-not-null.xml"]);
         sort_findings(&mut findings);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -441,8 +461,10 @@ mod tests {
         );
         assert_eq!(pgm203_bridge[0].severity, Severity::Major);
 
-        insta::assert_yaml_snapshot!(findings, {
-            "[].file" => file_name_in_place_of_the_path()
+        with_the_snapshots_of_the_repository(|| {
+            insta::assert_yaml_snapshot!(findings, {
+                "[].file" => file_name_in_place_of_the_path()
+            });
         });
     }
 
@@ -451,7 +473,7 @@ mod tests {
         let mut findings = lint_fixture_changelog("liquibase-multi-schema", &[]);
         sort_findings(&mut findings);
         let findings = common::normalize_findings(findings, "liquibase-multi-schema");
-        insta::assert_yaml_snapshot!(findings);
+        with_the_snapshots_of_the_repository(|| insta::assert_yaml_snapshot!(findings));
     }
 
     // --- Fresh repo tests (all changesets changed, no prior history) ---
@@ -1684,6 +1706,7 @@ databaseChangeLog:
     fn test_bridge_does_not_run_the_command_of_an_execute_command_change() {
         let repo = repo_with_bridge_config(&[("master.yaml", "databaseChangeLog: []\n")]);
         let marker = repo.path().join("command-ran");
+        let shell_command_that_creates_the_marker = format!(": > '{}'", marker.display());
         std::fs::write(
             repo.path().join("changelog/master.yaml"),
             format!(
@@ -1699,10 +1722,12 @@ databaseChangeLog:
                   name: id
                   type: bigint
         - executeCommand:
-            executable: touch
+            executable: /bin/sh
             args:
               - arg:
-                  value: {marker:?}
+                  value: \"-c\"
+              - arg:
+                  value: {shell_command_that_creates_the_marker:?}
 "
             ),
         )
@@ -2104,9 +2129,6 @@ databaseChangeLog:
         }
 
         let output = bridge_jar_command()
-            .env_remove("JAVA_TOOL_OPTIONS")
-            .env_remove("JDK_JAVA_OPTIONS")
-            .env_remove("_JAVA_OPTIONS")
             .arg("--bridge-protocol")
             .current_dir(directory.path())
             .output()
@@ -2139,9 +2161,6 @@ databaseChangeLog:
                 repo.path(),
                 &["--changed-files", "changelog/master.xml"],
             )
-            .env_remove("JAVA_TOOL_OPTIONS")
-            .env_remove("JDK_JAVA_OPTIONS")
-            .env_remove("_JAVA_OPTIONS")
             .env(variable, option),
         )
     }
@@ -2575,15 +2594,8 @@ databaseChangeLog:
     /// [`run_lint_under_locale`] with more variables in the linter's
     /// environment.
     fn run_lint_under_locale_with(repo: &Path, lc_all: &str, variables: &[(&str, &str)]) -> Output {
-        let mut command = lint_command_for_a_text_report_in(repo, &[]);
-        for (name, _) in std::env::vars_os() {
-            let name_text = name.to_string_lossy();
-            if name_text.starts_with("LC_") || name_text == "LANG" || name_text == "LANGUAGE" {
-                command.env_remove(&name);
-            }
-        }
         common::output_of(
-            command
+            lint_command_for_a_text_report_in(repo, &[])
                 .env("LC_ALL", lc_all)
                 .envs(variables.iter().copied()),
         )
@@ -2734,8 +2746,8 @@ databaseChangeLog:
     /// file of the JVM it starts in front of it.
     #[cfg(target_os = "linux")]
     fn path_whose_java_finds_its_hsperfdata_file_locked() -> std::ffi::OsString {
-        let directory_of_the_locking_java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/java-whose-hsperfdata-file-is-locked");
+        let directory_of_the_locking_java =
+            common::repository_root().join("tests/fixtures/java-whose-hsperfdata-file-is-locked");
         let rest = std::env::var_os("PATH").expect("PATH is set");
         std::env::join_paths(
             std::iter::once(directory_of_the_locking_java).chain(std::env::split_paths(&rest)),
@@ -2804,8 +2816,6 @@ databaseChangeLog:
                 &["--changed-files", "changelog/001-accounts.sql"],
             )
             .env("PATH", path_whose_java_finds_its_hsperfdata_file_locked())
-            .env_remove("JAVA_TOOL_OPTIONS")
-            .env_remove("JDK_JAVA_OPTIONS")
             .env("_JAVA_OPTIONS", "-XX:+UsePerfData"),
         );
 

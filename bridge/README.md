@@ -90,6 +90,12 @@ make bridge-verify
 
 This builds `Dockerfile.test`, then runs every Rust test with `--features bridge-tests` in the image, and after them the clippy command CI runs: all targets, so test code too, with the `bridge-tests` and `docgen` features. The build runs the Java tests. `GoldenFileTest` compares what the bridge prints for a fixture changelog with the committed `src/test/resources/fixtures/*.expected.json`. A difference fails the build. Nothing in the build writes a golden file.
 
+The tests behind `bridge-tests` run the JAR at `bridge/target/liquibase-bridge-1.0.0.jar`, where the image has it. To run them on another JAR, set `PG_MIGRATION_LINT_BRIDGE_JAR` to its path, as CI does. A relative path is relative to the repository root. If no JAR is at the path, the tests fail and name the variable.
+
+The tests start the linter and `java` with an environment of their own, under the locale `C.UTF-8`: your locale, `JAVA_TOOL_OPTIONS` and other variables do not reach them. Three of your variables do: `PATH`, where `java` is found, `JAVA_HOME`, for a `java` on `PATH` that is a launcher, and `LLVM_PROFILE_FILE`, for coverage builds. `HOME` is not passed. A `java` shim of a version manager that needs `HOME` will not work from these tests: put a real `java` on `PATH`. A debugger attached through `JAVA_TOOL_OPTIONS` (for example `-agentlib:jdwp`) does not reach the bridge from these tests.
+
+Some tests load a changelog in the test process, where the linter's loader starts `java`. That `java` gets what the linter passes on from your environment, your locale included, but not `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`: a test binary built with `bridge-tests` removes them from its own environment before it runs a test (Linux only).
+
 The linter reads the same golden files in `tests/bridge_golden_files.rs`, which runs in a plain `cargo test` and needs no Java. If you change the keys, types, paths or line numbers the bridge prints and regenerate a golden file, those tests fail until the linter and the tests match it. No golden file has `sql_file`, `search_path` or `sql_file_search_path`, so only the tests behind `bridge-tests` cover those.
 
 `full-changelog.expected.json` is the output for `tests/fixtures/repos/liquibase-xml`. After an intended change to the bridge's output or to that fixture repo, regenerate it:

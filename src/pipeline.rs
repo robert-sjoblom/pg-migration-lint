@@ -1049,8 +1049,20 @@ mod tests {
             linted_units
         }
 
+        /// `cargo test` and nextest name the repository at run time,
+        /// nextest as the checkout that an archive of the test binaries is
+        /// run in; the path compiled in is the build machine's. That one is
+        /// used when the variable is not set or names a directory without
+        /// the fixtures, which is not this repository.
+        fn repository_root() -> PathBuf {
+            std::env::var_os("CARGO_MANIFEST_DIR")
+                .map(PathBuf::from)
+                .filter(|named| named.join("tests/fixtures").is_dir())
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        }
+
         fn fixture_repos_dir() -> PathBuf {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos")
+            repository_root().join("tests/fixtures/repos")
         }
 
         fn fixture_repos() -> Vec<PathBuf> {
@@ -1170,16 +1182,37 @@ mod tests {
         #[cfg(feature = "bridge-tests")]
         mod bridge {
             use super::*;
+            use crate::config::BRIDGE_JAR_ENV;
             use crate::input::liquibase_bridge::{BridgeLoader, resolve_source_paths};
 
+            const BRIDGE_JAR_OF_A_MAVEN_BUILD: &str = "bridge/target/liquibase-bridge-1.0.0.jar";
+
+            #[cfg(target_os = "linux")]
+            mod jvm_options_removed_before_main {
+                include!("../tests/included/jvm_options_removed_before_main.rs");
+            }
+
+            /// The JAR `bridge_jar_path` of `tests/common.rs` gives the
+            /// integration tests, found the same way.
             fn bridge_jar_path() -> PathBuf {
-                std::env::var("BRIDGE_JAR_PATH").map_or_else(
-                    |_| {
-                        Path::new(env!("CARGO_MANIFEST_DIR"))
-                            .join("bridge/target/liquibase-bridge-1.0.0.jar")
-                    },
-                    PathBuf::from,
-                )
+                let named = std::env::var_os(BRIDGE_JAR_ENV).filter(|path| !path.is_empty());
+                let jar = repository_root().join(
+                    named
+                        .as_deref()
+                        .map_or(Path::new(BRIDGE_JAR_OF_A_MAVEN_BUILD), Path::new),
+                );
+                assert!(
+                    jar.is_file(),
+                    "The tests behind the bridge-tests feature found no bridge JAR at {} ({}). \
+                     Set {BRIDGE_JAR_ENV} to the path of the JAR, or build it at \
+                     {BRIDGE_JAR_OF_A_MAVEN_BUILD} (see bridge/README.md).",
+                    jar.display(),
+                    match named {
+                        Some(_) => format!("set by the environment variable {BRIDGE_JAR_ENV}"),
+                        None => format!("{BRIDGE_JAR_ENV} is not set"),
+                    }
+                );
+                jar
             }
 
             /// The master changelog of `repo`, and the search path its
