@@ -287,7 +287,7 @@ jobs:
 
       - name: Run Liquibase integration tests
         env:
-          BRIDGE_JAR_PATH: ${{ github.workspace }}/bridge/target/liquibase-bridge.jar
+          PG_MIGRATION_LINT_BRIDGE_JAR: ${{ github.workspace }}/bridge/target/liquibase-bridge.jar
         run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap ${{ github.workspace }} -E "$BRIDGE_TESTS_FILTER"
 
   coverage:

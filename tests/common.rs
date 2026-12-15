@@ -3,6 +3,7 @@
 
 use pg_migration_lint::Config;
 use pg_migration_lint::changed_files::ChangedFiles;
+use pg_migration_lint::config::BRIDGE_JAR_ENV;
 use pg_migration_lint::input::project_files::ProjectFiles;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::paths::RunDirectories;
@@ -11,13 +12,23 @@ use pg_migration_lint::rules::{Finding, RuleId};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The repository, where the fixtures, the snapshots and the bridge JAR a
+/// Maven build leaves are. `cargo test` and nextest name it at run time,
+/// nextest as the checkout that an archive of the test binaries is run in;
+/// the path compiled in is the build machine's. That one is used when the
+/// variable is not set or names a directory without the fixtures, which is
+/// not this repository.
+pub fn repository_root() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .filter(|named| named.join("tests/fixtures").is_dir())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
 /// Return all non-baseline `.sql` filenames in a fixture's migrations dir.
 /// V001 is always the baseline (replayed but not linted), so it is excluded.
 pub fn changed_files_for(fixture_name: &str) -> Vec<String> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/repos")
-        .join(fixture_name)
-        .join("migrations");
+    let dir = fixture_repos().join(fixture_name).join("migrations");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read fixture dir {}: {e}", dir.display()))
         .filter_map(|entry| {
@@ -35,7 +46,7 @@ pub fn changed_files_for(fixture_name: &str) -> Vec<String> {
 
 /// The directory of all fixture repos.
 pub fn fixture_repos() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos")
+    repository_root().join("tests/fixtures/repos")
 }
 
 fn rule(rule_id: &str) -> RuleId {
@@ -205,10 +216,36 @@ pub fn binary_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-migration-lint")))
 }
 
-/// The binary with the given arguments, to run in `root`.
+/// The locale every program the tests start runs under, unless a test sets
+/// another.
+pub const LOCALE_OF_THE_TESTS: &str = "C.UTF-8";
+
+const INHERITED_BY_THE_PROGRAMS_OF_THE_TESTS: [&str; 3] =
+    ["PATH", "JAVA_HOME", "LLVM_PROFILE_FILE"];
+
+/// Gives `command` the environment of the tests in place of the one the
+/// tests were started in: [`LOCALE_OF_THE_TESTS`], and of the developer's
+/// variables only where programs are found, where a `java` on `PATH` that
+/// is a launcher finds its JDK, and where a coverage build writes its
+/// profile. `HOME` is not among them. Whatever else a test needs, it sets
+/// on the command this returns.
+pub fn in_the_environment_of_the_tests(command: &mut Command) -> &mut Command {
+    command.env_clear().env("LC_ALL", LOCALE_OF_THE_TESTS);
+    for variable in INHERITED_BY_THE_PROGRAMS_OF_THE_TESTS {
+        if let Some(value) = std::env::var_os(variable) {
+            command.env(variable, value);
+        }
+    }
+    command
+}
+
+/// The binary with the given arguments, to run in `root`
+/// [`in_the_environment_of_the_tests`].
 pub fn lint_command_in(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(binary_path());
-    command.args(args).current_dir(root);
+    in_the_environment_of_the_tests(&mut command)
+        .args(args)
+        .current_dir(root);
     command
 }
 
@@ -332,13 +369,45 @@ pub fn copy_of_the_fixture(fixture_name: &str) -> tempfile::TempDir {
     project
 }
 
-/// The Liquibase bridge JAR the tests behind the `bridge-tests` feature run.
+/// Where a Maven build of `bridge/` leaves the JAR, from [`repository_root`].
+pub const BRIDGE_JAR_OF_A_MAVEN_BUILD: &str = "bridge/target/liquibase-bridge-1.0.0.jar";
+
+/// The Liquibase bridge JAR the tests behind the `bridge-tests` feature run:
+/// the one [`BRIDGE_JAR_ENV`] names when it is set and not empty, the
+/// variable the linter reads for an installed JAR, else
+/// [`BRIDGE_JAR_OF_A_MAVEN_BUILD`]. The path is absolute: a relative value
+/// of the variable is resolved against [`repository_root`], so that it
+/// names the same file to a linter that a test runs in a temporary
+/// directory.
+///
+/// # Panics
+///
+/// When no file is at the path, naming the variable to set and whether it
+/// was set.
 pub fn bridge_jar_path() -> PathBuf {
-    if let Ok(path) = std::env::var("BRIDGE_JAR_PATH") {
-        PathBuf::from(path)
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bridge/target/liquibase-bridge-1.0.0.jar")
-    }
+    let named = std::env::var_os(BRIDGE_JAR_ENV).filter(|path| !path.is_empty());
+    let jar = repository_root().join(
+        named
+            .as_deref()
+            .map_or(Path::new(BRIDGE_JAR_OF_A_MAVEN_BUILD), Path::new),
+    );
+    assert!(
+        jar.is_file(),
+        "The tests behind the bridge-tests feature found no bridge JAR at {} ({}). Set \
+         {BRIDGE_JAR_ENV} to the path of the JAR, or build it at {BRIDGE_JAR_OF_A_MAVEN_BUILD} \
+         (see bridge/README.md).",
+        jar.display(),
+        match named {
+            Some(_) => format!("set by the environment variable {BRIDGE_JAR_ENV}"),
+            None => format!("{BRIDGE_JAR_ENV} is not set"),
+        }
+    );
+    jar
+}
+
+#[cfg(all(feature = "bridge-tests", target_os = "linux"))]
+mod jvm_options_removed_before_main {
+    include!("included/jvm_options_removed_before_main.rs");
 }
 
 /// The `[liquibase]` key that names the bridge as the way to load a
