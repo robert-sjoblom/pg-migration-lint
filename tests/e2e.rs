@@ -8,6 +8,7 @@ mod common;
 use common::{binary_path, run_lint_in, severity_rule_and_line_of_each_text_finding};
 use pg_migration_lint::config::{FailOn, OutputFormat};
 use pg_migration_lint::rules::RuleId;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use strum::VariantArray;
@@ -2204,7 +2205,7 @@ fn the_format_flag_asking_for_text_writes_no_report_the_config_asks_for() {
 }
 
 #[test]
-fn test_idempotency_rules_disabled_by_default() {
+fn the_default_config_reports_every_rule_of_the_all_rules_fixture_except_the_four_opt_in_rules() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -2228,14 +2229,18 @@ fn test_idempotency_rules_disabled_by_default() {
         "text",
     ]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for id in ["PGM401", "PGM402", "PGM403"] {
-        assert!(
-            !stdout.contains(id),
-            "{id} should be disabled by default. stdout: {}",
-            stdout
-        );
-    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    let reported_rules: BTreeSet<String> = severity_rule_and_line_of_each_text_finding(&output)
+        .iter()
+        .filter_map(|finding| finding.split(' ').nth(1))
+        .map(str::to_string)
+        .collect();
+    let every_rule_that_is_not_opt_in: BTreeSet<String> = RuleId::lint_rules()
+        .map(|rule| rule.as_str().to_string())
+        .filter(|rule| !["PGM108", "PGM401", "PGM402", "PGM403"].contains(&rule.as_str()))
+        .collect();
+    assert_eq!(reported_rules, every_rule_that_is_not_opt_in);
 }
 
 #[test]
@@ -2774,17 +2779,14 @@ fn test_rule_in_both_enabled_and_disabled_rejected() {
         "text",
     ]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "Rule in both enabled and disabled should exit 2. stderr: {}",
-        stderr
-    );
-    assert!(
-        stderr.contains("PGM401"),
-        "stderr should name the conflicting rule. stderr: {}",
-        stderr
+    assert_exits_2_with_stderr(
+        &output,
+        &format!(
+            "Error: Failed to load configuration from {}: Invalid configuration: rule(s) PGM401 \
+             appear in both rules.enabled and rules.disabled -- remove each from one of the two \
+             lists\n",
+            config_path.display()
+        ),
     );
 }
 
@@ -3300,9 +3302,19 @@ fn liquibase_search_paths_that_is_not_an_array_is_a_config_error() {
 
     let output = validate_liquibase_config_with_search_paths(tmp.path(), r#""src/main/resources""#);
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("search_paths"), "stderr: {stderr}");
+    let error_that_points_at_the_value = [
+        &format!(
+            "Error: Failed to load configuration from {}: TOML parse error at line 5, column 16",
+            tmp.path().join("pg-migration-lint.toml").display()
+        ),
+        "  |",
+        "5 | search_paths = \"src/main/resources\"",
+        "  |                ^^^^^^^^^^^^^^^^^^^^",
+        "invalid type: string \"src/main/resources\", expected a sequence",
+        "",
+    ]
+    .join("\n");
+    assert_exits_2_with_stderr(&output, &error_that_points_at_the_value);
 }
 
 #[test]
@@ -4263,7 +4275,7 @@ fn unknown_rule_in_a_suppress_file_comment_is_reported_as_a_suppress_file_commen
 }
 
 #[test]
-fn test_changed_files_from_file() {
+fn a_changed_files_from_list_naming_two_files_of_the_all_rules_fixture_lints_those_two_files() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let migrations_dir = fixture_path("all-rules").join("migrations");
     let output_dir = tmp.path().join("output");
@@ -4276,13 +4288,14 @@ fn test_changed_files_from_file() {
         "info",
     );
 
-    // Write changed file paths to a temp file (newline-separated)
+    let json_column = migrations_dir.join("V006__json_type.sql");
+    let vacuum_full = migrations_dir.join("V017__vacuum_full.sql");
     let changed_files_path = tmp.path().join("changed.txt");
-    let changed_content: String = changed_migration_files("all-rules")
-        .iter()
-        .map(|p| format!("{}\n", p.display()))
-        .collect();
-    std::fs::write(&changed_files_path, changed_content).expect("write changed files list");
+    std::fs::write(
+        &changed_files_path,
+        format!("{}\n{}\n", json_column.display(), vacuum_full.display()),
+    )
+    .expect("write changed files list");
 
     let output = run_lint(&[
         "--config",
@@ -4293,24 +4306,28 @@ fn test_changed_files_from_file() {
         "text",
     ]);
 
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "--changed-files-from should work and find violations. stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // Should contain findings from V002 and V003
-    assert!(
-        stdout.contains("PGM001"),
-        "Should find PGM001 violations. stdout: {}",
-        stdout
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    let severity_rule_and_location_of_each_finding: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with(char::is_uppercase))
+        .collect();
+    assert_eq!(
+        severity_rule_and_location_of_each_finding,
+        [
+            format!("MINOR PGM106 {}:2", json_column.display()),
+            format!("CRITICAL PGM021 {}:2", vacuum_full.display()),
+        ],
+        "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("PGM002"),
-        "Should find PGM002 violations. stdout: {}",
-        stdout
+    assert_eq!(
+        linted_files_summaries(&stderr),
+        [format!(
+            "pg-migration-lint: linted 2 of {} migration file(s)",
+            all_migration_files("all-rules").len()
+        )],
+        "stderr: {stderr}"
     );
 }
 
@@ -4382,10 +4399,9 @@ fn test_full_pipeline_with_findings() {
         &["sarif"],
         "info",
     );
-    // Some rules are opt-in by default (see
-    // test_idempotency_rules_disabled_by_default), but this test asserts
-    // every registered rule fires, so force all of them on rather than
-    // hardcoding which ones currently default to off.
+    // Some rules are opt-in by default, but this test asserts every
+    // registered rule fires, so force all of them on rather than hardcoding
+    // which ones currently default to off.
     let all_rules = RuleId::lint_rules()
         .map(|r| format!("\"{}\"", r.as_str()))
         .collect::<Vec<_>>()
@@ -6182,13 +6198,15 @@ fn a_migration_after_an_unchanged_underscore_down_file_sees_the_schema_it_leaves
     std::fs::create_dir_all(&migrations).expect("create migrations dir");
     for (file_name, sql) in [
         (
-            "V001__create_users.sql",
-            "CREATE TABLE users (id bigint PRIMARY KEY, email text);\n",
+            "V001__create_users_and_accounts.sql",
+            "CREATE TABLE users (id bigint PRIMARY KEY, email text);\n\
+             CREATE TABLE accounts (id bigint PRIMARY KEY, email text);\n",
         ),
         ("V002__wind_down.sql", "DROP TABLE users;\n"),
         (
-            "V003__index_users.sql",
-            "CREATE INDEX idx_users_email ON users (email);\n",
+            "V003__index_users_and_accounts.sql",
+            "CREATE INDEX idx_users_email ON users (email);\n\
+             CREATE INDEX idx_accounts_email ON accounts (email);\n",
         ),
     ] {
         std::fs::write(migrations.join(file_name), sql).expect("write migration");
@@ -6200,7 +6218,7 @@ fn a_migration_after_an_unchanged_underscore_down_file_sees_the_schema_it_leaves
         &["text"],
         "none",
     );
-    let changed = migrations.join("V003__index_users.sql");
+    let changed = migrations.join("V003__index_users_and_accounts.sql");
 
     let output = run_lint(&[
         "--config",
@@ -6209,11 +6227,13 @@ fn a_migration_after_an_unchanged_underscore_down_file_sees_the_schema_it_leaves
         &changed.to_string_lossy(),
     ]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("PGM001"),
-        "users was dropped by V002__wind_down.sql, so the index is not on an existing table. \
-         stdout: {stdout}"
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        severity_rule_and_line_of_each_text_finding(&output),
+        ["CRITICAL PGM001 line 2"],
+        "users was dropped by V002__wind_down.sql, so only the index on accounts is on an \
+         existing table"
     );
 }
 
