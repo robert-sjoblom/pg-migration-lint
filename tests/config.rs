@@ -1,70 +1,73 @@
 mod common;
 
-use pg_migration_lint::{Config, RuleId};
+use rstest::rstest;
 
-#[test]
-fn test_disabled_rules_suppresses_findings() {
-    let changed = &["V002__violations.sql"];
+fn findings_for_a_migration_that_splits_a_partition_into_quarters_in_a_project_whose_config_file_ends_with(
+    rules_section: &str,
+) -> Vec<String> {
+    let project = common::copy_of_the_fixture("go-migrate-real-world");
+    std::fs::write(
+        project.path().join("pg-migration-lint.toml"),
+        format!("[migrations]\npaths = [\"migrations\"]\n{rules_section}"),
+    )
+    .expect("write config");
 
-    // Baseline: PGM501 should fire
-    let findings_all = common::lint_fixture("all-rules", changed, &common::every_rule());
-    let pgm501_all = findings_all
-        .iter()
-        .filter(|f| f.rule_id.as_str() == "PGM501")
-        .count();
-    assert!(pgm501_all > 0, "PGM501 should fire without suppression");
-
-    // With PGM501 disabled: no PGM501 findings
-    let findings_disabled = common::lint_fixture(
-        "all-rules",
-        changed,
-        &common::every_rule_except(&["PGM501"]),
+    let output = common::run_lint_in(
+        project.path(),
+        &[
+            "--changed-files",
+            "migrations/000012_split_2026_into_quarters.up.sql",
+        ],
     );
-    let pgm501_disabled = findings_disabled
-        .iter()
-        .filter(|f| f.rule_id.as_str() == "PGM501")
-        .count();
-    assert_eq!(pgm501_disabled, 0, "PGM501 should not fire when disabled");
 
-    // Other rules should be unaffected
-    let other_all = findings_all
-        .iter()
-        .filter(|f| f.rule_id.as_str() != "PGM501")
-        .count();
-    let other_disabled = findings_disabled
-        .iter()
-        .filter(|f| f.rule_id.as_str() != "PGM501")
-        .count();
+    common::severity_rule_and_line_of_each_text_finding(&output)
+}
+
+#[rstest]
+#[case::without_a_rules_section_runs_the_rules_that_are_on_by_default(
+    "",
+    &[
+        "CRITICAL PGM024 line 3",
+        "CRITICAL PGM024 line 4",
+        "MINOR PGM201 line 3",
+        "MINOR PGM201 line 4",
+    ]
+)]
+#[case::disabled_takes_away_the_findings_of_that_rule_only(
+    "\n[rules]\ndisabled = [\"PGM024\"]\n",
+    &["MINOR PGM201 line 3", "MINOR PGM201 line 4"]
+)]
+#[case::enabled_adds_the_findings_of_that_opt_in_rule_only(
+    "\n[rules]\nenabled = [\"PGM401\"]\n",
+    &[
+        "CRITICAL PGM024 line 3",
+        "CRITICAL PGM024 line 4",
+        "MINOR PGM201 line 3",
+        "MINOR PGM201 line 4",
+        "MINOR PGM401 line 3",
+        "MINOR PGM401 line 4",
+    ]
+)]
+#[case::disabled_and_enabled_in_one_file_each_change_their_own_rules(
+    "\n[rules]\ndisabled = [\"PGM201\"]\nenabled = [\"PGM401\", \"PGM402\"]\n",
+    &[
+        "CRITICAL PGM024 line 3",
+        "CRITICAL PGM024 line 4",
+        "MINOR PGM401 line 3",
+        "MINOR PGM401 line 4",
+        "MINOR PGM402 line 6",
+    ]
+)]
+fn the_rules_section_of_a_config_file_decides_which_rules_report_a_migration(
+    #[case] rules_section: &str,
+    #[case] expected: &[&str],
+) {
     assert_eq!(
-        other_all, other_disabled,
-        "Non-disabled rules should produce identical findings"
+        findings_for_a_migration_that_splits_a_partition_into_quarters_in_a_project_whose_config_file_ends_with(
+            rules_section
+        ),
+        expected
     );
-}
-
-fn rules_reported(findings: &[pg_migration_lint::Finding]) -> std::collections::BTreeSet<&str> {
-    findings.iter().map(|f| f.rule_id.as_str()).collect()
-}
-
-#[test]
-fn the_default_configuration_leaves_out_the_rules_that_are_off_by_default() {
-    let changed = common::changed_files_for("all-rules");
-    let off_by_default: Vec<&str> = RuleId::lint_rules()
-        .filter(|rule| !rule.default_enabled())
-        .map(|rule| rule.as_str())
-        .collect();
-    assert!(off_by_default.contains(&"PGM402"), "{off_by_default:?}");
-
-    let with_defaults = common::lint_fixture("all-rules", &changed, &Config::default());
-    let with_every_rule = common::lint_fixture("all-rules", &changed, &common::every_rule());
-
-    let mut expected = rules_reported(&with_every_rule);
-    for rule in off_by_default {
-        assert!(
-            expected.remove(rule),
-            "{rule} fires with every rule enabled"
-        );
-    }
-    assert_eq!(rules_reported(&with_defaults), expected);
 }
 
 #[test]

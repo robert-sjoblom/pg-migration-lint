@@ -3,7 +3,8 @@
 //! `V002` holds one statement that does not, and the tests choose which of
 //! the later files are changed.
 
-use std::path::PathBuf;
+mod common;
+
 use std::process::Command;
 
 struct Run {
@@ -11,10 +12,6 @@ struct Run {
     stdout: String,
     stderr: String,
     sarif: serde_json::Value,
-}
-
-fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos/parse-failures")
 }
 
 const FILES_AFTER_THE_HISTORY: &[&str] = &[
@@ -27,22 +24,8 @@ const FILES_AFTER_THE_HISTORY: &[&str] = &[
     "V009__grant_to_placeholder_role.sql",
 ];
 
-/// A copy of the fixture in a directory of its own, where a run writes its
-/// report beside the migrations: a report is written only inside the
-/// project, and the fixture itself must stay as it is.
-fn copy_of_the_fixture() -> tempfile::TempDir {
-    let project = tempfile::tempdir().expect("tempdir");
-    let migrations = project.path().join("migrations");
-    std::fs::create_dir_all(&migrations).expect("create migrations dir");
-    for entry in std::fs::read_dir(fixture_dir().join("migrations")).expect("read fixture") {
-        let entry = entry.expect("fixture entry");
-        std::fs::copy(entry.path(), migrations.join(entry.file_name())).expect("copy migration");
-    }
-    project
-}
-
 fn lint(changed_files: Option<&[&str]>, fail_on: &str, rules_toml: &str) -> Run {
-    let project = copy_of_the_fixture();
+    let project = common::copy_of_the_fixture("parse-failures");
     let output_dir = project.path().join("output");
     std::fs::write(
         project.path().join("pg-migration-lint.toml"),
