@@ -104,9 +104,10 @@ Built by replaying migrations in order. Represents schema state at each migratio
 
 ```rust
 pub struct Catalog {
-    tables: HashMap<RelationName, Arc<TableState>>,  // shared with copies of the catalog; get_table_mut copies on write
+    tables: HashMap<RelationName, Arc<TableState>>,  // shared with copies of the catalog; update_table copies on write
     index_to_table: HashMap<RelationName, RelationName>,  // index → owning table, both in the table's schema
     seen_without_state: HashSet<RelationName>,  // names the history used that `tables` no longer or never holds
+    name_index: HashMap<String, SchemaNameIndex>,  // per schema: the constraint and relation names taken
 }
 
 pub struct TableState {
@@ -114,13 +115,21 @@ pub struct TableState {
     pub display_name: String,
     pub columns: Vec<ColumnState>,
     pub indexes: Vec<IndexState>,
-    pub constraints: Vec<ConstraintState>,
+    pub constraints: Constraints,  // reads as a slice of ConstraintState; changed only through its methods
     pub has_primary_key: bool,
     pub is_partitioned: bool,
     pub partition_by: Option<PartitionByInfo>,
     pub parent_table: Option<RelationName>,
 }
 ```
+
+`name_index` (`src/catalog/name_index.rs`) is what replay asks when it chooses the name PostgreSQL would generate for an unnamed constraint or index, in place of a scan of every table: per schema, how many constraints have each name (and how many of them are index-backed, which makes the name a relation's too), and for the names that end in a number (`orders_a_check2`, `t7`) the runs of numbers each stem has taken, among the constraints and among the relations. A relation is what `Catalog::has_relation_named` says: a table, a registered index, or the index of an index-backed constraint; the name index is kept to that one definition. `GeneratedName::choose` gets the first free number after a stem from it (`TakenNames::first_number_no_constraint_has` / `first_number_no_relation_has`) and tries no number in turn.
+
+The index holds nothing the tables and `index_to_table` do not hold, and only five `Catalog` methods change either: `insert_table`, `remove_table`, `register_index`, `unregister_index` and `update_table(name, |table| ..)`, the only way to change a table the catalog holds (there is no `get_table_mut`). `remove_table` unregisters every index registered for the table, also one under a name none of its indexes has any more, and `register_index` registers nothing for a table the catalog does not hold, so no registration outlives its table. While `update_table` runs, the table's `Constraints` notes every name it gains or loses (`push`, `retain`, `rename_at`), and `update_table` brings those notes to the index. A change it cannot note name by name (another list or another table put in place of the one being updated, or an `update_each` that changes a constraint's name or kind) makes `update_table` build the whole index anew from the tables, which costs the size of the catalog; replay does none of these. A change to how tables, indexes or constraints are named, added or removed needs no index code as long as it goes through those methods.
+
+`Catalog::name_index_drift` builds the index anew from the tables and the registry and compares. Tests assert it after every replayed statement and `CatalogAssertions` before every lookup. A debug build asserts it after every unit while the catalog holds at most 256 tables (`LintPipeline`), and compares each first free number with trying the numbers in turn. Every build, release included, asks once when the history is replayed and prints `Warning: internal error: ...` on stderr if the index has drifted (`name_index_drift_warning` in `src/main.rs`); a release build never returns a generated name that the name index holds as taken, as `choose` falls back to trying the numbers in turn when the index hands it one.
+
+A copy of the catalog (`clone`) copies the names and shares the tables: one `RelationName` and an `Arc` per table, two `RelationName`s per registered index, one `String` per seen name, and in the name index one `String` per schema, one `Arc<str>` (shared, not copied) with two counts per distinct constraint name, and per stem with numbers one `Arc<str>` (shared) and a copied `BTreeMap` of its runs of numbers (one entry per run, so one entry for `1..n`).
 
 Key methods on `TableState`:
 - `get_column(&self, name: &str) -> Option<&ColumnState>`

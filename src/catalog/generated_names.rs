@@ -57,6 +57,55 @@ impl NameLabel {
             Self::Index => taken.relation_taken(name),
         }
     }
+
+    /// The lowest number from `from` up for which `{stem}{number}` is not
+    /// taken ([`is_taken`](Self::is_taken)).
+    fn first_free_number(self, stem: &str, from: u32, taken: &impl TakenNames) -> u32 {
+        match self {
+            Self::Check | Self::ForeignKey => taken.first_number_no_constraint_has(stem, from),
+            Self::Index => taken.first_number_no_relation_has(stem, from),
+            Self::PrimaryKey | Self::Unique | Self::Exclude => first_number_free_of_both(
+                from,
+                |from| taken.first_number_no_constraint_has(stem, from),
+                |from| taken.first_number_no_relation_has(stem, from),
+            ),
+        }
+    }
+}
+
+/// The lowest number from `from` up that is free in two sets of names, each
+/// of which answers for itself: `first_free_in_one(n)` and
+/// `first_free_in_other(n)` are the lowest number from `n` up free in that
+/// set. Each asks the other to confirm its answer, and the number both
+/// agree on is free in both, with every number below it taken in one.
+pub(crate) fn first_number_free_of_both(
+    from: u32,
+    first_free_in_one: impl Fn(u32) -> u32,
+    first_free_in_other: impl Fn(u32) -> u32,
+) -> u32 {
+    let mut number = from;
+    loop {
+        let free_in_one = first_free_in_one(number);
+        let free_in_both = first_free_in_other(free_in_one);
+        if free_in_both == free_in_one {
+            return free_in_both;
+        }
+        number = free_in_both;
+    }
+}
+
+/// The lowest number from `from` up for which `is_taken` does not hold of
+/// `{stem}{number}`, found by trying each in turn.
+pub(crate) fn first_number_not_taken(
+    stem: &str,
+    from: u32,
+    is_taken: impl Fn(&str) -> bool,
+) -> u32 {
+    let mut number = from;
+    while is_taken(&format!("{stem}{number}")) {
+        number += 1;
+    }
+    number
 }
 
 /// The names already in use in one schema, in the two namespaces a
@@ -69,6 +118,18 @@ pub(crate) trait TakenNames {
     /// True if a relation in the schema has this name: `pg_class`, which
     /// holds tables, indexes, sequences and views alike.
     fn relation_taken(&self, name: &str) -> bool;
+
+    /// The lowest number from `from` up for which no constraint in the
+    /// schema is called `{stem}{number}`: what trying each number in turn
+    /// against [`constraint_taken`](Self::constraint_taken) finds
+    /// ([`first_number_not_taken`]). `stem` does not end in a digit.
+    fn first_number_no_constraint_has(&self, stem: &str, from: u32) -> u32;
+
+    /// The lowest number from `from` up for which no relation in the schema
+    /// is called `{stem}{number}`, as
+    /// [`relation_taken`](Self::relation_taken) has it. `stem` does not end
+    /// in a digit.
+    fn first_number_no_relation_has(&self, stem: &str, from: u32) -> u32;
 }
 
 /// The parts Postgres builds a generated constraint or index name from: the
@@ -159,7 +220,52 @@ impl GeneratedName {
     /// of object must avoid. The number lengthens the label, so the table and
     /// column parts are cut again to keep the name within 63 bytes
     /// (`verify/tests/naming/truncation.sql`).
+    ///
+    /// The numbers are not tried one by one, which would cost one lookup
+    /// per name already taken. All numbers of one length give names with
+    /// one stem, the name up to the number, so `taken` is asked for the
+    /// first free number after that stem, and the next length is tried when
+    /// every number of this one is taken. Should `taken` ever answer with a
+    /// number whose name it also reports as taken, which only a `taken`
+    /// that contradicts itself does, the numbers are tried one by one after
+    /// all, so the name chosen is never one in use.
     pub(crate) fn choose(&self, taken: &impl TakenNames) -> String {
+        let chosen = self.first_free_name(taken);
+        debug_assert_eq!(
+            chosen,
+            self.choose_trying_each_number(taken),
+            "the first free number after a stem is not the first free name"
+        );
+        if self.label.is_taken(&chosen, taken) {
+            return self.choose_trying_each_number(taken);
+        }
+        chosen
+    }
+
+    fn first_free_name(&self, taken: &impl TakenNames) -> String {
+        let unsuffixed = self.unsuffixed();
+        if !self.label.is_taken(&unsuffixed, taken) {
+            return unsuffixed;
+        }
+        let mut number = 1u32;
+        loop {
+            let name = self.with_label(&format!("{}{number}", self.label.as_str()));
+            let digits = number.ilog10() + 1;
+            let stem = &name[..name.len() - digits as usize];
+            let last_of_this_length = 10u32
+                .checked_pow(digits)
+                .map_or(u32::MAX, |next_length| next_length - 1);
+            let free = self.label.first_free_number(stem, number, taken);
+            if free <= last_of_this_length {
+                return format!("{stem}{free}");
+            }
+            number = last_of_this_length.saturating_add(1);
+        }
+    }
+
+    /// [`choose`](Self::choose) as Postgres does it, one name after the
+    /// other: what debug builds hold the faster way against.
+    fn choose_trying_each_number(&self, taken: &impl TakenNames) -> String {
         let mut name = self.unsuffixed();
         let mut number = 0u32;
         while self.label.is_taken(&name, taken) {
@@ -309,6 +415,14 @@ mod tests {
 
         fn relation_taken(&self, name: &str) -> bool {
             self.relations.iter().any(|taken| taken == name)
+        }
+
+        fn first_number_no_constraint_has(&self, stem: &str, from: u32) -> u32 {
+            first_number_not_taken(stem, from, |name| self.constraint_taken(name))
+        }
+
+        fn first_number_no_relation_has(&self, stem: &str, from: u32) -> u32 {
+            first_number_not_taken(stem, from, |name| self.relation_taken(name))
         }
     }
 
@@ -812,6 +926,74 @@ mod tests {
             name.choose(&Taken::relations(&[first_choice])),
             expected(avoids_relations),
             "taken as a relation name"
+        );
+    }
+
+    fn first_free_in(taken: &'static [u32]) -> impl Fn(u32) -> u32 {
+        |from| {
+            (from..)
+                .find(|number| !taken.contains(number))
+                .unwrap_or(u32::MAX)
+        }
+    }
+
+    #[rstest]
+    #[case::nothing_taken(&[], &[], 1, 1)]
+    #[case::one_set_holds_the_first_numbers(&[1, 2], &[], 1, 3)]
+    #[case::the_other_set_holds_the_first_numbers(&[], &[1, 2], 1, 3)]
+    #[case::the_sets_take_turns(&[1, 3], &[2, 4], 1, 5)]
+    #[case::a_number_free_in_both_before_later_runs(&[1, 2, 4], &[1, 2, 5], 1, 3)]
+    #[case::a_number_free_in_one_set_only_is_taken(&[1, 2, 3], &[4], 1, 5)]
+    #[case::numbers_below_the_start_are_not_looked_at(&[], &[3], 2, 2)]
+    #[case::the_start_itself_is_taken(&[1, 2], &[3], 3, 4)]
+    fn first_number_free_of_both_is_the_lowest_one_neither_set_holds(
+        #[case] one: &'static [u32],
+        #[case] other: &'static [u32],
+        #[case] from: u32,
+        #[case] expected: u32,
+    ) {
+        assert_eq!(
+            first_number_free_of_both(from, first_free_in(one), first_free_in(other)),
+            expected
+        );
+        assert_eq!(
+            first_number_free_of_both(from, first_free_in(other), first_free_in(one)),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::unique(GeneratedName::unique("t", &strings(&["a"]), &[]), "t_a_key")]
+    #[case::check(GeneratedName::check("t", &strings(&["a"])), "t_a_check")]
+    #[case::index(GeneratedName::index("t", &[column("a")], &[]), "t_a_idx")]
+    #[case::cut_to_63_bytes(
+        GeneratedName::check(&"t".repeat(60), &strings(&["a"])),
+        "ttttttttttttttttttttttttttttttttttttttttttttttttttttttt_a_check"
+    )]
+    fn choose_is_the_first_free_of_the_names_tried_in_turn_however_many_are_taken(
+        #[case] name: GeneratedName,
+        #[case] first_choice: &str,
+        #[values(0, 1, 9, 10, 11, 99, 100, 120)] taken_before: usize,
+        #[values(false, true)] with_a_gap: bool,
+    ) {
+        assert_eq!(name.unsuffixed(), first_choice);
+        let mut names: Vec<String> = Vec::new();
+        let mut taken = Taken::default();
+        for _ in 0..taken_before {
+            let next = name.choose_trying_each_number(&taken);
+            taken.constraints.push(next.clone());
+            taken.relations.push(next.clone());
+            names.push(next);
+        }
+        if with_a_gap && taken_before > 4 {
+            let freed = names.remove(taken_before / 2);
+            taken.constraints.retain(|name| *name != freed);
+            taken.relations.retain(|name| *name != freed);
+        }
+
+        assert_eq!(
+            name.first_free_name(&taken),
+            name.choose_trying_each_number(&taken)
         );
     }
 }

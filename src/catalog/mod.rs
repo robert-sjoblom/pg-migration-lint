@@ -1,11 +1,13 @@
 //! Table catalog and replay engine
 
 pub(crate) mod generated_names;
+pub(crate) mod name_index;
 pub(crate) mod replay;
 pub mod types;
 
 pub mod builder;
 
 pub use types::{
-    Catalog, ColumnState, ConstraintState, IndexState, PartitionByInfo, RenameClash, TableState,
+    Catalog, ColumnState, ConstraintState, Constraints, IndexState, PartitionByInfo, RenameClash,
+    TableState,
 };

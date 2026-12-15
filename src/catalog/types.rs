@@ -3,21 +3,27 @@
 //! The catalog represents the database schema state at a point in migration history.
 //! It's built by replaying migrations in order.
 
-use crate::catalog::generated_names::TakenNames;
+use crate::catalog::generated_names::{TakenNames, first_number_not_taken};
+use crate::catalog::name_index::SchemaNameIndex;
 use crate::names::RelationName;
 use crate::parser::ir::{DefaultExpr, IndexColumn, IndexKeyOptions, PartitionStrategy, TypeName};
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     /// Each table is shared with the copies of the catalog until one of them
-    /// changes it ([`get_table_mut`](Self::get_table_mut)), so a copy costs
+    /// changes it ([`update_table`](Self::update_table)), so a copy costs
     /// its names and not the columns, indexes and constraints of every
     /// table.
     tables: HashMap<RelationName, Arc<TableState>>,
     /// Reverse lookup: index → owning table. An index lives in its table's
     /// schema, so every key has the same schema as the table it maps to.
+    /// Every table it maps to is one `tables` holds:
+    /// [`register_index`](Self::register_index) takes no other, and
+    /// [`remove_table`](Self::remove_table) takes every entry of the table
+    /// it removes.
     index_to_table: HashMap<RelationName, RelationName>,
     /// Names the replayed history has used for a relation that `tables` does
     /// not hold: a permanent table it dropped or renamed away, and a relation
@@ -25,6 +31,18 @@ pub struct Catalog {
     /// ([`record_relation_without_state`](Self::record_relation_without_state)).
     /// A name leaves the set when a table of that name enters `tables`.
     seen_without_state: HashSet<RelationName>,
+    /// For each schema, the names its constraints and relations have taken,
+    /// indexed so that choosing a generated name scans no table
+    /// ([`SchemaNameIndex`]). It holds nothing `tables` and `index_to_table`
+    /// do not: [`insert_table`](Self::insert_table),
+    /// [`remove_table`](Self::remove_table),
+    /// [`update_table`](Self::update_table),
+    /// [`register_index`](Self::register_index) and
+    /// [`unregister_index`](Self::unregister_index), the only methods that
+    /// change either, keep it in step, and
+    /// [`name_index_drift`](Self::name_index_drift) checks that they do.
+    /// A schema without names has no entry.
+    name_index: HashMap<String, SchemaNameIndex>,
 }
 
 impl Catalog {
@@ -37,8 +55,89 @@ impl Catalog {
         self.tables.get(name).map(Arc::as_ref)
     }
 
-    pub(crate) fn get_table_mut(&mut self, name: &RelationName) -> Option<&mut TableState> {
-        self.tables.get_mut(name).map(Arc::make_mut)
+    /// Change the table `name` with `update` and return what it returns, or
+    /// `None` when there is no such table. The only way to change a table
+    /// the catalog holds: the constraint names `update` adds, removes or
+    /// renames reach the name index here. When `update` puts another list
+    /// in place of the table's constraints, or another table in place of
+    /// the table, there are no notes to go by and the whole name index is
+    /// built anew from the tables, which costs the size of the catalog.
+    /// A constraint list must not leave the update it was taken in: put
+    /// back by a later update it carries no notes of what it lost meanwhile,
+    /// and reads as a list with no changes.
+    /// `update` must leave the table's own name alone; a rename is
+    /// [`remove_table`](Self::remove_table) and
+    /// [`insert_table`](Self::insert_table).
+    pub(crate) fn update_table<R>(
+        &mut self,
+        name: &RelationName,
+        update: impl FnOnce(&mut TableState) -> R,
+    ) -> Option<R> {
+        let table = Arc::make_mut(self.tables.get_mut(name)?);
+        table.constraints.start_noting_for_the_catalog();
+        let result = update(table);
+        debug_assert!(table.name == *name, "update_table must not rename a table");
+        match table.constraints.names_changed_since_noting_started() {
+            Some(name_changes) => {
+                for change in name_changes {
+                    match change {
+                        ConstraintNameChange::Added {
+                            name: constraint,
+                            index_backed,
+                        } => self.index_constraint_name(&name.schema, &constraint, index_backed),
+                        ConstraintNameChange::Removed {
+                            name: constraint,
+                            index_backed,
+                        } => self.unindex_constraint_name(&name.schema, &constraint, index_backed),
+                    }
+                }
+            }
+            None => self.name_index = self.name_index_built_from_the_tables(),
+        }
+        Some(result)
+    }
+
+    fn index_constraint_name(&mut self, schema: &str, constraint: &str, index_backed: bool) {
+        self.change_names_of_schema(schema, |names| {
+            names.add_constraint(constraint, index_backed);
+        });
+        if index_backed {
+            self.index_whether_relation_exists(schema, constraint);
+        }
+    }
+
+    fn unindex_constraint_name(&mut self, schema: &str, constraint: &str, index_backed: bool) {
+        self.change_names_of_schema(schema, |names| {
+            names.remove_constraint(constraint, index_backed);
+        });
+        if index_backed {
+            self.index_whether_relation_exists(schema, constraint);
+        }
+    }
+
+    /// Bring the name index up to date on whether `schema` has a relation
+    /// called `name` ([`has_relation_named`](Self::has_relation_named)),
+    /// after a change to the tables, the index registry or the index-backed
+    /// constraints that may have given or taken the name. It reads the
+    /// answer from them, so calling it when nothing changed is harmless.
+    fn index_whether_relation_exists(&mut self, schema: &str, name: &str) {
+        let exists = self.has_relation_named(&RelationName::new(schema, name));
+        self.change_names_of_schema(schema, |names| names.set_relation(name, exists));
+    }
+
+    /// Apply `change` to the names of `schema`, which gets an entry in the
+    /// name index for it and loses the entry when no name is left.
+    fn change_names_of_schema(&mut self, schema: &str, change: impl FnOnce(&mut SchemaNameIndex)) {
+        if !self.name_index.contains_key(schema) {
+            self.name_index
+                .insert(schema.to_string(), SchemaNameIndex::default());
+        }
+        if let Some(names) = self.name_index.get_mut(schema) {
+            change(names);
+            if names.is_empty() {
+                self.name_index.remove(schema);
+            }
+        }
     }
 
     /// True if a table with this schema-qualified name exists.
@@ -82,28 +181,64 @@ impl Catalog {
         }
     }
 
+    /// Add `table` with its indexes and constraints, in place of a table of
+    /// its name the catalog already holds.
     pub(crate) fn insert_table(&mut self, table: TableState) {
-        for idx in &table.indexes {
-            self.index_to_table
-                .insert(table.name.in_same_schema(&idx.name), table.name.clone());
+        let name = table.name.clone();
+        let table = Arc::new(table);
+        self.seen_without_state.remove(&name);
+        if let Some(replaced) = self.tables.insert(name.clone(), Arc::clone(&table)) {
+            for constraint in &replaced.constraints {
+                self.unindex_constraint_name(
+                    &name.schema,
+                    constraint.name(),
+                    constraint.is_index_backed(),
+                );
+            }
         }
-        self.seen_without_state.remove(&table.name);
-        self.tables.insert(table.name.clone(), Arc::new(table));
+        self.index_whether_relation_exists(&name.schema, &name.name);
+        for idx in &table.indexes {
+            self.register_index(&name.in_same_schema(&idx.name), &name);
+        }
+        for constraint in &table.constraints {
+            self.index_constraint_name(
+                &name.schema,
+                constraint.name(),
+                constraint.is_index_backed(),
+            );
+        }
     }
 
-    /// Remove a table, and the reverse-lookup entries of its indexes that
-    /// still point at it. An entry another table re-registered under the
-    /// same key stays. The name of a permanent table stays one the history
-    /// has seen ([`has_seen_relation`](Self::has_seen_relation)); a
-    /// temporary table's does not, as its name means nothing once its
-    /// session has ended.
+    /// Remove a table, and every reverse-lookup entry that points at it: its
+    /// indexes', and any entry left under a name none of its indexes has
+    /// any more (an index created and renamed by one `ALTER TABLE` keeps
+    /// its first name registered while the table is there). An entry
+    /// another table re-registered under the name of one of its indexes
+    /// stays. The name of a permanent table stays one the history has seen
+    /// ([`has_seen_relation`](Self::has_seen_relation)); a temporary
+    /// table's does not, as its name means nothing once its session has
+    /// ended.
     pub(crate) fn remove_table(&mut self, name: &RelationName) -> Option<TableState> {
         let table = Arc::unwrap_or_clone(self.tables.remove(name)?);
-        for idx in &table.indexes {
-            self.unregister_index(&table.name.in_same_schema(&idx.name), &table.name);
+        let registered_for_the_table: Vec<RelationName> = self
+            .index_to_table
+            .iter()
+            .filter(|(_, owner)| *owner == name)
+            .map(|(index, _)| index.clone())
+            .collect();
+        for index in &registered_for_the_table {
+            self.unregister_index(index, name);
         }
         if !table.name.is_temporary() {
             self.seen_without_state.insert(table.name.clone());
+        }
+        self.index_whether_relation_exists(&name.schema, &name.name);
+        for constraint in &table.constraints {
+            self.unindex_constraint_name(
+                &name.schema,
+                constraint.name(),
+                constraint.is_index_backed(),
+            );
         }
         Some(table)
     }
@@ -123,13 +258,23 @@ impl Catalog {
     }
 
     /// Register `index` as belonging to `table`. The index must be in the
-    /// table's schema.
+    /// table's schema, and the catalog must hold the table: an index of a
+    /// table it does not hold is not registered, so no entry outlives its
+    /// table.
     pub(crate) fn register_index(&mut self, index: &RelationName, table: &RelationName) {
         debug_assert_eq!(
             index.schema, table.schema,
             "an index lives in its table's schema"
         );
+        if !self.tables.contains_key(table) {
+            debug_assert!(
+                false,
+                "an index is registered for a table the catalog holds"
+            );
+            return;
+        }
         self.index_to_table.insert(index.clone(), table.clone());
+        self.index_whether_relation_exists(&index.schema, &index.name);
     }
 
     /// Remove `index` from the reverse lookup if it belongs to `table`. An
@@ -138,6 +283,7 @@ impl Catalog {
     pub(crate) fn unregister_index(&mut self, index: &RelationName, table: &RelationName) {
         if self.index_to_table.get(index) == Some(table) {
             self.index_to_table.remove(index);
+            self.index_whether_relation_exists(&index.schema, &index.name);
         }
     }
 
@@ -206,22 +352,103 @@ impl Catalog {
     /// True when `relation` names a relation, as far as the catalog records
     /// relations: a table, a registered index, or the index behind an
     /// index-backed constraint, which Postgres always gives the constraint's
-    /// name (the catalog registers none for EXCLUDE).
+    /// name (the catalog registers none for EXCLUDE). The one definition of
+    /// a taken relation name: the name index is kept to it and checked
+    /// against it.
     pub(crate) fn has_relation_named(&self, relation: &RelationName) -> bool {
-        if self.tables.contains_key(relation) {
-            return true;
+        self.tables.contains_key(relation)
+            || self.index_to_table.contains_key(relation)
+            || self
+                .name_index
+                .get(&relation.schema)
+                .is_some_and(|names| names.has_index_backed_constraint(&relation.name))
+    }
+
+    /// The name index the tables and the index registry give when it is
+    /// built from nothing, by the definitions the kept one is held to: a
+    /// constraint name per constraint of each table, and a relation name
+    /// per [`has_relation_named`](Self::has_relation_named).
+    fn name_index_built_from_the_tables(&self) -> HashMap<String, SchemaNameIndex> {
+        let mut built: HashMap<String, SchemaNameIndex> = HashMap::new();
+        for table in self.tables.values() {
+            let names = built.entry(table.name.schema.clone()).or_default();
+            names.set_relation(&table.name.name, true);
+            for constraint in &table.constraints {
+                names.add_constraint(constraint.name(), constraint.is_index_backed());
+                if constraint.is_index_backed() {
+                    names.set_relation(constraint.name(), true);
+                }
+            }
         }
-        if self
+        for index in self.index_to_table.keys() {
+            built
+                .entry(index.schema.clone())
+                .or_default()
+                .set_relation(&index.name, true);
+        }
+        built.retain(|_, names| !names.is_empty());
+        built
+    }
+
+    /// What is wrong with the names the catalog keeps beside its tables, or
+    /// `None` when nothing is, which is always: the name index equals one
+    /// built anew from the tables and the index registry, and every
+    /// registered index belongs to a table the catalog holds. Tests check
+    /// it after every replayed statement, debug builds after every unit of
+    /// a small history, and every build once the history is replayed
+    /// ([`LintPipeline::name_index_drift`](crate::LintPipeline::name_index_drift)).
+    pub(crate) fn name_index_drift(&self) -> Option<String> {
+        if let Some((index, table)) = self
             .index_to_table
-            .get(relation)
-            .is_some_and(|table| self.tables.contains_key(table))
+            .iter()
+            .find(|(_, table)| !self.tables.contains_key(*table))
         {
-            return true;
+            return Some(format!(
+                "the index {}.{} is registered for the table {}.{}, which the catalog does not \
+                 hold",
+                index.schema, index.name, table.schema, table.name
+            ));
         }
-        self.tables
-            .values()
-            .filter(|table| table.name.schema == relation.schema)
-            .any(|table| table.constraint_backed_by(&relation.name).is_some())
+        let built = self.name_index_built_from_the_tables();
+        (built != self.name_index).then(|| {
+            format!(
+                "the name index differs from the tables\nbuilt from the tables:\n{built:#?}\n\
+                 kept:\n{:#?}",
+                self.name_index
+            )
+        })
+    }
+
+    /// Panic if the name index has drifted from the tables
+    /// ([`name_index_drift`](Self::name_index_drift)). Does nothing in a
+    /// release build.
+    #[track_caller]
+    pub(crate) fn debug_assert_name_index_matches_tables(&self) {
+        if cfg!(any(test, debug_assertions))
+            && let Some(drift) = self.name_index_drift()
+        {
+            panic!("{drift}");
+        }
+    }
+
+    /// Make the name index hold a constraint name no table has, for tests
+    /// of what is said about a drifted index.
+    #[cfg(test)]
+    pub(crate) fn drift_the_name_index(&mut self) {
+        self.change_names_of_schema("public", |names| {
+            names.add_constraint("a_name_no_table_has", false);
+        });
+    }
+
+    /// True while the name index holds a name of `schema`.
+    #[cfg(test)]
+    pub(crate) fn has_names_in_schema(&self, schema: &str) -> bool {
+        self.name_index.contains_key(schema)
+    }
+
+    /// How many tables the catalog holds.
+    pub(crate) fn table_count(&self) -> usize {
+        self.tables.len()
     }
 
     /// Why `ALTER TABLE table RENAME CONSTRAINT constraint TO new_name`
@@ -314,18 +541,15 @@ pub(crate) struct SchemaNames<'a> {
 }
 
 impl SchemaNames<'_> {
-    fn constraints(&self) -> impl Iterator<Item = &ConstraintState> {
-        self.catalog
-            .tables
-            .values()
-            .filter(|table| table.name.schema == self.schema)
-            .flat_map(|table| &table.constraints)
+    fn name_index(&self) -> Option<&SchemaNameIndex> {
+        self.catalog.name_index.get(self.schema)
     }
 }
 
 impl TakenNames for SchemaNames<'_> {
     fn constraint_taken(&self, name: &str) -> bool {
-        self.constraints().any(|c| c.name() == name)
+        self.name_index()
+            .is_some_and(|names| names.has_constraint(name))
     }
 
     /// Tables and registered indexes, plus the index behind every
@@ -334,6 +558,182 @@ impl TakenNames for SchemaNames<'_> {
     fn relation_taken(&self, name: &str) -> bool {
         self.catalog
             .has_relation_named(&RelationName::new(self.schema, name))
+    }
+
+    fn first_number_no_constraint_has(&self, stem: &str, from: u32) -> u32 {
+        let number = self.name_index().map_or(from, |names| {
+            names.first_number_no_constraint_has(stem, from)
+        });
+        debug_assert_eq!(
+            number,
+            first_number_not_taken(stem, from, |name| self.constraint_taken(name)),
+            "the name index disagrees with the constraints about {stem}"
+        );
+        number
+    }
+
+    fn first_number_no_relation_has(&self, stem: &str, from: u32) -> u32 {
+        let number = self
+            .name_index()
+            .map_or(from, |names| names.first_number_no_relation_has(stem, from));
+        debug_assert_eq!(
+            number,
+            first_number_not_taken(stem, from, |name| self.relation_taken(name)),
+            "the name index disagrees with the relations about {stem}"
+        );
+        number
+    }
+}
+
+/// A constraint name a [`Constraints`] list gained or lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConstraintNameChange {
+    Added { name: String, index_backed: bool },
+    Removed { name: String, index_backed: bool },
+}
+
+impl ConstraintNameChange {
+    fn added(constraint: &ConstraintState) -> Self {
+        Self::Added {
+            name: constraint.name().to_string(),
+            index_backed: constraint.is_index_backed(),
+        }
+    }
+
+    fn removed(constraint: &ConstraintState) -> Self {
+        Self::Removed {
+            name: constraint.name().to_string(),
+            index_backed: constraint.is_index_backed(),
+        }
+    }
+}
+
+/// The constraints of one table, in the order they were added.
+///
+/// It reads as a slice. `push`, `retain` and `rename_at` note the names the
+/// list gains and loses while [`Catalog::update_table`] is changing its
+/// table, and the catalog brings them to its name index. A list that was
+/// not there when the update started (a new one, a copy, one moved in from
+/// another table) carries no such notes, and the catalog then builds the
+/// index anew, so no way of changing the constraints of a table the catalog
+/// holds leaves the index behind.
+///
+/// There is no public way to build a list with constraints in it: outside
+/// this crate a table gets its constraints from replay or from
+/// [`CatalogBuilder`](crate::catalog::builder::CatalogBuilder).
+#[derive(Default)]
+pub struct Constraints {
+    constraints: Vec<ConstraintState>,
+    /// `Some` only while [`Catalog::update_table`] is changing the table of
+    /// this very list: the names it gained and lost since the update
+    /// started, oldest first.
+    names_changed_for_the_catalog: Option<Vec<ConstraintNameChange>>,
+}
+
+/// A copy is a list of its own, which no catalog is noting the changes of.
+impl Clone for Constraints {
+    fn clone(&self) -> Self {
+        Self {
+            constraints: self.constraints.clone(),
+            names_changed_for_the_catalog: None,
+        }
+    }
+}
+
+impl Constraints {
+    pub(crate) fn push(&mut self, constraint: ConstraintState) {
+        if let Some(name_changes) = &mut self.names_changed_for_the_catalog {
+            name_changes.push(ConstraintNameChange::added(&constraint));
+        }
+        self.constraints.push(constraint);
+    }
+
+    /// Keep the constraints `keep` holds for and drop the others.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ConstraintState) -> bool) {
+        let name_changes = &mut self.names_changed_for_the_catalog;
+        self.constraints.retain(|constraint| {
+            let kept = keep(constraint);
+            if !kept && let Some(name_changes) = name_changes {
+                name_changes.push(ConstraintNameChange::removed(constraint));
+            }
+            kept
+        });
+    }
+
+    /// Give the constraint at `position` the name `new_name`.
+    pub(crate) fn rename_at(&mut self, position: usize, new_name: &str) {
+        let Some(constraint) = self.constraints.get_mut(position) else {
+            return;
+        };
+        let removed = ConstraintNameChange::removed(constraint);
+        constraint.rename(new_name);
+        if let Some(name_changes) = &mut self.names_changed_for_the_catalog {
+            name_changes.push(removed);
+            name_changes.push(ConstraintNameChange::added(constraint));
+        }
+    }
+
+    /// Call `update` on each constraint, to change anything about it.
+    /// It is meant for what the name index does not follow (columns, an
+    /// expression, validity); [`rename_at`](Self::rename_at) renames. An
+    /// `update` that does change a name or a kind is not noted name by
+    /// name: the catalog builds its name index anew.
+    pub(crate) fn update_each(&mut self, mut update: impl FnMut(&mut ConstraintState)) {
+        let mut names_are_as_before = true;
+        for constraint in &mut self.constraints {
+            let before = name_and_kind_digest(constraint);
+            update(constraint);
+            names_are_as_before &= before == name_and_kind_digest(constraint);
+        }
+        if !names_are_as_before {
+            self.names_changed_for_the_catalog = None;
+        }
+    }
+
+    fn start_noting_for_the_catalog(&mut self) {
+        self.names_changed_for_the_catalog = Some(Vec::new());
+    }
+
+    /// The names the list gained and lost since
+    /// [`start_noting_for_the_catalog`](Self::start_noting_for_the_catalog),
+    /// oldest first, and the end of the noting. `None` when this is not the
+    /// list the noting started on, or a change was made that is not noted
+    /// name by name.
+    fn names_changed_since_noting_started(&mut self) -> Option<Vec<ConstraintNameChange>> {
+        self.names_changed_for_the_catalog.take()
+    }
+}
+
+/// A digest of what the name index holds of `constraint`: its name and
+/// whether an index backs it.
+fn name_and_kind_digest(constraint: &ConstraintState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    constraint.name().hash(&mut hasher);
+    constraint.is_index_backed().hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Deref for Constraints {
+    type Target = [ConstraintState];
+
+    fn deref(&self) -> &[ConstraintState] {
+        &self.constraints
+    }
+}
+
+impl<'a> IntoIterator for &'a Constraints {
+    type Item = &'a ConstraintState;
+    type IntoIter = std::slice::Iter<'a, ConstraintState>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.constraints.iter()
+    }
+}
+
+impl std::fmt::Debug for Constraints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(&self.constraints).finish()
     }
 }
 
@@ -351,7 +751,7 @@ pub struct TableState {
     pub display_name: String,
     pub columns: Vec<ColumnState>,
     pub indexes: Vec<IndexState>,
-    pub constraints: Vec<ConstraintState>,
+    pub constraints: Constraints,
     pub has_primary_key: bool,
     /// True if this table uses `PARTITION BY` (is a partitioned parent table).
     pub is_partitioned: bool,
@@ -921,6 +1321,93 @@ mod tests {
     use crate::parser::ir::PartitionStrategy;
     use rstest::rstest;
 
+    fn orders_with_a_primary_key() -> Catalog {
+        CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false).pk(&["id"]);
+            })
+            .build()
+    }
+
+    #[test]
+    fn a_catalog_changed_through_its_own_methods_has_no_name_index_drift() {
+        assert_eq!(orders_with_a_primary_key().name_index_drift(), None);
+    }
+
+    #[test]
+    fn a_name_index_that_lacks_a_name_of_the_tables_is_drift() {
+        let mut catalog = orders_with_a_primary_key();
+
+        catalog.name_index.clear();
+
+        let drift = catalog.name_index_drift().unwrap_or_default();
+        assert_eq!(
+            drift.lines().next(),
+            Some("the name index differs from the tables")
+        );
+    }
+
+    #[test]
+    fn a_name_index_that_holds_a_name_no_table_has_is_drift() {
+        let mut catalog = orders_with_a_primary_key();
+
+        catalog.change_names_of_schema("public", |names| names.add_constraint("gone", false));
+
+        assert!(catalog.name_index_drift().is_some());
+    }
+
+    #[test]
+    fn an_index_registered_for_a_table_the_catalog_does_not_hold_is_drift() {
+        let mut catalog = orders_with_a_primary_key();
+
+        catalog
+            .index_to_table
+            .insert(rel("customers_pkey"), rel("customers"));
+
+        assert_eq!(
+            catalog.name_index_drift().as_deref(),
+            Some(
+                "the index public.customers_pkey is registered for the table public.customers, \
+                 which the catalog does not hold"
+            )
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "an index is registered for a table the catalog holds")
+    )]
+    fn an_index_of_a_table_the_catalog_does_not_hold_is_not_registered() {
+        let mut catalog = orders_with_a_primary_key();
+
+        catalog.register_index(&rel("customers_pkey"), &rel("customers"));
+
+        catalog.assert_index_unregistered("customers_pkey");
+    }
+
+    #[test]
+    fn removing_a_table_unregisters_every_index_registered_for_it_and_no_other() {
+        let mut catalog = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("id", "bigint", false)
+                    .index("orders_id_idx", &["id"], false);
+            })
+            .table("customers", |t| {
+                t.column("id", "bigint", false)
+                    .index("customers_id_idx", &["id"], false);
+            })
+            .build();
+        catalog.register_index(&rel("a_name_no_index_of_orders_has"), &rel("orders"));
+
+        catalog.remove_table(&rel("orders"));
+
+        catalog.assert_index_unregistered("a_name_no_index_of_orders_has");
+        catalog.assert_index_unregistered("orders_id_idx");
+        catalog.assert_index_owner("customers_id_idx", "customers");
+        assert!(!catalog.has_relation_named(&rel("a_name_no_index_of_orders_has")));
+    }
+
     #[test]
     fn a_table_the_catalog_holds_is_a_seen_relation() {
         let catalog = CatalogBuilder::new()
@@ -1032,10 +1519,10 @@ mod tests {
         let copy_made_before = catalog.clone();
 
         catalog
-            .get_table_mut(&rel("orders"))
-            .expect("orders is in the catalog")
-            .columns
-            .retain(|column| column.name != "status");
+            .update_table(&rel("orders"), |orders| {
+                orders.columns.retain(|column| column.name != "status");
+            })
+            .expect("orders is in the catalog");
 
         assert!(catalog.table("orders").get_column("status").is_none());
         assert!(

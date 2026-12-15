@@ -59,11 +59,20 @@ pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
 /// evidence that a later statement fails.
 pub(crate) fn end_session(catalog: &mut Catalog) {
     catalog.remove_temporary_tables();
+    #[cfg(test)]
+    catalog.debug_assert_name_index_matches_tables();
 }
 
 /// Apply a single IR node to the catalog. Returns a warning when the
 /// statement contradicts what the catalog holds, for the caller to report.
 fn apply_node(catalog: &mut Catalog, node: &IrNode) -> Option<String> {
+    let warning = apply_node_to_tables(catalog, node);
+    #[cfg(test)]
+    catalog.debug_assert_name_index_matches_tables();
+    warning
+}
+
+fn apply_node_to_tables(catalog: &mut Catalog, node: &IrNode) -> Option<String> {
     match node {
         IrNode::CreateTable(ct) => return apply_create_table(catalog, ct),
         IrNode::AlterTable(at) => apply_alter_table(catalog, at),
@@ -138,7 +147,7 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
         display_name: ct.name.display_name(),
         columns: Vec::new(),
         indexes: Vec::new(),
-        constraints: Vec::new(),
+        constraints: Constraints::default(),
         has_primary_key: false,
         is_partitioned: ct.partition_by.is_some(),
         partition_by: ct.partition_by.as_ref().map(|pb| PartitionByInfo {
@@ -203,7 +212,7 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
         return;
     }
 
-    update_table(catalog, table_key, |table, index_registry| {
+    update_table_and_index_registry(catalog, table_key, |table, index_registry| {
         for action in &at.actions {
             match action {
                 AlterTableAction::DropColumn { name } => {
@@ -217,7 +226,7 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
         }
     });
 
-    update_table(catalog, table_key, |table, _| {
+    update_table_and_index_registry(catalog, table_key, |table, _| {
         for action in &at.actions {
             apply_column_change(table, action);
         }
@@ -230,13 +239,13 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
         &at.actions,
         catalog.names_in_schema(&table_key.schema),
     );
-    update_table(catalog, table_key, |table, index_registry| {
+    update_table_and_index_registry(catalog, table_key, |table, index_registry| {
         for (constraint, name) in named_constraints {
             apply_table_constraint(table, constraint, name, index_registry);
         }
     });
 
-    update_table(catalog, table_key, |table, _| {
+    update_table_and_index_registry(catalog, table_key, |table, _| {
         for action in &at.actions {
             if let AlterTableAction::ValidateConstraint { constraint_name } = action {
                 validate_constraint(table, constraint_name);
@@ -247,14 +256,14 @@ fn apply_alter_table(catalog: &mut Catalog, at: &AlterTable) {
     for action in &at.actions {
         match action {
             AlterTableAction::AttachPartition { child } => {
-                if let Some(child_table) = catalog.get_table_mut(child.relation()) {
+                catalog.update_table(child.relation(), |child_table| {
                     child_table.parent_table = Some(table_key.clone());
-                }
+                });
             }
             AlterTableAction::DetachPartition { child, .. } => {
-                if let Some(child_table) = catalog.get_table_mut(child.relation()) {
+                catalog.update_table(child.relation(), |child_table| {
                     child_table.parent_table = None;
-                }
+                });
             }
             _ => {}
         }
@@ -277,17 +286,16 @@ fn uses_another_tables_index(catalog: &Catalog, at: &AlterTable) -> bool {
 /// Apply `update` to the table `table_key`, then the index registry changes
 /// it collected. The table stays mutably borrowed for the whole update, so
 /// the registry, which lives in the catalog, can only change afterwards.
-fn update_table(
+fn update_table_and_index_registry(
     catalog: &mut Catalog,
     table_key: &RelationName,
     update: impl FnOnce(&mut TableState, &mut IndexRegistryUpdates),
 ) {
-    let Some(table) = catalog.get_table_mut(table_key) else {
-        return;
-    };
     let mut index_registry = IndexRegistryUpdates::default();
-    update(table, &mut index_registry);
-    index_registry.apply(catalog, table_key);
+    let updated = catalog.update_table(table_key, |table| update(table, &mut index_registry));
+    if updated.is_some() {
+        index_registry.apply(catalog, table_key);
+    }
 }
 
 /// Apply an ALTER TABLE action that changes the table's columns. Drops,
@@ -364,19 +372,17 @@ fn drop_column(table: &mut TableState, name: &str, index_registry: &mut IndexReg
 /// Handle `ALTER TABLE ... VALIDATE CONSTRAINT`: a NOT VALID foreign key or
 /// CHECK of that name becomes valid.
 fn validate_constraint(table: &mut TableState, constraint_name: &str) {
-    for c in &mut table.constraints {
-        match c {
-            ConstraintState::ForeignKey {
-                name, not_valid, ..
-            }
-            | ConstraintState::Check {
-                name, not_valid, ..
-            } if name == constraint_name => {
-                *not_valid = false;
-            }
-            _ => {}
+    table.constraints.update_each(|c| match c {
+        ConstraintState::ForeignKey {
+            name, not_valid, ..
         }
-    }
+        | ConstraintState::Check {
+            name, not_valid, ..
+        } if name == constraint_name => {
+            *not_valid = false;
+        }
+        _ => {}
+    });
 }
 
 /// Handle CREATE INDEX: add an index to the target table.
@@ -403,20 +409,18 @@ fn apply_create_index(catalog: &mut Catalog, ci: &CreateIndex) -> Option<String>
         ));
     }
 
-    let table = catalog.get_table_mut(table_key)?;
-
-    let entries: Vec<IndexColumn> = ci.columns.to_vec();
-
-    table.indexes.push(IndexState {
-        name: index_name.clone(),
-        entries,
-        key_options: ci.key_options.clone(),
-        include_columns: ci.include_columns.clone(),
-        unique: ci.unique,
-        where_clause: ci.where_clause.clone(),
-        only: ci.only,
-        access_method: ci.access_method.clone(),
-    });
+    catalog.update_table(table_key, |table| {
+        table.indexes.push(IndexState {
+            name: index_name.clone(),
+            entries: ci.columns.to_vec(),
+            key_options: ci.key_options.clone(),
+            include_columns: ci.include_columns.clone(),
+            unique: ci.unique,
+            where_clause: ci.where_clause.clone(),
+            only: ci.only,
+            access_method: ci.access_method.clone(),
+        });
+    })?;
 
     // Register after confirming the table exists, to avoid ghost entries.
     // The grammar allows no schema on the index name: the index is created
@@ -556,9 +560,9 @@ fn apply_drop_index(catalog: &mut Catalog, di: &DropIndex) {
 
     catalog.unregister_index(index_key, &table_name);
 
-    if let Some(table) = catalog.get_table_mut(&table_name) {
+    catalog.update_table(&table_name, |table| {
         table.indexes.retain(|idx| idx.name != index_key.name);
-    }
+    });
 }
 
 /// Handle `ALTER INDEX ... RENAME TO`: the index keeps its schema and table
@@ -614,9 +618,9 @@ fn apply_rename_constraint(
     if is_index_backed {
         rename_index_and_its_constraint(catalog, table_key, old_name, new_name);
     } else {
-        update_table(catalog, table_key, |table, _| {
-            if let Some(constraint) = table.constraints.iter_mut().find(|c| c.name() == old_name) {
-                constraint.rename(new_name);
+        catalog.update_table(table_key, |table| {
+            if let Some(renamed) = table.constraints.iter().position(|c| c.name() == old_name) {
+                table.constraints.rename_at(renamed, new_name);
             }
         });
     }
@@ -634,17 +638,20 @@ fn rename_index_and_its_constraint(
     old_name: &str,
     new_name: &str,
 ) {
-    update_table(catalog, table_key, |table, index_registry| {
+    update_table_and_index_registry(catalog, table_key, |table, index_registry| {
         for idx in table.indexes.iter_mut().filter(|idx| idx.name == old_name) {
             idx.name = new_name.to_string();
             index_registry.rename(old_name, new_name);
         }
-        for constraint in table
+        let backed_by_the_index: Vec<usize> = table
             .constraints
-            .iter_mut()
-            .filter(|c| c.is_index_backed() && c.name() == old_name)
-        {
-            constraint.rename(new_name);
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_index_backed() && c.name() == old_name)
+            .map(|(position, _)| position)
+            .collect();
+        for position in backed_by_the_index {
+            table.constraints.rename_at(position, new_name);
         }
     });
 }
@@ -657,16 +664,15 @@ fn apply_alter_index_attach(catalog: &mut Catalog, parent_index: &RelationName) 
     let Some(table_key) = catalog.table_for_index(parent_index).cloned() else {
         return;
     };
-    let Some(table) = catalog.get_table_mut(&table_key) else {
-        return;
-    };
-    if let Some(idx) = table
-        .indexes
-        .iter_mut()
-        .find(|i| i.name == parent_index.name)
-    {
-        idx.only = false;
-    }
+    catalog.update_table(&table_key, |table| {
+        if let Some(idx) = table
+            .indexes
+            .iter_mut()
+            .find(|i| i.name == parent_index.name)
+        {
+            idx.only = false;
+        }
+    });
 }
 
 /// Handle DROP TABLE: remove the table from the catalog entirely.
@@ -770,9 +776,9 @@ fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str
     if let Some(mut table) = catalog.remove_table(old_key) {
         // Update each child's parent_table to point to the new key.
         for child_key in &children {
-            if let Some(child) = catalog.get_table_mut(child_key) {
+            catalog.update_table(child_key, |child| {
                 child.parent_table = Some(new_key.clone());
-            }
+            });
         }
 
         table.name = new_key.clone();
@@ -788,10 +794,14 @@ fn apply_rename_column(
     old_name: &str,
     new_name: &str,
 ) {
-    let Some(table) = catalog.get_table_mut(table_name.relation()) else {
-        return;
-    };
+    catalog.update_table(table_name.relation(), |table| {
+        rename_column(table, old_name, new_name);
+    });
+}
 
+/// Rename the column `old_name` of `table` to `new_name`, in the table's
+/// partition key, indexes and constraints too.
+fn rename_column(table: &mut TableState, old_name: &str, new_name: &str) {
     // Rename the column itself.
     if let Some(col) = table.get_column_mut(old_name) {
         col.name = new_name.to_string();
@@ -825,8 +835,9 @@ fn apply_rename_column(
 
     // Update constraints that reference the old column name.
     let table_name_key = table.name.clone();
-    for constraint in &mut table.constraints {
-        match constraint {
+    table
+        .constraints
+        .update_each(|constraint| match constraint {
             ConstraintState::PrimaryKey { columns, .. }
             | ConstraintState::Unique { columns, .. } => {
                 for col in columns {
@@ -861,8 +872,7 @@ fn apply_rename_column(
             ConstraintState::Exclude { elements, .. } => {
                 rename_in_index_columns(elements, old_name, new_name);
             }
-        }
-    }
+        });
 }
 
 /// Rename a column within a list of `IndexColumn` entries, in place.
@@ -973,10 +983,14 @@ fn drop_constraint(
     constraint_name: &str,
     index_registry: &mut IndexRegistryUpdates,
 ) {
-    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.constraints)
-        .into_iter()
-        .partition(|c| c.name() == constraint_name);
-    table.constraints = kept;
+    let mut dropped = Vec::new();
+    table.constraints.retain(|c| {
+        let is_dropped = c.name() == constraint_name;
+        if is_dropped {
+            dropped.push(c.clone());
+        }
+        !is_dropped
+    });
     table.has_primary_key = table
         .constraints
         .iter()
