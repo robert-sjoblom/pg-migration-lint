@@ -1482,12 +1482,9 @@ mod http_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn test_client(base_uri: &str) -> Octocrab {
-        Octocrab::builder()
-            .base_uri(base_uri)
-            .expect("mock server URI should be a valid base_uri")
-            .build()
-            .expect("failed to build a test Octocrab client")
+    fn test_clients(base_uri: &str) -> ApiClients {
+        crate::github::build_api_clients("test-token", Some(base_uri))
+            .expect("clients of the mock server")
     }
 
     fn pr_ref() -> PullRequestRef<'static> {
@@ -1681,7 +1678,7 @@ mod http_tests {
         mount_writes(mock_server).await;
 
         post_comments(
-            &test_client(&mock_server.uri()),
+            &test_clients(&mock_server.uri()),
             pr_ref(),
             "deadbeef",
             inline,
@@ -2404,7 +2401,7 @@ mod http_tests {
         let inline = [create_index_entry(3)];
 
         let posted = post_comments(
-            &test_client(&mock_server.uri()),
+            &test_clients(&mock_server.uri()),
             pr_ref(),
             "deadbeef",
             &inline,
@@ -2454,7 +2451,7 @@ mod http_tests {
         mount_writes(&mock_server).await;
 
         let posted = post_comments(
-            &test_client(&mock_server.uri()),
+            &test_clients(&mock_server.uri()),
             pr_ref(),
             "deadbeef",
             &inline,
@@ -2990,7 +2987,7 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
         let inline = vec![
             inline_entry(
                 finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
@@ -3069,7 +3066,7 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
         let inline = vec![inline_entry(
             finding(RuleId::Pgm001, Severity::Critical, "a.sql", 3, 3),
             "a.sql",
@@ -3127,7 +3124,7 @@ mod http_tests {
         // Deliberately no POST/PATCH/DELETE mocks -- any write would
         // 404 and surface as an `Err` below.
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
 
         post_comments(
             &client,
@@ -3171,7 +3168,7 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
 
         post_comments(
             &client,
@@ -3199,7 +3196,7 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
 
         let error = post_comments(
             &client,
@@ -3233,7 +3230,7 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
 
         let error = post_comments(
             &client,
@@ -3277,7 +3274,7 @@ mod http_tests {
         // Deliberately no mock for POST .../issues/1/comments -- if the
         // code tried to create instead of update, it would 404.
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
         upsert_summary_comment(&client, pr_ref(), "new summary")
             .await
             .expect("upsert should PATCH the existing comment");
@@ -3306,7 +3303,7 @@ mod http_tests {
         // Deliberately no mock for PATCH .../issues/comments/* -- if the
         // code tried to update instead of create, it would 404.
 
-        let client = test_client(&mock_server.uri());
+        let client = test_clients(&mock_server.uri());
         upsert_summary_comment(&client, pr_ref(), "new summary")
             .await
             .expect("upsert should POST a fresh comment");
@@ -3341,8 +3338,8 @@ mod http_tests {
             .mount(&mock_server)
             .await;
 
-        let client = test_client(&mock_server.uri());
-        let found = find_summary_comments(&client, pr_ref())
+        let client = test_clients(&mock_server.uri());
+        let found = find_summary_comments(client.resending(), pr_ref())
             .await
             .expect("lookup should succeed");
 
@@ -3375,7 +3372,7 @@ mod http_tests {
         mount_writes(&mock_server).await;
 
         let posted = post_comments(
-            &test_client(&mock_server.uri()),
+            &test_clients(&mock_server.uri()),
             pr_ref_of(scope),
             "deadbeef",
             inline,

@@ -10,7 +10,7 @@
 //!   comment via octocrab.
 //!
 //! [`run`] resolves [`crate::GithubReviewArgs`] (applying environment-variable
-//! fallbacks), builds an `Octocrab` client, fetches the PR's changed files +
+//! fallbacks), builds the [`ApiClients`], fetches the PR's changed files +
 //! diff hunks, lints those files in-process via the same
 //! [`crate::lint_history`] pipeline the flat CLI mode uses, splits the
 //! resulting findings into inline-eligible vs. summary-only via
@@ -193,35 +193,78 @@ fn has_http_scheme_and_host(url: &str) -> bool {
     })
 }
 
-/// Builds the GitHub API client that authenticates with `github_token`
+/// How often a request that is safe to repeat is sent again when GitHub
+/// answers it with a server error or HTTP 429, or the connection fails. The
+/// resends follow at once, without a pause.
+const RESENDS_OF_A_REPEATABLE_REQUEST: usize = 3;
+
+/// The GitHub API clients of one run. Both authenticate with the same token
+/// against the same base URL and differ only in what they do with a request
+/// GitHub answers with a server error.
+///
+/// `octocrab` fixes the retry policy when a client is built and applies it
+/// to every request whatever its method, so a run that resends some requests
+/// and not others needs one client for each.
+#[derive(Debug)]
+pub struct ApiClients {
+    resending: octocrab::Octocrab,
+    sending_once: octocrab::Octocrab,
+}
+
+impl ApiClients {
+    /// The client for a request that leaves the pull request the same
+    /// however often GitHub carries it out: a `GET`, a `PATCH` that sets a
+    /// comment's body, a `DELETE`. It sends such a request up to
+    /// [`RESENDS_OF_A_REPEATABLE_REQUEST`] more times.
+    pub fn resending(&self) -> &octocrab::Octocrab {
+        &self.resending
+    }
+
+    /// The client for a `POST` that creates a review or a comment. It sends
+    /// the request once: GitHub may have created the review or comment
+    /// before it answered with an error, and a resend would create it again.
+    pub fn sending_once(&self) -> &octocrab::Octocrab {
+        &self.sending_once
+    }
+}
+
+/// Builds the GitHub API clients that authenticate with `github_token`
 /// against `api_base_url`, or against github.com when it is `None`.
 ///
 /// # Errors
 ///
 /// Returns an error that names `GITHUB_API_URL` when `api_base_url` is not
-/// an `http://` or `https://` URL with a host, and an error when the client
+/// an `http://` or `https://` URL with a host, and an error when a client
 /// cannot be built.
-fn build_api_client(
-    github_token: String,
-    api_base_url: Option<&str>,
-) -> anyhow::Result<octocrab::Octocrab> {
-    let builder = octocrab::Octocrab::builder().personal_token(github_token);
-    let builder = match api_base_url {
-        Some(url) => {
-            let invalid = || format!("GITHUB_API_URL '{url}' is not a valid GitHub API base URL");
-            if !has_http_scheme_and_host(url) {
-                anyhow::bail!(
-                    "{}: it must start with http:// or https:// and name a host",
-                    invalid()
-                );
+fn build_api_clients(github_token: &str, api_base_url: Option<&str>) -> anyhow::Result<ApiClients> {
+    use octocrab::service::middleware::retry::RetryConfig;
+
+    let build = |retry: RetryConfig| {
+        let builder = octocrab::Octocrab::builder()
+            .personal_token(github_token.to_string())
+            .add_retry_config(retry);
+        let builder = match api_base_url {
+            Some(url) => {
+                let invalid =
+                    || format!("GITHUB_API_URL '{url}' is not a valid GitHub API base URL");
+                if !has_http_scheme_and_host(url) {
+                    anyhow::bail!(
+                        "{}: it must start with http:// or https:// and name a host",
+                        invalid()
+                    );
+                }
+                builder.base_uri(url).with_context(invalid)?
             }
-            builder.base_uri(url).with_context(invalid)?
-        }
-        None => builder,
+            None => builder,
+        };
+        builder
+            .build()
+            .context("Failed to build the GitHub API client")
     };
-    builder
-        .build()
-        .context("Failed to build the GitHub API client")
+    Ok(ApiClients {
+        resending: build(RetryConfig::Simple(RESENDS_OF_A_REPEATABLE_REQUEST))?,
+        sending_once: build(RetryConfig::None)?,
+    })
 }
 
 /// Runs the `github-review` workflow for a single pull request: fetches
@@ -250,13 +293,10 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         &filter::PathNormalizer::of(&directories_before_any_request),
     )?;
 
-    let octocrab = build_api_client(
-        resolved.github_token.clone(),
-        resolved.api_base_url.as_deref(),
-    )?;
+    let api = build_api_clients(&resolved.github_token, resolved.api_base_url.as_deref())?;
 
     let (changed_files, hunks) =
-        files::fetch_changed_files_and_hunks(&octocrab, owner, repo, resolved.pr).await?;
+        files::fetch_changed_files_and_hunks(api.resending(), owner, repo, resolved.pr).await?;
 
     let by_files = RunDirectories::from_env_for_pull_request(&changed_files);
     if let Some(warning) = files_under_no_one_directory_warning(&by_files) {
@@ -278,7 +318,8 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
     let comment_scope = run_scope.scope;
 
     // Needed as `create_review`'s `commit_id` when posting inline comments.
-    let pull_request = octocrab
+    let pull_request = api
+        .resending()
         .pulls(owner, repo)
         .get(resolved.pr)
         .await
@@ -348,7 +389,7 @@ pub async fn run(args: &GithubReviewArgs) -> anyhow::Result<i32> {
         None => config.cli.fail_on_threshold()?,
     };
     post_review_and_conclude(
-        &octocrab,
+        &api,
         comments::PullRequestRef {
             owner,
             repo,
@@ -417,7 +458,7 @@ struct ReviewStreams<'a> {
 /// Returns an error if posting fails for any other reason, or if
 /// `write_outputs` fails.
 async fn post_review_and_conclude(
-    octocrab: &octocrab::Octocrab,
+    api: &ApiClients,
     pr: comments::PullRequestRef<'_>,
     commit_sha: &str,
     findings: &RoutedFindings<'_>,
@@ -430,7 +471,7 @@ async fn post_review_and_conclude(
     }
 
     let posted = comments::post_comments(
-        octocrab,
+        api,
         pr,
         commit_sha,
         findings.inline,
@@ -967,7 +1008,7 @@ mod tests {
 
     #[test]
     fn an_invalid_api_base_url_is_an_error_that_names_the_variable() {
-        let error = build_api_client("token".to_string(), Some("https://bad host/api"))
+        let error = build_api_clients("token", Some("https://bad host/api"))
             .expect_err("a URL with a space is invalid");
 
         assert!(
@@ -979,7 +1020,7 @@ mod tests {
     #[test]
     fn an_api_base_url_without_a_scheme_or_host_is_an_error_that_names_the_variable() {
         for url in ["ghes.example.com", "127.0.0.1:8080", "/api/v3", "https://"] {
-            let error = build_api_client("token".to_string(), Some(url))
+            let error = build_api_clients("token", Some(url))
                 .expect_err("a URL without a scheme or a host is invalid");
 
             assert!(
@@ -1513,12 +1554,8 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        fn test_client(base_uri: &str) -> octocrab::Octocrab {
-            octocrab::Octocrab::builder()
-                .base_uri(base_uri)
-                .expect("mock server URI should be a valid base_uri")
-                .build()
-                .expect("failed to build a test Octocrab client")
+        fn test_clients(base_uri: &str) -> ApiClients {
+            build_api_clients("test-token", Some(base_uri)).expect("clients of the mock server")
         }
 
         #[tokio::test]
@@ -1538,9 +1575,10 @@ mod tests {
                 .await;
             let api_base_url = resolve_api_base_url(Some(format!("{}/api/v3/", mock_server.uri())));
 
-            let client = build_api_client("enterprise-token".to_string(), api_base_url.as_deref())
-                .expect("client");
-            let pull_request: serde_json::Value = client
+            let clients =
+                build_api_clients("enterprise-token", api_base_url.as_deref()).expect("clients");
+            let pull_request: serde_json::Value = clients
+                .resending()
                 .get("/repos/o/r/pulls/1", None::<&()>)
                 .await
                 .expect("request against the enterprise base URL");
@@ -1588,11 +1626,12 @@ mod tests {
                 .await;
             let api_base_url = format!("{}/api/v3", mock_server.uri());
 
-            let client = build_api_client("enterprise-token".to_string(), Some(&api_base_url))
-                .expect("client");
-            let (changed_files, _) = files::fetch_changed_files_and_hunks(&client, "o", "r", 1)
-                .await
-                .expect("both pages under the enterprise base URL");
+            let clients =
+                build_api_clients("enterprise-token", Some(&api_base_url)).expect("clients");
+            let (changed_files, _) =
+                files::fetch_changed_files_and_hunks(clients.resending(), "o", "r", 1)
+                    .await
+                    .expect("both pages under the enterprise base URL");
 
             assert_eq!(
                 changed_files,
@@ -1601,6 +1640,134 @@ mod tests {
                     std::path::PathBuf::from("b.sql")
                 ]
             );
+        }
+
+        #[tokio::test]
+        async fn a_post_keeps_the_path_of_an_enterprise_server_api_base_url() {
+            let mock_server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/v3/repos/o/r/issues/1/comments"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    "Bearer enterprise-token",
+                ))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": 5})),
+                )
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+            let api_base_url = format!("{}/api/v3", mock_server.uri());
+
+            let clients =
+                build_api_clients("enterprise-token", Some(&api_base_url)).expect("clients");
+            let comment: serde_json::Value = clients
+                .sending_once()
+                .post(
+                    "/repos/o/r/issues/1/comments",
+                    Some(&serde_json::json!({"body": "b"})),
+                )
+                .await
+                .expect("request against the enterprise base URL");
+
+            assert_eq!(comment["id"], 5);
+        }
+
+        /// An API on 127.0.0.1 that reads the head of each request and then
+        /// closes the connection without an answer.
+        struct ApiThatHangsUp {
+            base_url: String,
+            stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            requests_read: std::thread::JoinHandle<usize>,
+        }
+
+        impl ApiThatHangsUp {
+            const MOST_REQUESTS_IT_READS: usize = 8;
+            const LONGEST_IT_LISTENS: std::time::Duration = std::time::Duration::from_secs(30);
+            const LONGEST_IT_WAITS_FOR_A_REQUEST: std::time::Duration =
+                std::time::Duration::from_secs(5);
+
+            fn start() -> Self {
+                use std::sync::atomic::Ordering;
+
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+                listener.set_nonblocking(true).expect("nonblocking");
+                let base_url = format!("http://{}", listener.local_addr().expect("address"));
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let stopped = std::sync::Arc::clone(&stop);
+                let requests_read = std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Self::LONGEST_IT_LISTENS;
+                    let mut requests_read = 0;
+                    while requests_read < Self::MOST_REQUESTS_IT_READS
+                        && !stopped.load(Ordering::SeqCst)
+                        && std::time::Instant::now() < deadline
+                    {
+                        match listener.accept() {
+                            Ok((connection, _)) => {
+                                Self::read_request_head(connection);
+                                requests_read += 1;
+                            }
+                            Err(_) => std::thread::yield_now(),
+                        }
+                    }
+                    requests_read
+                });
+                Self {
+                    base_url,
+                    stop,
+                    requests_read,
+                }
+            }
+
+            fn read_request_head(mut connection: std::net::TcpStream) {
+                use std::io::Read;
+
+                connection.set_nonblocking(false).expect("blocking");
+                connection
+                    .set_read_timeout(Some(Self::LONGEST_IT_WAITS_FOR_A_REQUEST))
+                    .expect("read timeout");
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") && matches!(connection.read(&mut byte), Ok(1)) {
+                    head.push(byte[0]);
+                }
+            }
+
+            fn requests_read(self) -> usize {
+                self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.requests_read.join().expect("the listening thread")
+            }
+        }
+
+        #[tokio::test]
+        async fn a_get_whose_connection_fails_is_sent_four_times() {
+            let api = ApiThatHangsUp::start();
+            let clients = build_api_clients("test-token", Some(&api.base_url)).expect("clients");
+
+            let answer: Result<serde_json::Value, _> = clients
+                .resending()
+                .get("/repos/o/r/pulls/1", None::<&()>)
+                .await;
+
+            assert!(answer.is_err(), "{answer:?}");
+            assert_eq!(api.requests_read(), 4);
+        }
+
+        #[tokio::test]
+        async fn a_post_whose_connection_fails_is_sent_once() {
+            let api = ApiThatHangsUp::start();
+            let clients = build_api_clients("test-token", Some(&api.base_url)).expect("clients");
+
+            let answer: Result<serde_json::Value, _> = clients
+                .sending_once()
+                .post(
+                    "/repos/o/r/pulls/1/reviews",
+                    Some(&serde_json::json!({"event": "COMMENT"})),
+                )
+                .await;
+
+            assert!(answer.is_err(), "{answer:?}");
+            assert_eq!(api.requests_read(), 1);
         }
 
         async fn mount_empty_comment_listings(mock_server: &MockServer) {
@@ -1708,7 +1875,7 @@ mod tests {
             let mut annotations = Vec::new();
 
             let result = post_review_and_conclude(
-                &test_client(&mock_server.uri()),
+                &test_clients(&mock_server.uri()),
                 comments::PullRequestRef {
                     owner: "o",
                     repo: "r",
