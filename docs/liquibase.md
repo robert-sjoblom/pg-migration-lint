@@ -558,7 +558,7 @@ Before v3.0.0 the bridge skipped these changes ([#623](https://github.com/robert
 
 **Findings are reported in the SQL file**, on the line of that file each statement starts on, not in the changelog. Comment lines and blank lines above a statement don't shift it. A `createView` is reported on the first line of its file that isn't blank, since the file holds only the query. Paths are the ones on disk, as for changelogs.
 
-**Changed files.** Such a file is linted when it's among the changed files. It's also linted when a changed changelog has a changeset that names it, since a new changeset can run a file that was already there. Pass both kinds of file in `--changed-files`. A list of every changed file of a pull request has them. A SQL file that no changeset names isn't linted. The `linted N of M migration file(s)` line counts each SQL file as a file.
+**Changed files.** Such a file is linted when it's among the changed files. It's also linted when a changed changelog has a changeset that names it, since a new changeset can run a file that was already there. Pass both kinds of file in `--changed-files`. A list of every changed file of a pull request has them. A SQL file that no changeset names isn't linted. The `linted N of M migration file(s)` line counts each SQL file as a file. It counts a changelog when at least one statement written in it was loaded, and a changelog with many changesets counts once. A changelog that only includes other files, or whose changesets only run SQL files, isn't counted.
 
 A changeset is linted as a whole. Say a changed SQL file is run by a changeset that also has changes written in the changelog, or runs other SQL files. Those parts are linted too and their findings are reported, though their file isn't among the changed files.
 
@@ -709,7 +709,7 @@ To cover one statement of a `sql` change that holds several, write a SQL comment
 
 **JSON.** JSON has no comments, so a JSON changelog can't hold a suppression comment. Disable the rule in the configuration (`[rules] disabled`), or move the changeset to a changelog of another format.
 
-**XML.** A `<!-- pgm-lint:suppress PGM001 -->` comment directly above a `<changeSet>`, or inside it, suppresses the rule for every statement of that changeset. The `<changeSet` tag may be wrapped over several lines, but its `id` must be written `id="..."`, with double quotes and no spaces around `=`. Otherwise the bridge doesn't find the changeset's line and the comment does nothing.
+**XML.** A `<!-- pgm-lint:suppress PGM001 -->` comment directly above a `<changeSet>`, or inside it, suppresses the rule for every statement of that changeset. The `<changeSet` tag may be wrapped over several lines, but its `id` must be written `id="..."`, with double quotes and no spaces around `=`. Otherwise the bridge doesn't find the changeset's line and the comment does nothing. The directive has to be on one line. A comment split over several lines isn't read as a directive.
 
 ## Notes
 
@@ -718,5 +718,7 @@ Rollback SQL is never linted. The bridge reads only the SQL a changeset runs on 
 A changed changelog that no changeset was loaded from isn't linted. When such a file exists, lies under the master changelog's directory and holds a changeset, the linter prints `Warning: changed file '...' is under the changelog directory but no changeset was loaded from it` on stderr. The usual cause is a new changelog file that no changelog includes yet. A file whose changesets all have a `dbms` other than PG gets it too. A changelog that only includes other files gets no warning.
 
 `logicalFilePath` doesn't change what is linted or where findings are reported. Liquibase records a changeset under that path when it's set on `databaseChangeLog`, on a changeset, on the `--liquibase formatted sql` line of a formatted SQL changelog, or on a changelog that includes the file. The linter still treats the changeset as part of the file it's written in. `--changed-files` matches that file, findings name it and its lines, and suppression comments are read from it. Releases before 3.0 reported such changesets under the recorded path, so a changed file that set `logicalFilePath` wasn't linted. After upgrading, such files can show findings for the first time.
+
+A changed changelog file is linted as a whole. Every changeset in it is linted, the old ones too. If all your changesets are in one file, each pull request that adds a changeset gets the findings of the whole file.
 
 Once one rule fires `group_threshold` times in one file (default 5, under `[output]`), the findings are reported as one finding at the lowest line. Code Scanning tracks an alert by that primary location, so in a single-file changelog a new changeset's violation can join an existing group and not show up as a new alert. Set `group_threshold = 0` under `[output]` to report every finding separately.

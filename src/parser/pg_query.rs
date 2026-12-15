@@ -783,6 +783,9 @@ fn mark_not_enforced(constraint: &mut TableConstraint<QualifiedName>) {
 ///
 /// Canonical name extraction: use the LAST element of `TypeName.names[]`.
 /// This normalizes all PostgreSQL type aliases automatically.
+/// Rules match on these names: `timestamp`, `timestamptz`, `bpchar` (for
+/// `char` and `character`), `varchar` (for `character varying`), `float4`
+/// (for `real`), `float8` (for `double precision`), `money` and `json`.
 fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bool) {
     let tn = match tn {
         Some(t) => t,

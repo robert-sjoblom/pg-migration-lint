@@ -1,7 +1,7 @@
 //! Human-readable text output reporter
 //!
 //! Produces plain text output suitable for terminal display during local development.
-//! Format follows spec section 7.3:
+//! Format:
 //! ```text
 //! CRITICAL PGM001 db/migrations/V042__add_order_index.sql:3
 //!   CREATE INDEX on existing table 'orders' should use CONCURRENTLY.

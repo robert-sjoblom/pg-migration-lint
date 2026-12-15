@@ -149,8 +149,8 @@ SELECT assert_eq(
 -- The unreadable index asserted below is a known upstream PostgreSQL defect:
 -- pgsql-hackers thread "ALTER COLUMN SET EXPRESSION on partitions not work in
 -- case of constraint dependencies", commitfest entry 7117. When a PostgreSQL
--- release fixes it, the XX001 assertions fail: PGM006's message for this form,
--- its rule text and SPEC then need the fixed versions named.
+-- release fixes it, the XX001 assertions fail: PGM006's message for this form
+-- and its rule text then need the fixed versions named.
 CREATE TABLE test_se_only_idx(id int, val int, doubled int GENERATED ALWAYS AS (val * 2) STORED)
     PARTITION BY RANGE (id);
 CREATE TABLE test_se_only_idx_1 PARTITION OF test_se_only_idx FOR VALUES FROM (0) TO (1000);

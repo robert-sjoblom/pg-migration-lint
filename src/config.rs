@@ -1955,7 +1955,6 @@ mod tests {
 
     #[rstest::rstest]
     #[case::readme(include_str!("../README.md"))]
-    #[case::spec(include_str!("../SPEC.md"))]
     #[case::docs_configuration(include_str!("../docs/configuration.md"))]
     #[case::docs_liquibase(include_str!("../docs/liquibase.md"))]
     #[case::docs_rules(include_str!("../docs/rules.md"))]

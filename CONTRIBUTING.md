@@ -39,7 +39,7 @@ pub(super) fn check(
 }
 ```
 
-`DESCRIPTION` is the only copy of the rule's title. `--explain`, `--list-rules`, the GitHub review comment and `docs/rules.md` each compose their own heading from it, so the markdown body must not repeat it (see step 6). The `SPEC.md` heading for the rule must use the same words, backticks aside; a test under `--features docgen` checks that.
+`DESCRIPTION` is the only copy of the rule's title. `--explain`, `--list-rules`, the GitHub review comment and `docs/rules.md` each compose their own heading from it, so the markdown body must not repeat it (see step 6).
 
 ### 2. Add the enum variant
 
@@ -178,6 +178,8 @@ Provided to every rule's `check()` function:
 - `RelationName { schema, name }` has no `Display` impl, so a catalog key can't end up in a message. Use `display_name()`, or `TableState::display_name` for a table from the catalog.
 
 ### Catalog / TableState
+
+The catalog is only as good as replay. [design/replay.md](design/replay.md) says what replay models and lists what it does not follow. Read the list before a new rule trusts the catalog, and update it when you change replay. [design/github-review-comments.md](design/github-review-comments.md) does the same for the pull request comments of `github-review`.
 
 `Catalog` query methods:
 

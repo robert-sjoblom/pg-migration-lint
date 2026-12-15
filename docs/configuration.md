@@ -60,6 +60,8 @@ Keys that 2.x had and 3.0 removed are errors too. [Upgrading to 3.0](upgrading-t
 
 With `strategy = "filename_lexicographic"` each path is a directory of `.sql` files, or one `.sql` file. The linter reads the `.sql` files directly in a directory and skips its subdirectories.
 
+Files are read as UTF-8. A file that isn't UTF-8 fails the run with exit code 2. A UTF-8 byte order mark at the start of a file is skipped. Line numbers and suppression comments work as in a file without it.
+
 The files of all the paths are sorted together by file name. A run of digits compares as a number, so `V2__x.sql` comes before `V10__y.sql`. Only runs of digits are compared as numbers. A version with several parts isn't read as one version, so `V1.1__x.sql` sorts before `V1__y.sql`.
 
 A file whose name ends in `.down.sql`, in any letter case, is a down migration, as in golang-migrate. Down migrations are ignored. They get no findings and change nothing in the schema the linter builds. Every other `.sql` file is a forward migration. That includes `V012__scale_down.sql` and any other name ending in `_down.sql`.
@@ -192,7 +194,7 @@ To turn a rule off for one statement or one file, use a [suppression comment](ru
 
 The values are `"critical"`, `"major"`, `"minor"`, `"info"` and `"none"`. With `"none"` findings never fail the run.
 
-`--fail-on` on the command line wins over the key, and so does the `fail-on` input of the GitHub Action.
+`--fail-on` on the command line wins over the key, and so does the `fail-on` input of the GitHub Action. `fail_on` and `--fail-on` are read in any letter case.
 
 ## Changed files
 
@@ -206,6 +208,8 @@ Without `--changed-files` or `--changed-files-from`, all migration files are lin
 With both, the files of the two lists are linted. A file in both lists is linted once.
 
 If the lists name no file, nothing is linted. The reports are still written.
+
+Every lint run prints `pg-migration-lint: linted N of M migration file(s)` on stderr. M is the number of files a migration was loaded from, and N is how many of them this run linted. `linted 0 of M` means no changed file matched a migration.
 
 `--changed-files` picks a migration by its full path. With the working directory `services/a`, `services/b/db/migrations/V002__index.sql` doesn't pick `db/migrations/V002__index.sql`.
 

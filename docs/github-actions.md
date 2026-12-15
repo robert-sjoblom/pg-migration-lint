@@ -479,4 +479,6 @@ jobs:
 ## Repeated findings
 
 When one rule fires at least `group_threshold` times in one file at the same severity, the SARIF report holds one result for them. Findings that say the linter has not seen their table created are counted and grouped apart from the rest. The default is 5, and you set it under `[output]` in `pg-migration-lint.toml`. Code Scanning shows the result as one alert at the lowest line. The alert message ends with the other lines, for example `Also at lines 2, 3, 4.` Set `group_threshold = 0` to get one alert per finding. See [group_threshold](configuration#group_threshold).
+
+GitHub rejects a SARIF upload when one result has more than 1,000 locations. A bigger group is written as several results of up to 1,000 locations each, so it shows as several alerts.
 {% endraw %}

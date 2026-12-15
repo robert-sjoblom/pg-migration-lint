@@ -89,7 +89,7 @@ RUN mkdir -p src && \
 
 # -- Layer 2: Copy the whole project --
 # Tests read files from all over the repository: `include_str!` of the README,
-# SPEC.md, docs/ and examples/ at compile time, fixtures at run time. Copying
+# docs/ and examples/ at compile time, fixtures at run time. Copying
 # everything that `.dockerignore` lets through means a test that starts to
 # read another file needs no change here.
 COPY . .

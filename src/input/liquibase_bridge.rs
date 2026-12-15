@@ -589,6 +589,11 @@ fn what_a_stopped_bridge_printed(stderr: &[u8]) -> String {
 /// A changelog decides much of what Liquibase prints, so without the mark a
 /// changelog could write lines that read as the linter's own (`Hint: ...`,
 /// `Error: ...`). A line without the mark is the linter's.
+///
+/// One line of the linter's own has the mark: the line that stands in a kept
+/// stderr for what was left out ([`bounded_child::left_out_line`]). It is
+/// part of the stderr the mark is put on, so it cannot be told from a line
+/// of the same text that the bridge printed.
 pub const PRINTED_BY_THE_BRIDGE: &str = "[bridge]";
 
 /// `printed`, the stdout or stderr of a bridge, as the linter shows it:
@@ -3114,14 +3119,12 @@ mod tests {
     }
 
     /// Every version of the bundled Liquibase's major that a line about
-    /// Liquibase names, with its line number. A row of the revision history
-    /// of `SPEC.md` is left out: it says what a release bundled.
+    /// Liquibase names, with its line number.
     fn bundled_liquibase_versions_named_in(file: &str, major: &str) -> Vec<(usize, String)> {
         repository_file(file)
             .lines()
             .enumerate()
             .filter(|(_, line)| line.to_lowercase().contains("liquibase"))
-            .filter(|(_, line)| !(file == "SPEC.md" && line.starts_with('|')))
             .flat_map(|(index, line)| {
                 versions_of_major(line, major)
                     .into_iter()
@@ -3158,7 +3161,6 @@ mod tests {
         let mut disagreements = Vec::new();
         for file in [
             "README.md",
-            "SPEC.md",
             "docs/liquibase.md",
             "bridge/README.md",
             "bridge/pom.xml",

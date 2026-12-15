@@ -12,6 +12,11 @@ pub(super) const DEFAULT_SEVERITY: Severity = Severity::Info;
 
 /// Check if a name needs quoting. Returns a reason string if it does.
 ///
+/// The IR does not record whether a name was written in quotes, and the
+/// rule does not need it: the parser lowercases an unquoted identifier and
+/// rejects an unquoted reserved word, so a name that reaches the rule with
+/// an uppercase letter, or as a reserved word, was quoted.
+///
 /// Reserved words are checked first so that an all-uppercase reserved word
 /// like `"ORDER"` gets the more specific "PostgreSQL reserved word" label
 /// rather than the generic uppercase label.
