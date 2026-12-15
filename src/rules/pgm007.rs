@@ -21,7 +21,7 @@ pub(super) fn check(
         statements,
         ctx,
         TableScope::ExcludeCreatedInChange,
-        changes_type_to_timestamptz,
+        changes_column_type,
         |state_before_statement, at, action, stmt, ctx| {
             let AlterTableAction::AlterColumnType {
                 column_name,
@@ -35,9 +35,10 @@ pub(super) fn check(
 
             let table_key = at.name.relation();
 
-            // Resolve old_type: prefer the one from the IR, fall back to catalog.
+            // The column as the unit's earlier statements leave it: renamed,
+            // retyped, dropped or added again.
             let resolved_old_type = old_type.as_ref().or_else(|| {
-                ctx.catalog_before
+                state_before_statement
                     .get_table(table_key)
                     .and_then(|t| t.get_column(column_name))
                     .map(|c| &c.type_name)
@@ -122,14 +123,10 @@ pub(super) fn check(
     )
 }
 
-/// True for an `ALTER COLUMN ... TYPE timestamptz`, the one type change
-/// judged by the column's indexes as they are when the statement runs.
-fn changes_type_to_timestamptz(action: &AlterTableAction) -> bool {
-    matches!(
-        action,
-        AlterTableAction::AlterColumnType { new_type, .. }
-            if is_timestamptz_type(&new_type.name.to_lowercase())
-    )
+/// True for an `ALTER COLUMN ... TYPE`, which is judged by the column's
+/// type and indexes as they are when the statement runs.
+fn changes_column_type(action: &AlterTableAction) -> bool {
+    matches!(action, AlterTableAction::AlterColumnType { .. })
 }
 
 /// What a `timestamp` to `timestamptz` change still rebuilds when the
@@ -926,6 +923,202 @@ mod tests {
         );
 
         assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    const ORDERS: &str =
+        "CREATE TABLE orders (id bigint NOT NULL, code varchar(10), seen timestamp);";
+
+    /// The severity and the `'column': old → new` part of each PGM007
+    /// finding for `change`, a changed migration on top of [`ORDERS`].
+    fn type_changes_reported_on_orders(change: &str) -> Vec<(Severity, String)> {
+        findings_for_change(RuleId::Pgm007, ORDERS, change)
+            .into_iter()
+            .map(|finding| {
+                let message = &finding.message;
+                let start = message.find("('").map_or(0, |at| at + 1);
+                let end = [") rewrites", ") rebuilds"]
+                    .iter()
+                    .find_map(|after| message.find(after))
+                    .unwrap_or(message.len());
+                (finding.severity, message[start..end].to_string())
+            })
+            .collect()
+    }
+
+    fn type_change(severity: Severity, old_and_new: &str) -> (Severity, String) {
+        (severity, old_and_new.to_string())
+    }
+
+    #[test]
+    fn a_column_renamed_earlier_in_the_file_keeps_its_old_type() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders RENAME COLUMN seen TO seen_at;
+                 ALTER TABLE orders ALTER COLUMN seen_at TYPE timestamptz;"
+            ),
+            [type_change(
+                Severity::Info,
+                "'seen_at': timestamp \u{2192} timestamptz"
+            )]
+        );
+    }
+
+    #[test]
+    fn the_second_of_two_identical_type_changes_in_a_file_is_judged_as_a_change_to_the_same_type() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders ALTER COLUMN seen TYPE timestamptz;
+                 ALTER TABLE orders ALTER COLUMN seen TYPE timestamptz;
+                 ALTER TABLE orders ALTER COLUMN id TYPE int;
+                 ALTER TABLE orders ALTER COLUMN id TYPE int;"
+            ),
+            [
+                type_change(Severity::Info, "'seen': timestamp \u{2192} timestamptz"),
+                type_change(
+                    Severity::Critical,
+                    "'seen': timestamptz \u{2192} timestamptz"
+                ),
+                type_change(Severity::Critical, "'id': int8 \u{2192} int4"),
+                type_change(Severity::Critical, "'id': int4 \u{2192} int4"),
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::to_a_wider_type("varchar(50)")]
+    #[case::to_the_same_type("varchar(20)")]
+    fn a_safe_cast_from_the_type_an_earlier_statement_of_the_file_gave_the_column_is_not_reported(
+        #[case] second_type: &str,
+    ) {
+        let reported = type_changes_reported_on_orders(&format!(
+            "ALTER TABLE orders ALTER COLUMN code TYPE varchar(20);
+             ALTER TABLE orders ALTER COLUMN code TYPE {second_type};"
+        ));
+
+        assert_eq!(reported, []);
+    }
+
+    #[test]
+    fn a_type_change_is_judged_against_the_type_an_earlier_statement_of_the_file_gave_the_column() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders ALTER COLUMN code TYPE varchar(20);
+                 ALTER TABLE orders ALTER COLUMN code TYPE varchar(15);"
+            ),
+            [type_change(
+                Severity::Critical,
+                "'code': varchar(20) \u{2192} varchar(15)"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_type_change_is_not_judged_against_the_type_a_later_statement_of_the_file_gives_the_column()
+    {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders ALTER COLUMN code TYPE varchar(5);
+                 ALTER TABLE orders ALTER COLUMN code TYPE text;"
+            ),
+            [type_change(
+                Severity::Critical,
+                "'code': varchar(10) \u{2192} varchar(5)"
+            )]
+        );
+    }
+
+    #[rstest]
+    #[case::narrowed("varchar(5)", &[(Severity::Critical, "'note': varchar(10) \u{2192} varchar(5)")])]
+    #[case::widened("varchar(20)", &[])]
+    fn a_column_added_earlier_in_the_file_has_the_type_it_was_added_with(
+        #[case] new_type: &str,
+        #[case] expected: &[(Severity, &str)],
+    ) {
+        let reported = type_changes_reported_on_orders(&format!(
+            "ALTER TABLE orders ADD COLUMN note varchar(10);
+             ALTER TABLE orders ALTER COLUMN note TYPE {new_type};"
+        ));
+
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(severity, old_and_new)| type_change(*severity, old_and_new))
+            .collect();
+        assert_eq!(reported, expected);
+    }
+
+    #[test]
+    fn a_column_dropped_and_added_again_earlier_in_the_file_has_the_type_it_was_added_with() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders DROP COLUMN code;
+                 ALTER TABLE orders ADD COLUMN code text;
+                 ALTER TABLE orders ALTER COLUMN code TYPE varchar(50);"
+            ),
+            [type_change(
+                Severity::Critical,
+                "'code': text \u{2192} varchar(50)"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_column_dropped_earlier_in_the_file_has_no_known_type() {
+        let messages = messages_for_change(
+            RuleId::Pgm007,
+            ORDERS,
+            "ALTER TABLE orders DROP COLUMN code;
+             ALTER TABLE orders ALTER COLUMN code TYPE text;",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "The linter cannot tell whether changing column type on existing table \
+                 'orders' ('code': unknown \u{2192} text) rewrites the table"
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn a_table_renamed_earlier_in_the_file_is_not_an_existing_table_under_its_new_name() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders RENAME TO purchases;
+                 ALTER TABLE purchases ALTER COLUMN id TYPE int;"
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn a_column_added_in_the_same_alter_table_has_no_known_type() {
+        let messages = messages_for_change(
+            RuleId::Pgm007,
+            ORDERS,
+            "ALTER TABLE orders ADD COLUMN note varchar(10), ALTER COLUMN note TYPE varchar(20);",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].contains("('note': unknown \u{2192} varchar(20))"),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn two_type_changes_of_a_column_in_one_alter_table_are_both_judged_against_the_type_before_it()
+    {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders
+                     ALTER COLUMN code TYPE varchar(20),
+                     ALTER COLUMN code TYPE varchar(15);"
+            ),
+            []
+        );
     }
 
     #[test]

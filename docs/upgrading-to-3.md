@@ -65,6 +65,7 @@ You'll also get findings 2.x never gave you:
 
 - A table that no migration creates now counts as an existing table. 2.x skipped most statements on those. If your history starts from a baseline you'll see these findings. Each one ends with "The linter has not seen '...' created in the migration history". There's no switch for it, so suppress the ones that are wrong.
 - A statement that fails to parse in a changed file is [PGM902](rules#pgm902), Critical. 2.x skipped the whole file and said nothing. 3.0 lints the other statements in the file, so they can get findings too.
+- PGM007 reads the column's old type as it is when the `ALTER` runs. 2.x used the type from before the file. So `TYPE varchar(20)` then `TYPE varchar(15)` in one file, on a `varchar(10)` column, passed in 2.x. 3.0 reports the second one at Critical. It also reports the second of two identical changes in one file, such as `TYPE text` twice or `TYPE timestamptz` twice, at Critical, though PG does nothing for it.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
 - A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
 

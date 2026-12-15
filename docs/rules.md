@@ -460,6 +460,8 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on pre-existing tables. Most
 - `numeric(P,S)` → `numeric` with no precision
 - `varbit(N)` → `varbit(M)` where M > N
 
+The old type is the type the column has when the `ALTER` runs. If an earlier statement in the same file added, renamed or retyped the column, the rule goes by that.
+
 A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, also for a safe cast and for a change to the same type, and is always reported. `USING` that is just the column, alone, qualified by its table or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`), converts as no `USING` does and is judged by the types.
 
 **`timestamp` → `timestamptz`** depends on the session's `TimeZone`. At UTC (also `GMT`, `Etc/UTC` or `+00`), PG keeps the table. It still rebuilds every index that has the column as a key, in an expression or in its `WHERE`, and it holds the ACCESS EXCLUSIVE lock while it does. With a zone that has rules of its own, such as `Europe/Stockholm` or `Europe/London`, it rewrites the table. Measured on PG 14 to 19.
@@ -475,7 +477,7 @@ The rule reads the `WHERE` of a partial index as text. A function or type in it 
 
 All of this is for `timestamptz` with no precision and for `timestamptz(6)`, whatever precision the old `timestamp` has. With a precision below 6, such as `timestamptz(3)`, PG rewrites the table in every time zone, UTC too. That's CRITICAL with or without an index, and the finding says the precision is why.
 
-When the rule does not know the column's old type, it cannot tell whether the change is one of the safe casts. That is so for every column of a table the migration history never creates, and for a column the history never adds. The change is still reported, as it rewrites the table unless it is a safe cast, but the finding says that the linter cannot tell, gives the old type as `unknown`, and on such a table says that the linter has not seen the table created. If the change is one of the safe casts above, acknowledge the finding with a suppression comment.
+When the rule does not know the column's old type, it cannot tell whether the change is one of the safe casts. That is so for every column of a table the migration history never creates, and for a column that nothing before the `ALTER` adds. The change is still reported, as it rewrites the table unless it is a safe cast, but the finding says that the linter cannot tell, gives the old type as `unknown`, and on such a table says that the linter has not seen the table created. If the change is one of the safe casts above, acknowledge the finding with a suppression comment.
 
 **Example** (bad):
 ```sql
