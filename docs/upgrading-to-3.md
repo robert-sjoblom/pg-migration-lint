@@ -53,6 +53,7 @@ These findings changed severity. The last column is what a 3.0 run does with tha
 | [PGM006](rules#pgm006) | `ADD COLUMN` with a volatile default, `serial` included | Minor | Critical | fails with `critical` and `major` |
 | [PGM007](rules#pgm007) | `ALTER COLUMN TYPE` with a `USING` expression that computes a value, where 2.x only looked at the two types | none, or Info | Critical | fails with `critical`, `major` and `minor`, and with `info` where 2.x gave no finding |
 | [PGM007](rules#pgm007) | `timestamp` to `timestamptz` on a column that has an index | Info | Major | fails with `major` and `minor` |
+| [PGM007](rules#pgm007) | `timestamp` to `timestamptz(n)` with `n` below 6 | Info | Critical | fails with `critical`, `major` and `minor` |
 | [PGM016](rules#pgm016) | `ADD PRIMARY KEY` without `USING INDEX` | Major | Critical | fails with `critical` |
 | [PGM020](rules#pgm020) | `DISABLE TRIGGER` on a table the history never creates | Info | Minor | fails with `minor` |
 | [PGM024](rules#pgm024) | a transaction that locks one partitioned parent | Critical | Major | passes with `critical` |
