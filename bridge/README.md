@@ -90,6 +90,8 @@ make bridge-verify
 
 This builds `Dockerfile.test`, then runs every Rust test with `--features bridge-tests` in the image, and after them the clippy command CI runs: all targets, so test code too, with the `bridge-tests` and `docgen` features. The build runs the Java tests. `GoldenFileTest` compares what the bridge prints for a fixture changelog with the committed `src/test/resources/fixtures/*.expected.json`. A difference fails the build. Nothing in the build writes a golden file.
 
+The linter reads the same golden files in `tests/bridge_golden_files.rs`, which runs in a plain `cargo test` and needs no Java. If you change the keys, types, paths or line numbers the bridge prints and regenerate a golden file, those tests fail until the linter and the tests match it. No golden file has `sql_file`, `search_path` or `sql_file_search_path`, so only the tests behind `bridge-tests` cover those.
+
 `full-changelog.expected.json` is the output for `tests/fixtures/repos/liquibase-xml`. After an intended change to the bridge's output or to that fixture repo, regenerate it:
 
 ```bash
