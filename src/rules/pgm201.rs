@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm201.md")]
 
-use crate::names::ResolvedName;
+use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity, existing_table_check};
@@ -20,24 +20,27 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     statements
         .iter()
-        .filter_map(|stmt| {
+        .enumerate()
+        .filter_map(|(index, stmt)| {
             let IrNode::DropTable(drop) = &stmt.node else {
                 return None;
             };
-            if !ctx.is_existing_table(drop.name.relation()) {
+            let table = ctx.table_before_unit(index, drop.name.relation());
+            if !table.is_existing() {
                 return None;
             }
+            let table_name_before_unit = table.key_before_unit().unwrap_or(drop.name.relation());
             let finding = if drop.cascade {
                 Finding::new(
                     rule.id(),
                     CASCADE_SEVERITY,
-                    cascade_message(&drop.name, ctx),
+                    cascade_message(&drop.name, table_name_before_unit, ctx),
                     ctx.file,
                     &stmt.span,
                 )
             } else {
                 rule.make_finding(plain_message(&drop.name), ctx.file, &stmt.span)
-                    .with_dedup_key(drop.name.relation().clone())
+                    .with_dedup_key(table_name_before_unit.clone())
             };
             Some(ctx.with_unseen_table_note(&drop.name, finding))
         })
@@ -52,14 +55,20 @@ fn plain_message(table: &ResolvedName) -> String {
     )
 }
 
-fn cascade_message(table: &ResolvedName, ctx: &LintContext<'_>) -> String {
+fn cascade_message(
+    table_as_written: &ResolvedName,
+    table_name_before_unit: &RelationName,
+    ctx: &LintContext<'_>,
+) -> String {
     let dropped_with_it = format!(
         "DROP TABLE '{}' CASCADE removes an existing table and silently drops the \
          objects that depend on it. This is irreversible and all data will be lost.",
-        table.display_name()
+        table_as_written.display_name()
     );
-    let referencing =
-        existing_table_check::tables_with_foreign_key_to(ctx.catalog_before, table.relation());
+    let referencing = existing_table_check::tables_with_foreign_key_to(
+        ctx.catalog_before,
+        table_name_before_unit,
+    );
     if referencing.is_empty() {
         format!(
             "{dropped_with_it} Views, triggers, and rules referencing this table are not \

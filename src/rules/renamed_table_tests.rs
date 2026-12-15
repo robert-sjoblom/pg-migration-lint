@@ -1,9 +1,9 @@
 //! Statements on a table that an earlier statement of the same file
-//! renamed. The rules behind `alter_table_check::check_alter_actions` judge
-//! the table the name means when the statement runs: the renamed table
-//! under its new name, and whatever took its old name under the old one.
-//! A name no rename of the file touches is judged as in a file without a
-//! rename.
+//! renamed. The rules behind `alter_table_check::check_alter_actions`, and
+//! PGM201 and PGM203, judge the table the name means when the statement
+//! runs: the renamed table under its new name, and whatever took its old
+//! name under the old one. A name no rename of the file touches is judged
+//! as in a file without a rename.
 
 use rstest::rstest;
 
@@ -517,4 +517,520 @@ fn attach_partition_to_a_renamed_parent_is_still_judged_by_the_names_before_the_
     );
 
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+const DROP_AND_TRUNCATE_RULES: [RuleId; 2] = [RuleId::Pgm201, RuleId::Pgm203];
+
+const HISTORY_WITH_FOREIGN_KEYS: &[&str] = &[
+    "CREATE TABLE orders (id bigint PRIMARY KEY);",
+    "CREATE TABLE order_lines (id bigint PRIMARY KEY, order_id bigint REFERENCES orders);",
+    "CREATE TABLE t (id bigint PRIMARY KEY);",
+    "CREATE TABLE t_refs (id bigint PRIMARY KEY, t_id bigint REFERENCES t);",
+    "CREATE TABLE x (id bigint PRIMARY KEY);",
+    "CREATE TABLE x_refs (id bigint PRIMARY KEY, x_id bigint REFERENCES x);",
+    "CREATE TABLE y (id bigint PRIMARY KEY);",
+    "CREATE TABLE taken (id bigint PRIMARY KEY);",
+];
+
+/// `DROP TABLE` or `TRUNCATE`, with the rule that reports it. A change
+/// written with `DESTROY` is linted once with each.
+#[derive(Debug, Clone, Copy)]
+struct Destroy {
+    keyword: &'static str,
+    rule: RuleId,
+}
+
+const DROP_TABLE: Destroy = Destroy {
+    keyword: "DROP TABLE",
+    rule: RuleId::Pgm201,
+};
+
+const TRUNCATE: Destroy = Destroy {
+    keyword: "TRUNCATE",
+    rule: RuleId::Pgm203,
+};
+
+impl Destroy {
+    fn findings(self, change: &str) -> Vec<Finding> {
+        findings(
+            &DROP_AND_TRUNCATE_RULES,
+            HISTORY_WITH_FOREIGN_KEYS,
+            &[&change.replace("DESTROY", self.keyword)],
+        )
+    }
+
+    /// Line, rule and the table the message names, per finding.
+    fn reported(self, change: &str) -> Vec<(usize, RuleId, String)> {
+        self.findings(change)
+            .iter()
+            .map(|finding| {
+                let named = finding.message.split('\'').nth(1).unwrap_or_default();
+                (finding.start_line, finding.rule_id, named.to_string())
+            })
+            .collect()
+    }
+
+    fn on(self, line: usize, table: &str) -> (usize, RuleId, String) {
+        (line, self.rule, table.to_string())
+    }
+}
+
+#[test]
+fn dropping_a_table_renamed_earlier_in_the_file_is_reported_under_the_new_name() {
+    let findings = DROP_TABLE.findings(
+        "ALTER TABLE orders RENAME TO purchases;
+         DESTROY purchases;",
+    );
+
+    let reported: Vec<(usize, RuleId, Severity, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.rule_id, f.severity, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            2,
+            RuleId::Pgm201,
+            Severity::Minor,
+            "DROP TABLE 'purchases' removes an existing table. \
+             This is irreversible and all data will be lost."
+        )]
+    );
+}
+
+#[test]
+fn truncating_a_table_renamed_earlier_in_the_file_is_reported_under_the_new_name() {
+    let findings = TRUNCATE.findings(
+        "ALTER TABLE orders RENAME TO purchases;
+         DESTROY purchases;",
+    );
+
+    let reported: Vec<(usize, RuleId, Severity, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.rule_id, f.severity, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            2,
+            RuleId::Pgm203,
+            Severity::Minor,
+            "TRUNCATE TABLE 'purchases' removes all rows from an existing table. \
+             This is irreversible and does not fire ON DELETE triggers."
+        )]
+    );
+}
+
+#[rstest]
+fn after_a_swap_the_old_table_is_reported_under_its_new_name_and_the_new_table_is_not(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    let swap = "CREATE TABLE t_new (id bigint PRIMARY KEY);
+                ALTER TABLE t RENAME TO t_old;
+                ALTER TABLE t_new RENAME TO t;";
+
+    assert_eq!(
+        destroy.reported(&format!("{swap}\nDESTROY t_old;")),
+        [destroy.on(4, "t_old")]
+    );
+    assert_eq!(destroy.reported(&format!("{swap}\nDESTROY t;")), []);
+    assert_eq!(destroy.reported(&format!("{swap}\nDESTROY t CASCADE;")), []);
+}
+
+#[rstest]
+fn cascade_on_a_renamed_table_lists_the_tables_with_a_foreign_key_to_it_from_before_the_file(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    let findings = destroy.findings(
+        "CREATE TABLE t_new (id bigint PRIMARY KEY);
+         ALTER TABLE t RENAME TO t_old;
+         ALTER TABLE t_new RENAME TO t;
+         DESTROY t_old CASCADE;",
+    );
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert_eq!(
+        (finding.start_line, finding.rule_id, finding.severity),
+        (4, destroy.rule, Severity::Major)
+    );
+    assert!(finding.message.contains("'t_old' CASCADE"), "{finding:?}");
+    assert!(
+        finding
+            .message
+            .ends_with("Known FK dependencies from: t_refs."),
+        "{finding:?}"
+    );
+}
+
+#[rstest]
+fn cascade_lists_a_referencing_table_renamed_in_the_file_under_its_name_from_before_the_file(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    let findings = destroy.findings(
+        "ALTER TABLE order_lines RENAME TO purchase_lines;
+         ALTER TABLE orders RENAME TO purchases;
+         DESTROY purchases CASCADE;",
+    );
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert!(
+        finding.message.contains("'purchases' CASCADE"),
+        "{finding:?}"
+    );
+    assert!(
+        finding
+            .message
+            .ends_with("Known FK dependencies from: order_lines."),
+        "{finding:?}"
+    );
+}
+
+#[rstest]
+fn a_table_created_and_renamed_in_the_file_is_not_reported_when_dropped_or_truncated(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    assert_eq!(
+        destroy.reported(
+            "CREATE TABLE a (id bigint PRIMARY KEY);
+             ALTER TABLE a RENAME TO b;
+             DESTROY b;"
+        ),
+        []
+    );
+}
+
+#[rstest]
+fn only_the_last_name_of_a_rename_chain_is_reported_when_dropped_or_truncated(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+    #[values(("c", true), ("b", false), ("orders", false))] name_and_reported: (&str, bool),
+) {
+    let (name, is_reported) = name_and_reported;
+    let change = format!(
+        "ALTER TABLE orders RENAME TO b;
+         ALTER TABLE b RENAME TO c;
+         DESTROY {name};"
+    );
+
+    let expected = if is_reported {
+        vec![destroy.on(3, name)]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(destroy.reported(&change), expected);
+}
+
+#[rstest]
+fn the_old_table_is_reported_under_its_new_name_when_the_file_creates_a_table_under_the_old_one(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    assert_eq!(
+        destroy.reported(
+            "ALTER TABLE t RENAME TO t_old;
+             CREATE TABLE t (id bigint PRIMARY KEY);
+             DESTROY t_old;"
+        ),
+        [destroy.on(3, "t_old")]
+    );
+    assert_eq!(
+        destroy.reported(
+            "ALTER TABLE t RENAME TO t_old;
+             CREATE TABLE t (id bigint PRIMARY KEY);
+             DESTROY t;"
+        ),
+        []
+    );
+}
+
+#[test]
+fn truncating_a_table_before_it_is_renamed_away_and_created_again_is_reported() {
+    assert_eq!(
+        TRUNCATE.reported(
+            "DESTROY t;
+             ALTER TABLE t RENAME TO t_old;
+             CREATE TABLE t (id bigint PRIMARY KEY);
+             DESTROY t;"
+        ),
+        [TRUNCATE.on(1, "t")]
+    );
+}
+
+#[test]
+fn dropping_a_table_whose_name_a_later_accepted_rename_takes_is_reported() {
+    assert_eq!(
+        DROP_TABLE.reported(
+            "DESTROY t;
+             CREATE TABLE t (id bigint PRIMARY KEY);
+             ALTER TABLE t RENAME TO t_old;
+             CREATE TABLE t (id bigint PRIMARY KEY);
+             DESTROY t;
+             DESTROY t_old;"
+        ),
+        [DROP_TABLE.on(1, "t")]
+    );
+}
+
+#[test]
+fn a_rename_of_a_table_the_file_already_dropped_is_rejected_and_leaves_the_drop_unreported() {
+    assert_eq!(
+        DROP_TABLE.reported(
+            "DESTROY t;
+             ALTER TABLE t RENAME TO t_old;
+             CREATE TABLE t (id bigint PRIMARY KEY);"
+        ),
+        []
+    );
+}
+
+#[rstest]
+fn after_a_rename_onto_a_taken_name_both_names_are_reported_as_their_own_tables(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    assert_eq!(
+        destroy.reported(
+            "ALTER TABLE orders RENAME TO taken;
+             DESTROY taken;
+             DESTROY orders CASCADE;"
+        ),
+        [destroy.on(2, "taken"), destroy.on(3, "orders")]
+    );
+    let findings = destroy.findings(
+        "ALTER TABLE orders RENAME TO taken;
+         DESTROY orders CASCADE;",
+    );
+    assert!(
+        findings[0]
+            .message
+            .ends_with("Known FK dependencies from: order_lines."),
+        "{findings:?}"
+    );
+}
+
+#[rstest]
+fn the_new_name_of_a_renamed_unseen_table_is_reported_with_the_unseen_note(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    let findings = destroy.findings(
+        "ALTER TABLE legacy RENAME TO legacy_labels;
+         DESTROY legacy_labels;",
+    );
+
+    let reported: Vec<(usize, RuleId, bool)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.start_line,
+                f.rule_id,
+                f.message.ends_with(
+                    "The linter has not seen 'legacy_labels' created in the migration \
+                     history: it assumes the table exists and knows nothing else about it.",
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(reported, [(2, destroy.rule, true)], "{findings:?}");
+}
+
+#[test]
+fn an_idempotent_swap_that_first_drops_a_name_never_seen_reports_no_drop() {
+    assert_eq!(
+        DROP_TABLE.reported(
+            "DESTROY IF EXISTS t_old;
+             ALTER TABLE t RENAME TO t_old;"
+        ),
+        []
+    );
+}
+
+#[rstest]
+#[case::rollback(
+    "BEGIN;
+     ALTER TABLE orders RENAME TO purchases;
+     ROLLBACK;
+     DESTROY purchases;
+     DESTROY orders;",
+    5
+)]
+#[case::rollback_to_savepoint(
+    "BEGIN;
+     SAVEPOINT sp;
+     ALTER TABLE orders RENAME TO purchases;
+     ROLLBACK TO SAVEPOINT sp;
+     COMMIT;
+     DESTROY purchases;
+     DESTROY orders;",
+    7
+)]
+fn drop_and_truncate_do_not_follow_a_rename_in_a_file_that_rolls_something_back(
+    #[case] change: &str,
+    #[case] line_of_the_statement_on_the_old_name: usize,
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    assert_eq!(
+        destroy.reported(change),
+        [destroy.on(line_of_the_statement_on_the_old_name, "orders")]
+    );
+}
+
+#[rstest]
+fn each_table_of_one_statement_is_judged_as_the_table_its_name_means_there(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    assert_eq!(
+        destroy.reported(
+            "CREATE TABLE fresh (id bigint PRIMARY KEY);
+             ALTER TABLE orders RENAME TO purchases;
+             DESTROY fresh, purchases, orders, x;"
+        ),
+        [destroy.on(3, "purchases"), destroy.on(3, "x")]
+    );
+    assert_eq!(
+        destroy.reported(
+            "CREATE TABLE t_new (id bigint PRIMARY KEY);
+             ALTER TABLE t RENAME TO t_old;
+             ALTER TABLE t_new RENAME TO t;
+             DESTROY t, t_old;"
+        ),
+        [destroy.on(4, "t_old")]
+    );
+}
+
+#[rstest]
+fn a_table_of_an_earlier_changed_file_renamed_in_this_file_is_not_reported_when_dropped_or_truncated(
+    #[values(DROP_TABLE, TRUNCATE)] destroy: Destroy,
+) {
+    let findings = findings(
+        &DROP_AND_TRUNCATE_RULES,
+        HISTORY_WITH_FOREIGN_KEYS,
+        &[
+            "CREATE TABLE fresh (id bigint PRIMARY KEY);",
+            &"ALTER TABLE fresh RENAME TO fresher;
+              DESTROY fresher;"
+                .replace("DESTROY", destroy.keyword),
+        ],
+    );
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[rstest]
+#[case::dropped_and_created_again(
+    "DROP TABLE x;
+     CREATE TABLE x (id bigint PRIMARY KEY);"
+)]
+#[case::dropped_if_exists_and_created_again(
+    "DROP TABLE IF EXISTS x;
+     CREATE TABLE x (id bigint PRIMARY KEY);"
+)]
+#[case::truncated_then_dropped_and_created_again(
+    "TRUNCATE x;
+     DROP TABLE x CASCADE;
+     CREATE TABLE x (id bigint PRIMARY KEY);
+     TRUNCATE x CASCADE;"
+)]
+#[case::existing_table_truncated_and_dropped(
+    "TRUNCATE x CASCADE;
+     TRUNCATE x;
+     DROP TABLE x;
+     DROP TABLE x CASCADE;"
+)]
+#[case::created_then_truncated_and_dropped(
+    "TRUNCATE fresh;
+     CREATE TABLE fresh (id bigint PRIMARY KEY);
+     TRUNCATE fresh;
+     DROP TABLE fresh CASCADE;"
+)]
+#[case::unseen_table_truncated_and_dropped(
+    "TRUNCATE legacy CASCADE;
+     DROP TABLE IF EXISTS legacy;"
+)]
+#[case::several_tables_in_one_statement("DROP TABLE x, legacy, taken CASCADE;")]
+fn a_rename_of_another_table_in_the_file_changes_no_drop_or_truncate_finding(
+    #[case] statements_on_other_tables: &str,
+) {
+    let with_a_rename_first = format!("ALTER TABLE y RENAME TO z;\n{statements_on_other_tables}");
+    let with_a_rename_last = format!("{statements_on_other_tables}\nALTER TABLE y RENAME TO z;");
+    let lint = |change: &str, line_offset: usize| -> Vec<_> {
+        findings(
+            &DROP_AND_TRUNCATE_RULES,
+            HISTORY_WITH_FOREIGN_KEYS,
+            &[change],
+        )
+        .into_iter()
+        .map(|f| {
+            (
+                f.start_line - line_offset,
+                f.rule_id,
+                f.severity,
+                f.message,
+                f.dedup_key,
+                f.has_unseen_table_note,
+            )
+        })
+        .collect()
+    };
+
+    let without = lint(statements_on_other_tables, 0);
+
+    assert_eq!(lint(&with_a_rename_first, 1), without);
+    assert_eq!(lint(&with_a_rename_last, 0), without);
+}
+
+#[test]
+fn findings_on_one_table_under_two_names_share_a_dedup_key_and_two_tables_under_one_name_do_not() {
+    let findings = TRUNCATE.findings(
+        "DESTROY orders;
+         ALTER TABLE orders RENAME TO purchases;
+         DESTROY purchases;
+         ALTER TABLE t RENAME TO orders;
+         DESTROY orders;",
+    );
+
+    let named_and_key: Vec<(&str, Option<&str>)> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.message.split('\'').nth(1).unwrap_or_default(),
+                finding.dedup_key.as_ref().map(|key| key.name.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named_and_key,
+        [
+            ("orders", Some("orders")),
+            ("purchases", Some("orders")),
+            ("orders", Some("t")),
+        ]
+    );
+}
+
+#[test]
+fn two_history_tables_dropped_under_one_name_in_one_file_are_both_reported_after_dedup() {
+    let mut findings = findings(
+        &[RuleId::Pgm201],
+        &[
+            "CREATE TABLE z (id bigint PRIMARY KEY);",
+            "CREATE TABLE orders (id bigint PRIMARY KEY);",
+        ],
+        &["DROP TABLE z;
+           ALTER TABLE orders RENAME TO z;
+           DROP TABLE z;"],
+    );
+
+    crate::rules::dedup_findings(&mut findings);
+
+    let reported: Vec<(usize, RuleId, &str)> = findings
+        .iter()
+        .map(|f| (f.start_line, f.rule_id, f.message.as_str()))
+        .collect();
+    let message = "DROP TABLE 'z' removes an existing table. \
+                   This is irreversible and all data will be lost.";
+    assert_eq!(
+        reported,
+        [(1, RuleId::Pgm201, message), (3, RuleId::Pgm201, message)]
+    );
 }

@@ -107,6 +107,17 @@ impl TableBeforeUnit<'_> {
     }
 }
 
+impl<'a> TableBeforeUnit<'a> {
+    /// The key `catalog_before` holds the table under: the name it had
+    /// before the unit. `None` unless the table is one in the history.
+    pub fn key_before_unit(&self) -> Option<&'a RelationName> {
+        match self {
+            Self::InHistory(table) => Some(&table.name),
+            Self::Unseen | Self::CreatedInChange | Self::NoTable => None,
+        }
+    }
+}
+
 impl<'a> LintContext<'a> {
     /// The table `name` means just before the statement at `stmt_index` of
     /// the unit's statements.
