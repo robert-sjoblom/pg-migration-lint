@@ -78,18 +78,73 @@ impl RemovedRule {
         self.merged_into
     }
 
-    /// States that the rule was removed and in which version.
+    /// What `--explain` says about the rule: that it was removed and in which
+    /// version, and for a merged rule which rule to ask about.
     pub fn notice(&self) -> String {
-        format!("rule {} was removed in {}", self.id, self.removed_in)
+        match self.merged_into {
+            Some(successor) => format!(
+                "rule {} was merged into {successor} in {}. Run --explain {successor}",
+                self.id, self.removed_in
+            ),
+            None => format!("rule {} was removed in {}", self.id, self.removed_in),
+        }
     }
 
-    /// The warning for a mention of the rule in the configuration setting
-    /// `setting`, such as `rules.disabled`.
-    pub fn warning(&self, setting: &str) -> String {
+    /// The warning for a mention of the rule in the `[rules]` list `list`.
+    /// For a merged rule it names the rule to write in that list, or says
+    /// that `rules.disabled` already has it (`successor`).
+    pub fn warning(&self, list: RulesList, successor: SuccessorInRulesDisabled) -> String {
+        let Some(successor_id) = self.merged_into else {
+            return format!(
+                "Warning: rule '{}' in {list} was removed in {} and is ignored",
+                self.id, self.removed_in
+            );
+        };
+        let advice = match list {
+            RulesList::Disabled if successor == SuccessorInRulesDisabled::Listed => {
+                format!("{successor_id} is already disabled, so delete the entry.")
+            }
+            RulesList::Disabled => format!(
+                "To keep its findings off, disable {successor_id}. \
+                 That turns off everything else {successor_id} reports too."
+            ),
+            RulesList::Enabled if successor_id.default_enabled() => {
+                format!("{successor_id} is on by default, so delete the entry.")
+            }
+            RulesList::Enabled => format!("Write {successor_id} to turn its findings on."),
+        };
         format!(
-            "Warning: rule '{}' in {setting} was removed in {} and is ignored",
+            "Warning: rule '{}' in {list} was merged into {successor_id} in {} and is ignored. {advice}",
             self.id, self.removed_in
         )
+    }
+}
+
+/// Whether `rules.disabled` lists the rule that a removed rule was merged
+/// into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuccessorInRulesDisabled {
+    /// The rule has a successor and `rules.disabled` lists it.
+    Listed,
+    /// The rule has no successor, or `rules.disabled` does not list it.
+    NotListed,
+}
+
+/// A list of rule IDs in the `[rules]` section of the configuration file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulesList {
+    /// `rules.disabled`
+    Disabled,
+    /// `rules.enabled`
+    Enabled,
+}
+
+impl std::fmt::Display for RulesList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Disabled => "rules.disabled",
+            Self::Enabled => "rules.enabled",
+        })
     }
 }
 
@@ -97,125 +152,133 @@ impl RemovedRule {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pgm023_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM023").expect("PGM023 is a removed rule");
+    const SUCCESSOR_OF_EACH_REMOVED_RULE: [(&str, Option<&str>); 11] = [
+        ("PGM012", None),
+        ("PGM023", None),
+        ("PGM025", None),
+        ("PGM026", Some("PGM024")),
+        ("PGM027", None),
+        ("PGM202", Some("PGM201")),
+        ("PGM204", Some("PGM203")),
+        ("PGM301", None),
+        ("PGM303", Some("PGM302")),
+        ("PGM507", None),
+        ("PGM901", None),
+    ];
 
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM023' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM023 was removed in 3.0");
+    fn texts_of_each_removed_rule(text: impl Fn(&RemovedRule) -> String) -> Vec<String> {
+        RemovedRule::all().iter().map(text).collect()
+    }
+
+    fn expected_texts(
+        merged: impl Fn(&str, &str) -> String,
+        removed: impl Fn(&str) -> String,
+    ) -> Vec<String> {
+        SUCCESSOR_OF_EACH_REMOVED_RULE
+            .iter()
+            .map(|(id, successor)| match successor {
+                Some(successor) => merged(id, successor),
+                None => removed(id),
+            })
+            .collect()
     }
 
     #[test]
-    fn pgm012_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM012").expect("PGM012 is a removed rule");
-
+    fn the_rules_disabled_warning_of_each_merged_rule_says_to_disable_its_successor() {
         assert_eq!(
-            removed.warning("rules.enabled"),
-            "Warning: rule 'PGM012' in rules.enabled was removed in 3.0 and is ignored"
+            texts_of_each_removed_rule(
+                |rule| rule.warning(RulesList::Disabled, SuccessorInRulesDisabled::NotListed)
+            ),
+            expected_texts(
+                |id, successor| format!(
+                    "Warning: rule '{id}' in rules.disabled was merged into {successor} in 3.0 \
+                     and is ignored. To keep its findings off, disable {successor}. That turns \
+                     off everything else {successor} reports too."
+                ),
+                |id| format!(
+                    "Warning: rule '{id}' in rules.disabled was removed in 3.0 and is ignored"
+                ),
+            )
         );
-        assert_eq!(removed.notice(), "rule PGM012 was removed in 3.0");
     }
 
     #[test]
-    fn pgm025_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM025").expect("PGM025 is a removed rule");
-
+    fn the_rules_enabled_warning_of_each_merged_rule_says_its_successor_is_on_by_default() {
         assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM025' in rules.disabled was removed in 3.0 and is ignored"
+            texts_of_each_removed_rule(
+                |rule| rule.warning(RulesList::Enabled, SuccessorInRulesDisabled::NotListed)
+            ),
+            expected_texts(
+                |id, successor| format!(
+                    "Warning: rule '{id}' in rules.enabled was merged into {successor} in 3.0 \
+                     and is ignored. {successor} is on by default, so delete the entry."
+                ),
+                |id| format!(
+                    "Warning: rule '{id}' in rules.enabled was removed in 3.0 and is ignored"
+                ),
+            )
         );
-        assert_eq!(removed.notice(), "rule PGM025 was removed in 3.0");
     }
 
     #[test]
-    fn pgm026_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM026").expect("PGM026 is a removed rule");
-
+    fn the_rules_disabled_warning_of_each_merged_rule_whose_successor_is_disabled_says_to_delete_the_entry()
+     {
         assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM026' in rules.disabled was removed in 3.0 and is ignored"
+            texts_of_each_removed_rule(|rule| {
+                rule.warning(RulesList::Disabled, SuccessorInRulesDisabled::Listed)
+            }),
+            expected_texts(
+                |id, successor| format!(
+                    "Warning: rule '{id}' in rules.disabled was merged into {successor} in 3.0 \
+                     and is ignored. {successor} is already disabled, so delete the entry."
+                ),
+                |id| format!(
+                    "Warning: rule '{id}' in rules.disabled was removed in 3.0 and is ignored"
+                ),
+            )
         );
-        assert_eq!(removed.notice(), "rule PGM026 was removed in 3.0");
     }
 
     #[test]
-    fn pgm027_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM027").expect("PGM027 is a removed rule");
-
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM027' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM027 was removed in 3.0");
+    fn the_rules_enabled_warning_of_a_merged_rule_is_the_same_when_its_successor_is_disabled() {
+        for removed in RemovedRule::all() {
+            assert_eq!(
+                removed.warning(RulesList::Enabled, SuccessorInRulesDisabled::Listed),
+                removed.warning(RulesList::Enabled, SuccessorInRulesDisabled::NotListed)
+            );
+        }
     }
 
     #[test]
-    fn pgm202_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM202").expect("PGM202 is a removed rule");
-
+    fn the_explain_notice_of_each_merged_rule_points_to_explain_of_its_successor() {
         assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM202' in rules.disabled was removed in 3.0 and is ignored"
+            texts_of_each_removed_rule(RemovedRule::notice),
+            expected_texts(
+                |id, successor| format!(
+                    "rule {id} was merged into {successor} in 3.0. Run --explain {successor}"
+                ),
+                |id| format!("rule {id} was removed in 3.0"),
+            )
         );
-        assert_eq!(removed.notice(), "rule PGM202 was removed in 3.0");
     }
 
     #[test]
-    fn pgm204_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM204").expect("PGM204 is a removed rule");
+    fn the_rules_enabled_warning_of_a_rule_merged_into_an_opt_in_rule_says_to_write_that_rule() {
+        let merged_into_an_opt_in_rule = RemovedRule::merged("PGM999", "3.0", RuleId::Pgm402);
 
         assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM204' in rules.disabled was removed in 3.0 and is ignored"
+            merged_into_an_opt_in_rule
+                .warning(RulesList::Enabled, SuccessorInRulesDisabled::NotListed),
+            "Warning: rule 'PGM999' in rules.enabled was merged into PGM402 in 3.0 and is \
+             ignored. Write PGM402 to turn its findings on."
         );
-        assert_eq!(removed.notice(), "rule PGM204 was removed in 3.0");
     }
 
     #[test]
-    fn pgm301_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM301").expect("PGM301 is a removed rule");
-
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM301' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM301 was removed in 3.0");
-    }
-
-    #[test]
-    fn pgm303_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM303").expect("PGM303 is a removed rule");
-
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM303' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM303 was removed in 3.0");
-    }
-
-    #[test]
-    fn pgm507_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM507").expect("PGM507 is a removed rule");
-
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM507' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM507 was removed in 3.0");
-    }
-
-    #[test]
-    fn pgm901_is_removed_in_3_0() {
-        let removed = RemovedRule::find("PGM901").expect("PGM901 is a removed rule");
-
-        assert_eq!(
-            removed.warning("rules.disabled"),
-            "Warning: rule 'PGM901' in rules.disabled was removed in 3.0 and is ignored"
-        );
-        assert_eq!(removed.notice(), "rule PGM901 was removed in 3.0");
+    fn every_removed_rule_is_found_by_its_id() {
+        for removed in RemovedRule::all() {
+            assert_eq!(RemovedRule::find(removed.id()), Some(removed));
+        }
     }
 
     #[test]

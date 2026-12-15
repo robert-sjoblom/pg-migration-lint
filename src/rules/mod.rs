@@ -8,7 +8,7 @@ pub use crate::rules::finding::{
     Finding, FindingLocation, dedup_findings, group_repeated_findings,
 };
 pub use crate::rules::lint_context::{LintContext, RestOfFile};
-pub use crate::rules::removed::RemovedRule;
+pub use crate::rules::removed::{RemovedRule, RulesList, SuccessorInRulesDisabled};
 pub use crate::rules::rule_id::RuleId;
 pub use crate::rules::severity::Severity;
 pub use crate::rules::transaction_window::{
