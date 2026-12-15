@@ -46,7 +46,7 @@ use pg_migration_lint::rules::DOCS_BASE_URL;
 use pg_migration_lint::{Finding, Rule as _, RuleId, stderr_line};
 
 use super::filter::{InlineEntry, SeverityCounts, SummaryEntry, SummaryReason};
-use super::{ApiClients, github_path, single_line};
+use super::{ApiClients, single_line};
 
 mod reconcile;
 mod scope;
@@ -823,14 +823,18 @@ fn summary_comment_body(
     let footer = format!("{}\n", summary_marker(scope));
 
     let unposted = inline_failure.map_or(&[][..], |failure| failure.unposted);
-    let mut findings: Vec<(&Finding, NotInlineReason)> = summary
+    let mut findings: Vec<ListedFinding<'_>> = summary
         .iter()
-        .map(|entry| (&entry.finding, NotInlineReason::Routed(entry.reason)))
-        .chain(
-            unposted
-                .iter()
-                .map(|entry| (&entry.finding, NotInlineReason::InlineReviewFailed)),
-        )
+        .map(|entry| ListedFinding {
+            finding: &entry.finding,
+            path: &entry.path,
+            reason: NotInlineReason::Routed(entry.reason),
+        })
+        .chain(unposted.iter().map(|entry| ListedFinding {
+            finding: &entry.finding,
+            path: &entry.path,
+            reason: NotInlineReason::InlineReviewFailed,
+        }))
         .collect();
     let intro = if unposted.is_empty() {
         "These findings couldn't be anchored to a line in this pull request's diff:"
@@ -852,7 +856,7 @@ fn summary_comment_body(
         return with_links;
     }
 
-    findings.sort_by_key(|(finding, _)| std::cmp::Reverse(finding.severity));
+    findings.sort_by_key(|listed| std::cmp::Reverse(listed.finding.severity));
     let budget = SUMMARY_BODY_MAX_BYTES.saturating_sub(header.len() + links.len() + footer.len());
     assemble(
         &findings_section_within(intro, &finding_lines(&findings), budget),
@@ -896,13 +900,24 @@ fn summary_header(
     header
 }
 
+/// A finding the summary comment lists.
+#[derive(Debug, Clone, Copy)]
+struct ListedFinding<'a> {
+    finding: &'a Finding,
+    /// The path of its [`InlineEntry`] or [`SummaryEntry`], so the list
+    /// names a file as the inline comments do.
+    path: &'a str,
+    reason: NotInlineReason,
+}
+
 /// One markdown list item per finding, each ending in a newline. The
 /// finding's path and message hold names from the migrations and are
 /// written as [`markdown::text`].
-fn finding_lines(findings: &[(&Finding, NotInlineReason)]) -> Vec<String> {
+fn finding_lines(findings: &[ListedFinding<'_>]) -> Vec<String> {
     findings
         .iter()
-        .map(|(finding, reason)| {
+        .map(|listed| {
+            let finding = listed.finding;
             let other_lines = also_at_lines(finding.start_line, &finding.additional_locations)
                 .map(|also_at| format!(" {also_at}"))
                 .unwrap_or_default();
@@ -910,11 +925,11 @@ fn finding_lines(findings: &[(&Finding, NotInlineReason)]) -> Vec<String> {
                 "- **{}** `{}` {}:{}-{} -- {}{other_lines} ({})\n",
                 sarif_level(&finding.severity),
                 finding.rule_id,
-                markdown::text(&github_path(&finding.file)),
+                markdown::text(listed.path),
                 finding.start_line,
                 finding.end_line,
                 markdown::text(&finding.message),
-                reason.describe(),
+                listed.reason.describe(),
             )
         })
         .collect()

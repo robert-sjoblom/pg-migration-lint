@@ -242,6 +242,8 @@ jobs:
 
 Each job lints the changed migrations under its own `working-directory`. A change to `services/orders/db/migrations/V002__index.sql` doesn't lint `services/billing/db/migrations/V002__index.sql`.
 
+The comments, the finding lines in the job log and the annotations name a file by its path from the repository root, like the pull request's file list does. That's `services/billing/db/migrations/V002__index.sql`. The SARIF report names it relative to the `working-directory`, so `db/migrations/V002__index.sql`. In the action, [`strip_prefix`](configuration#strip_prefix) changes the SARIF report only.
+
 The repository root is the directory with `.git` that holds the pull request's files. The action looks for it from the `working-directory` up to the workspace. After a plain `actions/checkout` that's the workspace. With `path:` it's the checkout directory. A submodule that the pull request adds is never the root.
 
 Don't run a job with a `working-directory` inside a submodule or a nested clone. If that directory holds every path the pull request lists, it is taken for the root. The job then has the scope `.`, lints its own file for the root's path, and shares the root job's comments. If you must run one there, set `comment-scope`.

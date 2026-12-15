@@ -113,11 +113,23 @@ impl PathNormalizer {
     /// A [`Finding`]'s own `file` path relative to the repository root,
     /// which is how GitHub spells it, or `None` for a file outside the
     /// repository.
-    pub fn repo_relative_finding_path(&self, path: &Path) -> Option<PathBuf> {
+    fn repo_relative_finding_path(&self, path: &Path) -> Option<PathBuf> {
         self.normalize_finding_path(path)
             .strip_prefix(&self.repo_root)
             .map(Path::to_path_buf)
             .ok()
+    }
+
+    /// The path a [`SummaryEntry`] names a [`Finding`]'s `file` by when the
+    /// pull request lists no file for it, so GitHub gave no spelling of its
+    /// own: the path relative to the repository root, or the path as the
+    /// finding has it for a file outside the repository. Either way it has
+    /// no `.` components and no `dir/..` pairs.
+    fn path_without_a_github_spelling(&self, file: &Path) -> String {
+        let path = self
+            .repo_relative_finding_path(file)
+            .unwrap_or_else(|| file.to_path_buf());
+        super::github_path(&lexically_normalized(&path))
     }
 
     /// Where a run lints from, for [`super::comments::CommentScope`]:
@@ -180,6 +192,13 @@ fn canonicalize_or_keep(path: &Path) -> PathBuf {
 pub struct SummaryEntry {
     /// The finding to mention in the summary comment.
     pub finding: Finding,
+    /// The path the summary comment, the log and an annotation name the
+    /// finding's file by. It is the path an [`InlineEntry`] of the same
+    /// file has: GitHub's own spelling when the pull request lists the
+    /// file, and otherwise the file's path relative to the repository
+    /// root. Never `finding.file` as it is, which can start with `./` or
+    /// be absolute (see [`PathNormalizer`]).
+    pub path: String,
     /// Why this finding didn't get an inline comment.
     pub reason: SummaryReason,
 }
@@ -253,10 +272,12 @@ pub fn split_findings(
         match by_normalized_path.get(&normalized) {
             None => summary.push(SummaryEntry {
                 finding: finding.clone(),
+                path: paths.path_without_a_github_spelling(&finding.file),
                 reason: SummaryReason::OutsideDiff,
             }),
-            Some((_, ranges)) if ranges.is_empty() => summary.push(SummaryEntry {
+            Some((github_path, ranges)) if ranges.is_empty() => summary.push(SummaryEntry {
                 finding: finding.clone(),
+                path: super::github_path(github_path),
                 reason: SummaryReason::PatchTooLarge,
             }),
             Some((github_path, ranges)) => {
@@ -282,6 +303,7 @@ pub fn split_findings(
                     }),
                     None => summary.push(SummaryEntry {
                         finding: finding.clone(),
+                        path: super::github_path(github_path),
                         reason: SummaryReason::OutsideDiff,
                     }),
                 }

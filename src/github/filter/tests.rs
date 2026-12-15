@@ -520,3 +520,141 @@ fn repo_relative_finding_path_of_a_file_outside_the_repository_is_none() {
         None
     );
 }
+
+#[rstest::rstest]
+#[case::plain("a/b.sql", "a/b.sql")]
+#[case::leading_dot_slash("./a/b.sql", "a/b.sql")]
+#[case::repeated_leading_dot_slash("././a/b.sql", "a/b.sql")]
+#[case::dot_in_the_middle("a/./b.sql", "a/b.sql")]
+#[case::directly_in_the_working_directory("./x.sql", "x.sql")]
+#[case::absolute("/repo/a/b.sql", "a/b.sql")]
+fn summary_entry_path_is_the_path_of_the_inline_entry_of_the_same_file(
+    #[case] finding_file: &str,
+    #[case] github_file: &str,
+) {
+    let findings = vec![
+        finding_at(RuleId::Pgm001, Severity::Critical, finding_file, 5),
+        finding_at(RuleId::Pgm001, Severity::Critical, finding_file, 50),
+    ];
+    let hunks = hunks_for(github_file, vec![LineRange { start: 1, end: 9 }]);
+
+    let (inline, summary) = split_findings(&findings, &hunks, &default_working_directory_paths());
+
+    assert_eq!(inline.len(), 1);
+    assert_eq!(summary.len(), 1);
+    assert_eq!(inline[0].path, github_file);
+    assert_eq!(summary[0].path, inline[0].path);
+}
+
+#[test]
+fn summary_entry_path_of_a_file_whose_patch_github_left_out_is_the_path_github_gave() {
+    let findings = vec![finding_at(
+        RuleId::Pgm001,
+        Severity::Critical,
+        "./db/001.sql",
+        5,
+    )];
+    let hunks = hunks_for("db/001.sql", vec![]);
+
+    let (_, summary) = split_findings(&findings, &hunks, &default_working_directory_paths());
+
+    assert_eq!(summary[0].reason, SummaryReason::PatchTooLarge);
+    assert_eq!(summary[0].path, "db/001.sql");
+}
+
+#[rstest::rstest]
+#[case::plain("a/b.sql", "a/b.sql")]
+#[case::leading_dot_slash("./a/b.sql", "a/b.sql")]
+#[case::repeated_leading_dot_slash("././a", "a")]
+#[case::dot_in_the_middle("a/./b", "a/b")]
+#[case::directly_in_the_working_directory("./x.sql", "x.sql")]
+#[case::through_a_parent_directory("ci/../a/b.sql", "a/b.sql")]
+#[case::absolute_inside_the_repository("/repo/a/b.sql", "a/b.sql")]
+fn summary_entry_path_of_a_file_the_pull_request_does_not_list_is_relative_to_the_repository_root(
+    #[case] finding_file: &str,
+    #[case] expected: &str,
+) {
+    let findings = vec![finding_at(
+        RuleId::Pgm001,
+        Severity::Critical,
+        finding_file,
+        5,
+    )];
+
+    let (_, summary) = split_findings(
+        &findings,
+        &HashMap::new(),
+        &default_working_directory_paths(),
+    );
+
+    assert_eq!(summary[0].path, expected);
+}
+
+#[rstest::rstest]
+#[case::listed_by_the_pull_request(Some("backend/db/001.sql"))]
+#[case::not_listed_by_the_pull_request(None)]
+fn summary_entry_path_of_a_run_below_the_repository_root_is_relative_to_the_repository_root(
+    #[case] listed_as: Option<&str>,
+) {
+    let paths = PathNormalizer::new(Path::new("/repo"), Path::new("/repo/backend"));
+    let findings = vec![finding_at(
+        RuleId::Pgm001,
+        Severity::Critical,
+        "./db/001.sql",
+        50,
+    )];
+    let hunks = listed_as
+        .map(|file| hunks_for(file, vec![LineRange { start: 1, end: 9 }]))
+        .unwrap_or_default();
+
+    let (_, summary) = split_findings(&findings, &hunks, &paths);
+
+    assert_eq!(summary[0].path, "backend/db/001.sql");
+}
+
+#[test]
+fn summary_entry_path_of_a_file_outside_the_repository_is_the_path_of_the_finding_without_dot_components()
+ {
+    let findings = vec![finding_at(
+        RuleId::Pgm001,
+        Severity::Critical,
+        "/elsewhere/./a/b.sql",
+        5,
+    )];
+
+    let (_, summary) = split_findings(
+        &findings,
+        &HashMap::new(),
+        &default_working_directory_paths(),
+    );
+
+    assert_eq!(summary[0].path, "/elsewhere/a/b.sql");
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::whose_patch_github_left_out(vec![], SummaryReason::PatchTooLarge)]
+#[case::with_no_finding_in_its_diff(vec![LineRange { start: 1, end: 9 }], SummaryReason::OutsideDiff)]
+fn summary_entry_path_of_a_listed_symlink_is_the_path_github_gave_and_not_the_path_it_links_to(
+    #[case] ranges: Vec<LineRange>,
+    #[case] reason: SummaryReason,
+) {
+    let repository = tempfile::tempdir().expect("tempdir");
+    let migrations = repository.path().join("db");
+    std::fs::create_dir(&migrations).expect("create directory");
+    std::fs::write(migrations.join("real.sql"), "").expect("write file");
+    std::os::unix::fs::symlink("real.sql", migrations.join("link.sql")).expect("symlink");
+    let paths = PathNormalizer::new(repository.path(), repository.path());
+    let findings = vec![finding_at(
+        RuleId::Pgm001,
+        Severity::Critical,
+        "./db/link.sql",
+        50,
+    )];
+    let hunks = hunks_for("db/link.sql", ranges);
+
+    let (_, summary) = split_findings(&findings, &hunks, &paths);
+
+    assert_eq!(summary[0].reason, reason);
+    assert_eq!(summary[0].path, "db/link.sql");
+}

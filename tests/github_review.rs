@@ -223,6 +223,13 @@ fn files_of_a_pull_request_that_adds_the_index_migration() -> Vec<Value> {
     ]
 }
 
+fn findings_listed_in(summary_comment: &str) -> Vec<&str> {
+    summary_comment
+        .lines()
+        .filter(|line| line.starts_with("- **"))
+        .collect()
+}
+
 fn review_comment(id: u64, path: &str, line: u64, body: &str) -> Value {
     json!({
         "url": "https://api.github.invalid/c",
@@ -544,6 +551,21 @@ impl ReviewRun {
             .to_string()
     }
 
+    fn bodies_patched_at(&self, route: &str) -> Vec<Value> {
+        self.requests
+            .iter()
+            .filter(|request| request.method.as_str() == "PATCH" && request.url.path() == route)
+            .map(|request| request.body_json().expect("a patched body is JSON"))
+            .collect()
+    }
+
+    fn finding_lines_of_the_log(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter(|line| line.starts_with("  ["))
+            .collect()
+    }
+
     fn last_stderr_line(&self) -> &str {
         self.stderr.lines().last().unwrap_or_default()
     }
@@ -669,16 +691,141 @@ async fn a_finding_on_a_line_outside_the_diff_is_listed_in_the_summary_comment_a
     let run = api.run_the_workflow_step(&checkout).await;
 
     assert_eq!(run.writes(), [format!("POST {ISSUE_COMMENTS}")]);
-    let summary = run.the_summary_comment();
-    assert!(
-        summary.contains(&format!(
-            "000002_index_orders.up.sql:1-1 -- {INDEX_FINDING} (outside this pull request's \
-             diff)\n"
-        )),
-        "summary: {summary}"
+    assert_eq!(
+        findings_listed_in(&run.the_summary_comment()),
+        [format!(
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (outside this pull \
+             request's diff)"
+        )]
+    );
+    assert_eq!(
+        checkout.sarif_results(),
+        [format!("PGM001 error {INDEX_ORDERS}:1")]
+    );
+    assert_eq!(
+        run.finding_lines_of_the_log(),
+        [format!(
+            "  [summary:OutsideDiff] CRITICAL PGM001 {INDEX_ORDERS}:1-1 -- {INDEX_FINDING}"
+        )]
     );
     run.assert_exit_code(1);
     assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+}
+
+const SECOND_INDEX_WITHOUT_CONCURRENTLY: &str =
+    "CREATE INDEX idx_orders_id_customer_id ON orders (id, customer_id);";
+
+impl Checkout {
+    fn whose_pull_request_adds_a_second_index_below_the_one_already_in_the_index_migration() -> Self
+    {
+        Self::whose_pull_request_adds(&format!(
+            "{INDEX_WITHOUT_CONCURRENTLY}\n{SECOND_INDEX_WITHOUT_CONCURRENTLY}\n"
+        ))
+    }
+}
+
+impl GithubApi {
+    async fn of_a_pull_request_that_adds_a_second_index_below_the_one_already_in_the_index_migration()
+    -> Self {
+        Self::of_a_pull_request_with_files(vec![file_changed_at(
+            INDEX_ORDERS,
+            "modified",
+            &format!("@@ -2,0 +3 @@\n+{SECOND_INDEX_WITHOUT_CONCURRENTLY}"),
+        )])
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_comment_the_inline_comment_the_log_and_the_sarif_report_name_a_file_by_one_path()
+ {
+    let checkout = Checkout::whose_pull_request_adds_a_second_index_below_the_one_already_in_the_index_migration();
+    let api = GithubApi::of_a_pull_request_that_adds_a_second_index_below_the_one_already_in_the_index_migration().await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(run.the_review()["comments"][0]["path"], INDEX_ORDERS);
+    assert_eq!(
+        findings_listed_in(&run.the_summary_comment()),
+        [format!(
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (outside this pull \
+             request's diff)"
+        )]
+    );
+    assert_eq!(
+        run.finding_lines_of_the_log(),
+        [
+            format!("  [inline] CRITICAL PGM001 {INDEX_ORDERS}:3-3 -- {INDEX_FINDING}"),
+            format!(
+                "  [summary:OutsideDiff] CRITICAL PGM001 {INDEX_ORDERS}:1-1 -- {INDEX_FINDING}"
+            ),
+        ]
+    );
+    assert_eq!(
+        checkout.sarif_results(),
+        [
+            format!("PGM001 error {INDEX_ORDERS}:1"),
+            format!("PGM001 error {INDEX_ORDERS}:3"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_comment_that_names_its_file_with_a_leading_dot_slash_is_edited_in_place_and_its_inline_comment_is_kept()
+ {
+    let checkout = Checkout::whose_pull_request_adds_a_second_index_below_the_one_already_in_the_index_migration();
+    let summary_of_this_version =
+        GithubApi::of_a_pull_request_that_adds_a_second_index_below_the_one_already_in_the_index_migration()
+            .await
+            .run_the_workflow_step(&checkout)
+            .await
+            .the_summary_comment();
+    let summary_of_an_earlier_version = summary_of_this_version.replace(
+        &format!("`PGM001` {INDEX_ORDERS}:1-1"),
+        &format!("`PGM001` ./{INDEX_ORDERS}:1-1"),
+    );
+    assert_ne!(summary_of_an_earlier_version, summary_of_this_version);
+    assert!(
+        summary_of_an_earlier_version.ends_with("<!-- pg-migration-lint:summary scope=. -->\n"),
+        "summary: {summary_of_an_earlier_version}"
+    );
+    checkout.runner_starts_a_step();
+    let api = GithubApi::of_a_pull_request_that_adds_a_second_index_below_the_one_already_in_the_index_migration().await;
+    let inline_comment_of_an_earlier_version = review_comment(
+        100,
+        INDEX_ORDERS,
+        3,
+        &inline_comment_of_the_index_finding("."),
+    );
+    api.answers(
+        "GET",
+        REVIEW_COMMENTS,
+        200,
+        json!([inline_comment_of_an_earlier_version]),
+    )
+    .await;
+    api.answers(
+        "GET",
+        ISSUE_COMMENTS,
+        200,
+        json!([issue_comment(200, &summary_of_an_earlier_version)]),
+    )
+    .await;
+    api.answers("PATCH", ISSUE_COMMENT_200, 200, issue_comment(200, ""))
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(run.writes(), [format!("PATCH {ISSUE_COMMENT_200}")]);
+    assert_eq!(
+        run.bodies_patched_at(ISSUE_COMMENT_200),
+        [json!({ "body": summary_of_this_version })]
+    );
+    assert_eq!(
+        run.last_stderr_line(),
+        "github-review: PR #7 comments are up to date -- inline comments: 1 unchanged, 0 new, \
+         0 updated, 0 removed; summary comment updated"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1033,12 +1180,12 @@ async fn a_review_github_does_not_accept_puts_the_finding_in_the_summary_comment
         run.requests_sent()
     );
     let summary = run.the_summary_comment();
-    assert!(
-        summary.contains(&format!(
-            "000002_index_orders.up.sql:1-1 -- {INDEX_FINDING} (inline comment could not be \
-             posted)\n"
-        )),
-        "summary: {summary}"
+    assert_eq!(
+        findings_listed_in(&summary),
+        [format!(
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (inline comment could \
+             not be posted)"
+        )]
     );
     assert!(
         summary.contains("the message of the API"),
