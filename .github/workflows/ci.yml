@@ -194,10 +194,19 @@ jobs:
           retention-days: 14
 
   build-bridge:
-    name: Build Liquibase bridge JAR
+    name: Build Liquibase bridge JAR (Java ${{ matrix.java }})
     runs-on: ubuntu-24.04
     # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
     if: github.event_name != 'schedule'
+    strategy:
+      # Both legs run the Java suite to its end, also when the other one
+      # fails. bridge-test waits for both: it is skipped when either fails.
+      fail-fast: false
+      matrix:
+        # 17 is the oldest Java the bridge is documented to run on and the
+        # one bridge/pom.xml compiles for. 21 is the JDK of the release
+        # build (bridge/Dockerfile).
+        java: ["17", "21"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -206,17 +215,24 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: ${{ matrix.java }}
           cache: maven
           cache-dependency-path: bridge/pom.xml
 
+      # The Java tests run on the JDK that compiled them, so each leg runs
+      # the whole suite on its Java version.
       - name: Build and test bridge JAR
         run: mvn -f bridge/pom.xml package -q
 
+      # Only the JAR of the JDK the release build uses goes on to the
+      # integration tests, which run it on every Java version of their own
+      # matrix: a JAR built by 21 and run on 17 is what a user on Java 17 has.
       - name: Copy JAR to stable name
+        if: matrix.java == '21'
         run: cp bridge/target/liquibase-bridge-1.0.0.jar bridge/target/liquibase-bridge.jar
 
       - name: Upload bridge JAR
+        if: matrix.java == '21'
         uses: actions/upload-artifact@v7
         with:
           name: liquibase-bridge
@@ -225,11 +241,18 @@ jobs:
           retention-days: 14
 
   bridge-test:
-    name: Liquibase integration tests
+    name: Liquibase integration tests (Java ${{ matrix.java }})
     runs-on: ubuntu-24.04
     needs: [test, build-bridge]
     # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
     if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Java that runs the bridge JAR. 17 is the documented minimum.
+        # 21 is the JDK of the release build, and the one build-bridge
+        # built the JAR with.
+        java: ["17", "21"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -238,7 +261,12 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: ${{ matrix.java }}
+
+      # The linter starts the `java` on PATH, so the log of each leg says
+      # which Java that was.
+      - name: Show the Java the tests run the bridge on
+        run: java -version
 
       - name: Install cargo-nextest
         uses: baptiste0928/cargo-install@v3
