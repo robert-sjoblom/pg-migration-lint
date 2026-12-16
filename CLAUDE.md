@@ -314,7 +314,7 @@ To inspect a catalog in tests, use the `#[cfg(test)]` `CatalogAssertions` trait 
 
 ### Test Fixture Repos
 
-Integration tests use fixture repos in `tests/fixtures/repos/`. `scripts/compare-binaries-on-fixtures.sh OLD NEW OUT_DIR` runs two builds of the linter over every plain SQL repo there, with all files changed and with each file changed alone, as text and SARIF, with the opt-in rules on and grouping off, and lists every difference; run it for a change that must not move a finding (`CONTRIBUTING.md`, "Comparing two builds on the fixture repos"):
+Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `all-rules/` - One violation per rule
 - `bridge-table/` - PGM501 negative case: a bridge table whose composite PK `(x_id, y_id)` the rule counts as covering both FKs. The FK on `y_id` is an accepted false negative, measured in `verify/tests/fk/pgm501_fk_nonleading_index_column.sql`
 - `catalog-ops/` - Catalog operations (DROP NOT NULL, DROP CONSTRAINT, SET/DROP DEFAULT, hash indexes); `V008` and `V009` reuse temporary table and index names across migrations and against permanent relations, which replay takes without a warning; `V005` and `V006` are statements PostgreSQL rejects and replay leaves out (`V006` prints the `CREATE INDEX ... skipped` warning); `V010` and `V011` have UNIQUE identity and serial columns, which the catalog records as NOT NULL; `V012` and `V013` have primary keys written at table level and added by `ALTER TABLE`, whose columns the catalog records as NOT NULL (PGM016 negative case for a key swap onto a rebuilt index); `V014` runs `SET NOT NULL` on columns that are already NOT NULL, which PGM013 does not report, and on three nullable ones, which it does
