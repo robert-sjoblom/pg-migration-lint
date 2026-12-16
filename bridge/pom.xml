@@ -79,9 +79,11 @@
              without one. maven-dependency-plugin is run from the command
              line only, as
              org.apache.maven.plugins:maven-dependency-plugin:GOAL, which
-             takes its version from here. The enforcer rule finds the
-             plugins of the lifecycles and none that only a command line
-             names, so each of those is listed in its additionalPlugins. -->
+             takes its version from here. So is cyclonedx-maven-plugin, in
+             the Bridge advisories job of CI and in no build of the JAR.
+             The enforcer rule finds the plugins of the lifecycles and none
+             that only a command line names, so each of those is listed in
+             its additionalPlugins. -->
         <pluginManagement>
             <plugins>
                 <plugin>
@@ -119,6 +121,11 @@
                     <artifactId>maven-dependency-plugin</artifactId>
                     <version>3.7.0</version>
                 </plugin>
+                <plugin>
+                    <groupId>org.cyclonedx</groupId>
+                    <artifactId>cyclonedx-maven-plugin</artifactId>
+                    <version>2.9.3</version>
+                </plugin>
             </plugins>
         </pluginManagement>
 
@@ -141,6 +148,7 @@
                                 <requirePluginVersions>
                                     <additionalPlugins>
                                         <additionalPlugin>org.apache.maven.plugins:maven-dependency-plugin</additionalPlugin>
+                                        <additionalPlugin>org.cyclonedx:cyclonedx-maven-plugin</additionalPlugin>
                                     </additionalPlugins>
                                 </requirePluginVersions>
                             </rules>

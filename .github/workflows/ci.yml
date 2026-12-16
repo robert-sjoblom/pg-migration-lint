@@ -28,7 +28,7 @@ jobs:
   check:
     name: Check (fmt, clippy, compile)
     runs-on: ubuntu-24.04
-    # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
+    # Skip on scheduled runs (only audit/deny/coverage/bridge-advisories need the weekly trigger)
     if: github.event_name != 'schedule'
     steps:
       - name: Checkout
@@ -215,7 +215,7 @@ jobs:
   build-bridge:
     name: Build Liquibase bridge JAR (Java ${{ matrix.java }})
     runs-on: ubuntu-24.04
-    # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
+    # Skip on scheduled runs (only audit/deny/coverage/bridge-advisories need the weekly trigger)
     if: github.event_name != 'schedule'
     strategy:
       # Both legs run the Java suite to its end, also when the other one
@@ -263,7 +263,7 @@ jobs:
     name: Liquibase integration tests (Java ${{ matrix.java }})
     runs-on: ubuntu-24.04
     needs: [test, build-bridge]
-    # Skip on scheduled runs (only audit/deny/coverage need the weekly trigger)
+    # Skip on scheduled runs (only audit/deny/coverage/bridge-advisories need the weekly trigger)
     if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
@@ -385,3 +385,65 @@ jobs:
 
       - name: Run audit
         run: cargo audit
+
+  bridge-advisories:
+    name: Bridge advisories
+    runs-on: ubuntu-24.04
+    # Run on PRs, pushes to main, and the weekly schedule: an advisory can be
+    # published against a library with no change in this repository.
+    # bridge/README.md, "Advisories", says what to do when this job fails.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Not the Maven cache of setup-java: build-bridge has that one under a
+      # key of bridge/pom.xml too, and a cache this job saved first would
+      # lack what a build of the JAR needs.
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Without a cache every run downloads the two plugins and the
+      # libraries, and Maven Central answers a runner that asks too often
+      # with HTTP 429, which fails the job. The fallback key takes this
+      # job's cache of an earlier POM, so a change to the POM downloads only
+      # what it added. Runs on main and the weekly run save the cache that
+      # pull requests read; a pull request's own cache stays in that pull
+      # request. Saved only when the job passes.
+      - name: Cache the Maven repository
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: bridge-advisories-maven-${{ hashFiles('bridge/pom.xml') }}
+          restore-keys: |
+            bridge-advisories-maven-
+
+      # Maven resolves the tree here as it does when it builds the JAR, so
+      # the list has the libraries only liquibase-core pulls in, at the
+      # versions dependencyManagement holds them to. Not -q: the plugin says
+      # at INFO how many components it wrote, or why it wrote none.
+      - name: List the libraries for the scan
+        run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
+
+      # The goal and scope that write the list of bundled libraries into the
+      # JAR (bridge/pom.xml, list-bundled-libraries). The path is absolute
+      # so that it does not depend on the directory a relative one is read
+      # from when -f names the POM.
+      - name: List the libraries the JAR bundles
+        run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
+
+      - name: Check that the scan reads the libraries the JAR bundles
+        run: scripts/ci/check-bridge-scanned-libraries.sh bridge/target/bom.json bridge/target/runtime-tree.json
+
+      - name: Scan the libraries for advisories
+        uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
+        with:
+          scan-args: |-
+            --config=bridge/osv-scanner.toml
+            --lockfile=bridge/target/bom.json
