@@ -82,7 +82,9 @@ struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = "all")]
     explain_config: Option<String>,
 
-    /// List all rules with severity and enabled-by-default status.
+    /// List all rules with severity and whether each is enabled, and exit.
+    /// With --config, enabled means enabled under that file. Without it the
+    /// defaults are listed, and ./pg-migration-lint.toml is not read.
     /// Optionally filter to "enabled" or "disabled" only.
     #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "all")]
     list_rules: Option<RuleListFilter>,
@@ -108,9 +110,9 @@ struct Args {
 enum RuleListFilter {
     /// Every rule.
     All,
-    /// Only rules whose `default_enabled()` is `true`.
+    /// Only rules that are enabled, under --config or by default.
     Enabled,
-    /// Only rules whose `default_enabled()` is `false`.
+    /// Only rules that are not enabled, under --config or by default.
     Disabled,
 }
 
