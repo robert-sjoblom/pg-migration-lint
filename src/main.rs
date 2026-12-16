@@ -7,9 +7,8 @@
 //! - 1: One or more findings at or above the threshold
 //! - 2: Tool error (config error, missing files, I/O error, etc.)
 //!
-//! A SQL statement that cannot be parsed is not a tool error: the file that
-//! contains it is skipped without a warning, neither linted nor replayed
-//! (<https://github.com/robert-sjoblom/pg-migration-lint/issues/352>).
+//! A SQL statement that cannot be parsed is not a tool error: in a changed
+//! file it is a PGM902 finding, in an unchanged file a warning on stderr.
 
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
