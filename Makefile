@@ -8,7 +8,8 @@ CONTAINER_NAME := pgml-bridge-gen
 FULL_CHANGELOG_GOLDEN := bridge/src/test/resources/fixtures/full-changelog.expected.json
 GENERATED_FULL_CHANGELOG := bridge/target/full-changelog.generated.json
 
-.PHONY: bridge-golden bridge-generate bridge-verify bridge-clean test coverage docs-sync
+.PHONY: bridge-golden bridge-generate bridge-verify bridge-clean test coverage docs-sync \
+	doc-check doc-check-lib doc-check-bin doc-check-lock-tests
 
 # ---------------------------------------------------------------------------
 # bridge-golden: Overwrite the golden file full-changelog.expected.json with
@@ -75,11 +76,39 @@ bridge-clean:
 	@echo "==> Docker artifacts cleaned."
 
 # ---------------------------------------------------------------------------
-# test: Run standard (non-bridge) tests locally.
+# test: Run standard (non-bridge) tests locally, then clippy and doc-check.
 # ---------------------------------------------------------------------------
 test:
 	cargo test
 	cargo clippy -- -D warnings
+	$(MAKE) doc-check
+
+# ---------------------------------------------------------------------------
+# doc-check: Build the docs with warnings denied, so a broken intra-doc link
+#            fails here before it fails in CI.
+#
+# These three targets are the only copy of the commands. The `Build docs`
+# steps of .github/workflows/ci.yml, `make test` and the CMD of
+# Dockerfile.test all run them from here.
+# ---------------------------------------------------------------------------
+doc-check: doc-check-lib doc-check-bin doc-check-lock-tests
+
+# --document-private-items checks the links in private items' docs too, and
+# rustdoc still reports a public item of the library that links to a private
+# one.
+doc-check-lib:
+	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --features bridge-tests,docgen
+
+# cargo doc skips the binary, which has the library's name. -q keeps cargo's
+# warning about that shared name ("output filename collision") out of the
+# log; rustdoc's own warnings still print.
+doc-check-bin:
+	cargo rustdoc -q --bin pg-migration-lint --features bridge-tests,docgen -- --document-private-items -D warnings
+
+# verify/lock-tests is a standalone package, so the two targets above do not
+# cover it.
+doc-check-lock-tests:
+	RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path verify/lock-tests/Cargo.toml --no-deps --document-private-items
 
 # ---------------------------------------------------------------------------
 # coverage: Generate an HTML code coverage report using cargo-llvm-cov.

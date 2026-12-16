@@ -79,13 +79,18 @@ WORKDIR /app
 # -- Layer 1: Cache Rust dependencies --
 # Copy only the manifests and create a dummy lib/main so cargo can fetch deps.
 COPY Cargo.toml Cargo.lock ./
+COPY verify/lock-tests/Cargo.toml verify/lock-tests/Cargo.lock verify/lock-tests/
 
 # Create minimal stub sources so `cargo fetch` resolves all dependencies.
 # The project copy below overwrites them, but the dependency layer is cached.
-RUN mkdir -p src && \
+# verify/lock-tests is a package of its own, and `make doc-check` in the CMD
+# builds its docs, so its dependencies are fetched here too.
+RUN mkdir -p src verify/lock-tests/src && \
     echo 'pub fn _stub() {}' > src/lib.rs && \
     echo 'fn main() {}' > src/main.rs && \
-    cargo fetch
+    echo 'pub fn _stub() {}' > verify/lock-tests/src/lib.rs && \
+    cargo fetch && \
+    cargo fetch --manifest-path verify/lock-tests/Cargo.toml
 
 # -- Layer 2: Copy the whole project --
 # Tests read files from all over the repository: `include_str!` of the README,
@@ -102,10 +107,12 @@ COPY --from=bridge-test /build/bridge/target/liquibase-bridge-1.0.0.jar bridge/t
 # -- Layer 4: Build (compile check) including bridge-tests feature --
 RUN cargo build --tests --features bridge-tests 2>&1
 
-# -- Layer 5: Run all tests and clippy --
+# -- Layer 5: Run all tests, the doc check and clippy --
 # Snapshots are already committed in the repo and copied with the project
 # above, so we run in verify mode (no INSTA_UPDATE).
+# `make doc-check` runs the commands of the `Build docs` steps of
+# .github/workflows/ci.yml, which call the same Makefile targets.
 # The clippy command is the one the `Run Clippy` step of
 # .github/workflows/ci.yml runs: scripts/tests/test-release-scripts.sh
 # (scenario JP) fails when the two differ.
-CMD ["sh", "-c", "cargo test --features bridge-tests && cargo clippy --all-targets --features bridge-tests,docgen -- -D warnings"]
+CMD ["sh", "-c", "cargo test --features bridge-tests && make doc-check && cargo clippy --all-targets --features bridge-tests,docgen -- -D warnings"]

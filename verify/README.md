@@ -89,7 +89,8 @@ the label becomes the database name and **must be unique across the crate**. See
 
 `.github/workflows/verify-pg.yml` runs both suites weekly and on manual dispatch — not per
 PR, since it needs six database servers. `ci.yml` does lint `lock-tests` (fmt, clippy, and docs of its library) on
-every PR, because a test suite that no longer compiles is worse than no suite.
+every PR, because a test suite that no longer compiles is worse than no suite. `make doc-check-lock-tests` in the
+repository root runs the docs check, and `make test` includes it.
 
 ## Also here
 
