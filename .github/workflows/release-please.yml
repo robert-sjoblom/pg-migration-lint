@@ -48,6 +48,10 @@ jobs:
   # has just moved, so it compares the committed checksums with the source
   # tree that a merge gives now (main merged with the pull request's head),
   # and leaves the status green only when they still describe that tree.
+  # It runs no advisory check, so it cannot say that they passed:
+  # set-commit-status.sh gives success only on a head where "Prepare release"
+  # recorded that (the status `release-advisories`), and pending or failure
+  # on any other, also in a re-run of this job.
   # RELEASING.md describes the procedure for maintainers.
   #
   # The checkout is the head of main when the job starts, not the pushed

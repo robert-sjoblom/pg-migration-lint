@@ -20,6 +20,7 @@ readonly RELEASE_PR_LABEL='autorelease: pending'
 readonly RELEASE_PR_AUTHOR='github-actions[bot]'
 readonly RELEASE_PR_BRANCH_REGEX='^release-please--[A-Za-z0-9._-]+$'
 readonly RELEASE_STATUS_CONTEXT='release-checksums'
+readonly ADVISORY_RECORD_CONTEXT='release-advisories'
 readonly PREPARE_WORKFLOW_PATH='.github/workflows/prepare-release.yml'
 readonly PREPARE_WORKFLOW_EVENT='workflow_dispatch'
 readonly PREPARE_WORKFLOW_NAME='Prepare release'
@@ -51,6 +52,36 @@ fail() {
 
   printf '::error::%s\n' "${message//$'\n'/ }" >&2
   exit 1
+}
+
+# Posts one commit status. Needs REPO and a token with statuses: write;
+# RUN_URL, when set, is linked from the status.
+post_commit_status() {
+  local context="$1" commit_sha="$2" state="$3" description="$4"
+
+  jq -n --arg state "$state" --arg context "$context" \
+    --arg description "${description:0:140}" --arg target_url "${RUN_URL:-}" \
+    '{state: $state, context: $context, description: $description}
+     + (if $target_url == "" then {} else {target_url: $target_url} end)' \
+    | gh api --method POST "repos/${REPO}/statuses/${commit_sha}" --input - --silent
+}
+
+# Prints what the advisory record of the given commit says: the state of its
+# newest `release-advisories` status (`success`, `failure`, `error` or
+# `pending`), or `missing` when the commit has none. Only that one commit is
+# asked, so a record on any other commit is never read as this one's. Fails
+# when the API cannot be asked or answers with anything else. Needs REPO and
+# a token with statuses: read.
+advisory_record_of() {
+  local commit_sha="$1" states
+
+  states="$(gh api --paginate "repos/${REPO}/commits/${commit_sha}/status?per_page=100" \
+    --jq ".statuses[] | select(.context == \"${ADVISORY_RECORD_CONTEXT}\") | .state")" || return 1
+  case "$states" in
+    '') echo missing ;;
+    success | failure | error | pending) printf '%s\n' "$states" ;;
+    *) return 1 ;;
+  esac
 }
 
 # Appends `name=value` to $GITHUB_OUTPUT and repeats it in the log.

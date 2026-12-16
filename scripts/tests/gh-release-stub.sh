@@ -31,11 +31,20 @@
 #                      PATCH of a branch ref has gone through, as when a
 #                      pull request is merged in that moment. `unreadable`:
 #                      the branch can then not be read at all.
+#     statuses-<sha>.json
+#                      the newest status of each context of the commit <sha>,
+#                      as `gh api repos/<repo>/commits/<sha>/status` answers
+#                      with. Without the file the commit has no status. A
+#                      POST of a status writes the file, so a status that a
+#                      script sets is the one the next call reads.
 #     fail             when it exists: every call whose arguments contain
 #                      the text of its first line fails.
 #   and written by the stub:
 #     sent-blob.json, sent-tree.json, sent-commit.json, sent-ref.json,
 #     sent-status.json  the JSON body of the matching POST or PATCH.
+#     sent-status-<context>.json
+#                       the JSON body of the last POST of a status of that
+#                       context.
 
 set -euo pipefail
 
@@ -181,7 +190,24 @@ case "$method $endpoint" in
     esac
     ;;
   "POST repos/"*"/statuses/"*)
+    commit="${endpoint##*/statuses/}"
     keep_body_as sent-status.json
+    context="$(jq -r .context "$GH_STUB_DIR/sent-status.json")"
+    cp "$GH_STUB_DIR/sent-status.json" "$GH_STUB_DIR/sent-status-$context.json"
+    [[ -e "$GH_STUB_DIR/statuses-$commit.json" ]] || echo '{"statuses": []}' > "$GH_STUB_DIR/statuses-$commit.json"
+    jq --slurpfile sent "$GH_STUB_DIR/sent-status.json" \
+      '.statuses |= [$sent[0]] + map(select(.context != $sent[0].context))' \
+      "$GH_STUB_DIR/statuses-$commit.json" > "$GH_STUB_DIR/statuses-$commit.json.new"
+    mv "$GH_STUB_DIR/statuses-$commit.json.new" "$GH_STUB_DIR/statuses-$commit.json"
+    ;;
+  "GET repos/"*"/commits/"*"/status?"*)
+    commit="${endpoint##*/commits/}"
+    commit="${commit%%/status?*}"
+    if [[ -e "$GH_STUB_DIR/statuses-$commit.json" ]]; then
+      answer < "$GH_STUB_DIR/statuses-$commit.json"
+    else
+      echo '{"statuses": []}' | answer
+    fi
     ;;
   *)
     echo "gh-release-stub: unstubbed invocation: $*" >&2

@@ -114,7 +114,10 @@ workflows or scripts reviewed and merged into `main`.
    against main" compares the checksums committed on it with the source tree
    that merging it would give now (`main` merged with the pull request's
    head), and sets the commit status `release-checksums` on the pull
-   request's head. This is a comparison only and takes about a minute.
+   request's head. This is a comparison only and takes about a minute. It
+   runs no advisory check, so it sets success only on a head where "Prepare
+   release" recorded that they passed. See
+   [The advisory checks](#the-advisory-checks).
 3. If the push was the merge of the release pull request, release-please makes
    the tag and the GitHub release, and the publish jobs run.
 
@@ -146,13 +149,15 @@ workflows or scripts reviewed and merged into `main`.
    file names the version, the source id of the tree the files were built
    from, the id of the workflow run that built them, and the two hashes.
    `scripts/release-checksums.sh` documents the format.
-4. It sets the status `release-checksums` of that commit to success, with the
-   commit of `main` the files were built for in the description.
+4. It sets the status `release-advisories` of that commit to success, which
+   records that the advisory checks passed, and then the status
+   `release-checksums` to success, with the commit of `main` the files were
+   built for in the description.
 
 Only one "Prepare release" run works at a time; a second one waits. When the
 pull request already holds checksums of files built from the same sources,
-the run builds nothing. It sets the status to pending, runs the advisory
-checks and sets the status to success when they pass.
+the run builds nothing. It sets both statuses to pending, runs the advisory
+checks and sets both to success when they pass.
 
 The built files exist in one place only, as an artifact of the run that
 built them, and GitHub deletes every artifact of a run the moment "Re-run
@@ -193,6 +198,8 @@ other, and this is expected.
 | pending | "The vX.Y.Z release files are not built ..." | Normal between releases, and after release-please rewrote its branch. Run "Prepare release" when you want to release. |
 | pending | "main moved since the release files were built ..." | A push to `main` changed what a merge gives. Run "Prepare release" again. |
 | pending | "The built vX.Y.Z release files can no longer be used ..." | The artifact expired or was deleted. Run "Prepare release" again. |
+| pending | "The advisory checks have not passed for this commit ..." | The checksums are current, and `release-advisories` on this commit is pending or missing. Run "Prepare release". It builds nothing when the files are still there. |
+| failure | "The advisory checks failed for this commit ..." | The checksums are current, and `release-advisories` on this commit is failure. See [The advisory checks](#the-advisory-checks). |
 | failure | "Prepare release did not finish ..." or "The release pull request could not be checked ..." | Open the linked run. |
 | failure | "Run N was re-run: its vX.Y.Z release files may be gone ..." | Someone re-ran the run that built the files. A full re-run has deleted them; a partial one has not. Do not merge. Start "Prepare release" anew: it builds again only if they are gone. |
 | none | | No workflow has looked at this commit yet. Do not merge. |
@@ -299,14 +306,48 @@ The checks run when you start "Prepare release". Nothing looks again at
 merge time, and publishing never looks at advisories. An advisory that comes
 out in between is caught by the next CI run or the weekly one.
 
-A failure from these checks doesn't stick. "Release Please" sets the status
-from the checksums alone and runs no check. So after a run failed on an
-advisory with current checksums on the pull request, the status can go back
-to success without a scan. That happens when someone re-runs the latest
-"Release Please" run, or when pushes to `main` add up to no change in the
-tree. If a "Prepare release" run failed on an advisory, don't merge on a
-green status that came later from anything else. Start a new "Prepare
-release" run and read its result first.
+A failed check stays red. "Prepare release" keeps the result of the checks
+in a second status on the same commit, `release-advisories`.
+
+| `release-advisories` | Set by | Meaning |
+|---|---|---|
+| pending | the first job of a "Prepare release" run | This run's checks haven't passed. It stays pending when the run is cancelled or fails somewhere else. |
+| success | the job that commits the checksums, or the one that confirms them | All three checks passed in this run. |
+| failure | the job that reports a failed run | One of the three checks failed. |
+| none | | "Prepare release" never checked this commit. |
+
+`release-checksums` goes to success only on a commit whose
+`release-advisories` is success. With failure it goes to failure, and with
+pending or none it goes to pending. Every workflow sets the status through
+the same script, `scripts/release/set-commit-status.sh`, and that script
+reads `release-advisories` of the commit it's about to mark.
+
+"Release Please" runs no check and never writes `release-advisories`. So
+after a failed check it sets `release-checksums` to failure again, however
+often you re-run it. Two pushes to `main` that leave the tree as it was end
+at failure too. Only a new "Prepare release" run that passes turns the
+status green.
+
+Each commit has its own `release-advisories`. A commit pushed on top of the
+checksum commit has none, so it can't go green before "Prepare release" ran
+for it.
+
+A new run starts by setting `release-advisories` back to pending, also on a
+commit that was green. If the run then dies before its checks finish,
+`release-advisories` stays pending and you start "Prepare release" again.
+
+A "Release Please" run that reads a success just before a new "Prepare
+release" run sets pending can post its own success right after it.
+`release-checksums` is then green while `release-advisories` is pending.
+Wait for a running "Prepare release" to finish before you merge. When it
+ends, it sets `release-checksums` again. If it died without doing that, the
+green stays until the next "Release Please" run. That happens when a cancel
+also stops the job that reports the failure, or when that job can't post
+the status. Then re-run the newest "Release Please" run, or start "Prepare
+release" again.
+
+Both are plain commit statuses. Anyone with write access to the repository
+can set them by hand.
 
 ## Moving the Maven image
 
@@ -439,7 +480,8 @@ listed in the `additionalPlugins` of the enforcer rule.
   - A build error is fixed by a pull request to `main` like any other; then
     start "Prepare release" again.
   - `Bridge advisories`, `Security audit` or `Deny` failed: see
-    [The advisory checks](#the-advisory-checks).
+    [The advisory checks](#the-advisory-checks). The status doesn't go to
+    success again until a new "Prepare release" run passes.
 - **"Prepare release" was cancelled.** The status goes to failure, "Prepare
   release did not finish". It stays as it was when the run was cancelled
   before its first job had finished. It stays pending, "Building ..." or
@@ -464,6 +506,12 @@ listed in the `additionalPlugins` of the enforcer rule.
 - **The status is pending "main moved" though "Prepare release" succeeded.**
   A push to `main` came after it, or in the moment it committed. Start it
   again.
+- **The status is pending "The advisory checks have not passed for this
+  commit".** The checksums are fine. No "Prepare release" run has passed its
+  advisory checks on this commit since the last one started. That run may
+  still be going. It may have been cancelled, or failed in a job that isn't
+  one of the three checks. Start "Prepare release". It builds nothing when
+  the files are still there.
 - **Someone pushed to the release branch by hand.** The new head has no
   status. Look at what was pushed, then start "Prepare release".
 
@@ -602,11 +650,12 @@ create and approve pull requests" switched on.
 2. Start "Prepare release" on `main`. Check the pending "Building" status,
    that the three advisory jobs ran and passed, then the checksum commit on
    the release branch and the success status on it, naming the commit of
-   `main`.
+   `main`. Check that the commit also has the status `release-advisories`,
+   success, and that the commit below it has it as pending.
 3. Start "Prepare release" again. Check that it builds nothing and sets the
-   status to pending "Checking ...". Check that it runs the three advisory
-   jobs, and that `Confirm the committed checksums` sets the status to
-   success after them.
+   status to pending "Checking ..." and `release-advisories` to pending.
+   Check that it runs the three advisory jobs, and that `Confirm the
+   committed checksums` sets both to success after them.
 4. Merge a `chore:` pull request. Check that the release branch is untouched
    and that its head goes to pending "main moved" within about a minute.
 5. Start "Prepare release" again. Check that a second checksum commit appears
@@ -658,8 +707,33 @@ is merged:
    built, that the green status goes to pending "Checking ...", that
    `Security audit` fails, that `Confirm the committed checksums` is skipped
    and that the status ends at failure "Prepare release did not finish".
-   Allow all actions again, start "Prepare release" and check that it ends
-   green without building. This step was not tried when it was written.
-3. Start "Prepare release" with current checksums and cancel the run while
+   Check that `release-advisories` on the same commit is failure. This step
+   was not tried when it was written.
+3. Check that the failure stays. Leave the actions setting as it is.
+   `ci.yml` uses `Swatinem/rust-cache` itself, so CI on the two pull
+   requests below will probably fail when it starts. That wasn't tried.
+   Merge them without waiting for CI. A scratch repository without a
+   ruleset has no required checks, so nothing stops the merge.
+   - Use "Re-run all jobs" on the newest "Release Please" run. Check that
+     `release-checksums` is set again and is failure, "The advisory checks
+     failed for this commit".
+   - Merge a `chore:` pull request that adds a file, then one that deletes
+     it again. Check that the status goes to pending "main moved" after the
+     first and to failure "The advisory checks failed for this commit" after
+     the second.
+   - Allow all actions again and start "Prepare release". Check that it ends
+     green without building, with `release-advisories` at success.
+4. Start "Prepare release" with current checksums and cancel the run while
    the advisory jobs run. Check that `Report that the release was not
-   prepared` runs and that the status ends at failure.
+   prepared` runs and that the status ends at failure. Check that
+   `release-advisories` is still pending. Re-run the newest "Release Please"
+   run and check that `release-checksums` goes to pending, "The advisory
+   checks have not passed for this commit". Start "Prepare release" and
+   check that it ends green.
+
+Steps 3 and 4, and every check of `release-advisories` on this page, were
+not tried when they were written. The script tests cover the logic. They
+can't show that the job tokens may read and write that status, or that
+GitHub returns a status right after it was set. If it doesn't, a run that
+passed ends at pending "The advisory checks have not passed for this
+commit", and a re-run of the newest "Release Please" run sets it right.

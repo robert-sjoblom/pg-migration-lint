@@ -26,10 +26,12 @@ name: Prepare release
 #                     of that name when the build starts.
 #   record-checksums  packs the files, keeps them as a workflow artifact
 #                     named after their checksums, commits
-#                     release-checksums.txt onto the pull request's branch
-#                     and sets the status of that commit.
-#   confirm-checksums sets the status to success when the pull request holds
-#                     the checksums of these sources already.
+#                     release-checksums.txt onto the pull request's branch,
+#                     records on that commit that the advisory jobs passed
+#                     and sets its status.
+#   confirm-checksums records that the advisory jobs passed and sets the
+#                     status to success when the pull request holds the
+#                     checksums of these sources already.
 #
 # The three advisory jobs gate the release: record-checksums and
 # confirm-checksums need them, and those two are the only jobs that keep
@@ -39,6 +41,15 @@ name: Prepare release
 # failure. The builds
 # run beside them to save time; what they upload is read by record-checksums
 # only and gone after a day.
+#
+# That the advisory jobs passed is kept as a second commit status,
+# `release-advisories`, on the commit that gets `release-checksums`
+# (record-advisory-checks.sh). release-pr sets it to pending, the two jobs
+# above to success, release-files-failed to failure after a failed advisory
+# job. set-commit-status.sh sets `release-checksums` to success only on a
+# commit where it is success, also when release-please.yml asks after a push
+# or in a re-run, so a failed advisory job stays red until a new run of this
+# workflow passes.
 #
 # The advisory jobs read main's commit, not the merged tree. The two differ
 # only in what release-pr has checked: CHANGELOG.md, release-checksums.txt
@@ -181,6 +192,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SOURCE_ID: ${{ steps.merge.outputs.source_id }}
         run: tools/scripts/release/candidate-state.sh candidate "$SOURCE_ID"
+
+      # A record of an earlier run's advisory checks does not stand while
+      # this run's are still to pass. It is taken away before the status is
+      # set, and only record-checksums or confirm-checksums write a new
+      # success. release-files-failed writes a failure.
+      - name: Record that the advisory checks are still to pass
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.find.outputs.head_sha }}
+        run: tools/scripts/release/record-advisory-checks.sh "$HEAD_SHA" started
 
       # Pending in both states, as BUILDING and CHECKING together never give
       # success: the files are being built, or the advisory jobs are still
@@ -514,6 +535,15 @@ jobs:
           HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
         run: scripts/release/commit-checksums.sh release-files/release-checksums.txt
 
+      # This job needs the three advisory jobs, so they passed, and the
+      # commit holds the checksums of the tree whose dependencies they read.
+      # Before the status: set-commit-status.sh gives no success without it.
+      - name: Record that the advisory checks passed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: scripts/release/record-advisory-checks.sh "$COMMIT_SHA" passed
+
       - name: Set the status of the checksum commit
         if: steps.commit.outputs.base_moved == 'false'
         env:
@@ -569,6 +599,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/release/check-run-is-at-base-head.sh
 
+      # Before the status: set-commit-status.sh gives no success without it.
+      - name: Record that the advisory checks passed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+        run: scripts/release/record-advisory-checks.sh "$HEAD_SHA" passed
+
       - name: Set the status of the pull request's head
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -599,8 +636,28 @@ jobs:
         with:
           persist-credentials: false
 
+      # Makes the failure of an advisory job last: release-please.yml then
+      # sets no success on this head, whatever the checksums say. The script
+      # writes nothing when none of the three failed, and nothing in a later
+      # attempt, where they fail because they refuse a re-run. It comes
+      # before the status: the record is what keeps a later success away,
+      # so it is written also when the status then cannot be.
+      - name: Record a failed advisory check
+        env:
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+          MAIN_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          BRIDGE_ADVISORIES_RESULT: ${{ needs.bridge-advisories.result }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
+          DENY_RESULT: ${{ needs.deny.result }}
+        run: |
+          scripts/release/record-advisory-checks.sh "$HEAD_SHA" finished \
+            "$BRIDGE_ADVISORIES_RESULT" "$AUDIT_RESULT" "$DENY_RESULT"
+
+      # !cancelled(): also after the record could not be written. The job
+      # has failed all the same.
       - name: Set the status of the pull request's head
-        if: github.run_attempt == 1
+        if: ${{ !cancelled() && github.run_attempt == 1 }}
         env:
           HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
         run: |
