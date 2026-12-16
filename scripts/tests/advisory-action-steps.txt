@@ -22,10 +22,10 @@ runs:
           bridge-advisories-maven-
     - name: List the libraries for the scan
       shell: bash
-      run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
+      run: mvn -f bridge/pom.xml -B -ntp -Daether.remoteRepositoryFilter.prefixes=false org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
     - name: List the libraries the JAR bundles
       shell: bash
-      run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
+      run: mvn -f bridge/pom.xml -B -ntp -Daether.remoteRepositoryFilter.prefixes=false org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
     - name: Check that the scan reads the libraries the JAR bundles
       shell: bash
       run: scripts/ci/check-bridge-scanned-libraries.sh bridge/target/bom.json bridge/target/runtime-tree.json
