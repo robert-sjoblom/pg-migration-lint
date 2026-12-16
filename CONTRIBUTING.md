@@ -371,22 +371,6 @@ Most rule tests use `insta::assert_yaml_snapshot!()` for findings. Snapshots liv
 3. Run `cargo insta review` to accept or reject
 4. Commit the `.snap` files
 
-### Comparing two builds on the fixture repos
-
-A refactoring of a rule, replay or the pipeline must not move a finding. `scripts/compare-binaries-on-fixtures.sh` checks that on every plain SQL repo under `tests/fixtures/repos/`. Build the parent commit and your change, keep both binaries, and run:
-
-```bash
-scripts/compare-binaries-on-fixtures.sh path/to/old/pg-migration-lint path/to/new/pg-migration-lint path/to/empty/dir
-```
-
-It lints each repo with every file changed and with each file changed alone, as text and as SARIF. Every run has the opt-in rules on and `group_threshold = 0`, so a finding that moves can't hide in a group. It compares stdout, stderr, the exit code and the SARIF report of the two builds and prints each difference. The summary counts them and the exit codes of each build. The script exits 0 when nothing differs and 1 when something does. Everything it writes goes under the directory you give it, which has to be empty or not exist yet. It deletes nothing.
-
-A fixture repo you add in the same change is run too. Both builds read the same files, so the old build shows what the parent commit reports for the new repo.
-
-The script takes the opt-in rule IDs from the new build (`--list-rules disabled`) and writes them into the config of both. An old release that doesn't know one of them, or a config key, stops with a configuration error. The script then exits 2 and says a build did not lint. It does the same for any other run that ends with an exit code other than 0 or 1. 2.17.0 knows them all.
-
-The Liquibase repos need the bridge and are skipped. The script lists them.
-
 ## Rule ID conventions
 
 Rule IDs follow the pattern `PGM<family><number>`:
