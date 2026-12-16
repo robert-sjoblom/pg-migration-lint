@@ -1,7 +1,7 @@
 //! SARIF 2.1.0 output reporter
 //!
 //! Generates SARIF (Static Analysis Results Interchange Format) JSON files
-//! compatible with GitHub Code Scanning. Upload via `github/codeql-action/upload-sarif@v3`.
+//! compatible with GitHub Code Scanning. Upload via `github/codeql-action/upload-sarif@v4`.
 
 use crate::neutralise::sarif::message_text;
 use crate::output::{ReportError, Reporter, SarifReporter};
