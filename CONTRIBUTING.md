@@ -437,6 +437,7 @@ make docs-sync
 - Rules must be `Send + Sync` (to support future parallel execution).
 - No `unwrap()` or `expect()` in library code — use proper error handling.
 - All public functions require doc comments.
+- CI fails on a `cargo doc` warning, such as a doc link to something that doesn't exist. `make doc-check` runs the same check locally, and `make test` ends with it.
 - The `EXPLAIN` markdown must follow the contract in step 6, which `src/rules/rule_docs_tests.rs` checks for every rule.
 - Index column order must be preserved (affects PGM508's prefix-based redundant-index detection via `Overlap::between`).
 - Down migrations (name ends in `.down.sql`, any letter case) are dropped by the SQL loader, so rules never see one. A `_down.sql` file is a forward migration.
