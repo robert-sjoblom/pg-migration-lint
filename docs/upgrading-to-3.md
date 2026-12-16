@@ -83,6 +83,7 @@ You'll also get findings 2.x never gave you:
   - A statement on `t` that comes before `ALTER TABLE t RENAME TO t_old; CREATE TABLE t (...)` is on the old table, and these rules report it. 2.x only gave `DISABLE TRIGGER` there, at Info.
   - `CREATE TABLE IF NOT EXISTS orders (...)` before `ALTER TABLE orders RENAME TO orders_old` is a no-op, so the rename leaves no `orders` and gets PGM504. 2.x skipped that rename.
   - PGM504 skips `ALTER TABLE t RENAME TO t_old` when a later statement creates `t` again with `CREATE TABLE t AS ...`, with or without `IF NOT EXISTS`. 2.x reported the rename.
+  - PGM504 reports `ALTER TABLE t RENAME TO t_old` when a later statement creates `t` again and the file then drops that table or renames it away. 2.x skipped the rename.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
 - A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
 
@@ -96,6 +97,7 @@ And some findings go away:
 - [PGM013](rules#pgm013) doesn't report `SET NOT NULL` on a column the migration history has as NOT NULL. PG scans nothing there.
 - Serial, identity and primary key columns count as NOT NULL. A table with no primary key and a unique key made of only those columns moves from [PGM502](rules#pgm502) (Major) to [PGM503](rules#pgm503) (Info).
 - [PGM008](rules#pgm008) and [PGM016](rules#pgm016) don't report a column written `serial2`, `serial4` or `serial8`. 2.x took it for a nullable column with no default.
+- [PGM504](rules#pgm504) skips `ALTER TABLE t RENAME TO t_old` when a later statement in the file renames another table to `t` and `t` keeps that table to the end of the file. 2.x reported the rename.
 - The removed rules in the next section.
 
 ## 3. Rule ids

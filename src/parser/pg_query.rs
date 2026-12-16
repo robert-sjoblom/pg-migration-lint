@@ -434,6 +434,7 @@ fn convert_into_clause(
         Some(relation) => IrNode::CreateTableAs {
             name: relation_to_qualified_name(Some(relation)),
             if_not_exists,
+            temporary: relation_persistence(Some(relation)) == TablePersistence::Temporary,
         },
         None => IrNode::Ignored {
             raw_sql: raw_sql.to_string(),
@@ -1259,6 +1260,7 @@ fn convert_rename_stmt(
             IrNode::RenameTable {
                 name,
                 new_name: rename.newname.clone(),
+                if_exists: rename.missing_ok,
             }
         }
         pg_query::protobuf::ObjectType::ObjectColumn

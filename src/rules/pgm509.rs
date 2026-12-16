@@ -80,7 +80,7 @@ pub(super) fn check(
                     }
                 }
             }
-            IrNode::RenameTable { name, new_name } => {
+            IrNode::RenameTable { name, new_name, .. } => {
                 if let Some(reason) = needs_quoting(new_name) {
                     findings.push(rule.make_finding(
                         format!(
@@ -252,6 +252,7 @@ mod tests {
         let stmts = vec![located(IrNode::RenameTable {
             name: QualifiedName::unqualified("users"),
             new_name: "Users".to_string(),
+            if_exists: false,
         })];
 
         let findings = RuleId::Pgm509.check(&stmts, &ctx);

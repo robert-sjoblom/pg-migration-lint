@@ -31,6 +31,12 @@ pub struct Catalog {
     /// ([`record_relation_without_state`](Self::record_relation_without_state)).
     /// A name leaves the set when a table of that name enters `tables`.
     seen_without_state: HashSet<RelationName>,
+    /// The names in `seen_without_state` whose relation a query made
+    /// ([`record_relation_made_from_a_query`](Self::record_relation_made_from_a_query))
+    /// and no replayed statement has dropped or renamed away since. A
+    /// statement replay does not model can still have dropped one
+    /// (`DROP MATERIALIZED VIEW`).
+    made_from_a_query: HashSet<RelationName>,
     /// For each schema, the names its constraints and relations have taken,
     /// indexed so that choosing a generated name scans no table
     /// ([`SchemaNameIndex`]). It holds nothing `tables` and `index_to_table`
@@ -171,14 +177,55 @@ impl Catalog {
         self.seen_without_state.iter()
     }
 
+    /// The names of the relations made from a query
+    /// ([`is_made_from_a_query`](Self::is_made_from_a_query)), in no order.
+    #[cfg(test)]
+    pub(crate) fn names_made_from_a_query(&self) -> impl Iterator<Item = &RelationName> {
+        self.made_from_a_query.iter()
+    }
+
     /// Record that the history creates a relation called `name` whose
     /// columns, indexes and constraints the catalog does not model. It gets
     /// no [`TableState`]; [`has_seen_relation`](Self::has_seen_relation)
     /// is true for it from here on.
     pub(crate) fn record_relation_without_state(&mut self, name: &RelationName) {
+        self.made_from_a_query.remove(name);
         if !self.tables.contains_key(name) {
             self.seen_without_state.insert(name.clone());
         }
+    }
+
+    /// [`record_relation_without_state`](Self::record_relation_without_state)
+    /// for a relation that holds rows of its own: one made by
+    /// `CREATE TABLE ... AS`, `SELECT ... INTO` or
+    /// `CREATE MATERIALIZED VIEW`.
+    /// [`is_made_from_a_query`](Self::is_made_from_a_query) is true for it
+    /// until it is dropped or renamed away. One written into `pg_temp` is
+    /// not kept: its name means nothing once its session has ended.
+    pub(crate) fn record_relation_made_from_a_query(&mut self, name: &RelationName) {
+        self.record_relation_without_state(name);
+        if !self.tables.contains_key(name) && !name.is_temporary() {
+            self.made_from_a_query.insert(name.clone());
+        }
+    }
+
+    /// True while `name` is a relation the history made from a query, as
+    /// far as replay follows it: a `DROP TABLE` or `ALTER TABLE ... RENAME
+    /// TO` of the name ends it, a `DROP MATERIALIZED VIEW` does not.
+    pub(crate) fn is_made_from_a_query(&self, name: &RelationName) -> bool {
+        self.made_from_a_query.contains(name)
+    }
+
+    /// Note that the relation `name` is gone, for a name the catalog holds
+    /// no table under. The name stays one the history has seen.
+    pub(crate) fn forget_relation_made_from_a_query(&mut self, name: &RelationName) {
+        self.made_from_a_query.remove(name);
+    }
+
+    /// [`forget_relation_made_from_a_query`](Self::forget_relation_made_from_a_query)
+    /// for every such relation in `schema`.
+    pub(crate) fn forget_relations_made_from_a_query_in(&mut self, schema: &str) {
+        self.made_from_a_query.retain(|name| name.schema != schema);
     }
 
     /// Add `table` with its indexes and constraints, in place of a table of
@@ -187,6 +234,7 @@ impl Catalog {
         let name = table.name.clone();
         let table = Arc::new(table);
         self.seen_without_state.remove(&name);
+        self.made_from_a_query.remove(&name);
         if let Some(replaced) = self.tables.insert(name.clone(), Arc::clone(&table)) {
             for constraint in &replaced.constraints {
                 self.unindex_constraint_name(

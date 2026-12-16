@@ -47,6 +47,9 @@ pub enum IrNode<N = ResolvedName> {
     RenameTable {
         name: N,
         new_name: String,
+        /// `ALTER TABLE IF EXISTS`: no error, and no rename, when no
+        /// relation has the name.
+        if_exists: bool,
     },
     /// Rename a column on an existing table. pg_query emits `RenameStmt`.
     RenameColumn {
@@ -77,10 +80,13 @@ pub enum IrNode<N = ResolvedName> {
     /// relation's columns are not modelled, so it gets no table in the
     /// catalog. Replay records only that the history creates the name.
     /// `if_not_exists` is never set for `SELECT ... INTO`, which has no such
-    /// clause.
+    /// clause. `temporary` is set for `CREATE TEMPORARY TABLE ... AS` and
+    /// `SELECT ... INTO TEMPORARY`. The name of a temporary one is still
+    /// resolved like a permanent relation's and not into `pg_temp`.
     CreateTableAs {
         name: N,
         if_not_exists: bool,
+        temporary: bool,
     },
     /// `CREATE VIEW`, `CREATE SEQUENCE`, `CREATE FOREIGN TABLE` or
     /// `CREATE TYPE ... AS (...)`: a statement that creates the relation
@@ -190,7 +196,7 @@ impl<N> IrNode<N> {
                     ReindexTarget::Relation(_) | ReindexTarget::Named(_),
                 ) => Vec::new(),
             },
-            IrNode::RenameTable { name, new_name: _ } => vec![name],
+            IrNode::RenameTable { name, .. } => vec![name],
             IrNode::RenameColumn {
                 table,
                 old_name: _,
@@ -201,10 +207,7 @@ impl<N> IrNode<N> {
                 old_name: _,
                 new_name: _,
             } => vec![table],
-            IrNode::CreateTableAs {
-                name,
-                if_not_exists: _,
-            } => vec![name],
+            IrNode::CreateTableAs { name, .. } => vec![name],
             IrNode::CreateOtherRelation { name } => vec![name],
             IrNode::DropIndex(_)
             | IrNode::DropSchema(_)

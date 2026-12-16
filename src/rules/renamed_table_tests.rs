@@ -2414,7 +2414,7 @@ fn no_rename_of_a_chain_on_a_table_the_file_created_is_reported() {
 }
 
 #[test]
-fn after_a_swap_renaming_the_new_table_is_not_reported_and_renaming_the_old_one_is() {
+fn after_a_swap_by_two_renames_renaming_the_new_table_away_leaves_the_first_rename_reported() {
     assert_eq!(
         renames_reported(&["CREATE TABLE t_new (id bigint);
                             ALTER TABLE t RENAME TO t_old;
@@ -2426,14 +2426,14 @@ fn after_a_swap_renaming_the_new_table_is_not_reported_and_renaming_the_old_one_
 }
 
 #[test]
-fn renaming_a_table_away_is_not_reported_when_the_file_creates_a_table_under_its_name_but_renaming_it_again_is()
+fn renaming_a_table_away_is_reported_when_the_table_the_file_creates_under_its_name_is_renamed_away_too()
  {
     assert_eq!(
         renames_reported(&["ALTER TABLE t RENAME TO t_old;
                             CREATE TABLE t (id bigint);
                             ALTER TABLE t RENAME TO t_newer;
                             ALTER TABLE t_old RENAME TO t_older;"]),
-        [renamed(4, "t_old")]
+        [renamed(1, "t"), renamed(4, "t_old")]
     );
 }
 

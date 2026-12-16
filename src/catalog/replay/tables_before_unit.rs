@@ -143,7 +143,7 @@ pub(super) fn names_statement_can_change(
     let names: Vec<RelationName> = match node {
         IrNode::CreateTable(create_table) => vec![create_table.name.relation().clone()],
         IrNode::CreateTableAs { name, .. } => vec![name.relation().clone()],
-        IrNode::RenameTable { name, new_name } => vec![
+        IrNode::RenameTable { name, new_name, .. } => vec![
             name.relation().clone(),
             name.relation().in_same_schema(new_name),
         ],

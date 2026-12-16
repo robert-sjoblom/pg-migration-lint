@@ -178,7 +178,7 @@ fn apply_node_to_tables(catalog: &mut Catalog, node: &IrNode) -> Option<String> 
         IrNode::CreateIndex(ci) => return apply_create_index(catalog, ci),
         IrNode::DropIndex(di) => apply_drop_index(catalog, di),
         IrNode::DropTable(dt) => apply_drop_table(catalog, dt),
-        IrNode::RenameTable { name, new_name } => apply_rename_table(catalog, name, new_name),
+        IrNode::RenameTable { name, new_name, .. } => apply_rename_table(catalog, name, new_name),
         IrNode::RenameColumn {
             table,
             old_name,
@@ -194,7 +194,17 @@ fn apply_node_to_tables(catalog: &mut Catalog, node: &IrNode) -> Option<String> 
             parent_index_name, ..
         } => apply_alter_index_attach(catalog, parent_index_name.relation()),
         IrNode::DropSchema(ds) => apply_drop_schema(catalog, ds),
-        IrNode::CreateTableAs { name, .. } | IrNode::CreateOtherRelation { name } => {
+        IrNode::CreateTableAs {
+            name,
+            temporary: false,
+            ..
+        } => catalog.record_relation_made_from_a_query(name.relation()),
+        IrNode::CreateTableAs {
+            name,
+            temporary: true,
+            ..
+        } => catalog.record_relation_without_state(name.relation()),
+        IrNode::CreateOtherRelation { name } => {
             catalog.record_relation_without_state(name.relation())
         }
         IrNode::TruncateTable(_)
@@ -876,6 +886,7 @@ fn apply_drop_table(catalog: &mut Catalog, dt: &DropTable) {
     }
 
     catalog.remove_table(table_key);
+    catalog.forget_relation_made_from_a_query(table_key);
 }
 
 /// Handle DROP SCHEMA: remove all tables in the schema from the catalog.
@@ -897,6 +908,7 @@ fn apply_drop_schema(catalog: &mut Catalog, ds: &DropSchema) {
     for key in keys_to_remove {
         catalog.remove_table(&key);
     }
+    catalog.forget_relations_made_from_a_query_in(&ds.schema_name);
 }
 
 /// Collect all partition children recursively (depth-first). Returns an
@@ -943,7 +955,12 @@ fn apply_rename_table(catalog: &mut Catalog, name: &ResolvedName, new_name: &str
 
     let new_key = old_key.in_same_schema(new_name);
     if catalog.is_seen_without_state(old_key) {
-        catalog.record_relation_without_state(&new_key);
+        if catalog.is_made_from_a_query(old_key) && !catalog.has_relation_named(&new_key) {
+            catalog.forget_relation_made_from_a_query(old_key);
+            catalog.record_relation_made_from_a_query(&new_key);
+        } else {
+            catalog.record_relation_without_state(&new_key);
+        }
         return;
     }
 

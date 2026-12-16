@@ -320,7 +320,11 @@ const SCHEMAS_BEFORE: &[SchemaBefore] = &[
         "CREATE TABLE x (id bigint PRIMARY KEY);
          CREATE TABLE y (id bigint PRIMARY KEY);",
     ),
-    schema(RuleId::Pgm504, SHOP),
+    schema(
+        RuleId::Pgm504,
+        "CREATE TABLE orders (id bigint PRIMARY KEY, status text);
+         CREATE TABLE orders_new (id bigint PRIMARY KEY, status text);",
+    ),
     schema(RuleId::Pgm505, SHOP),
     schema(
         RuleId::Pgm508,

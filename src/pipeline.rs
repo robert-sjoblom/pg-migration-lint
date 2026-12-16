@@ -269,6 +269,7 @@ fn tables_created_by<'a>(
             IrNode::CreateTableAs {
                 name,
                 if_not_exists,
+                ..
             } if !(*if_not_exists && catalog_before.has_table(name.relation())) => {
                 Some(name.relation())
             }
@@ -284,7 +285,7 @@ fn names_given_to_created_tables(
 ) -> HashSet<RelationName> {
     let mut given = HashSet::new();
     for stmt in &unit.statements {
-        if let IrNode::RenameTable { name, new_name } = &stmt.node
+        if let IrNode::RenameTable { name, new_name, .. } = &stmt.node
             && (created.contains(name.relation()) || given.contains(name.relation()))
         {
             given.insert(name.relation().in_same_schema(new_name));

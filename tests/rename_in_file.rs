@@ -97,7 +97,7 @@ fn a_swap_by_create_reports_the_drop_of_the_old_table_and_nothing_on_the_new_one
 }
 
 #[test]
-fn a_swap_by_two_renames_reports_the_rename_away_the_drop_of_the_old_table_and_a_false_pgm502() {
+fn a_swap_by_two_renames_reports_the_drop_of_the_old_table_and_a_false_pgm502() {
     let output = lint_the_changed_files();
 
     assert_eq!(
@@ -107,7 +107,6 @@ fn a_swap_by_two_renames_reports_the_rename_away_the_drop_of_the_old_table_and_a
             // #434: PGM502 looks the created table up under the name it no
             // longer has after the swap, and the table has a primary key.
             rule_and_line("PGM502", 3),
-            rule_and_line("PGM504", 14),
         ]
     );
 }

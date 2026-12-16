@@ -30,7 +30,7 @@ impl NamesGivenByRenames {
         for (index, stmt) in statements.iter().enumerate() {
             let first_statement = index + 1;
             let (name_before_unit, bare_name) = match &stmt.node {
-                IrNode::RenameTable { name, new_name } => {
+                IrNode::RenameTable { name, new_name, .. } => {
                     let renamed_to = name.relation().in_same_schema(new_name);
                     let Some(name_before_unit) = ctx.name_before_unit(first_statement, &renamed_to)
                     else {
