@@ -132,20 +132,17 @@ fn set_not_null_on_a_column_that_was_created_not_null_is_not_reported() {
 }
 
 #[test]
-fn a_repartition_by_swap_with_if_not_exists_reports_the_new_parents_as_no_ops_though_the_rename_above_freed_their_names_and_reports_no_lock_on_them()
+fn a_repartition_by_swap_with_if_not_exists_takes_the_new_parents_for_new_tables_and_reports_no_lock_on_them_and_no_row_change_in_them()
  {
     assert_eq!(
         reported("000007_partition_loans.up.sql"),
         [
-            (RuleId::Pgm302, 52),
             (RuleId::Pgm402, 19),
             (RuleId::Pgm402, 23),
             (RuleId::Pgm402, 27),
             (RuleId::Pgm402, 41),
             (RuleId::Pgm402, 44),
             (RuleId::Pgm402, 47),
-            (RuleId::Pgm403, 9),
-            (RuleId::Pgm403, 31),
             (RuleId::Pgm502, 9),
             (RuleId::Pgm502, 31),
         ]

@@ -111,10 +111,24 @@ impl<'a> TableBeforeUnit<'a> {
     /// The key `catalog_before` holds the table under: the name it had
     /// before the unit. `None` unless the table is one in the history.
     pub fn key_before_unit(&self) -> Option<&'a RelationName> {
+        self.state_before_unit().map(|table| &table.name)
+    }
+
+    /// The table as `catalog_before` holds it. `None` unless the table is
+    /// one in the history.
+    pub fn state_before_unit(&self) -> Option<&'a TableState> {
         match self {
-            Self::InHistory(table) => Some(&table.name),
+            Self::InHistory(table) => Some(table),
             Self::Unseen | Self::CreatedInChange | Self::NoTable => None,
         }
+    }
+
+    /// True for a partitioned table in the history. A table is partitioned
+    /// from its `CREATE TABLE` on, so the state before the unit says it for
+    /// every statement of the unit.
+    pub fn is_partitioned(&self) -> bool {
+        self.state_before_unit()
+            .is_some_and(|table| table.is_partitioned)
     }
 }
 
@@ -195,6 +209,16 @@ impl<'a> LintContext<'a> {
                 | NamedTable::NoTable,
             ) => None,
         }
+    }
+
+    /// True for a name that an accepted table rename of the unit takes or
+    /// gives: one [`table_before_unit`](Self::table_before_unit) follows
+    /// from statement to statement.
+    pub fn follows_from_statement_to_statement(&self, name: &RelationName) -> bool {
+        const FIRST_STATEMENT: usize = 0;
+        self.tables_before_unit
+            .table_before(FIRST_STATEMENT, name)
+            .is_some()
     }
 
     /// [`table_matches_scope`](Self::table_matches_scope) for the table

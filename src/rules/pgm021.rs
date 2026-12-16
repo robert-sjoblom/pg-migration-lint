@@ -16,11 +16,11 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
         if let IrNode::VacuumFull(ref v) = stmt.node {
             match &v.table {
                 Some(table) => {
-                    if ctx.is_existing_table(table.relation()) {
+                    if ctx.table_before_unit(index, table.relation()).is_existing() {
                         findings.push(ctx.with_unseen_table_note(
                             table,
                             rule.make_finding(

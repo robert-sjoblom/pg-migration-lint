@@ -16,11 +16,11 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
         if let IrNode::Cluster(ref c) = stmt.node {
-            let table_key = c.table.relation();
+            let table = ctx.table_before_unit(index, c.table.relation());
 
-            if ctx.is_existing_table(table_key) {
+            if table.is_existing() {
                 let message = match &c.index {
                     Some(idx) => format!(
                         "CLUSTER on table '{}' USING '{}' rewrites the entire table \

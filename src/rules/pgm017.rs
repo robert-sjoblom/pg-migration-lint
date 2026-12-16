@@ -1,7 +1,7 @@
 #![doc = include_str!("docs/pgm017.md")]
 
 use crate::catalog::Catalog;
-use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TableConstraint};
 use crate::rules::listing::listed_columns;
 use crate::rules::using_index::{UsingIndex, has_using_index};
@@ -18,21 +18,21 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    map_with_state_before_if_needed(
+    map_with_index_and_state_before_if_needed(
         ctx.catalog_before,
         statements,
         has_using_index,
-        |state, stmt| statement_findings(&rule, state, stmt, ctx),
+        |state, index, stmt| statement_findings(&rule, state, index, stmt, ctx),
     )
     .into_iter()
     .flatten()
     .collect()
 }
 
-/// The findings for `stmt`, where `state` is the catalog just before it.
 fn statement_findings(
     rule: &impl Rule,
-    state: &Catalog,
+    state_before_statement: &Catalog,
+    statement_index: usize,
     stmt: &Located<IrNode>,
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
@@ -40,13 +40,12 @@ fn statement_findings(
     let IrNode::AlterTable(at) = &stmt.node else {
         return findings;
     };
-    if !ctx.is_existing_table(at.name.relation()) {
+    let table = ctx.table_before_unit(statement_index, at.name.relation());
+    if !table.is_existing() {
         return findings;
     }
-    let is_partitioned = state
-        .get_table(at.name.relation())
-        .is_some_and(|table| table.is_partitioned);
-    let is_unseen = ctx.is_unseen_table(at.name.relation());
+    let is_partitioned = table.is_partitioned();
+    let is_unseen = table.is_unseen();
     for action in &at.actions {
         let AlterTableAction::AddConstraint {
             constraint:
@@ -71,7 +70,7 @@ fn statement_findings(
                 Some(idx_name) => using_index_message(
                     at,
                     idx_name,
-                    UsingIndex::in_catalog(state, at.name.relation(), idx_name),
+                    UsingIndex::in_catalog(state_before_statement, at.name.relation(), idx_name),
                 ),
                 None => Some(format!(
                     "ADD UNIQUE on existing table '{table}' without USING INDEX \

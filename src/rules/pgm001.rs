@@ -16,28 +16,22 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
         if let IrNode::CreateIndex(ref ci) = stmt.node {
             if ci.concurrent {
                 continue;
             }
 
-            let table_key = ci.table_name.relation();
+            let table = ctx.table_before_unit(index, ci.table_name.relation());
 
-            if ctx.is_existing_table(table_key) {
+            if table.is_existing() {
                 // ON ONLY creates an invalid parent-only index without locking children.
                 // This is the safe first step of the partition index pattern.
                 if ci.only {
                     continue;
                 }
 
-                let is_partitioned = ctx
-                    .catalog_before
-                    .get_table(table_key)
-                    .map(|t| t.is_partitioned)
-                    .unwrap_or(false);
-
-                if is_partitioned {
+                if table.is_partitioned() {
                     findings.push(rule.make_finding(
                         format!(
                             "CREATE INDEX on partitioned table '{}' will lock all partitions. \

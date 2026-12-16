@@ -1,14 +1,14 @@
 #![doc = include_str!("docs/pgm006.md")]
 
 use crate::catalog::Catalog;
-use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::names::ResolvedName;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, ColumnDef, DefaultExpr, GeneratedColumn, IrNode, Located,
     SourceSpan,
 };
 use crate::rules::fn_volatility::{self, FnVolatility};
-use crate::rules::{Finding, LintContext, Rule, Severity};
+use crate::rules::{Finding, LintContext, Rule, Severity, TableBeforeUnit};
 use std::path::Path;
 
 pub(super) const DESCRIPTION: &str =
@@ -29,15 +29,20 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    map_with_state_before_if_needed(
+    map_with_index_and_state_before_if_needed(
         ctx.catalog_before,
         statements,
         has_set_expression,
-        |catalog_before_statement, stmt| {
+        |catalog_before_statement, index, stmt| {
             let IrNode::AlterTable(at) = &stmt.node else {
                 return Vec::new();
             };
-            if ctx.is_created_in_change(at.name.relation()) {
+            let table = ctx.table_before_unit(index, at.name.relation());
+            // PG rejects a statement on a name whose table an earlier
+            // statement of the unit renamed away or dropped.
+            let names_no_table_of_the_unit =
+                ctx.name_before_unit(index, at.name.relation()).is_none();
+            if matches!(table, TableBeforeUnit::CreatedInChange) || names_no_table_of_the_unit {
                 return Vec::new();
             }
             at.actions

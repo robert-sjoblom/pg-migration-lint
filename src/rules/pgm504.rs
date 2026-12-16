@@ -1,8 +1,8 @@
 #![doc = include_str!("docs/pgm504.md")]
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::names::RelationName;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -18,37 +18,42 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    // Pass 1: collect all CREATE TABLE catalog keys in this unit.
-    // These represent "replacement" tables that re-create a renamed-away name.
-    let created_in_unit: HashSet<&RelationName> = statements
+    // Whatever reads the old name finds the relation a later statement
+    // creates under it: the swap pattern. A `CREATE TABLE` written before
+    // the rename creates the renamed table or, with `IF NOT EXISTS`,
+    // nothing, and leaves the old name without a relation.
+    let last_statement_creating_a_relation_under: HashMap<&RelationName, usize> = statements
         .iter()
-        .filter_map(|stmt| match &stmt.node {
-            IrNode::CreateTable(ct) => Some(ct.name.relation()),
+        .enumerate()
+        .filter_map(|(index, stmt)| match &stmt.node {
+            IrNode::CreateTable(ct) => Some((ct.name.relation(), index)),
+            IrNode::CreateTableAs { name, .. } => Some((name.relation(), index)),
             _ => None,
         })
         .collect();
 
-    // Pass 2: find RenameTable on existing tables. Whether the table is an
-    // unseen one is judged just before the statement: in a swap, a later
-    // statement gives the old table's name to its replacement.
-    map_with_state_before_if_needed(
+    // Whether the table is an unseen one is judged just before the
+    // statement: in a swap, a later statement gives the old table's name to
+    // its replacement.
+    map_with_index_and_state_before_if_needed(
         ctx.catalog_before,
         statements,
         |node| matches!(node, IrNode::RenameTable { .. }),
-        |state, stmt| {
+        |state, index, stmt| {
             let IrNode::RenameTable { name, new_name } = &stmt.node else {
                 return None;
             };
             let table_key = name.relation();
             let is_unseen = ctx.is_unseen_table_before(state, table_key);
 
-            if !(is_unseen || ctx.is_existing_table(table_key)) {
+            if !(is_unseen || ctx.table_before_unit(index, table_key).is_existing()) {
                 return None;
             }
 
-            // Replacement detection: if a CREATE TABLE in this unit re-creates
-            // the old name, the rename is part of a safe swap pattern.
-            if created_in_unit.contains(table_key) {
+            let replaced_later_in_the_unit = last_statement_creating_a_relation_under
+                .get(table_key)
+                .is_some_and(|created_at| *created_at > index);
+            if replaced_later_in_the_unit {
                 return None;
             }
 

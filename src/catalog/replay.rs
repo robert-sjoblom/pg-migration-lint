@@ -698,10 +698,31 @@ pub(crate) fn map_with_state_before_if_needed<'s, T>(
     needs_state: impl Fn(&IrNode) -> bool,
     mut visit: impl FnMut(&Catalog, &'s Located<IrNode>) -> T,
 ) -> Vec<T> {
-    if statements.iter().any(|stmt| needs_state(&stmt.node)) {
-        return map_with_state_before(catalog, statements, visit);
+    map_with_index_and_state_before_if_needed(catalog, statements, needs_state, |state, _, stmt| {
+        visit(state, stmt)
+    })
+}
+
+/// [`map_with_state_before_if_needed`] for a `visit` that also gets the
+/// statement's index in `statements`.
+pub(crate) fn map_with_index_and_state_before_if_needed<'s, T>(
+    catalog: &Catalog,
+    statements: &'s [Located<IrNode>],
+    needs_state: impl Fn(&IrNode) -> bool,
+    mut visit: impl FnMut(&Catalog, usize, &'s Located<IrNode>) -> T,
+) -> Vec<T> {
+    if !statements.iter().any(|stmt| needs_state(&stmt.node)) {
+        return statements
+            .iter()
+            .enumerate()
+            .map(|(index, stmt)| visit(catalog, index, stmt))
+            .collect();
     }
-    statements.iter().map(|stmt| visit(catalog, stmt)).collect()
+    let mut visited = Vec::with_capacity(statements.len());
+    for_each_with_state_before(catalog, statements, |state, index, stmt| {
+        visited.push(visit(state, index, stmt));
+    });
+    visited
 }
 
 /// Handle DROP INDEX: remove the index from the table that owns it, looked
