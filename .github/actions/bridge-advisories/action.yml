@@ -40,9 +40,21 @@ runs:
     # the list has the libraries only liquibase-core pulls in, at the
     # versions dependencyManagement holds them to. Not -q: the plugin says
     # at INFO how many components it wrote, or why it wrote none.
+    #
+    # aether.remoteRepositoryFilter.prefixes=false, here and in the next
+    # step, keeps a run that has everything in the cache off the network.
+    # With the filter on, Maven's resolver asks every repository a POM
+    # names for its list of path prefixes and, from 2.0.21, checks the
+    # first path such a list denies with a HEAD request. That path is the
+    # bridge's own POM, which makeBom of cyclonedx-maven-plugin 2.9.3
+    # resolves like a library's and no repository has, and Maven Central
+    # has answered that request with HTTP 429 (issue 871). What the
+    # filter gives is lost: Maven no longer skips a repository that says
+    # it does not have a path. A cold run was measured to ask Maven
+    # Central only, with and without the filter.
     - name: List the libraries for the scan
       shell: bash
-      run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
+      run: mvn -f bridge/pom.xml -B -ntp -Daether.remoteRepositoryFilter.prefixes=false org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
 
     # The goal and scope that write the list of bundled libraries into the
     # JAR (bridge/pom.xml, list-bundled-libraries). The path is absolute
@@ -50,7 +62,7 @@ runs:
     # from when -f names the POM.
     - name: List the libraries the JAR bundles
       shell: bash
-      run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
+      run: mvn -f bridge/pom.xml -B -ntp -Daether.remoteRepositoryFilter.prefixes=false org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
 
     - name: Check that the scan reads the libraries the JAR bundles
       shell: bash
