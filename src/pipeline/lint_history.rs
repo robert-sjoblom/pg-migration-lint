@@ -47,9 +47,10 @@ pub struct LintRun {
 /// break, in the order a run prints them: a configured path that is not
 /// accepted as a directory to read from, so that no suppression comment is
 /// read, a source file that cannot be read for suppression comments or
-/// that the run refuses to read, a replayed unit with a statement that
-/// fails to parse, a catalog whose kept names differ from its tables, a
-/// changed file that names two files, a changed file that matches no unit
+/// that the run refuses to read, a unit with a statement that fails to
+/// parse when the unit is only replayed or PGM902 is disabled, a catalog
+/// whose kept names differ from its tables, a changed file that names two
+/// files, a changed file that matches no unit
 /// and plausibly is a migration ([`LintRun::unmatched_changed_files`]), and
 /// a single file that contributes many changed changesets. The command line
 /// writes them to
@@ -108,6 +109,15 @@ pub fn lint_history(
         .collect();
     let changed_units = changed_with_the_rest_of_their_changeset(&units, &units_in_a_changed_file);
 
+    let parse_failures_are_findings = active_rules.contains(&RuleId::Pgm902);
+    let displayed_file_of = |unit: &MigrationUnit| {
+        report_path(
+            &unit.source_file,
+            Some(directories.working_dir()),
+            config.output.strip_prefix.as_deref(),
+        )
+    };
+
     for (index, unit) in units.iter().enumerate() {
         let is_changed = changed_units[index];
 
@@ -115,6 +125,13 @@ pub fn lint_history(
             *changed_units_per_file
                 .entry(unit.source_file.clone())
                 .or_insert(0) += 1;
+
+            if !parse_failures_are_findings
+                && let Some(warning) =
+                    unit.parse_failure_warning_of_a_changed_unit(&displayed_file_of(unit))
+            {
+                warn(&warning);
+            }
 
             let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &active_rules);
 
@@ -145,12 +162,7 @@ pub fn lint_history(
 
             all_findings.append(&mut unit_findings);
         } else {
-            let displayed_file = report_path(
-                &unit.source_file,
-                Some(directories.working_dir()),
-                config.output.strip_prefix.as_deref(),
-            );
-            if let Some(warning) = unit.parse_failure_warning(&displayed_file) {
+            if let Some(warning) = unit.parse_failure_warning(&displayed_file_of(unit)) {
                 warn(&warning);
             }
             pipeline.replay(unit);
@@ -1339,6 +1351,55 @@ mod tests {
             assert!(
                 about_the_replayed_file[0].starts_with("Warning: 'V001__notes.sql' line 1: "),
                 "{warnings:?}"
+            );
+        }
+
+        fn warnings_of_linting_the_file_with_a_typo(config: &Config) -> Vec<String> {
+            let mut history = history_of_a_file_with_a_typo_then_an_orders_changelog();
+            history.units.truncate(1);
+            let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+                "migrations/V001__notes.sql",
+            ]);
+            let mut warnings: Vec<String> = Vec::new();
+
+            lint_history(
+                history,
+                config,
+                &RunDirectories::of_the_service_directory_of_a_checkout(),
+                Some(&changed_files),
+                &mut |warning| warnings.push(warning.to_string()),
+            );
+
+            warnings
+                .into_iter()
+                .filter(|warning| warning.contains("fails to parse"))
+                .collect()
+        }
+
+        #[test]
+        fn a_changed_file_with_a_statement_that_fails_to_parse_is_warned_about_when_pgm902_is_disabled()
+         {
+            let mut config = Config::default();
+            config.rules.disabled = vec![RuleId::Pgm902];
+            config.output.strip_prefix = Some("migrations/".to_string());
+
+            assert_eq!(
+                warnings_of_linting_the_file_with_a_typo(&config),
+                [
+                    "Warning: 'V001__notes.sql' line 1: statement fails to parse (syntax error \
+                     at or near \"text\"). It is not linted and not replayed, so the statements \
+                     and migrations after it are linted as if it changed nothing. PGM902 is \
+                     disabled, so this is not a finding."
+                ]
+            );
+        }
+
+        #[test]
+        fn a_changed_file_with_a_statement_that_fails_to_parse_is_not_warned_about_when_pgm902_runs()
+         {
+            assert_eq!(
+                warnings_of_linting_the_file_with_a_typo(&Config::default()),
+                Vec::<String>::new()
             );
         }
 

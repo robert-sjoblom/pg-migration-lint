@@ -8,7 +8,8 @@
 //! - 2: Tool error (config error, missing files, I/O error, etc.)
 //!
 //! A SQL statement that cannot be parsed is not a tool error: in a changed
-//! file it is a PGM902 finding, in an unchanged file a warning on stderr.
+//! file it is a PGM902 finding, in an unchanged file a warning on stderr. A
+//! changed file gets that warning too when PGM902 is disabled.
 
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 

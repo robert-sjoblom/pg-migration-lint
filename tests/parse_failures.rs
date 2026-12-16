@@ -91,7 +91,7 @@ fn sarif_results(run: &Run, file: &str) -> Vec<(String, String, Vec<u64>)> {
 fn parse_failure_warnings(run: &Run) -> Vec<&str> {
     run.stderr
         .lines()
-        .filter(|line| line.contains("replayed, so later migrations"))
+        .filter(|line| line.contains("linted as if it changed nothing."))
         .collect()
 }
 
@@ -173,16 +173,127 @@ fn a_statement_that_fails_to_parse_fails_a_run_with_fail_on_critical() {
     assert_eq!(run.exit_code, Some(1), "stderr: {}", run.stderr);
 }
 
+const RULE_DISABLED: &str = "[rules]\ndisabled = [\"PGM902\"]\n";
+
+fn parse_failure_warnings_about<'a>(run: &'a Run, file: &str) -> Vec<&'a str> {
+    parse_failure_warnings(run)
+        .into_iter()
+        .filter(|warning| warning.contains(file))
+        .collect()
+}
+
 #[test]
-fn a_run_with_the_rule_disabled_reports_nothing_for_the_statement_and_exits_0() {
+fn a_run_with_the_rule_disabled_warns_on_stderr_about_the_changed_file_reports_no_finding_and_exits_0()
+ {
     let run = lint(
         Some(&["V006__unterminated_string.sql"]),
         "critical",
-        "[rules]\ndisabled = [\"PGM902\"]\n",
+        RULE_DISABLED,
     );
 
     assert_eq!(run.exit_code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stdout, "");
+    assert_eq!(sarif_results(&run, "V006__unterminated_string.sql"), []);
+    assert_eq!(
+        parse_failure_warnings_about(&run, "V006__"),
+        [
+            "Warning: 'migrations/V006__unterminated_string.sql' line 1: migration cannot be \
+             split into statements (unterminated quoted string at or near \"'one row per \
+             order; DROP TABLE notes; \"). None of it is linted or replayed, so later \
+             migrations are linted as if it changed nothing. PGM902 is disabled, so this is \
+             not a finding."
+        ]
+    );
+}
+
+#[test]
+fn with_the_rule_disabled_the_statement_that_fails_is_warned_about_and_the_one_after_it_is_still_linted()
+ {
+    let run = lint(Some(&["V003__index_notes.sql"]), "none", RULE_DISABLED);
+
+    assert_eq!(
+        sarif_results(&run, "V003__index_notes.sql"),
+        [result("PGM001", "error", &[2])]
+    );
+    assert_eq!(
+        parse_failure_warnings_about(&run, "V003__"),
+        [
+            "Warning: 'migrations/V003__index_notes.sql' line 1: statement fails to parse \
+             (syntax error at end of input). It is not linted and not replayed, so the \
+             statements and migrations after it are linted as if it changed nothing. PGM902 is \
+             disabled, so this is not a finding."
+        ]
+    );
+}
+
+#[test]
+fn with_the_rule_disabled_a_changed_file_gets_one_warning_that_counts_its_other_statements_that_fail()
+ {
+    let run = lint(Some(&["V005__five_typos.sql"]), "none", RULE_DISABLED);
+
+    let warnings = parse_failure_warnings_about(&run, "V005__");
+    assert_eq!(warnings.len(), 1, "stderr: {}", run.stderr);
+    assert!(
+        warnings[0].ends_with(
+            "linted as if it changed nothing. 4 more statements of it fail to parse. PGM902 is \
+             disabled, so this is not a finding."
+        ),
+        "{}",
+        warnings[0]
+    );
+}
+
+#[test]
+fn with_the_rule_disabled_a_suppression_comment_does_not_silence_the_warning_of_a_changed_file() {
+    let run = lint(Some(&["V004__suppressed_typo.sql"]), "none", RULE_DISABLED);
+
+    assert_eq!(
+        parse_failure_warnings_about(&run, "V004__").len(),
+        1,
+        "stderr: {}",
+        run.stderr
+    );
+}
+
+#[test]
+fn with_the_rule_on_a_changed_file_gets_its_finding_and_no_warning() {
+    let run = lint(Some(FILES_AFTER_THE_HISTORY), "none", "");
+
+    assert_eq!(
+        sarif_results(&run, "V006__unterminated_string.sql"),
+        [result("PGM902", "error", &[1])]
+    );
+    assert_eq!(
+        parse_failure_warnings(&run),
+        [
+            "Warning: 'migrations/V002__create_notes.sql' line 2: statement fails to parse \
+             (syntax error at or near \"text\"). It is not replayed, so later migrations are \
+             linted as if it changed nothing."
+        ]
+    );
+}
+
+#[test]
+fn with_the_rule_on_a_suppressed_finding_of_a_changed_file_gets_no_warning() {
+    let run = lint(
+        Some(&[
+            "V004__suppressed_typo.sql",
+            "V007__suppressed_unterminated_string.sql",
+            "V008__file_suppressed_unterminated_string.sql",
+        ]),
+        "info",
+        "",
+    );
+
+    assert_eq!(run.exit_code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "");
+    let about_a_changed_file: Vec<&str> = parse_failure_warnings(&run)
+        .into_iter()
+        .filter(|warning| {
+            warning.contains("V004__") || warning.contains("V007__") || warning.contains("V008__")
+        })
+        .collect();
+    assert_eq!(about_a_changed_file, [] as [&str; 0]);
 }
 
 #[test]

@@ -56,7 +56,7 @@ Each of these can give a false finding or hide a real one. Check here before you
 
 Statements replay can't read:
 
-- A statement that fails to parse, and everything inside a `DO` block or a function. The catalog does not record what such a statement touched, so later statements are linted against a schema without its changes. PGM902 reports a parse failure in a changed file. In a file that is only replayed the run warns on stderr. A baseline schema file would fix the schema past such a file (#513).
+- A statement that fails to parse, and everything inside a `DO` block or a function. The catalog does not record what such a statement touched, so later statements are linted against a schema without its changes. PGM902 reports a parse failure in a changed file. In a file that is only replayed the run warns on stderr, and in a changed file too when PGM902 is disabled. A baseline schema file would fix the schema past such a file (#513).
 - Changes made outside the tracked migrations.
 - `ROLLBACK`. A statement in a transaction that is rolled back is replayed like any other (#371).
 

@@ -206,7 +206,7 @@ OPTIONS:
 | 1 | One or more findings at or above it |
 | 2 | Tool error (invalid config, missing files, I/O error) |
 
-A statement PG can't parse doesn't exit 2. In a changed file it's a PGM902 finding, Critical, and the rest of the file is linted. In an unchanged file it's a warning on stderr and no finding.
+A statement PG can't parse doesn't exit 2. In a changed file it's a PGM902 finding, Critical, and the rest of the file is linted. In an unchanged file it's a warning on stderr and no finding. With PGM902 disabled, a changed file gets a warning too.
 
 ## PostgreSQL version support
 

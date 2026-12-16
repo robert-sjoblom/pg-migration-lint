@@ -1779,7 +1779,9 @@ GRANT SELECT ON orders TO ${APP_ROLE};
 - Syntax of a PostgreSQL version newer than the linter's parser.
 - An unterminated string, `/* comment` or dollar quote. The file cannot be split into statements then, so there is one finding for the whole file, which says so and quotes the scanner's error, and none of the file's statements is linted. It starts at the file's first line that is neither blank nor a comment, so a suppression comment above that line suppresses it.
 
-A migration that is not among the changed files gets no finding. A statement of such a migration that fails to parse gives a warning on stderr instead, so a file that was merged long ago does not fail every later run. A suppression comment does not silence that warning: suppression applies to findings, and the warning says that the schema the linter builds is missing that statement, which stays true.
+A migration that is not among the changed files gets no finding. Such a migration with statements that fail to parse gives one warning on stderr instead, which names the first of them and counts the rest, so a file that was merged long ago does not fail every later run. A suppression comment does not silence that warning: suppression applies to findings, and the warning says that the schema the linter builds is missing that statement, which stays true.
+
+With PGM902 listed in `rules.disabled`, a changed migration gets one such warning too, and no finding. Its statements that fail to parse are still not linted and not replayed.
 
 ---
 
