@@ -230,9 +230,11 @@ An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`d
 
 CI scans the libraries the bridge bundles for published advisories. That's the `Bridge advisories` job in `.github/workflows/ci.yml`. It runs on every pull request, on every push to `main`, and every Monday at 06:00 UTC. The weekly run is there because an advisory can come out while nothing in the repository changes.
 
+"Prepare release" has a job of the same name, and a release stops when it fails. See [The advisory checks](../RELEASING.md#the-advisory-checks). Both jobs run the steps in `.github/actions/bridge-advisories/action.yml`, as one step called `Scan the bridge's libraries for advisories`.
+
 The job has Maven resolve the dependencies of `pom.xml`, as it does when it builds the bridge. `cyclonedx-maven-plugin` writes them to `target/bom.json` and [OSV-Scanner](https://google.github.io/osv-scanner/) looks each one up. So the libraries only Liquibase pulls in are scanned too, at the versions the bridge ships. The test libraries aren't in the bridge and aren't scanned. Before the scan, `scripts/ci/check-bridge-scanned-libraries.sh` fails the job unless that file lists the libraries of Maven's runtime dependency tree, each at the same version.
 
-When the job fails, the log of its last step has a table with each advisory, the library and the version that fixes it.
+When the job fails on an advisory, the end of that step's log has a table with each advisory, the library and the version that fixes it.
 
 | The advisory | What to do |
 |--------------|------------|
@@ -240,7 +242,7 @@ When the job fails, the log of its last step has a table with each advisory, the
 | has no fixed version you can move to | Read the advisory and check whether the bridge runs the code it's about. If it doesn't, accept it as below. If it does, open an issue. An advisory in Liquibase that's fixed only in 5.x is this case, because the bridge stays on 4.x. |
 | doesn't reach the bridge | Accept it in `osv-scanner.toml`. |
 
-The job can also fail before the scan, in one of the two Maven steps, when Maven Central refuses a download (HTTP 429 in the log). That says nothing about the libraries. Run the job again. The job caches what Maven downloads, so it only happens on a run that has to download something. That's a run after the cache expired, or after `pom.xml` got a new plugin or library.
+The job can also fail before the scan, when Maven Central refuses a download. The log of the same step then has HTTP 429 in the output of `mvn`. That says nothing about the libraries. In CI, run the job again. In a release, start "Prepare release" again, because it refuses a re-run. The job caches what Maven downloads, so it only happens on a run that has to download something. That's a run after the cache expired, or after `pom.xml` got a new plugin or library.
 
 An accepted advisory is an `[[IgnoredVulns]]` entry in `bridge/osv-scanner.toml`. The comment at the top of that file shows one. The `id` is the last part of the OSV URL in the table. Always give a `reason` and an `ignoreUntil` date. After that date the job reports the advisory again, so somebody has to look at it again.
 

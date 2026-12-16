@@ -1,0 +1,64 @@
+name: Bridge advisories
+description: >-
+  Scans the libraries the bridge JAR bundles for advisories and fails on one
+  that bridge/osv-scanner.toml does not accept. Needs a checkout of the
+  repository in the workspace and takes no input, so every job that uses it
+  runs the same scan. bridge/README.md, "Advisories", says what to do when it
+  fails.
+
+# The jobs that use it: bridge-advisories of ci.yml and of
+# prepare-release.yml. scripts/tests/test-release-scripts.sh fails when one
+# of them stops using it or a workflow file gets a copy of these steps.
+runs:
+  using: composite
+  steps:
+    # Not the Maven cache of setup-java: build-bridge of ci.yml has that one
+    # under a key of bridge/pom.xml too, and a cache this action saved first
+    # would lack what a build of the JAR needs.
+    - name: Set up Java
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: "21"
+
+    # Without a cache every run downloads the two plugins and the
+    # libraries, and Maven Central answers a runner that asks too often
+    # with HTTP 429, which fails the job. The fallback key takes this
+    # action's cache of an earlier POM, so a change to the POM downloads
+    # only what it added. Runs on main and the weekly run save the cache
+    # that pull requests and a release read; a pull request's own cache
+    # stays in that pull request. Saved only when the job passes.
+    - name: Cache the Maven repository
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.m2/repository
+        key: bridge-advisories-maven-${{ hashFiles('bridge/pom.xml') }}
+        restore-keys: |
+          bridge-advisories-maven-
+
+    # Maven resolves the tree here as it does when it builds the JAR, so
+    # the list has the libraries only liquibase-core pulls in, at the
+    # versions dependencyManagement holds them to. Not -q: the plugin says
+    # at INFO how many components it wrote, or why it wrote none.
+    - name: List the libraries for the scan
+      shell: bash
+      run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
+
+    # The goal and scope that write the list of bundled libraries into the
+    # JAR (bridge/pom.xml, list-bundled-libraries). The path is absolute
+    # so that it does not depend on the directory a relative one is read
+    # from when -f names the POM.
+    - name: List the libraries the JAR bundles
+      shell: bash
+      run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
+
+    - name: Check that the scan reads the libraries the JAR bundles
+      shell: bash
+      run: scripts/ci/check-bridge-scanned-libraries.sh bridge/target/bom.json bridge/target/runtime-tree.json
+
+    - name: Scan the libraries for advisories
+      uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+      with:
+        scan-args: |-
+          --config=bridge/osv-scanner.toml
+          --lockfile=bridge/target/bom.json

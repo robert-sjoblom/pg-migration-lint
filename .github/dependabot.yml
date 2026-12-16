@@ -14,8 +14,12 @@ updates:
     commit-message:
       prefix: "deps"
 
+  # "/" is the workflow files. The second entry is the actions the advisory
+  # jobs of ci.yml and prepare-release.yml share, which pin theirs by commit.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
     cooldown:

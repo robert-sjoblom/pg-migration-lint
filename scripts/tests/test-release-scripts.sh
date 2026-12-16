@@ -47,7 +47,8 @@
 #  11. check-default-branch.sh passes on the default branch and on no other
 #      ref, also not a tag of the same name;
 #  12. report-candidate-status.sh sets the status to success only for a
-#      current pull request and to pending, with what to do, otherwise;
+#      current pull request and to pending, with what to do, otherwise, and
+#      to pending for a current one whose advisory checks are still to run;
 #  13. check-run-is-at-base-head.sh passes only while the base branch is at
 #      the commit the workflow run was started for;
 #  14. export-build-tree.sh makes the tree the release files are built in
@@ -79,6 +80,18 @@
 #      the bridge in the same image.
 #  19. Dockerfile.test ends with the clippy command that the `Run Clippy`
 #      step of ci.yml runs.
+#  20. the advisory checks (the bridge's libraries, cargo audit, cargo deny)
+#      are each one action under .github/actions/ that the job of the same
+#      id and name runs in ci.yml and in prepare-release.yml, with no input,
+#      no condition and nothing that lets a failed step pass; each action has
+#      exactly the steps advisory-action-steps.txt lists, and pins the
+#      actions it uses by commit; no workflow
+#      file holds their commands itself; in prepare-release.yml those jobs
+#      get a read-only token and no secret, the two jobs that keep the
+#      release files, commit the checksums or set the status to success wait
+#      for all three and run only when they passed, no other job can do
+#      those things, and the status is set to failure after a job that
+#      failed and after a cancelled run.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -228,6 +241,7 @@ run_release_script() {
       REASON="${SCENARIO_REASON-}" \
       VERSION="${SCENARIO_VERSION-}" \
       BUILDING="${SCENARIO_BUILDING-}" \
+      CHECKING="${SCENARIO_CHECKING-}" \
       PR_AUTHOR="${SCENARIO_PR_AUTHOR-github-actions[bot]}" \
       RUN_URL="https://example.invalid/run/1" \
       RUN_ATTEMPT="${SCENARIO_RUN_ATTEMPT-1}" \
@@ -1937,6 +1951,25 @@ assert_equal "$(status_description)" "The committed checksums of the v3.0.0 rele
   "the description names the commit of main the checksums were compared with"
 
 echo
+echo "Scenario GW: report-candidate-status.sh for a current pull request in the run whose advisory checks are still to run"
+new_sandbox
+SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" SCENARIO_CHECKING="true" run_release_script report-candidate-status.sh
+assert_exit 0 "exits 0"
+assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "pending" "the status is pending, not success"
+assert_equal "$(status_description)" "Checking v3.0.0 for advisories before its checksums are confirmed for main at ${MAIN_COMMIT:0:12}. Do not merge yet." \
+  "the description says the advisory checks are running, and for which commit of main"
+
+echo
+echo "Scenario GX: report-candidate-status.sh for a stale pull request in the run that builds the files and checks for advisories"
+new_sandbox
+SCENARIO_STATE="stale" SCENARIO_REASON="no-checksums" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" SCENARIO_CHECKING="true" \
+  run_release_script report-candidate-status.sh
+assert_exit 0 "exits 0"
+assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "pending" "the status is pending"
+assert_equal "$(status_description)" "Building the v3.0.0 release files for main at ${MAIN_COMMIT:0:12}. Do not merge yet." \
+  "the description says the files are being built"
+
+echo
 echo "Scenario GS: report-candidate-status.sh for a current pull request in the run that would have built"
 new_sandbox
 SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" run_release_script report-candidate-status.sh
@@ -1996,6 +2029,8 @@ run_release_script check-run-is-at-base-head.sh
 assert_exit nonzero "fails"
 assert_contains "$SANDBOX/stderr.log" "This run is for main at $MAIN_COMMIT, and main is now at $OTHER_SHA." "names both commits"
 assert_contains "$SANDBOX/stderr.log" "Start the 'Prepare release' workflow anew" "says to start the workflow anew, not to re-run"
+assert_contains "$SANDBOX/stderr.log" "it commits nothing and does not set the status to success" "says what the run does not do, at either place the workflow calls it"
+assert_not_contains "$SANDBOX/stderr.log" "no status was set" "does not say that no status is set: after the advisory checks a failure status follows"
 
 echo
 echo "Scenario HJ: check-run-is-at-base-head.sh when the head of main cannot be read"
@@ -2255,6 +2290,182 @@ else
   fail "the CMD of Dockerfile.test is in the form this test reads: CMD [\"sh\", \"-c\", \"<tests> && cargo clippy <arguments>\"] on one line"
 fi
 assert_equal "$dockerfile_test_clippy_command" "$ci_clippy_command" "Dockerfile.test ends with the clippy command of ci.yml"
+
+readonly ci_workflow="$repo_root/.github/workflows/ci.yml"
+readonly prepare_workflow="$repo_root/.github/workflows/prepare-release.yml"
+
+# Prints the lines of one job of a workflow file, without comment lines and
+# empty lines.
+job_of_workflow() {
+  local workflow="$1" job_id="$2"
+  awk -v start="  ${job_id}:" '
+    $0 == start { in_job = 1; print; next }
+    in_job && /^  [A-Za-z_-]+:/ { exit }
+    in_job && !/^ *#/ && !/^ *$/ { print }
+  ' "$workflow"
+}
+
+step_that_runs() {
+  local command="$1" job_file="$2"
+  awk -v command="$command" '
+    /^      - / { if (index(step, command)) printf "%s", step; step = "" }
+    { step = step $0 "\n" }
+    END { if (index(step, command)) printf "%s", step }
+  ' "$job_file"
+}
+
+job_level_keys() {
+  sed -n 's/^    \([a-z-]*\):.*/\1/p' "$1" | tr '\n' ' '
+}
+
+# The steps from the checkout to the end of the job, with the version of
+# actions/checkout left out.
+steps_from_the_checkout() {
+  sed -n '/^      - name: Checkout$/,$p' "$1" | sed 's|^\(        uses: actions/checkout@\).*|\1|'
+}
+
+# Everything under `runs:` of an action file, without comment lines and
+# empty lines, with the version of each action it uses left out.
+steps_of_action() {
+  sed -n '/^runs:$/,$p' "$1" | grep -v -e '^ *#' -e '^ *$' | sed 's|^\( *uses: [^@]*@\).*|\1|'
+}
+
+# A job fails when a step fails only if nothing softens it.
+assert_no_step_is_softened() {
+  local job_file="$1" job_name="$2"
+  assert_not_contains "$job_file" "continue-on-error" "$job_name has no continue-on-error"
+  assert_equal "$(grep -E '^ {6,}(- )?if:' "$job_file")" "$EXPECTED_STEP_CONDITIONS" "$job_name has no other step condition"
+}
+
+readonly refusal_of_a_rerun="        if: github.run_attempt != 1"
+readonly advisory_jobs="bridge-advisories audit deny"
+
+while IFS='|' read -r advisory_job advisory_action advisory_step; do
+  echo
+  echo "Scenario JQ: the $advisory_job job of ci.yml and of prepare-release.yml runs the $advisory_action action and nothing else"
+  new_sandbox
+  if [[ -s "$repo_root/.github/actions/$advisory_action/action.yml" ]]; then
+    pass "the action exists"
+  else
+    fail "the action exists (.github/actions/$advisory_action/action.yml)"
+  fi
+  job_of_workflow "$ci_workflow" "$advisory_job" > "$SANDBOX/ci-job"
+  job_of_workflow "$prepare_workflow" "$advisory_job" > "$SANDBOX/prepare-job"
+  expected_steps="      - name: Checkout
+        uses: actions/checkout@
+        with:
+          persist-credentials: false
+      - name: $advisory_step
+        uses: ./.github/actions/$advisory_action"
+
+  assert_equal "$(job_level_keys "$SANDBOX/ci-job")" "name runs-on permissions steps " \
+    "the job of ci.yml has no condition, so it runs on every event of ci.yml, the weekly schedule included"
+  assert_equal "$(sed -n '/^    steps:$/,$p' "$SANDBOX/ci-job" | steps_from_the_checkout /dev/stdin)" "$expected_steps" \
+    "the job of ci.yml checks out the commit of the run and runs the action, with no input and no condition"
+  EXPECTED_STEP_CONDITIONS="" assert_no_step_is_softened "$SANDBOX/ci-job" "the job of ci.yml"
+  assert_equal "$(grep -c '^      - ' "$SANDBOX/ci-job")" "2" "the job of ci.yml has no other step"
+
+  assert_equal "$(job_level_keys "$SANDBOX/prepare-job")" "name runs-on needs permissions steps " \
+    "the job of prepare-release.yml has no condition and no continue-on-error"
+  assert_equal "$(steps_from_the_checkout "$SANDBOX/prepare-job")" "$expected_steps" \
+    "the job of prepare-release.yml checks out the commit of the run and runs the action, with no input and no condition"
+  EXPECTED_STEP_CONDITIONS="$refusal_of_a_rerun" assert_no_step_is_softened "$SANDBOX/prepare-job" "the job of prepare-release.yml"
+  # One more than in ci.yml: the refusal of a re-run.
+  assert_equal "$(grep -c '^      - ' "$SANDBOX/prepare-job")" "3" "the job of prepare-release.yml has no other step than the refusal of a re-run"
+  if grep -qE '^        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+$' "$SANDBOX/prepare-job"; then
+    pass "the checkout of prepare-release.yml is pinned by commit"
+  else
+    fail "the checkout of prepare-release.yml is pinned by commit"
+  fi
+  assert_equal "$(grep '^    name: ' "$SANDBOX/prepare-job")" "$(grep '^    name: ' "$SANDBOX/ci-job")" \
+    "the job has the same name in both workflows"
+  assert_equal "$(sed -n '/^    permissions:$/,/^    [a-z-]*:$/{/^      /p}' "$SANDBOX/prepare-job")" "      contents: read" \
+    "the job of prepare-release.yml has a token that only reads the repository"
+  assert_not_contains "$SANDBOX/prepare-job" "secrets." "the job of prepare-release.yml gets no secret"
+  assert_equal "$(grep '^    needs: ' "$SANDBOX/prepare-job")" "    needs: release-pr" \
+    "the job of prepare-release.yml runs after the release pull request is checked"
+
+  for softening in "continue-on-error" "|| true" "|| :" "set +e" "if:"; do
+    assert_not_contains "$repo_root/.github/actions/$advisory_action/action.yml" "$softening" "the action has no '$softening'"
+  done
+  assert_equal "$(steps_of_action "$repo_root/.github/actions/$advisory_action/action.yml")" \
+    "$(sed -n "/^# steps of $advisory_action\$/,/^# end\$/{/^# /d;p}" "$script_dir/advisory-action-steps.txt")" \
+    "the action runs the steps scripts/tests/advisory-action-steps.txt lists, and no other"
+  if grep -E '^ +uses: ' "$repo_root/.github/actions/$advisory_action/action.yml" | grep -qvE '^ +uses: [A-Za-z0-9._/-]+@[0-9a-f]{40} # [A-Za-z0-9.]+$'; then
+    fail "every action the action uses is pinned by commit"
+  else
+    pass "every action the action uses is pinned by commit"
+  fi
+done <<'CASES'
+bridge-advisories|bridge-advisories|Scan the bridge's libraries for advisories
+audit|cargo-audit|Audit the crates
+deny|cargo-deny|Check the crates with cargo deny
+CASES
+
+echo
+echo "Scenario JR: no workflow file holds a copy of the advisory checks' commands"
+new_sandbox
+grep -hv -e '^ *#' -e '^ *uses: \./\.github/actions/[a-z-]*$' "$repo_root"/.github/workflows/*.yml > "$SANDBOX/workflow-lines"
+for advisory_command in "cargo audit" "cargo-audit" "cargo-deny" "osv-scanner" "cyclonedx" "check-bridge-scanned-libraries.sh"; do
+  assert_not_contains "$SANDBOX/workflow-lines" "$advisory_command" "no workflow file names $advisory_command"
+done
+
+echo
+echo "Scenario JS: only record-checksums and confirm-checksums keep files, commit or set a success status in prepare-release.yml"
+new_sandbox
+assert_equal "$(grep '^[a-z-]*:\|^  [a-z-]*:$' "$prepare_workflow" | sed -n '/^jobs:$/,$p' | tr -d ' :' | tr '\n' ' ')" \
+  "jobs release-pr $advisory_jobs build build-bridge record-checksums confirm-checksums release-files-failed " \
+  "prepare-release.yml has the jobs this test reads and no other"
+for other_job in release-pr build build-bridge release-files-failed $advisory_jobs; do
+  job_of_workflow "$prepare_workflow" "$other_job" > "$SANDBOX/other-job"
+  assert_not_contains "$SANDBOX/other-job" "contents: write" "$other_job cannot commit"
+  assert_not_contains "$SANDBOX/other-job" "retention-days: 90" "$other_job keeps no release files"
+  assert_not_contains "$SANDBOX/other-job" " success" "$other_job sets no success status by hand"
+  assert_not_contains "$SANDBOX/other-job" "STATE: current" "$other_job reports no current checksums"
+  [[ "$other_job" == release-pr ]] || assert_not_contains "$SANDBOX/other-job" "report-candidate-status.sh" "$other_job does not report the state of the checksums"
+done
+job_of_workflow "$prepare_workflow" release-pr > "$SANDBOX/release-pr-job"
+assert_equal "$(grep -c 'report-candidate-status.sh' "$SANDBOX/release-pr-job")" "1" "release-pr reports the state of the checksums in one step"
+assert_equal "$(step_that_runs report-candidate-status.sh "$SANDBOX/release-pr-job" | grep -E '^ +(if|BUILDING|CHECKING|run):')" \
+  "          BUILDING: 'true'
+          CHECKING: 'true'
+        run: tools/scripts/release/report-candidate-status.sh" \
+  "that step runs in both states with BUILDING and CHECKING, which give no success"
+
+echo
+echo "Scenario JT: record-checksums and confirm-checksums wait for the advisory checks, and nothing lets them run after a failed one"
+new_sandbox
+job_of_workflow "$prepare_workflow" record-checksums > "$SANDBOX/record-job"
+assert_equal "$(grep '^    needs: ' "$SANDBOX/record-job")" "    needs: [release-pr, bridge-advisories, audit, deny, build, build-bridge]" \
+  "record-checksums needs the three checks and the builds"
+assert_equal "$(job_level_keys "$SANDBOX/record-job")" "name runs-on needs permissions env steps " \
+  "record-checksums has no condition, so a failed or skipped job it needs skips it"
+assert_equal "$(grep -c 'STATE: current' "$SANDBOX/record-job")" "0" "record-checksums reports no current checksums"
+
+job_of_workflow "$prepare_workflow" confirm-checksums > "$SANDBOX/confirm-job"
+assert_equal "$(grep '^    needs: ' "$SANDBOX/confirm-job")" "    needs: [release-pr, bridge-advisories, audit, deny]" \
+  "confirm-checksums needs the three checks"
+assert_equal "$(job_level_keys "$SANDBOX/confirm-job")" "name runs-on needs if permissions env steps " \
+  "confirm-checksums has one condition and no continue-on-error"
+assert_equal "$(grep '^    if: ' "$SANDBOX/confirm-job")" "    if: needs.release-pr.outputs.state == 'current'" \
+  "the condition of confirm-checksums has no status function, so a failed check skips the job"
+EXPECTED_STEP_CONDITIONS="$refusal_of_a_rerun" assert_no_step_is_softened "$SANDBOX/confirm-job" "confirm-checksums"
+assert_equal "$(grep -E '^        run: ' "$SANDBOX/confirm-job" | tail -n 2)" \
+  "        run: scripts/release/check-run-is-at-base-head.sh
+        run: scripts/release/report-candidate-status.sh" \
+  "confirm-checksums checks that main has not moved, then sets the status, as its last two steps"
+assert_not_contains "$SANDBOX/confirm-job" "CHECKING" "confirm-checksums reports the checks as done"
+
+echo
+echo "Scenario JU: release-files-failed sets the failure after any job that did not succeed, and after a cancelled run"
+new_sandbox
+job_of_workflow "$prepare_workflow" release-files-failed > "$SANDBOX/failed-job"
+assert_equal "$(grep '^    needs: ' "$SANDBOX/failed-job")" \
+  "    needs: [release-pr, bridge-advisories, audit, deny, build, build-bridge, record-checksums, confirm-checksums]" \
+  "release-files-failed needs every other job"
+assert_equal "$(grep '^    if: ' "$SANDBOX/failed-job")" \
+  "    if: (failure() || cancelled()) && needs.release-pr.result == 'success' && needs.release-pr.outputs.head_sha != ''" \
+  "release-files-failed runs when a job it needs failed or the run was cancelled"
 
 echo
 if [[ "$failures" -eq 0 ]]; then

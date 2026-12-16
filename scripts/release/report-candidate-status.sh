@@ -16,6 +16,11 @@
 # With BUILDING=true a stale state is reported as a build in progress
 # instead: the workflow that prepares the release is about to build.
 #
+# With CHECKING=true a current state is reported as pending instead: the
+# workflow that prepares the release has its advisory checks still to run,
+# and calls this script again without CHECKING when they have passed. With
+# both set no state gives success.
+#
 # Required environment:
 #   REPO         owner/repo
 #   BASE_BRANCH  the branch releases are made from
@@ -27,6 +32,7 @@
 #   GH_TOKEN     token for `gh` (statuses: write)
 # Optional environment:
 #   BUILDING     `true` when this workflow run builds the files next
+#   CHECKING     `true` when this workflow run runs its advisory checks next
 #   RUN_URL      the workflow run, linked from the status
 
 set -euo pipefail
@@ -43,8 +49,13 @@ readonly RUN_PREPARE="run '${PREPARE_WORKFLOW_NAME}'"
 
 case "$STATE" in
   current)
-    status=success
-    description="The committed checksums of the v${VERSION} release files match ${BASE_BRANCH} at ${BASE_COMMIT}. Ready to merge."
+    if [[ "${CHECKING-}" == true ]]; then
+      status=pending
+      description="Checking v${VERSION} for advisories before its checksums are confirmed for ${BASE_BRANCH} at ${BASE_COMMIT}. Do not merge yet."
+    else
+      status=success
+      description="The committed checksums of the v${VERSION} release files match ${BASE_BRANCH} at ${BASE_COMMIT}. Ready to merge."
+    fi
     ;;
   stale)
     status=pending

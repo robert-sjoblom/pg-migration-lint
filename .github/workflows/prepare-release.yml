@@ -15,6 +15,11 @@ name: Prepare release
 #                     checks that it changes only a release's files and makes
 #                     the source tree a merge of it gives (main merged with
 #                     its head).
+#   bridge-advisories,
+#   audit, deny       look for advisories against the libraries in the JAR
+#                     and the crates in the binary: the jobs of the same
+#                     ids in ci.yml, with the same steps
+#                     (.github/actions/). Read-only token, no secret.
 #   build,            build the binary and the JAR, with a read-only token,
 #   build-bridge      from that tree written out without
 #                     release-checksums.txt, on runners that hold no file
@@ -23,6 +28,23 @@ name: Prepare release
 #                     named after their checksums, commits
 #                     release-checksums.txt onto the pull request's branch
 #                     and sets the status of that commit.
+#   confirm-checksums sets the status to success when the pull request holds
+#                     the checksums of these sources already.
+#
+# The three advisory jobs gate the release: record-checksums and
+# confirm-checksums need them, and those two are the only jobs that keep
+# files, commit, or set the status to success. Until then the status is
+# pending, also when the pull request came with a green one. When one of
+# them fails the run has kept and committed nothing and the status is
+# failure. The builds
+# run beside them to save time; what they upload is read by record-checksums
+# only and gone after a day.
+#
+# The advisory jobs read main's commit, not the merged tree. The two differ
+# only in what release-pr has checked: CHANGELOG.md, release-checksums.txt
+# and the version of pg-migration-lint in Cargo.toml and Cargo.lock. So
+# bridge/pom.xml, bridge/osv-scanner.toml, deny.toml and every dependency in
+# Cargo.lock are the ones the release is built from.
 #
 # Nothing here pushes to main, which only takes pull requests. The scripts
 # that run are the ones of main's commit, checked out into tools/; the pull
@@ -30,7 +52,8 @@ name: Prepare release
 # in the build jobs).
 #
 # The commit status `release-checksums` of the pull request's head says
-# where things stand: pending while the files are built, success on the
+# where things stand: pending while the files are built and the advisory
+# jobs run, success on the
 # commit that holds their checksums, failure when the run did not get there.
 # A run only ever works for the commit main is at, and only in its first
 # attempt. Never re-run a run of this workflow: with "Re-run all jobs"
@@ -159,7 +182,12 @@ jobs:
           SOURCE_ID: ${{ steps.merge.outputs.source_id }}
         run: tools/scripts/release/candidate-state.sh candidate "$SOURCE_ID"
 
-      - name: Set the status of the pull request's head
+      # Pending in both states, as BUILDING and CHECKING together never give
+      # success: the files are being built, or the advisory jobs are still
+      # to run on checksums that are current. A green status from an
+      # earlier run does not stand while they run. The success comes from
+      # record-checksums or confirm-checksums, after the advisory jobs.
+      - name: Set the status of the pull request's head to pending
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.find.outputs.head_sha }}
@@ -167,6 +195,7 @@ jobs:
           REASON: ${{ steps.state.outputs.reason }}
           VERSION: ${{ steps.state.outputs.version }}
           BUILDING: 'true'
+          CHECKING: 'true'
         run: tools/scripts/release/report-candidate-status.sh
 
       - name: Report a failure on the pull request's head
@@ -177,6 +206,77 @@ jobs:
         run: |
           tools/scripts/release/set-commit-status.sh "$HEAD_SHA" failure \
             "Prepare release did not finish. Do not merge. See the workflow run."
+
+  # The three advisory jobs. Each is the job of the same id and name in
+  # ci.yml: a checkout of the commit the run is for, then the one action that
+  # holds the steps. They get no secret and their token reads only. When
+  # Maven Central or another registry refuses a download the job fails like
+  # on a finding, and so does the run: start a new one, never a re-run.
+  bridge-advisories:
+    name: Bridge advisories
+    runs-on: ubuntu-24.04
+    needs: release-pr
+    permissions:
+      contents: read
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan the bridge's libraries for advisories
+        uses: ./.github/actions/bridge-advisories
+
+  audit:
+    name: Security audit
+    runs-on: ubuntu-24.04
+    needs: release-pr
+    permissions:
+      contents: read
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit the crates
+        uses: ./.github/actions/cargo-audit
+
+  deny:
+    name: Deny (licenses, advisories, duplicates)
+    runs-on: ubuntu-24.04
+    needs: release-pr
+    permissions:
+      contents: read
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the crates with cargo deny
+        uses: ./.github/actions/cargo-deny
 
   build:
     name: Build release binary (musl)
@@ -338,7 +438,7 @@ jobs:
   record-checksums:
     name: Commit the checksums of the release files
     runs-on: ubuntu-24.04
-    needs: [release-pr, build, build-bridge]
+    needs: [release-pr, bridge-advisories, audit, deny, build, build-bridge]
     permissions:
       # To commit release-checksums.txt onto the release pull request's
       # branch. The steps that build are in the two jobs above, which cannot
@@ -436,12 +536,54 @@ jobs:
           VERSION: ${{ needs.release-pr.outputs.version }}
         run: scripts/release/report-candidate-status.sh
 
+  confirm-checksums:
+    name: Confirm the committed checksums
+    runs-on: ubuntu-24.04
+    needs: [release-pr, bridge-advisories, audit, deny]
+    if: needs.release-pr.outputs.state == 'current'
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      MAIN_SHA: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # No attempt after the first works: see refuse-rerun.sh.
+      - name: Refuse to work in a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::This is a re-run of a 'Prepare release' run, which is always refused: it builds nothing. 'Re-run all jobs' makes GitHub delete the files the run built, and the workflow does not find out which kind of re-run this is. Start a new 'Prepare release' run instead, which builds again only if the files are gone; see RELEASING.md."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The advisory jobs took minutes, and the success below names
+      # MAIN_SHA as the commit the checksums match.
+      - name: Refuse to confirm when main has moved since the run started
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release/check-run-is-at-base-head.sh
+
+      - name: Set the status of the pull request's head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.release-pr.outputs.head_sha }}
+          STATE: current
+          VERSION: ${{ needs.release-pr.outputs.version }}
+        run: scripts/release/report-candidate-status.sh
+
   release-files-failed:
     name: Report that the release was not prepared
     runs-on: ubuntu-24.04
-    needs: [release-pr, build, build-bridge, record-checksums]
-    # release-pr reports its own failure.
-    if: failure() && needs.release-pr.result == 'success' && needs.release-pr.outputs.head_sha != ''
+    needs: [release-pr, bridge-advisories, audit, deny, build, build-bridge, record-checksums, confirm-checksums]
+    # release-pr reports its own failure. cancelled(): a cancelled run must
+    # not leave the pending status of release-pr behind.
+    if: (failure() || cancelled()) && needs.release-pr.result == 'success' && needs.release-pr.outputs.head_sha != ''
     permissions:
       contents: read
       pull-requests: read

@@ -1,0 +1,15 @@
+name: Deny (licenses, advisories, duplicates)
+description: >-
+  Runs cargo deny check with the repository's deny.toml and fails on an
+  advisory, a licence or a duplicate it does not allow. Needs a checkout of
+  the repository in the workspace and takes no input, so every job that uses
+  it runs the same check.
+
+# The jobs that use it: deny of ci.yml and of prepare-release.yml.
+# scripts/tests/test-release-scripts.sh fails when one of them stops using
+# it or a workflow file gets a copy of this step.
+runs:
+  using: composite
+  steps:
+    - name: Run cargo deny
+      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
