@@ -1,0 +1,54 @@
+---
+source: tests/rename_in_file.rs
+expression: "String::from_utf8_lossy(&output.stdout)"
+---
+CRITICAL PGM001 migrations/000004_rename_orders_to_purchases.up.sql:6
+  CREATE INDEX on existing table 'purchases' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes.
+
+CRITICAL PGM007 migrations/000004_rename_orders_to_purchases.up.sql:4
+  Changing column type on existing table 'purchases' ('total': numeric → numeric(12,2)) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.
+
+INFO PGM009 migrations/000004_rename_orders_to_purchases.up.sql:5
+  Dropping column 'placed_at' from existing table 'purchases'. The DDL is cheap but ensure no application code references this column.
+
+CRITICAL PGM013 migrations/000004_rename_orders_to_purchases.up.sql:3
+  SET NOT NULL on column 'note' of existing table 'purchases' requires an ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with NOT VALID, validate it, then set NOT NULL.
+
+MINOR PGM302 migrations/000004_rename_orders_to_purchases.up.sql:2
+  UPDATE on existing table 'purchases' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution.
+
+MAJOR PGM504 migrations/000004_rename_orders_to_purchases.up.sql:1
+  Renaming existing table 'orders' to 'purchases' will break all queries, views, and functions referencing the old name.
+
+MINOR PGM201 migrations/000005_swap_customers_by_create.up.sql:24
+  DROP TABLE 'customers_old' removes an existing table. This is irreversible and all data will be lost.
+
+MINOR PGM201 migrations/000006_swap_payments_by_renames.up.sql:26
+  DROP TABLE 'payments_old' removes an existing table. This is irreversible and all data will be lost.
+
+MAJOR PGM502 migrations/000006_swap_payments_by_renames.up.sql:3
+  Table 'payments_new' has no primary key.
+
+MAJOR PGM504 migrations/000006_swap_payments_by_renames.up.sql:14
+  Renaming existing table 'payments' to 'payments_old' will break all queries, views, and functions referencing the old name.
+
+CRITICAL PGM013 migrations/000007_rename_events_to_audit_events.up.sql:9
+  SET NOT NULL on column 'actor' of existing table 'audit_events' requires an ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with NOT VALID, validate it, then set NOT NULL.
+
+MAJOR PGM024 migrations/000007_rename_events_to_audit_events.up.sql:5
+  CREATE TABLE 'audit_events_2027' PARTITION OF 'audit_events' acquires ACCESS EXCLUSIVE on 'audit_events' for the duration, blocking all reads and writes routed through it until commit. Create 'audit_events_2027' as a standalone table and ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE EXCLUSIVE on the parent.
+
+MINOR PGM201 migrations/000007_rename_events_to_audit_events.up.sql:6
+  DROP TABLE 'events_2025' removes an existing table. This is irreversible and all data will be lost.
+
+MINOR PGM302 migrations/000007_rename_events_to_audit_events.up.sql:8
+  UPDATE on existing table 'audit_events' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution.
+
+MAJOR PGM504 migrations/000007_rename_events_to_audit_events.up.sql:3
+  Renaming existing table 'events' to 'audit_events' will break all queries, views, and functions referencing the old name.
+
+CRITICAL PGM001 migrations/000008_try_renaming_refunds.up.sql:6
+  CREATE INDEX on existing table 'refunds' should use CONCURRENTLY to avoid holding a SHARE lock that blocks writes.
+
+MAJOR PGM504 migrations/000008_try_renaming_refunds.up.sql:2
+  Renaming existing table 'refunds' to 'returns' will break all queries, views, and functions referencing the old name.

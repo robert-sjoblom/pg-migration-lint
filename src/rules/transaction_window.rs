@@ -106,7 +106,7 @@ use crate::parser::ir::{IrNode, Located, TransactionControl};
 /// it.
 ///
 /// Windows say nothing about whether a table is new to the change;
-/// `LintContext::tables_created_in_change` does.
+/// `LintContext::table_before_unit` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionWindows {
     windows: Vec<TransactionWindow>,
