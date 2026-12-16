@@ -14,7 +14,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use std::path::PathBuf;
 
 /// The `github-review` subcommand, behind the default-on `github-review`
@@ -98,8 +98,8 @@ struct Args {
     #[arg(long)]
     validate_config: bool,
 
-    /// Subcommand to run instead of the default lint flow. Absent entirely
-    /// preserves every existing flat-flag invocation unchanged.
+    /// Subcommand to run instead of the default lint flow. A flag above
+    /// that is written before it is a usage error (#858).
     #[cfg(feature = "github-review")]
     #[command(subcommand)]
     command: Option<Commands>,
@@ -181,7 +181,24 @@ struct GithubReviewArgs {
 }
 
 fn main() {
-    let args = Args::parse();
+    let mut command = Args::command();
+    let matches = command.get_matches_mut();
+
+    #[cfg(feature = "github-review")]
+    if let Some(usage_errors) = flags_written_before_the_subcommand(
+        &command,
+        &matches,
+        &std::env::args_os().collect::<Vec<_>>(),
+    ) {
+        stderr_lines!(
+            "{}\n\n{}\n\nFor more information, try '--help'.",
+            usage_errors.join("\n"),
+            command.render_usage()
+        );
+        std::process::exit(2);
+    }
+
+    let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
 
     #[cfg(feature = "github-review")]
     if let Some(Commands::GithubReview(gh_args)) = &args.command {
@@ -207,6 +224,68 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+// A subcommand reads only the flags after its name, so clap accepts a flag
+// of the plain lint run in front of it and the subcommand never sees it:
+// `--config ci.toml github-review` linted with the default config (#858).
+#[cfg(feature = "github-review")]
+fn flags_written_before_the_subcommand(
+    command: &clap::Command,
+    matches: &clap::ArgMatches,
+    command_line: &[std::ffi::OsString],
+) -> Option<Vec<String>> {
+    let subcommand = command.find_subcommand(matches.subcommand_name()?)?;
+    let subcommand_name = subcommand.get_name();
+
+    let mut flags_in_written_order: Vec<_> = command
+        .get_arguments()
+        .filter(|flag| {
+            matches.value_source(flag.get_id().as_str())
+                == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .collect();
+    flags_in_written_order.sort_by_key(|flag| matches.index_of(flag.get_id().as_str()));
+
+    // No value of these flags starts with a hyphen unless it is attached
+    // with `=`, so the next argument spelled like the flag is the flag.
+    let mut arguments_not_yet_matched = command_line
+        .iter()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy());
+    let usage_errors: Vec<String> = flags_in_written_order
+        .into_iter()
+        .filter_map(|flag| {
+            let long = format!("--{}", flag.get_long()?);
+            let long_with_value = format!("{long}=");
+            let short = flag.get_short().map(|short| format!("-{short}"));
+            let as_written = arguments_not_yet_matched
+                .by_ref()
+                .find_map(|argument| {
+                    if argument == long.as_str() || argument.starts_with(&long_with_value) {
+                        return Some(long.clone());
+                    }
+                    short.clone().filter(|short| argument.starts_with(short))
+                })
+                .unwrap_or(long);
+            let subcommand_has_it = subcommand
+                .get_arguments()
+                .any(|own| own.get_long() == flag.get_long());
+            Some(if subcommand_has_it {
+                format!(
+                    "error: '{as_written}' is written before '{subcommand_name}', which reads \
+                     only the flags written after it. Write it after '{subcommand_name}'."
+                )
+            } else {
+                format!(
+                    "error: '{as_written}' cannot be used with '{subcommand_name}'. Remove it, \
+                     or run without '{subcommand_name}'."
+                )
+            })
+        })
+        .collect();
+
+    (!usage_errors.is_empty()).then_some(usage_errors)
 }
 
 /// Runs the `github-review` subcommand by handing `args` off to
@@ -742,6 +821,120 @@ mod load_migrations_tests {
                     "{strategy}: {error:#}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "github-review"))]
+mod flags_written_before_the_subcommand_tests {
+    use super::*;
+
+    fn usage_error_of(command_line: &[String]) -> Option<Vec<String>> {
+        let command = Args::command();
+        let matches = command
+            .clone()
+            .try_get_matches_from(command_line)
+            .unwrap_or_else(|error| panic!("{command_line:?} should parse: {error}"));
+        let command_line: Vec<_> = command_line.iter().map(Into::into).collect();
+        flags_written_before_the_subcommand(&command, &matches, &command_line)
+    }
+
+    fn written_with_a_value_it_accepts(flag: &clap::Arg) -> String {
+        let long = flag.get_long().expect("every flag has a long form");
+        if !flag.get_action().takes_values() {
+            return format!("--{long}");
+        }
+        let value = flag
+            .get_possible_values()
+            .first()
+            .map_or("x".to_string(), |value| value.get_name().to_string());
+        format!("--{long}={value}")
+    }
+
+    #[test]
+    fn every_flag_of_the_plain_lint_run_is_a_usage_error_before_every_subcommand() {
+        let command = Args::command();
+        let flags: Vec<_> = command
+            .get_arguments()
+            .filter(|flag| !matches!(flag.get_id().as_str(), "help" | "version"))
+            .collect();
+        assert!(flags.len() >= 9, "{flags:?}");
+
+        for subcommand in command.get_subcommands() {
+            for flag in &flags {
+                let command_line = [
+                    "pg-migration-lint".to_string(),
+                    written_with_a_value_it_accepts(flag),
+                    subcommand.get_name().to_string(),
+                ];
+                let usage_error = usage_error_of(&command_line)
+                    .unwrap_or_else(|| panic!("{command_line:?} is not a usage error"));
+                let long = flag.get_long().expect("every flag has a long form");
+                assert_eq!(usage_error.len(), 1, "{command_line:?}: {usage_error:?}");
+                assert!(
+                    usage_error[0].starts_with(&format!("error: '--{long}' ")),
+                    "{command_line:?}: {usage_error:?}"
+                );
+            }
+        }
+    }
+
+    fn flags_named_for(command_line: &[&str]) -> Vec<String> {
+        let command_line: Vec<String> = command_line.iter().map(|&a| a.into()).collect();
+        usage_error_of(&command_line)
+            .unwrap_or_else(|| panic!("{command_line:?} is not a usage error"))
+            .iter()
+            .map(|line| {
+                let flag = line.split('\'').nth(1);
+                flag.unwrap_or_else(|| panic!("no quoted flag in: {line}"))
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::short_before_and_long_after(&["-c", "x", "github-review", "--config", "y"], &["-c"])]
+    #[case::long_before_and_short_after(&["--config", "x", "github-review", "-c", "y"], &["--config"])]
+    #[case::short_with_its_value_attached(&["-cx", "github-review"], &["-c"])]
+    #[case::short_with_an_equals_sign(&["-c=x", "github-review"], &["-c"])]
+    #[case::the_subcommands_name_as_a_value_before_the_long_form(
+        &["--explain", "github-review", "--config", "ci.toml", "github-review"],
+        &["--explain", "--config"]
+    )]
+    #[case::the_long_form_as_an_attached_value_before_the_short_form(
+        &["--changed-files=--config", "-c", "x", "github-review"],
+        &["--changed-files", "-c"]
+    )]
+    #[case::in_the_order_written_not_the_order_declared(
+        &["--validate-config", "--list-rules", "--fail-on", "none", "--explain-config", "-c", "x", "github-review"],
+        &["--validate-config", "--list-rules", "--fail-on", "--explain-config", "-c"]
+    )]
+    fn each_flag_before_the_subcommand_is_named_once_as_written_in_the_order_written(
+        #[case] arguments: &[&str],
+        #[case] flags_named: &[&str],
+    ) {
+        assert_eq!(
+            flags_named_for(&[&["pg-migration-lint"], arguments].concat()),
+            flags_named
+        );
+    }
+
+    #[test]
+    fn a_command_line_without_a_subcommand_or_with_flags_only_after_it_is_no_usage_error() {
+        for command_line in [
+            vec!["pg-migration-lint", "--config", "x", "--fail-on", "none"],
+            vec!["pg-migration-lint", "github-review"],
+            vec![
+                "pg-migration-lint",
+                "github-review",
+                "-c",
+                "x",
+                "--fail-on",
+                "none",
+            ],
+        ] {
+            let command_line: Vec<String> = command_line.into_iter().map(Into::into).collect();
+            assert_eq!(usage_error_of(&command_line), None, "{command_line:?}");
         }
     }
 }

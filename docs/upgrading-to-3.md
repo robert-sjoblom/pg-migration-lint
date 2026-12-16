@@ -24,6 +24,7 @@ Then go through the sections in order. Section 1 is what stops a run with exit 2
 | `formats = []` | List a format, or delete the line to get the default. Without `--format`, 2.x ran and reported nothing. |
 | `fail_on = "blocker"`, `--fail-on blocker`, `fail-on: blocker` on the Action | Write `none`. No finding ever had that severity. |
 | No `formats` line, and a later step reads `findings.sarif` | Write `formats = ["sarif"]` or pass `--format sarif`. The default is text on stdout and no file. |
+| A flag before `github-review`, like `--config ci.toml github-review` | Write `--config` and `--fail-on` after `github-review`. Delete any other flag. 2.x ignored them all. |
 | A SARIF report with `[output] dir` outside the project, or reached through a symbolic link | Use a directory inside the project. Copy the report from there in a later step. |
 
 A symbolic link in a migrations directory that leaves the project also fails the run (exit 2).
