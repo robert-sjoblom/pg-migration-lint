@@ -226,6 +226,28 @@ A library that only Liquibase pulls in is held to a later version in the `depend
 
 An XML changelog that names a numbered schema Liquibase 4.33.0 does not have (`dbchangelog-5.0.xsd`) is validated against the latest schema it has, with a `Warning:` line that names the schema (`SchemasOfLaterLiquibase`). What only a later Liquibase knows is still an error.
 
+## Advisories
+
+CI scans the libraries the bridge bundles for published advisories. That's the `Bridge advisories` job in `.github/workflows/ci.yml`. It runs on every pull request, on every push to `main`, and every Monday at 06:00 UTC. The weekly run is there because an advisory can come out while nothing in the repository changes.
+
+The job has Maven resolve the dependencies of `pom.xml`, as it does when it builds the bridge. `cyclonedx-maven-plugin` writes them to `target/bom.json` and [OSV-Scanner](https://google.github.io/osv-scanner/) looks each one up. So the libraries only Liquibase pulls in are scanned too, at the versions the bridge ships. The test libraries aren't in the bridge and aren't scanned. Before the scan, `scripts/ci/check-bridge-scanned-libraries.sh` fails the job unless that file lists the libraries of Maven's runtime dependency tree, each at the same version.
+
+When the job fails, the log of its last step has a table with each advisory, the library and the version that fixes it.
+
+| The advisory | What to do |
+|--------------|------------|
+| has a fixed version | Raise the library in `pom.xml`. `liquibase-core` and `gson` have a version property. A library Liquibase pulls in goes into `dependencyManagement`, like `commons-lang3`. An upgrade that adds or drops a library fails `mvn package` until `META-INF/LICENSE` lists what the bridge bundles. |
+| has no fixed version you can move to | Read the advisory and check whether the bridge runs the code it's about. If it doesn't, accept it as below. If it does, open an issue. An advisory in Liquibase that's fixed only in 5.x is this case, because the bridge stays on 4.x. |
+| doesn't reach the bridge | Accept it in `osv-scanner.toml`. |
+
+The job can also fail before the scan, in one of the two Maven steps, when Maven Central refuses a download (HTTP 429 in the log). That says nothing about the libraries. Run the job again. The job caches what Maven downloads, so it only happens on a run that has to download something. That's a run after the cache expired, or after `pom.xml` got a new plugin or library.
+
+An accepted advisory is an `[[IgnoredVulns]]` entry in `bridge/osv-scanner.toml`. The comment at the top of that file shows one. The `id` is the last part of the OSV URL in the table. Always give a `reason` and an `ignoreUntil` date. After that date the job reports the advisory again, so somebody has to look at it again.
+
+Nothing posts a failed weekly run anywhere. GitHub mails it to whoever last changed the `schedule` of `ci.yml`, if they have notifications for Actions on. GitHub turns scheduled workflows off in a public repository after 60 days without activity, and the weekly run stops with them.
+
+The job doesn't scan the Maven plugins that build the bridge, or the JDK. Dependabot proposes updates for the plugins.
+
 ## How it works
 
 1. Initializes Liquibase with an **offline PostgreSQL connection** (no actual database required).
@@ -244,9 +266,10 @@ Liquibase lists the foreign keys of a `createTable` in the order of a hash set, 
 
 ```
 bridge/
-  pom.xml         Maven project with Liquibase + Gson dependencies and shade plugin
-  Dockerfile      Multi-stage build: Maven build then slim JRE runtime
-  build.sh        Build script (Docker-based, no local Java needed)
+  pom.xml          Maven project with Liquibase + Gson dependencies and shade plugin
+  osv-scanner.toml Advisories the Bridge advisories job of CI accepts, each with a reason
+  Dockerfile       Multi-stage build: Maven build then slim JRE runtime
+  build.sh         Build script (Docker-based, no local Java needed)
   Makefile         Alternative build via Make
   src/main/java/
     com/pgmigrationlint/

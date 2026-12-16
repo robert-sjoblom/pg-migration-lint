@@ -1,0 +1,13 @@
+# Advisories the Bridge advisories job of CI accepts for the libraries in the
+# bridge JAR. Empty when every reported advisory is fixed by a version bump.
+#
+# An entry needs the reason the advisory does not reach the bridge, and a date
+# after which the job reports it again:
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-01-31
+# reason = "Only reachable through the X parser, which the bridge never calls."
+#
+# The id is the last part of the OSV URL in the job's table. Always give the
+# date: an entry without one hides the advisory for good.
