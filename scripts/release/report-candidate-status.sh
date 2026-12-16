@@ -7,7 +7,9 @@
 # head whose committed checksums are of files built from the sources a merge
 # gives now:
 #
-#   current                 success: ready to merge.
+#   current                 success: ready to merge. set-commit-status.sh
+#                           sets it only when the advisory checks passed for
+#                           the head, and otherwise pending or failure.
 #   stale, `other-sources`  pending: the base branch moved since the files
 #                           were built.
 #   stale, `no-checksums`   pending: the files are not built.
@@ -18,8 +20,9 @@
 #
 # With CHECKING=true a current state is reported as pending instead: the
 # workflow that prepares the release has its advisory checks still to run,
-# and calls this script again without CHECKING when they have passed. With
-# both set no state gives success.
+# and calls this script again without CHECKING when they have passed and
+# record-advisory-checks.sh has recorded that. With both set no state gives
+# success.
 #
 # Required environment:
 #   REPO         owner/repo

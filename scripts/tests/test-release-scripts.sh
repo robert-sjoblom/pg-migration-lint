@@ -49,6 +49,14 @@
 #  12. report-candidate-status.sh sets the status to success only for a
 #      current pull request and to pending, with what to do, otherwise, and
 #      to pending for a current one whose advisory checks are still to run;
+#      set-commit-status.sh sets success only on a commit whose advisory
+#      record (the status release-advisories of that same commit) is
+#      success, failure when the record is failure, and pending when it is
+#      pending or missing, so that after a failed advisory check neither a
+#      re-run of the job that runs on a push nor a pair of pushes that
+#      leaves the tree as it was gives success; record-advisory-checks.sh
+#      writes the record: pending when a run starts, success when its checks
+#      passed, failure when an advisory job failed in the first attempt;
 #  13. check-run-is-at-base-head.sh passes only while the base branch is at
 #      the commit the workflow run was started for;
 #  14. export-build-tree.sh makes the tree the release files are built in
@@ -92,7 +100,15 @@
 #      release files, commit the checksums or set the status to success wait
 #      for all three and run only when they passed, no other job can do
 #      those things, and the status is set to failure after a job that
-#      failed and after a cancelled run.
+#      failed and after a cancelled run; the advisory record is set to
+#      pending before the checks run, to success only by those two jobs and
+#      before they set the status, and to failure by the job that reports a
+#      failed run, before that job sets the status; release-please.yml never
+#      writes it, no script but set-commit-status.sh and
+#      record-advisory-checks.sh posts a status, and no workflow or action
+#      posts one without them; the two workflows start on the events this
+#      test names and no other, and one run of prepare-release.yml at a
+#      time, none cancelled.
 #  21. scripts/ci/install-cargo-deny.sh, which the cargo-deny action runs,
 #      names one version and one SHA-256, downloads over HTTPS from the
 #      GitHub release of that version with time limits, leaves no
@@ -1945,9 +1961,21 @@ status_description() {
   jq -r .description "$GH_DIR/sent-status.json"
 }
 
+# Makes the advisory record of the given commit say the given state in the
+# stub, as record-advisory-checks.sh leaves it.
+advisory_record_says() {
+  local commit="$1" state="$2"
+  jq -n --arg state "$state" '{statuses: [{state: $state, context: "release-advisories"}]}' > "$GH_DIR/statuses-$commit.json"
+}
+
+release_status() {
+  jq -r .state "$GH_DIR/sent-status-release-checksums.json"
+}
+
 echo
-echo "Scenario GR: report-candidate-status.sh for a pull request whose checksums are current"
+echo "Scenario GR: report-candidate-status.sh for a pull request whose checksums are current and whose advisory checks passed"
 new_sandbox
+advisory_record_says "$HEAD_COMMIT" success
 SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
 assert_exit 0 "exits 0"
 assert_contains "$GH_LOG" "repos/test-owner/test-repo/statuses/$HEAD_COMMIT" "sets the status of the pull request's head"
@@ -1978,6 +2006,7 @@ assert_equal "$(status_description)" "Building the v3.0.0 release files for main
 echo
 echo "Scenario GS: report-candidate-status.sh for a current pull request in the run that would have built"
 new_sandbox
+advisory_record_says "$HEAD_COMMIT" success
 SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" run_release_script report-candidate-status.sh
 assert_exit 0 "exits 0"
 assert_equal "$(jq -r .state "$GH_DIR/sent-status.json")" "success" "the status is success: nothing is built"
@@ -2019,6 +2048,266 @@ for unknown in "state" "reason"; do
   assert_exit nonzero "fails"
   assert_equal "$(cat "$GH_LOG")" "" "sets no status"
 done
+
+
+readonly not_passed_description="The advisory checks have not passed for this commit; run 'Prepare release'. Do not merge."
+readonly failed_description="The advisory checks failed for this commit. Do not merge. Fix what they found, then run 'Prepare release' again."
+
+while IFS='|' read -r record expected_state expected_description; do
+  echo
+  echo "Scenario KA: set-commit-status.sh asked for success on a commit whose advisory record is $record"
+  new_sandbox
+  [[ "$record" == missing ]] || advisory_record_says "$HEAD_COMMIT" "$record"
+  run_release_script set-commit-status.sh "$HEAD_COMMIT" success "Ready to merge."
+  assert_exit 0 "exits 0"
+  assert_contains "$GH_LOG" "gh api --paginate repos/test-owner/test-repo/commits/$HEAD_COMMIT/status?per_page=100" "reads the statuses of that commit"
+  assert_equal "$(grep -c '/commits/' "$GH_LOG")" "1" "reads the statuses of no other commit"
+  assert_equal "$(jq -r .context "$GH_DIR/sent-status.json")" "release-checksums" "sets the status release-checksums"
+  assert_equal "$(release_status)" "$expected_state" "the status is $expected_state"
+  assert_equal "$(status_description)" "$expected_description" "the description says why"
+done <<CASES
+success|success|Ready to merge.
+missing|pending|$not_passed_description
+pending|pending|$not_passed_description
+failure|failure|$failed_description
+error|failure|$failed_description
+CASES
+
+echo
+echo "Scenario KB: set-commit-status.sh asked for success on a commit without a record when another commit has a success record"
+new_sandbox
+advisory_record_says "$OTHER_SHA" success
+advisory_record_says "$MAIN_COMMIT" success
+run_release_script set-commit-status.sh "$HEAD_COMMIT" success "Ready to merge."
+assert_exit 0 "exits 0"
+assert_equal "$(release_status)" "pending" "the status is pending, not success"
+assert_equal "$(status_description)" "$not_passed_description" "the description says the checks have not passed for this commit"
+
+echo
+echo "Scenario KC: set-commit-status.sh asked for success on a commit whose only status is a green release-checksums"
+new_sandbox
+jq -n '{statuses: [{state: "success", context: "release-checksums"}, {state: "success", context: "release-advisories-of-another-kind"}]}' > "$GH_DIR/statuses-$HEAD_COMMIT.json"
+run_release_script set-commit-status.sh "$HEAD_COMMIT" success "Ready to merge."
+assert_exit 0 "exits 0"
+assert_equal "$(release_status)" "pending" "the status is pending: a status of another context is no record"
+
+for unreadable_record in "the statuses cannot be read" "the record has a state that is none" "the record is there twice"; do
+  echo
+  echo "Scenario KD: set-commit-status.sh asked for success when $unreadable_record"
+  new_sandbox
+  case "$unreadable_record" in
+    "the statuses cannot be read") echo "commits/$HEAD_COMMIT/status" > "$GH_DIR/fail" ;;
+    "the record has a state that is none") advisory_record_says "$HEAD_COMMIT" "green" ;;
+    "the record is there twice")
+      jq -n '{statuses: [{state: "success", context: "release-advisories"}, {state: "success", context: "release-advisories"}]}' > "$GH_DIR/statuses-$HEAD_COMMIT.json"
+      ;;
+  esac
+  run_release_script set-commit-status.sh "$HEAD_COMMIT" success "Ready to merge."
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "Could not read the release-advisories status of $HEAD_COMMIT, so its release-checksums status was not set to success." "says the status was not set to success"
+  if [[ -e "$GH_DIR/sent-status.json" ]]; then
+    fail "sets no status"
+  else
+    pass "sets no status"
+  fi
+done
+
+for other_state in "pending" "failure" "error"; do
+  echo
+  echo "Scenario KE: set-commit-status.sh asked for $other_state on a commit whose advisory record is success"
+  new_sandbox
+  advisory_record_says "$HEAD_COMMIT" success
+  run_release_script set-commit-status.sh "$HEAD_COMMIT" "$other_state" "A description."
+  assert_exit 0 "exits 0"
+  assert_equal "$(release_status)" "$other_state" "the status is $other_state"
+  assert_equal "$(grep -c '/commits/' "$GH_LOG")" "0" "does not read the record"
+done
+
+while IFS='|' read -r outcome expected_state expected_description; do
+  echo
+  echo "Scenario KF: record-advisory-checks.sh $outcome"
+  new_sandbox
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" "$outcome"
+  assert_exit 0 "exits 0"
+  assert_contains "$GH_LOG" "gh api --method POST repos/test-owner/test-repo/statuses/$HEAD_COMMIT" "posts a status for the commit"
+  assert_equal "$(grep -c '^gh ' "$GH_LOG")" "1" "makes no other gh call"
+  assert_equal "$(jq -c . "$GH_DIR/sent-status.json")" \
+    "{\"state\":\"$expected_state\",\"context\":\"release-advisories\",\"description\":\"$expected_description\",\"target_url\":\"https://example.invalid/run/1\"}" \
+    "with the state $expected_state, the context release-advisories, the commit of main the checks read and the run"
+done <<CASES
+started|pending|The advisory checks for main at ${MAIN_COMMIT:0:12} have not passed yet.
+passed|success|The advisory checks passed for main at ${MAIN_COMMIT:0:12}.
+CASES
+
+for failed_results in "failure success success" "success failure success" "success success failure" "failure cancelled skipped" "failure"; do
+  echo
+  echo "Scenario KG: record-advisory-checks.sh finished when the advisory jobs ended $failed_results"
+  new_sandbox
+  advisory_record_says "$HEAD_COMMIT" pending
+  # shellcheck disable=SC2086
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished $failed_results
+  assert_exit 0 "exits 0"
+  assert_equal "$(jq -c . "$GH_DIR/sent-status.json")" \
+    "{\"state\":\"failure\",\"context\":\"release-advisories\",\"description\":\"An advisory check failed for main at ${MAIN_COMMIT:0:12}. Do not merge. See the workflow run.\",\"target_url\":\"https://example.invalid/run/1\"}" \
+    "sets the record to failure"
+done
+
+for unfailed_results in "success success success" "cancelled cancelled cancelled" "success skipped cancelled" "skipped skipped skipped"; do
+  echo
+  echo "Scenario KH: record-advisory-checks.sh finished when the advisory jobs ended $unfailed_results"
+  new_sandbox
+  # shellcheck disable=SC2086
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished $unfailed_results
+  assert_exit 0 "exits 0"
+  assert_equal "$(cat "$GH_LOG")" "" "makes no gh call: the record stays as it is"
+done
+
+echo
+echo "Scenario KI: record-advisory-checks.sh finished in the second attempt of a run, where the advisory jobs fail because they refuse a re-run"
+new_sandbox
+SCENARIO_RUN_ATTEMPT=2 run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished failure failure failure
+assert_exit 0 "exits 0"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call: the record stays as it is"
+
+while IFS='|' read -r misuse arguments; do
+  echo
+  echo "Scenario KJ: record-advisory-checks.sh with $misuse"
+  new_sandbox
+  # shellcheck disable=SC2086
+  run_release_script record-advisory-checks.sh $arguments
+  assert_exit nonzero "fails"
+  assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+done <<CASES
+an outcome that is none|$HEAD_COMMIT success
+no outcome|$HEAD_COMMIT
+a job result after passed|$HEAD_COMMIT passed success
+a job result after started|$HEAD_COMMIT started failure
+no job result after finished|$HEAD_COMMIT finished
+a job result that is none|$HEAD_COMMIT finished success green success
+a commit that is no full SHA|abc123 passed
+CASES
+
+echo
+echo "Scenario KT: record-advisory-checks.sh finished with a job result that is empty"
+new_sandbox
+run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished failure "" success
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "'' is not the result of a job." "says the empty result is none"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+echo
+echo "Scenario KK: record-advisory-checks.sh finished with an attempt number that is none"
+new_sandbox
+SCENARIO_RUN_ATTEMPT="two" run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished failure success success
+assert_exit nonzero "fails"
+assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
+
+echo
+echo "Scenario KL: record-advisory-checks.sh when the status cannot be posted"
+new_sandbox
+echo "statuses/$HEAD_COMMIT" > "$GH_DIR/fail"
+run_release_script record-advisory-checks.sh "$HEAD_COMMIT" passed
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "Could not set the release-advisories status of $HEAD_COMMIT to success." "says the record was not written"
+
+prepare_release_starts_with_current_checksums() {
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" started
+  SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" SCENARIO_BUILDING="true" SCENARIO_CHECKING="true" run_release_script report-candidate-status.sh
+}
+
+prepare_release_confirms_the_checksums() {
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" passed
+  SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+}
+
+prepare_release_reports_that_it_did_not_finish() {
+  run_release_script set-commit-status.sh "$HEAD_COMMIT" failure "Prepare release did not finish. Do not merge. See the workflow run."
+  run_release_script record-advisory-checks.sh "$HEAD_COMMIT" finished "$@"
+}
+
+release_please_finds_the_checksums_current() {
+  SCENARIO_STATE="current" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+}
+
+release_please_finds_that_main_moved() {
+  SCENARIO_STATE="stale" SCENARIO_REASON="other-sources" SCENARIO_VERSION="3.0.0" run_release_script report-candidate-status.sh
+}
+
+echo
+echo "Scenario KM: a Prepare release run with current checksums whose advisory checks pass"
+new_sandbox
+prepare_release_starts_with_current_checksums
+assert_equal "$(release_status)" "pending" "the status is pending while the checks run"
+prepare_release_confirms_the_checksums
+assert_exit 0 "exits 0"
+assert_equal "$(release_status)" "success" "the status is success after them"
+release_please_finds_the_checksums_current
+assert_equal "$(release_status)" "success" "a Release Please run that finds the checksums current leaves it success"
+
+echo
+echo "Scenario KN: a re-run of the Release Please status job after an advisory check failed on a pull request that was green"
+new_sandbox
+prepare_release_starts_with_current_checksums
+prepare_release_confirms_the_checksums
+assert_equal "$(release_status)" "success" "the status is success after the first Prepare release run"
+prepare_release_starts_with_current_checksums
+prepare_release_reports_that_it_did_not_finish success success failure
+assert_equal "$(release_status)" "failure" "the status is failure after the run whose check failed"
+release_please_finds_the_checksums_current
+assert_exit 0 "the status job exits 0"
+assert_equal "$(release_status)" "failure" "the re-run of the status job sets failure, not success"
+assert_equal "$(status_description)" "$failed_description" "and says the advisory checks failed for this commit"
+release_please_finds_the_checksums_current
+assert_equal "$(release_status)" "failure" "a second re-run sets failure too"
+
+echo
+echo "Scenario KO: two pushes that leave the tree as it was after an advisory check failed"
+new_sandbox
+prepare_release_starts_with_current_checksums
+prepare_release_reports_that_it_did_not_finish failure success success
+release_please_finds_that_main_moved
+assert_equal "$(release_status)" "pending" "the status is pending after the first push"
+release_please_finds_the_checksums_current
+assert_equal "$(release_status)" "failure" "the status is failure, not success, after the push that takes the first one back"
+prepare_release_starts_with_current_checksums
+prepare_release_confirms_the_checksums
+assert_equal "$(release_status)" "success" "a new Prepare release run whose checks pass sets success"
+
+for unfinished_run in "is still checking" "was cancelled while the advisory jobs ran" "failed in a build job"; do
+  echo
+  echo "Scenario KP: the Release Please status job on a pull request that was green when a later Prepare release run $unfinished_run"
+  new_sandbox
+  prepare_release_starts_with_current_checksums
+  prepare_release_confirms_the_checksums
+  prepare_release_starts_with_current_checksums
+  case "$unfinished_run" in
+    "is still checking") ;;
+    "was cancelled while the advisory jobs ran") prepare_release_reports_that_it_did_not_finish cancelled cancelled cancelled ;;
+    "failed in a build job") prepare_release_reports_that_it_did_not_finish success success success ;;
+  esac
+  release_please_finds_the_checksums_current
+  assert_equal "$(release_status)" "pending" "the status is pending, not success: the earlier run's record does not stand"
+  assert_equal "$(status_description)" "$not_passed_description" "and says to run Prepare release"
+done
+
+echo
+echo "Scenario KQ: the Release Please status job on a head that Prepare release never checked, on top of one whose checks passed"
+new_sandbox
+prepare_release_starts_with_current_checksums
+prepare_release_confirms_the_checksums
+SCENARIO_HEAD_SHA="$NEW_COMMIT_SHA" release_please_finds_the_checksums_current
+assert_contains "$GH_LOG" "repos/test-owner/test-repo/statuses/$NEW_COMMIT_SHA" "sets the status of the new head"
+assert_equal "$(release_status)" "pending" "the status is pending: the record of the earlier head is not this head's"
+
+echo
+echo "Scenario KR: a Prepare release run that builds, on the checksum commit and on the head it built for"
+new_sandbox
+run_release_script record-advisory-checks.sh "$HEAD_COMMIT" started
+run_release_script record-advisory-checks.sh "$NEW_COMMIT_SHA" passed
+run_release_script set-commit-status.sh "$NEW_COMMIT_SHA" success "Checksums of the v3.0.0 release files are committed. Ready to merge."
+assert_equal "$(release_status)" "success" "the checksum commit gets success"
+release_please_finds_the_checksums_current
+assert_equal "$(release_status)" "pending" "the head the files were built for gets no success"
 
 echo
 echo "Scenario HH: check-run-is-at-base-head.sh when main is at the commit the run was started for"
@@ -2298,6 +2587,7 @@ fi
 assert_equal "$dockerfile_test_clippy_command" "$ci_clippy_command" "Dockerfile.test ends with the clippy command of ci.yml"
 
 readonly ci_workflow="$repo_root/.github/workflows/ci.yml"
+readonly release_please_workflow="$repo_root/.github/workflows/release-please.yml"
 readonly prepare_workflow="$repo_root/.github/workflows/prepare-release.yml"
 
 # Prints the lines of one job of a workflow file, without comment lines and
@@ -2528,10 +2818,11 @@ assert_equal "$(job_level_keys "$SANDBOX/confirm-job")" "name runs-on needs if p
 assert_equal "$(grep '^    if: ' "$SANDBOX/confirm-job")" "    if: needs.release-pr.outputs.state == 'current'" \
   "the condition of confirm-checksums has no status function, so a failed check skips the job"
 EXPECTED_STEP_CONDITIONS="$refusal_of_a_rerun" assert_no_step_is_softened "$SANDBOX/confirm-job" "confirm-checksums"
-assert_equal "$(grep -E '^        run: ' "$SANDBOX/confirm-job" | tail -n 2)" \
+assert_equal "$(grep -E '^        run: ' "$SANDBOX/confirm-job" | tail -n 3)" \
   "        run: scripts/release/check-run-is-at-base-head.sh
+        run: scripts/release/record-advisory-checks.sh \"\$HEAD_SHA\" passed
         run: scripts/release/report-candidate-status.sh" \
-  "confirm-checksums checks that main has not moved, then sets the status, as its last two steps"
+  "confirm-checksums checks that main has not moved, records that the checks passed, then sets the status, as its last three steps"
 assert_not_contains "$SANDBOX/confirm-job" "CHECKING" "confirm-checksums reports the checks as done"
 
 echo
@@ -2563,6 +2854,145 @@ assert_equal "$(sed 1d "$SANDBOX/run-lines")" "      run: cargo audit" \
 # an action that installs tools.
 assert_equal "$(grep -i -e 'cargo' -e 'audit' "$SANDBOX/step-lines")" "$(cat "$SANDBOX/run-lines")" \
   "no other line of a step names cargo or audit"
+
+echo
+echo "Scenario JY: the advisory record is set to pending before the checks, to success only after them, and to failure after a failed one"
+new_sandbox
+job_of_workflow "$prepare_workflow" release-pr > "$SANDBOX/release-pr-job"
+assert_equal "$(grep -E '^ +(if|run): .*(record-advisory-checks|report-candidate-status)' "$SANDBOX/release-pr-job")" \
+  "        run: tools/scripts/release/record-advisory-checks.sh \"\$HEAD_SHA\" started
+        run: tools/scripts/release/report-candidate-status.sh" \
+  "release-pr sets the record to pending, then the status"
+assert_equal "$(step_that_runs record-advisory-checks.sh "$SANDBOX/release-pr-job" | grep -E '^ +(if|HEAD_SHA):')" \
+  "          HEAD_SHA: \${{ steps.find.outputs.head_sha }}" \
+  "the record is set to pending on the head of the pull request, with no condition"
+assert_equal "$(step_that_runs report-candidate-status.sh "$SANDBOX/release-pr-job" | grep -E '^ +(if|HEAD_SHA):')" \
+  "          HEAD_SHA: \${{ steps.find.outputs.head_sha }}" \
+  "and the status on that same head, with no condition"
+EXPECTED_STEP_CONDITIONS="        if: steps.find.outputs.state != 'found'
+        if: failure() && steps.find.outputs.head_sha != ''" assert_no_step_is_softened "$SANDBOX/release-pr-job" "release-pr"
+
+for other_job in release-pr build build-bridge release-files-failed $advisory_jobs; do
+  job_of_workflow "$prepare_workflow" "$other_job" > "$SANDBOX/other-job"
+  assert_not_contains "$SANDBOX/other-job" '" passed' "$other_job does not record that the checks passed"
+done
+for other_job in build build-bridge record-checksums confirm-checksums $advisory_jobs; do
+  job_of_workflow "$prepare_workflow" "$other_job" > "$SANDBOX/other-job"
+  assert_not_contains "$SANDBOX/other-job" '" started' "$other_job does not set the record to pending"
+  assert_not_contains "$SANDBOX/other-job" '" finished' "$other_job does not record a failed check"
+done
+
+job_of_workflow "$prepare_workflow" record-checksums > "$SANDBOX/record-job"
+EXPECTED_STEP_CONDITIONS="$refusal_of_a_rerun
+        if: steps.commit.outputs.base_moved == 'false'
+        if: steps.commit.outputs.base_moved != 'false'" assert_no_step_is_softened "$SANDBOX/record-job" "record-checksums"
+assert_equal "$(sed -n '/^    steps:$/{n;N;p}' "$SANDBOX/record-job")" \
+  "      - name: Refuse to work in a re-run
+$refusal_of_a_rerun" \
+  "the first step of record-checksums is the refusal of a re-run"
+assert_equal "$(grep -E '^ +(run: )?scripts/release/(commit-checksums|record-advisory-checks|set-commit-status|report-candidate-status)' "$SANDBOX/record-job" | sed 's/^ *//')" \
+  "run: scripts/release/commit-checksums.sh release-files/release-checksums.txt
+run: scripts/release/record-advisory-checks.sh \"\$COMMIT_SHA\" passed
+scripts/release/set-commit-status.sh \"\$COMMIT_SHA\" success \\
+run: scripts/release/report-candidate-status.sh" \
+  "record-checksums commits, records on the commit that the checks passed, then sets the status"
+assert_equal "$(step_that_runs record-advisory-checks.sh "$SANDBOX/record-job" | grep -E '^ +(if|COMMIT_SHA):')" \
+  "          COMMIT_SHA: \${{ steps.commit.outputs.commit_sha }}" \
+  "the record is written on the checksum commit, with no condition"
+
+job_of_workflow "$prepare_workflow" confirm-checksums > "$SANDBOX/confirm-job"
+assert_equal "$(step_that_runs record-advisory-checks.sh "$SANDBOX/confirm-job" | grep -E '^ +(if|HEAD_SHA):')" \
+  "          HEAD_SHA: \${{ needs.release-pr.outputs.head_sha }}" \
+  "confirm-checksums writes the record on the head it sets the status of, with no condition"
+assert_equal "$(step_that_runs report-candidate-status.sh "$SANDBOX/confirm-job" | grep -E '^ +HEAD_SHA:')" \
+  "          HEAD_SHA: \${{ needs.release-pr.outputs.head_sha }}" \
+  "and sets the status of that same head"
+
+job_of_workflow "$prepare_workflow" release-files-failed > "$SANDBOX/failed-job"
+assert_equal "$(step_that_runs record-advisory-checks.sh "$SANDBOX/failed-job" | grep -vE '^ +- name:')" \
+  "        env:
+          HEAD_SHA: \${{ needs.release-pr.outputs.head_sha }}
+          MAIN_SHA: \${{ github.sha }}
+          RUN_ATTEMPT: \${{ github.run_attempt }}
+          BRIDGE_ADVISORIES_RESULT: \${{ needs.bridge-advisories.result }}
+          AUDIT_RESULT: \${{ needs.audit.result }}
+          DENY_RESULT: \${{ needs.deny.result }}
+        run: |
+          scripts/release/record-advisory-checks.sh \"\$HEAD_SHA\" finished \\
+            \"\$BRIDGE_ADVISORIES_RESULT\" \"\$AUDIT_RESULT\" \"\$DENY_RESULT\"" \
+  "release-files-failed hands the results of the three advisory jobs and the attempt to the script, with no condition"
+assert_equal "$(grep -E '^ +(if: |run: scripts/release/refuse-rerun|scripts/release/(record-advisory-checks|set-commit-status))' "$SANDBOX/failed-job" | sed -n '2,$p' | sed 's/^ *//')" \
+  "scripts/release/record-advisory-checks.sh \"\$HEAD_SHA\" finished \\
+if: \${{ !cancelled() && github.run_attempt == 1 }}
+scripts/release/set-commit-status.sh \"\$HEAD_SHA\" failure \\
+if: github.run_attempt != 1
+run: scripts/release/refuse-rerun.sh" \
+  "release-files-failed writes the record before it sets the status, and sets the status also when the record could not be written"
+assert_equal "$(step_that_runs set-commit-status.sh "$SANDBOX/failed-job" | grep -vE '^ +- name:')" \
+  "        if: \${{ !cancelled() && github.run_attempt == 1 }}
+        env:
+          HEAD_SHA: \${{ needs.release-pr.outputs.head_sha }}
+        run: |
+          scripts/release/set-commit-status.sh \"\$HEAD_SHA\" failure \\
+            \"Prepare release did not finish. Do not merge. See the workflow run.\"" \
+  "release-files-failed sets the failure on the head of the pull request, and the step runs that one command and nothing after it"
+assert_not_contains "$SANDBOX/failed-job" "continue-on-error" "release-files-failed has no continue-on-error, so it fails when a step fails"
+
+echo
+echo "Scenario JZ: release-please.yml never writes the advisory record, and every status goes through the two scripts that read or write it"
+new_sandbox
+grep -v '^ *#' "$release_please_workflow" > "$SANDBOX/release-please-lines"
+assert_not_contains "$SANDBOX/release-please-lines" "record-advisory-checks.sh" "release-please.yml does not run record-advisory-checks.sh"
+assert_not_contains "$SANDBOX/release-please-lines" "release-advisories" "release-please.yml does not name the record"
+assert_not_contains "$SANDBOX/release-please-lines" "/statuses/" "release-please.yml posts no status itself"
+grep -hv '^ *#' "$repo_root"/.github/workflows/*.yml "$repo_root"/.github/actions/*/action.yml > "$SANDBOX/workflow-lines"
+assert_not_contains "$SANDBOX/workflow-lines" "/statuses/" "no workflow or action posts a status itself"
+assert_not_contains "$SANDBOX/workflow-lines" "release-advisories" "no workflow or action names the record"
+assert_not_contains "$SANDBOX/workflow-lines" "post_commit_status" "no workflow or action calls post_commit_status"
+assert_not_contains "$SANDBOX/workflow-lines" "common.sh" "no workflow or action sources common.sh"
+assert_not_contains "$SANDBOX/workflow-lines" "release-checksums.sh" "no workflow or action sources release-checksums.sh"
+
+echo
+echo "Scenario KS: the two release workflows start on the events this test names, and Prepare release runs one at a time"
+new_sandbox
+workflow_block() {
+  local key="$1" workflow="$2"
+  sed -n "/^$key:/,/^[a-z]/p" "$workflow" | sed '$d' | grep -v -e '^ *#' -e '^ *$'
+}
+assert_equal "$(workflow_block on "$prepare_workflow")" \
+  "on:
+  workflow_dispatch:" \
+  "prepare-release.yml starts by hand and on no event"
+assert_equal "$(workflow_block on "$release_please_workflow")" \
+  "on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of the existing release whose prebuilt files to publish, vX.Y.Z'
+        required: true
+        type: string" \
+  "release-please.yml starts on a push to main and by hand, and on no pull request event"
+for release_workflow in "$prepare_workflow" "$release_please_workflow"; do
+  assert_equal "$(grep -c '^on:' "$release_workflow")" "1" "$(basename "$release_workflow") has one on: block"
+  assert_not_contains "$release_workflow" "pull_request" "$(basename "$release_workflow") names no pull request event"
+done
+assert_equal "$(workflow_block concurrency "$prepare_workflow")" \
+  "concurrency:
+  group: prepare-release
+  cancel-in-progress: false" \
+  "prepare-release.yml runs one at a time and cancels none"
+assert_equal "$(grep -c 'concurrency:' "$prepare_workflow")" "1" "no job of prepare-release.yml has a concurrency group of its own"
+assert_equal "$(grep -l 'post_commit_status \|/statuses/' "$release_scripts"/*.sh | sed 's|.*/||' | tr '\n' ' ')" \
+  "common.sh record-advisory-checks.sh set-commit-status.sh " \
+  "only set-commit-status.sh and record-advisory-checks.sh post a status, through common.sh"
+assert_equal "$(grep -c 'post_commit_status "\$RELEASE_STATUS_CONTEXT"' "$release_scripts/set-commit-status.sh")" "1" \
+  "set-commit-status.sh posts the status release-checksums"
+assert_equal "$(grep -l 'post_commit_status "\$RELEASE_STATUS_CONTEXT"' "$release_scripts"/*.sh | sed 's|.*/||')" "set-commit-status.sh" \
+  "and no other script does"
+assert_equal "$(grep -l 'post_commit_status "\$ADVISORY_RECORD_CONTEXT"' "$release_scripts"/*.sh | sed 's|.*/||')" "record-advisory-checks.sh" \
+  "only record-advisory-checks.sh posts the record"
 
 echo
 if [[ "$failures" -eq 0 ]]; then
