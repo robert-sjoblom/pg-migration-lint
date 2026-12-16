@@ -85,7 +85,8 @@
 #      id and name runs in ci.yml and in prepare-release.yml, with no input,
 #      no condition and nothing that lets a failed step pass; each action has
 #      exactly the steps advisory-action-steps.txt lists, and pins the
-#      actions it uses by commit; no workflow
+#      actions it uses by commit, and the cargo-audit it installs by one
+#      exact version; no workflow
 #      file holds their commands itself; in prepare-release.yml those jobs
 #      get a read-only token and no secret, the two jobs that keep the
 #      release files, commit the checksums or set the status to success wait
@@ -2543,6 +2544,25 @@ assert_equal "$(grep '^    needs: ' "$SANDBOX/failed-job")" \
 assert_equal "$(grep '^    if: ' "$SANDBOX/failed-job")" \
   "    if: (failure() || cancelled()) && needs.release-pr.result == 'success' && needs.release-pr.outputs.head_sha != ''" \
   "release-files-failed runs when a job it needs failed or the run was cancelled"
+
+echo
+echo "Scenario JX: the cargo-audit action installs one exact cargo-audit version, and nothing else installs or replaces it"
+new_sandbox
+steps_of_action "$repo_root/.github/actions/cargo-audit/action.yml" | grep -v '^ *- name: ' > "$SANDBOX/step-lines"
+grep -E '^ +run:' "$SANDBOX/step-lines" > "$SANDBOX/run-lines" || true
+# cargo install takes MAJOR.MINOR.PATCH without an operator as exactly that
+# version; with ^, ~, >= or * it is a range.
+if sed -n 1p "$SANDBOX/run-lines" | grep -qE '^      run: cargo install cargo-audit --locked --version [0-9]+\.[0-9]+\.[0-9]+$'; then
+  pass "the first command is 'cargo install cargo-audit --locked --version N.N.N'"
+else
+  fail "the first command is 'cargo install cargo-audit --locked --version N.N.N' (it is: $(sed -n 1p "$SANDBOX/run-lines"))"
+fi
+assert_equal "$(sed 1d "$SANDBOX/run-lines")" "      run: cargo audit" \
+  "the only other command is 'cargo audit', so nothing replaces the installed version before it runs"
+# Also the lines of a command written over several lines and the inputs of
+# an action that installs tools.
+assert_equal "$(grep -i -e 'cargo' -e 'audit' "$SANDBOX/step-lines")" "$(cat "$SANDBOX/run-lines")" \
+  "no other line of a step names cargo or audit"
 
 echo
 if [[ "$failures" -eq 0 ]]; then

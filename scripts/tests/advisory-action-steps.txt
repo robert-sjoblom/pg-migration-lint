@@ -48,7 +48,7 @@ runs:
       uses: Swatinem/rust-cache@
     - name: Install cargo-audit
       shell: bash
-      run: cargo install cargo-audit --locked
+      run: cargo install cargo-audit --locked --version 0.23.0
     - name: Run audit
       shell: bash
       run: cargo audit

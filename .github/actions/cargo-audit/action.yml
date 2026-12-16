@@ -21,13 +21,23 @@ runs:
 
     # Keeps the built cargo-audit between runs. The key has the id of the
     # job, so the jobs that use this action are all named audit and a
-    # release reads what a run of CI on main saved.
+    # release reads what a run of CI on main saved. The key does not have
+    # the cargo-audit version, and needs none: the cache also holds cargo's
+    # record of what is installed (.crates2.json), and cargo install builds
+    # when the version in it is not the one asked for.
     - name: Cache Cargo
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+    # One exact version, so a new cargo-audit release changes nothing here
+    # until a pull request moves it (issue 879). --locked builds it with the
+    # crate versions of its own Cargo.lock. To move to another version,
+    # change it here and in scripts/tests/advisory-action-steps.txt.
+    # Dependabot does not read this line, so nothing proposes a new version:
+    # look when cargo audit fails to read the advisory database or
+    # Cargo.lock.
     - name: Install cargo-audit
       shell: bash
-      run: cargo install cargo-audit --locked
+      run: cargo install cargo-audit --locked --version 0.23.0
 
     - name: Run audit
       shell: bash
