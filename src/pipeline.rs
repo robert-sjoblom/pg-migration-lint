@@ -248,7 +248,7 @@ fn units_after_last_of_each_file(
 }
 
 /// The tables `unit` creates, run against `catalog_before`, for
-/// `LintContext::is_existing_table` to treat as new. A `CREATE TABLE IF NOT
+/// `LintContext::table_before_unit` to treat as new. A `CREATE TABLE IF NOT
 /// EXISTS` of a table `catalog_before` already holds is a no-op, not a
 /// creation, and must not mask rules on later statements, so it is left out.
 /// A relation made from a query (`IrNode::CreateTableAs`) is created by the

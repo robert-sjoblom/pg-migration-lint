@@ -10,11 +10,12 @@ use crate::rules::{Finding, TableScope, TransactionWindows};
 /// Context available to rules during linting.
 pub struct LintContext<'a> {
     /// The catalog state BEFORE the current unit was applied.
-    /// Clone taken just before apply(). Most rules read it, directly or
-    /// through `is_existing_table` and the shared helpers, to tell a
-    /// pre-existing table from one created in this change and to look up the
-    /// schema the unit's statements run against. It holds nothing for an
-    /// unseen table (`is_unseen_table`), which is a pre-existing table too.
+    /// Rules look up the schema the unit's statements run against here. It
+    /// holds each table under the name it had before the unit, so a rule
+    /// asks [`table_before_unit`](Self::table_before_unit) which table a
+    /// statement's name means and whether it is an existing one. It holds
+    /// nothing for an unseen table (`is_unseen_table`), which is an
+    /// existing table too.
     pub catalog_before: &'a Catalog,
 
     /// The catalog state AFTER the current unit was applied.
@@ -24,7 +25,9 @@ pub struct LintContext<'a> {
     /// Set of table names created in the current set of changed files.
     /// Built incrementally during the single-pass replay: when a changed
     /// file contains a CreateTable, add it to this set before linting
-    /// subsequent changed files.
+    /// subsequent changed files. A rule does not read it to tell a new
+    /// table from an existing one: a name can mean both in one unit, and
+    /// [`table_before_unit`](Self::table_before_unit) knows which.
     pub tables_created_in_change: &'a HashSet<RelationName>,
 
     /// Which table a name means before each statement of the unit, for the
@@ -141,9 +144,9 @@ impl<'a> LintContext<'a> {
     /// Only a name that a table rename of the unit takes or gives is
     /// followed from statement to statement
     /// ([`LintContext::tables_before_unit`]). Any other name gets one
-    /// answer for the whole unit, the one
-    /// [`is_existing_table`](Self::is_existing_table) and
-    /// [`is_created_in_change`](Self::is_created_in_change) give.
+    /// answer for the whole unit: a table the changed files created
+    /// (`tables_created_in_change`), else the table `catalog_before` holds
+    /// under the name, else an unseen table, else no table.
     ///
     /// Whether a name is an unseen table's is one answer for the whole unit
     /// ([`is_unseen_table`](Self::is_unseen_table)). A followed name is
@@ -172,12 +175,12 @@ impl<'a> LintContext<'a> {
     }
 
     fn table_before_unit_by_name_alone(&self, name: &RelationName) -> TableBeforeUnit<'a> {
-        if self.is_existing_table(name) {
-            self.catalog_before
-                .get_table(name)
-                .map_or(TableBeforeUnit::Unseen, TableBeforeUnit::InHistory)
-        } else if self.is_created_in_change(name) {
+        if self.tables_created_in_change.contains(name) {
             TableBeforeUnit::CreatedInChange
+        } else if let Some(table) = self.catalog_before.get_table(name) {
+            TableBeforeUnit::InHistory(table)
+        } else if self.is_unseen_table(name) {
+            TableBeforeUnit::Unseen
         } else {
             TableBeforeUnit::NoTable
         }
@@ -221,11 +224,11 @@ impl<'a> LintContext<'a> {
             .is_some()
     }
 
-    /// [`table_matches_scope`](Self::table_matches_scope) for the table
-    /// `name` means just before the statement at `stmt_index`
-    /// ([`table_before_unit`](Self::table_before_unit)). The same answer as
-    /// `table_matches_scope` for a name no table rename of the unit takes
-    /// or gives.
+    /// True when the table `name` means just before the statement at
+    /// `stmt_index` ([`table_before_unit`](Self::table_before_unit)) is one
+    /// `scope` takes: an existing table for
+    /// [`TableScope::ExcludeCreatedInChange`], a table `catalog_before`
+    /// holds, whoever created it, for [`TableScope::AnyPreExisting`].
     pub fn table_before_unit_matches_scope(
         &self,
         stmt_index: usize,
@@ -236,20 +239,14 @@ impl<'a> LintContext<'a> {
             scope,
             self.tables_before_unit.table_before(stmt_index, name),
         ) {
-            (_, None) => self.table_matches_scope(name, scope),
-            (TableScope::ExcludeCreatedInChange, Some(_)) => {
+            (TableScope::ExcludeCreatedInChange, _) => {
                 self.table_before_unit(stmt_index, name).is_existing()
             }
+            (TableScope::AnyPreExisting, None) => self.catalog_before.has_table(name),
             (TableScope::AnyPreExisting, Some(named)) => {
                 matches!(named, NamedTable::FromBeforeUnit { .. })
             }
         }
-    }
-
-    /// True for a table created in the current set of changed files: a new
-    /// table, which the existing-table rules leave alone.
-    pub fn is_created_in_change(&self, table_key: &RelationName) -> bool {
-        self.tables_created_in_change.contains(table_key)
     }
 
     /// True for a table the linter has not seen created: no migration of the
@@ -257,8 +254,8 @@ impl<'a> LintContext<'a> {
     /// and none has dropped or renamed one away
     /// ([`Catalog::has_seen_relation`]). Such a table was there before the
     /// history starts, so it counts as existing
-    /// ([`is_existing_table`](Self::is_existing_table)), and the catalogs
-    /// hold nothing about it: no columns, indexes, constraints or partitions.
+    /// ([`TableBeforeUnit::Unseen`]), and the catalogs hold nothing about
+    /// it: no columns, indexes, constraints or partitions.
     ///
     /// Never true for a temporary name ([`RelationName::is_temporary`]): a
     /// temporary table lives in one session, so none was there before the
@@ -289,21 +286,8 @@ impl<'a> LintContext<'a> {
     pub fn is_unseen_table_before(&self, state_before: &Catalog, table_key: &RelationName) -> bool {
         !table_key.is_temporary()
             && !self.named_like_temporary_tables_of_unit.contains(table_key)
-            && !self.is_created_in_change(table_key)
+            && !self.tables_created_in_change.contains(table_key)
             && !state_before.has_seen_relation(table_key)
-    }
-
-    /// Check if a table existed before this change: it was not created in the
-    /// current set of changed files, and either the replayed history has it
-    /// (`catalog_before`) or the linter has not seen it created at all
-    /// ([`is_unseen_table`](Self::is_unseen_table)). Every rule that asks
-    /// whether a table is an existing one asks here.
-    ///
-    /// A finding on an unseen table says so:
-    /// [`with_unseen_table_note`](Self::with_unseen_table_note).
-    pub fn is_existing_table(&self, table_key: &RelationName) -> bool {
-        !self.is_created_in_change(table_key)
-            && (self.catalog_before.has_table(table_key) || self.is_unseen_table(table_key))
     }
 
     /// `finding`, with the unseen-table note
@@ -398,14 +382,6 @@ impl<'a> LintContext<'a> {
         )
     }
 
-    /// Check if a table matches the given scope filter.
-    pub fn table_matches_scope(&self, table_key: &RelationName, scope: TableScope) -> bool {
-        match scope {
-            TableScope::ExcludeCreatedInChange => self.is_existing_table(table_key),
-            TableScope::AnyPreExisting => self.catalog_before.has_table(table_key),
-        }
-    }
-
     /// The transaction windows of `statements`, the statements of the unit
     /// this context lints, under the unit's `transaction_mode`. See
     /// [`TransactionWindows`] for how statements are windowed.
@@ -435,7 +411,7 @@ mod tests {
         let before = catalog_from_sql("CREATE TABLE orders (id bigint);");
         lint_ctx!(ctx, &before, &before, "migrations/test.sql");
 
-        assert!(ctx.is_existing_table(&rel("orders")));
+        assert!(ctx.table_before_unit(0, &rel("orders")).is_existing());
         assert!(!ctx.is_unseen_table(&rel("orders")));
     }
 
@@ -444,7 +420,7 @@ mod tests {
         let before = catalog_from_sql("CREATE TABLE orders (id bigint);");
         lint_ctx!(ctx, &before, &before, "migrations/test.sql");
 
-        assert!(ctx.is_existing_table(&rel("customers")));
+        assert!(ctx.table_before_unit(0, &rel("customers")).is_existing());
         assert!(ctx.is_unseen_table(&rel("customers")));
     }
 
@@ -454,7 +430,7 @@ mod tests {
         let after = catalog_from_sql("CREATE TABLE orders (id bigint);");
         lint_ctx!(ctx, &before, &after, "migrations/test.sql", created: ["orders"]);
 
-        assert!(!ctx.is_existing_table(&rel("orders")));
+        assert!(!ctx.table_before_unit(0, &rel("orders")).is_existing());
         assert!(!ctx.is_unseen_table(&rel("orders")));
     }
 
@@ -486,7 +462,7 @@ mod tests {
         let before = catalog_from_sql(history);
         lint_ctx!(ctx, &before, &before, "migrations/test.sql");
 
-        assert!(!ctx.is_existing_table(&rel("orders")));
+        assert!(!ctx.table_before_unit(0, &rel("orders")).is_existing());
         assert!(!ctx.is_unseen_table(&rel("orders")));
     }
 
@@ -499,7 +475,7 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/test.sql");
 
         assert!(!ctx.is_unseen_table(&rel("purchases")));
-        assert!(!ctx.is_existing_table(&rel("purchases")));
+        assert!(!ctx.table_before_unit(0, &rel("purchases")).is_existing());
     }
 
     fn finding(ctx: &LintContext<'_>) -> Finding {
@@ -572,7 +548,10 @@ mod tests {
         lint_ctx!(ctx, &catalog, &catalog, "migrations/test.sql");
 
         assert!(!ctx.is_unseen_table(&rel_in("pg_temp", "staging")));
-        assert!(!ctx.is_existing_table(&rel_in("pg_temp", "staging")));
+        assert!(
+            !ctx.table_before_unit(0, &rel_in("pg_temp", "staging"))
+                .is_existing()
+        );
     }
 
     #[test]
@@ -723,31 +702,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_name_no_rename_touches_matches_a_scope_as_it_does_by_name_alone() {
+    #[rstest]
+    #[case::in_history("orders", true, true)]
+    #[case::created_in_change_and_in_the_catalog("t", false, true)]
+    #[case::unseen("legacy", true, false)]
+    fn a_name_no_rename_touches_matches_a_scope_by_the_catalog_and_the_tables_of_the_change(
+        #[case] name: &str,
+        #[case] is_existing: bool,
+        #[case] is_in_catalog_before: bool,
+    ) {
         let before = catalog_from_sql(ORDERS_AND_T);
         lint_ctx!(ctx, &before, &before, "migrations/test.sql", created: ["t"]);
 
-        for (name, scope) in [
-            ("orders", TableScope::ExcludeCreatedInChange),
-            ("orders", TableScope::AnyPreExisting),
-            ("t", TableScope::ExcludeCreatedInChange),
-            ("t", TableScope::AnyPreExisting),
-            ("legacy", TableScope::ExcludeCreatedInChange),
-            ("legacy", TableScope::AnyPreExisting),
-        ] {
-            assert_eq!(
-                ctx.table_before_unit_matches_scope(0, &rel(name), scope),
-                ctx.table_matches_scope(&rel(name), scope),
-                "{name} {scope:?}"
-            );
-        }
-        assert!(ctx.table_before_unit_matches_scope(0, &rel("t"), TableScope::AnyPreExisting));
-        assert!(!ctx.table_before_unit_matches_scope(
-            0,
-            &rel("t"),
-            TableScope::ExcludeCreatedInChange
-        ));
+        assert_eq!(
+            ctx.table_before_unit_matches_scope(0, &rel(name), TableScope::ExcludeCreatedInChange),
+            is_existing
+        );
+        assert_eq!(
+            ctx.table_before_unit_matches_scope(0, &rel(name), TableScope::AnyPreExisting),
+            is_in_catalog_before
+        );
     }
 
     #[rstest]

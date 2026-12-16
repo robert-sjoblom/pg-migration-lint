@@ -149,7 +149,7 @@ pub trait Rule: Send + Sync {
 /// Controls which tables a rule considers "existing".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableScope {
-    /// Table must be an existing one (`LintContext::is_existing_table`): in
+    /// Table must be an existing one (`TableBeforeUnit::is_existing`): in
     /// catalog_before or unseen, AND not in tables_created_in_change.
     /// For locking/performance rules where brand-new tables are exempt.
     ExcludeCreatedInChange,

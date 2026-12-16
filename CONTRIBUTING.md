@@ -166,10 +166,10 @@ Provided to every rule's `check()` function:
 
 **Helper methods**:
 
-- `ctx.is_existing_table(key)` — true if table exists in `catalog_before` AND is not in `tables_created_in_change`. Use for locking/performance rules where brand-new tables are exempt.
-- `ctx.table_matches_scope(key, scope)` — checks table existence against a `TableScope`:
-  - `TableScope::ExcludeCreatedInChange` — same as `is_existing_table()`
-  - `TableScope::AnyPreExisting` — table exists in `catalog_before` regardless of `tables_created_in_change`
+- `ctx.table_before_unit(index, key)`: the table a name means just before the statement at `index` of the unit's statements: `TableBeforeUnit::InHistory(&TableState)`, `Unseen`, `CreatedInChange` or `NoTable`. `.is_existing()` is true for `InHistory` and `Unseen`. Use it for locking/performance rules where brand-new tables are exempt. It follows a table the file renamed earlier, so after `ALTER TABLE orders RENAME TO purchases` a statement on `purchases` is on the existing table. Don't look a statement's table up in `catalog_before` or `tables_created_in_change` by its name yourself. `catalog_before` has the table under its old name.
+- `ctx.table_before_unit_matches_scope(index, key, scope)`: the same question against a `TableScope`:
+  - `TableScope::ExcludeCreatedInChange`: same as `table_before_unit(index, key).is_existing()`
+  - `TableScope::AnyPreExisting`: the table was in `catalog_before`, also when an earlier changed file created it
 - `ctx.transaction_windows(statements)`: the unit's statements grouped by the transaction PostgreSQL runs them in, using `transaction_mode`. See [`transaction_window`](#transaction_window) under Shared helpers.
 
 ### Names
@@ -254,7 +254,7 @@ pub fn check_column_types(
 
 ### `existing_table_check::tables_with_foreign_key_to`
 
-PGM201 and PGM203 report `CASCADE` at a higher severity than the plain statement, so they build their findings themselves: a finding is emitted when `ctx.is_existing_table()` holds, and the one without `CASCADE` carries the table as its dedup key, so the rule reports each table at most once per unit. For the dependencies their `CASCADE` message lists they share `tables_with_foreign_key_to`. It returns the sorted display names of the other tables in the catalog with a foreign key that references the table directly:
+PGM201 and PGM203 report `CASCADE` at a higher severity than the plain statement, so they build their findings themselves: a finding is emitted when `ctx.table_before_unit(index, key).is_existing()` holds, and the one without `CASCADE` carries the table as its dedup key, so the rule reports each table at most once per unit. For the dependencies their `CASCADE` message lists they share `tables_with_foreign_key_to`. It returns the sorted display names of the other tables in the catalog with a foreign key that references the table directly:
 
 ```rust
 pub fn tables_with_foreign_key_to(catalog: &Catalog, table: &RelationName) -> Vec<String>
@@ -370,6 +370,22 @@ Most rule tests use `insta::assert_yaml_snapshot!()` for findings. Snapshots liv
 2. Run `cargo test` — it will fail and create a `.snap.new` file
 3. Run `cargo insta review` to accept or reject
 4. Commit the `.snap` files
+
+### Comparing two builds on the fixture repos
+
+A refactoring of a rule, replay or the pipeline must not move a finding. `scripts/compare-binaries-on-fixtures.sh` checks that on every plain SQL repo under `tests/fixtures/repos/`. Build the parent commit and your change, keep both binaries, and run:
+
+```bash
+scripts/compare-binaries-on-fixtures.sh path/to/old/pg-migration-lint path/to/new/pg-migration-lint path/to/empty/dir
+```
+
+It lints each repo with every file changed and with each file changed alone, as text and as SARIF. Every run has the opt-in rules on and `group_threshold = 0`, so a finding that moves can't hide in a group. It compares stdout, stderr, the exit code and the SARIF report of the two builds and prints each difference. The summary counts them and the exit codes of each build. The script exits 0 when nothing differs and 1 when something does. Everything it writes goes under the directory you give it, which has to be empty or not exist yet. It deletes nothing.
+
+A fixture repo you add in the same change is run too. Both builds read the same files, so the old build shows what the parent commit reports for the new repo.
+
+The script takes the opt-in rule IDs from the new build (`--list-rules disabled`) and writes them into the config of both. An old release that doesn't know one of them, or a config key, stops with a configuration error. The script then exits 2 and says a build did not lint. It does the same for any other run that ends with an exit code other than 0 or 1. 2.17.0 knows them all.
+
+The Liquibase repos need the bridge and are skipped. The script lists them.
 
 ## Rule ID conventions
 
