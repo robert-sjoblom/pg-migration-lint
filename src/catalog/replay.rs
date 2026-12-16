@@ -56,8 +56,7 @@ pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
 
 /// [`apply_statements`], which also says which table each name means before
 /// each statement, for the names a table rename of the unit takes or gives
-/// ([`TablesBeforeUnit`]). `created_before_unit` holds the tables the changed
-/// units before this one created.
+/// ([`TablesBeforeUnit`]).
 ///
 /// The catalog is compared before and after each statement that can change
 /// which names have a table, so what is recorded is what replay did. A unit
@@ -67,7 +66,7 @@ pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
 pub(crate) fn apply_statements_tracing(
     catalog: &mut Catalog,
     unit: &MigrationUnit,
-    created_before_unit: &HashSet<RelationName>,
+    created_in_change_before_unit: &HashSet<RelationName>,
 ) -> TablesBeforeUnit {
     let renames_a_table = unit
         .statements
@@ -80,24 +79,22 @@ pub(crate) fn apply_statements_tracing(
         apply_statements(catalog, unit);
         return TablesBeforeUnit::unchanged();
     }
-    let mut journal = TableNameJournal::new(created_before_unit);
+    let mut journal = TableNameJournal::new(created_in_change_before_unit);
     for (index, located) in unit.statements.iter().enumerate() {
         let names = names_statement_can_change(catalog, &located.node);
         journal.note_state_before(&names);
         if let Some(warning) = apply_node(catalog, &located.node) {
             crate::stderr_line!("Warning: {warning}");
         }
-        journal.record_statement(catalog, index, &located.node, &names);
+        journal.record_state_after(catalog, index, &located.node, &names);
     }
     journal.finish()
 }
 
-/// True when one of `statements` rolls work back: `ROLLBACK` or `ABORT`,
-/// `ROLLBACK TO SAVEPOINT` or `ROLLBACK PREPARED`. The last two have no IR
-/// node of their own, so a statement the IR ignores, or one that failed to
-/// parse, counts when its text starts with the keyword `ROLLBACK`. It errs
-/// towards true: a unit taken to roll back is only judged without
-/// [`TablesBeforeUnit`].
+/// `ROLLBACK TO SAVEPOINT` and `ROLLBACK PREPARED` have no IR node of their
+/// own, so the first keyword of an ignored or unparseable statement decides.
+/// It errs towards true: a unit wrongly taken to roll back is only judged
+/// without [`TablesBeforeUnit`].
 fn rolls_something_back(statements: &[Located<IrNode>]) -> bool {
     statements.iter().any(|located| match &located.node {
         IrNode::TransactionControl(control) => *control == TransactionControl::Rollback,
@@ -108,8 +105,6 @@ fn rolls_something_back(statements: &[Located<IrNode>]) -> bool {
     })
 }
 
-/// True when the first word of `sql`, after whitespace and comments, is
-/// `ROLLBACK` in any letter case.
 fn starts_with_keyword_rollback(sql: &str) -> bool {
     const KEYWORD: &str = "rollback";
     let mut rest = sql;
@@ -118,7 +113,7 @@ fn starts_with_keyword_rollback(sql: &str) -> bool {
         if let Some(after_dashes) = rest.strip_prefix("--") {
             rest = after_dashes.split_once('\n').map_or("", |(_, after)| after);
         } else if let Some(in_comment) = rest.strip_prefix("/*") {
-            rest = after_block_comment(in_comment);
+            rest = after_end_of_block_comment(in_comment);
         } else {
             break;
         }
@@ -129,11 +124,9 @@ fn starts_with_keyword_rollback(sql: &str) -> bool {
     rest[..first_word_ends].eq_ignore_ascii_case(KEYWORD)
 }
 
-/// What follows the block comment `in_comment` is inside of, just past its
-/// `/*`. Block comments nest in PostgreSQL. Empty for a comment that never
-/// ends. One pass over the text, however deep the nesting.
-fn after_block_comment(in_comment: &str) -> &str {
-    let bytes = in_comment.as_bytes();
+/// Block comments nest in PostgreSQL.
+fn after_end_of_block_comment(text_past_comment_opener: &str) -> &str {
+    let bytes = text_past_comment_opener.as_bytes();
     let mut depth = 1usize;
     let mut at = 0;
     while let (Some(first), Some(second)) = (bytes.get(at), bytes.get(at + 1)) {
@@ -146,7 +139,7 @@ fn after_block_comment(in_comment: &str) -> &str {
                 depth -= 1;
                 at += 2;
                 if depth == 0 {
-                    return in_comment.get(at..).unwrap_or_default();
+                    return text_past_comment_opener.get(at..).unwrap_or_default();
                 }
             }
             _ => at += 1,
