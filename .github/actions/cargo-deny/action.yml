@@ -7,9 +7,26 @@ description: >-
 
 # The jobs that use it: deny of ci.yml and of prepare-release.yml.
 # scripts/tests/test-release-scripts.sh fails when one of them stops using
-# it or a workflow file gets a copy of this step.
+# it or a workflow file gets a copy of these steps.
+#
+# No Docker image is built or pulled (issue 875). The steps run what
+# EmbarkStudios/cargo-deny-action v2.1.5 ran with its default inputs: the
+# same cargo-deny version, the same arguments, and `check` with no name
+# after it, which is all four checks (advisories, bans, licenses, sources).
+# cargo-deny reads the crates with `cargo metadata`, with the cargo the
+# runner image ships.
 runs:
   using: composite
   steps:
+    # The version and the hash are in the script.
+    - name: Download cargo-deny and check its SHA-256
+      shell: bash
+      run: scripts/ci/install-cargo-deny.sh "$RUNNER_TEMP/cargo-deny"
+
     - name: Run cargo deny
-      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      shell: bash
+      env:
+        CARGO_TERM_COLOR: always
+      run: >-
+        "$RUNNER_TEMP/cargo-deny/cargo-deny" --log-level warn
+        --manifest-path ./Cargo.toml --all-features check
