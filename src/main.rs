@@ -75,6 +75,8 @@ struct Args {
     /// Override output format with one of sarif, text (in any letter case).
     /// Takes one format; list several under [output] formats in the config
     /// file
+    // clap prints this doc comment as the help text, so `[output]` cannot be escaped.
+    #[allow(rustdoc::broken_intra_doc_links)]
     #[arg(long)]
     format: Option<String>,
 
@@ -135,8 +137,9 @@ enum Commands {
 /// This subcommand is driven by the `pg-migration-lint` GitHub Action
 /// (`action.yml` at the repo root). Every field below can be given
 /// explicitly, or falls back to a GitHub Actions-provided environment
-/// variable when omitted -- see [`ResolvedGithubReviewArgs::resolve`] for
-/// the exact fallback chain.
+/// variable when omitted -- see
+/// [`ResolvedGithubReviewArgs::resolve`](github::ResolvedGithubReviewArgs::resolve)
+/// for the exact fallback chain.
 ///
 /// Note: there is deliberately no `--working-directory` flag here.
 /// `action.yml` instead `cd`s into `working-directory` before invoking

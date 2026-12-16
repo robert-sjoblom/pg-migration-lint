@@ -706,8 +706,8 @@ pub enum GeneratedColumn {
 pub struct TypeName {
     /// The base type name, lowercased: "integer", "varchar", "numeric", etc.
     pub name: String,
-    /// Type modifiers. For varchar(100): modifiers = [100].
-    /// For numeric(10,2): modifiers = [10, 2].
+    /// Type modifiers. For varchar(100): `modifiers = [100]`.
+    /// For numeric(10,2): `modifiers = [10, 2]`.
     pub modifiers: Vec<i64>,
 }
 

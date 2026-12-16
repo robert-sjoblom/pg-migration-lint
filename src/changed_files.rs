@@ -10,8 +10,8 @@
 //! wrong letter case or a changelog nobody included does not end in a run
 //! that lints nothing and looks clean. The list may hold every file of a
 //! pull request (`github-review` passes them all), so only an entry that
-//! plausibly is a migration is warned about: see [`unmatched_changed_file`]
-//! and [`ChangedFiles::entry_that_ends_like_a_migration`].
+//! plausibly is a migration is warned about: see `unmatched_changed_file`
+//! and `ChangedFiles::entry_that_ends_like_a_migration`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -404,7 +404,7 @@ impl<'a> ChangedFileMatches<'a> {
 }
 
 /// A changed file that matched no migration unit and plausibly is a
-/// migration: what [`unmatched_changed_file`] found to warn about.
+/// migration: what `unmatched_changed_file` found to warn about.
 ///
 /// Only `github-review` reads the file and the bare message, for its
 /// annotations.

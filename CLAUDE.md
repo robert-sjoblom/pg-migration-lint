@@ -14,6 +14,9 @@ cargo build                    # Build debug binary
 cargo clippy                   # Run linter
 cargo check                    # Fast compilation check
 cargo fmt                      # Format code
+# Doc links of the library and the binary, as CI checks them
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --features bridge-tests,docgen
+cargo rustdoc -q --bin pg-migration-lint --features bridge-tests,docgen -- --document-private-items -D warnings
 cargo test --features docgen   # Run all tests including docgen snapshot tests
 ```
 

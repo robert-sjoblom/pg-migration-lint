@@ -22,7 +22,7 @@ use crate::parser::ir::IrNode;
 
 /// What a name means before each statement of one unit, for the names a
 /// table rename of the unit takes or gives
-/// ([`table_before`](Self::table_before)). Empty for a unit in which replay
+/// (`TablesBeforeUnit::table_before`). Empty for a unit in which replay
 /// renames no table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TablesBeforeUnit {

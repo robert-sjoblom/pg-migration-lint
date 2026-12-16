@@ -13,8 +13,9 @@
 //! What is neutralised stays visible. A control character is written as the
 //! escape sequence Rust's `char::escape_default` gives it (`\u{1b}`, `\n`,
 //! `\t`), and so are the Unicode characters that reorder or break lines
-//! and those that are not shown at all ([`is_written_as_its_escape`]). A character that would start a workflow
-//! command is written the same way (`\u{3a}` for `:`, `\u{23}` for `#`).
+//! and those that are not shown at all (`is_written_as_its_escape`). A
+//! character that would start a workflow command is written the same way
+//! (`\u{3a}` for `:`, `\u{23}` for `#`).
 //! Text without any of these comes out as it went in, non-ASCII letters
 //! included. A backslash is not escaped, so a name that holds the six
 //! characters `\u{1b}` reads like one that holds an escape character; both
@@ -49,7 +50,7 @@ fn is_written_as_its_escape(character: char) -> bool {
         )
 }
 
-/// `text` with each character of [`is_written_as_its_escape`] written as
+/// `text` with each character of `is_written_as_its_escape` written as
 /// its escape sequence (`\n`, `\u{1b}`), but for those in `kept`, which the
 /// caller writes in another way.
 pub fn control_characters_escaped(text: &str, kept: &[char]) -> String {
@@ -87,13 +88,13 @@ pub mod terminal {
 
     /// `text` as one line that holds no control character and is no GitHub
     /// Actions workflow command: [`super::on_one_line`], then
-    /// [`not_a_workflow_command`]. For a line that holds one message, such
+    /// `not_a_workflow_command`. For a line that holds one message, such
     /// as a warning or a line of the text report.
     pub fn line(text: &str) -> String {
         not_a_workflow_command(&super::on_one_line(text))
     }
 
-    /// `text` with each of its lines made harmless as [`line`] does, the
+    /// `text` with each of its lines made harmless as [`line()`] does, the
     /// line breaks and tabs kept. For text whose line breaks the linter
     /// wrote itself, such as an error followed by hints: a value in it that
     /// may hold a line break has to be put on one line before it is placed
@@ -119,7 +120,7 @@ pub mod terminal {
         harmless
     }
 
-    /// Writes [`line`] of `text` and a line break on stderr.
+    /// Writes [`line()`] of `text` and a line break on stderr.
     pub fn write_line_to_stderr(text: &str) {
         let _ = writeln!(std::io::stderr().lock(), "{}", line(text));
     }
@@ -219,7 +220,7 @@ pub mod markdown {
     /// ([`super::on_one_line`]). A backslash goes before each character
     /// that opens Markdown or HTML: `\`, a backtick, `*`, `~`, `<`, `&`, a
     /// `_` that is not inside a word, and a `]` before `(`, `[` or `:`,
-    /// without which no link or image can be written. [`NOT_LINKED`]
+    /// without which no link or image can be written. `NOT_LINKED`
     /// follows each `@` and each `#` before a digit, and splits `://` and
     /// a leading `www.`.
     ///

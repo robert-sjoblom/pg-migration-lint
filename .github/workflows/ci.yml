@@ -58,6 +58,20 @@ jobs:
       - name: Check compilation
         run: cargo check
 
+      # --document-private-items checks the links in private items' docs
+      # too, and rustdoc still reports a public item of the library that
+      # links to a private one.
+      - name: Build docs (library)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --document-private-items --features bridge-tests,docgen
+
+      # cargo doc skips the binary, which has the library's name. -q keeps
+      # cargo's warning about that shared name ("output filename
+      # collision") out of the log; rustdoc's own warnings still print.
+      - name: Build docs (binary)
+        run: cargo rustdoc -q --bin pg-migration-lint --features bridge-tests,docgen -- --document-private-items -D warnings
+
       # verify/lock-tests is a standalone package to avoid dirtying the binary's dependency tree
       # we lint these too
       - name: Check formatting (verify/lock-tests)
@@ -65,6 +79,11 @@ jobs:
 
       - name: Run Clippy (verify/lock-tests)
         run: cargo clippy --manifest-path verify/lock-tests/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build docs (verify/lock-tests library)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --manifest-path verify/lock-tests/Cargo.toml --no-deps --document-private-items
 
   download-script:
     name: Download script test

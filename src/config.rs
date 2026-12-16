@@ -714,7 +714,7 @@ pub const HOW_TO_GET_THE_BRIDGE_JAR: &str = "The bridge needs a `java` of versio
 
 /// What is wrong with `value` as `[liquibase] strategy`, or `None` when it
 /// is [`LIQUIBASE_STRATEGY`]. A value 2.x had gets what to do in its place.
-/// How to get the bridge JAR is not part of it: [`unknown_keys`] adds that
+/// How to get the bridge JAR is not part of it: `unknown_keys` adds that
 /// once for a config file of a Liquibase project.
 pub fn invalid_liquibase_strategy(value: &str) -> Option<String> {
     if value == LIQUIBASE_STRATEGY {
@@ -972,7 +972,7 @@ fn section_names() -> impl Iterator<Item = &'static str> {
     CONFIG_SECTIONS.iter().map(|section| section.name)
 }
 
-/// ". 'key' is a key of [section]" for the sections that have `key`, or
+/// `". 'key' is a key of [section]"` for the sections that have `key`, or
 /// nothing when no section has it.
 fn pointer_to_sections_with_key(key: &str) -> String {
     let sections_with_key: Vec<String> = CONFIG_SECTIONS

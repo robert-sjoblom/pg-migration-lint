@@ -146,10 +146,10 @@ impl Catalog {
     }
 
     /// True if the replayed history has had a relation of this name: a
-    /// table or index the catalog holds
-    /// ([`has_relation_named`](Self::has_relation_named)), a permanent table
-    /// it held and then dropped or renamed away, or a relation made by a
-    /// statement replay does not model (`CREATE TABLE ... AS`,
+    /// table or index the catalog holds (`Catalog::has_relation_named`), a
+    /// permanent table it held and then dropped or renamed away, or a
+    /// relation made by a statement replay does not model
+    /// (`CREATE TABLE ... AS`,
     /// `SELECT ... INTO`, `CREATE MATERIALIZED VIEW`, `CREATE VIEW`,
     /// `CREATE SEQUENCE`, `CREATE FOREIGN TABLE`, `CREATE TYPE ... AS`).
     /// False for a table that was there before the history starts, which no
@@ -632,7 +632,7 @@ impl ConstraintNameChange {
 /// The constraints of one table, in the order they were added.
 ///
 /// It reads as a slice. `push`, `retain` and `rename_at` note the names the
-/// list gains and loses while [`Catalog::update_table`] is changing its
+/// list gains and loses while `Catalog::update_table` is changing its
 /// table, and the catalog brings them to its name index. A list that was
 /// not there when the update started (a new one, a copy, one moved in from
 /// another table) carries no such notes, and the catalog then builds the
@@ -1231,7 +1231,7 @@ impl IndexState {
 
     /// True if any part of the index definition names the column: a key
     /// column or key expression, an `INCLUDE` column, or the `WHERE` clause
-    /// of a partial index ([`predicate_references_column`]). PostgreSQL
+    /// of a partial index (`predicate_references_column`). PostgreSQL
     /// records a dependency on the column for each of these. The `INCLUDE`
     /// columns of a constraint's index are not recorded (#360), so such a
     /// column is missed.
@@ -1242,7 +1242,7 @@ impl IndexState {
 
     /// True if the column is a key column of the index, is in a key
     /// expression, or is named in the `WHERE` clause of a partial index
-    /// ([`predicate_references_column`]). An `INCLUDE` column does not
+    /// (`predicate_references_column`). An `INCLUDE` column does not
     /// count. These are the indexes PostgreSQL rebuilds when the column's
     /// type changes without a table rewrite
     /// (`verify/tests/rewrites/pgm007_timestamp_to_timestamptz_indexes.sql`).

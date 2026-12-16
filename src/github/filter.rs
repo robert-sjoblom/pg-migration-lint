@@ -52,8 +52,8 @@ pub struct InlineEntry {
 /// explicit `--config /abs/path`). The `hunks` map's keys, GitHub's own
 /// `filename`s, are always repo-root-relative, never `./`-prefixed or
 /// absolute. `Path`'s `Eq`/`Hash` treat a leading `./` as a real
-/// [`Component::CurDir`], so these two forms of the same path compare
-/// unequal without help.
+/// [`Component::CurDir`](std::path::Component::CurDir), so these two forms
+/// of the same path compare unequal without help.
 ///
 /// Both sides are resolved to one absolute path: finding paths against the
 /// working directory, GitHub paths against the repository root. Resolving
