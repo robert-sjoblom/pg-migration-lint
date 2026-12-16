@@ -538,7 +538,7 @@ impl TableBuilder {
 
     /// Add a CHECK constraint with expression text. Without a name it gets
     /// the one Postgres would generate, from the columns
-    /// [`extract_column_refs_from_expr_text`] finds in the expression.
+    /// `extract_column_refs_from_expr_text` finds in the expression.
     pub fn check_constraint(
         &mut self,
         name: Option<&str>,

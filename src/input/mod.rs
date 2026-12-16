@@ -134,7 +134,7 @@ pub struct MigrationUnit<N = ResolvedName> {
     pub source_file: PathBuf,
 
     /// Line offset in the source file where this unit starts.
-    /// For raw SQL files this is 1. For Liquibase XML, it's the <changeSet> line.
+    /// For raw SQL files this is 1. For Liquibase XML, it's the `<changeSet>` line.
     pub source_line_offset: usize,
 
     /// The Liquibase changelog file whose changeset names `source_file`,

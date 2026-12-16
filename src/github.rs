@@ -2,20 +2,23 @@
 //!
 //! This is the async entry point invoked from `main.rs` inside a dedicated
 //! `tokio` runtime; the rest of the binary stays synchronous.
-//! - [`files`]: changed-files + diff-hunk computation via octocrab's Pull
-//!   Requests API.
-//! - [`filter`]: filtering findings into inline-eligible vs. summary-only,
-//!   based on [`files`]'s diff hunks.
-//! - [`comments`]: posting/updating PR review comments and the summary
-//!   comment via octocrab.
+//! - [`files`](crate::github::files): changed-files + diff-hunk computation
+//!   via octocrab's Pull Requests API.
+//! - [`filter`](crate::github::filter): filtering findings into
+//!   inline-eligible vs. summary-only, based on
+//!   [`files`](crate::github::files)'s diff hunks.
+//! - [`comments`](crate::github::comments): posting/updating PR review
+//!   comments and the summary comment via octocrab.
 //!
-//! [`run`] resolves [`crate::GithubReviewArgs`] (applying environment-variable
-//! fallbacks), builds the [`ApiClients`], fetches the PR's changed files +
+//! [`run`](crate::github::run) resolves [`crate::GithubReviewArgs`]
+//! (applying environment-variable fallbacks), builds the
+//! [`ApiClients`](crate::github::ApiClients), fetches the PR's changed files +
 //! diff hunks, lints those files in-process via the same
 //! [`crate::lint_history`] pipeline the flat CLI mode uses, splits the
 //! resulting findings into inline-eligible vs. summary-only via
-//! [`filter::split_findings`], and reconciles the PR's comments with them via
-//! [`comments::post_comments`].
+//! [`filter::split_findings`](crate::github::filter::split_findings), and
+//! reconciles the PR's comments with them via
+//! [`comments::post_comments`](crate::github::comments::post_comments).
 
 pub mod comments;
 pub mod files;

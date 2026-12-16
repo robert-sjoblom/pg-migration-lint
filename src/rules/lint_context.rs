@@ -280,7 +280,7 @@ impl<'a> LintContext<'a> {
 
     /// [`is_unseen_table`](Self::is_unseen_table) for one statement of the
     /// unit: `state_before` is the catalog just before it
-    /// ([`map_with_state_before`](crate::catalog::replay::map_with_state_before)).
+    /// (`replay::map_with_state_before`).
     /// A name a later statement of the unit renames a table to is still the
     /// unseen table's here.
     pub fn is_unseen_table_before(&self, state_before: &Catalog, table_key: &RelationName) -> bool {

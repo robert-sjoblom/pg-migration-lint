@@ -5,7 +5,7 @@
 //! is `Command::output` with three bounds ([`Limits`]): the child is killed
 //! when it has not exited within the timeout, it is killed when its stdout
 //! passes a cap, and of its stderr only the first and the last lines are
-//! kept ([`FirstAndLast`]).
+//! kept (`FirstAndLast`).
 //!
 //! Each pipe is read by a thread of its own, in chunks, so neither pipe
 //! fills while the other is read and nothing past a cap is ever held. The

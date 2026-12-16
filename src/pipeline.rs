@@ -117,7 +117,7 @@ impl LintPipeline {
     /// the name until then. A rule that asks
     /// [`LintContext::table_before_unit`] gets the answer for each statement
     /// from what the replay of the unit recorded
-    /// ([`replay::apply_statements_tracing`]).
+    /// (`replay::apply_statements_tracing`).
     ///
     /// `later_units` are the units that follow `unit` in the history, changed
     /// or not: every unit of the history after it, the same history on each

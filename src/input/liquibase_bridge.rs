@@ -3,7 +3,7 @@
 //! The only Liquibase loader: shell out to `java -jar <bridge_jar_path> --changelog <path>`,
 //! with one `--search-path <dir>` per configured resource root and one
 //! `--pass-env <NAME>` per `pass_env` entry, and parse the JSON output to
-//! produce `RawMigrationUnit`s. Every `java` gets [`JVM_OPTIONS`] before
+//! produce `RawMigrationUnit`s. Every `java` gets `JVM_OPTIONS` before
 //! `-jar`, which keep what HotSpot prints by itself off the stdout that is
 //! parsed.
 //!
@@ -11,7 +11,7 @@
 //! [`child_environment::command`], and the bridge fills into `${...}` only
 //! the variables `--pass-env` names. A JAR from before that fills in all of
 //! its environment, so no JAR is given a changelog before it has answered
-//! `--bridge-protocol` ([`BridgeLoader::require_the_protocol`]): nothing a
+//! `--bridge-protocol` (`BridgeLoader::require_the_protocol`): nothing a
 //! JAR prints once it reads a changelog can prove which JAR it is.
 //!
 //! The bridge jar is a small Java program that embeds Liquibase and produces
@@ -331,7 +331,7 @@ impl BridgeLoader {
     /// none of them, and [`LoadError::BridgeError`] when the bridge's
     /// output does not name search paths, which the bridge of this release
     /// always does. [`LoadError::ChangelogRefused`] when the bridge refused the
-    /// changelog ([`refusal_of_bridge`]). [`LoadError::BridgeJarReadsEnvironment`]
+    /// changelog (`refusal_of_bridge`). [`LoadError::BridgeJarReadsEnvironment`]
     /// when the JAR does not answer `--bridge-protocol` and exits with its
     /// usage: it is older than this release, and is not given the changelog.
     /// [`LoadError::BridgeError`] also when the bridge was stopped: it ran
