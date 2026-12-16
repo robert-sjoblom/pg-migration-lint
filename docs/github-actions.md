@@ -256,6 +256,8 @@ Outside GitHub Actions, `pg-migration-lint github-review` finds the root the sam
 
 In a source tree without `.git` on a CI system that doesn't set the variable, every run without `--config` that starts in the directory it lints has the scope `.`. Give each of several runs on one pull request a `--comment-scope` of its own.
 
+`--config`, `--comment-scope` and the other flags of `github-review` go after it. A flag written before `github-review` is a usage error (exit 2).
+
 Every comment the action writes carries a scope in its hidden marker, except a comment it edited to say that the finding is no longer reported. That one has no scope, and no run touches it again. A run compares, edits and deletes only the comments of its own scope. So each job keeps its own inline comments and its own summary comment, and a job without findings removes only its own.
 
 The scope is where the job lints, relative to the repository root:

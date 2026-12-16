@@ -171,8 +171,12 @@ impl Checkout {
     /// request to any HTTPS host, the real GitHub API among them, fails
     /// before it is sent.
     fn github_review_step(&self, api: &GithubApi) -> Command {
+        self.step_running(api, &["github-review"])
+    }
+
+    fn step_running(&self, api: &GithubApi, command_line: &[&str]) -> Command {
         let mut step = Command::new(binary_path());
-        step.arg("github-review")
+        step.args(command_line)
             .current_dir(self.repository())
             .env_clear()
             .env("SSL_CERT_FILE", self.trusted_roots())
@@ -1030,6 +1034,89 @@ async fn the_config_flag_names_the_config_file_the_run_lints_with() {
         "stderr: {}",
         run.stderr
     );
+}
+
+const WRITE_IT_AFTER: &str = "is written before 'github-review', which reads only the flags \
+                              written after it. Write it after 'github-review'.";
+const NOT_A_FLAG_OF_GITHUB_REVIEW: &str =
+    "cannot be used with 'github-review'. Remove it, or run without 'github-review'.";
+
+#[rstest::rstest]
+#[case::config(&["--config", "lint-ci.toml"], "--config", WRITE_IT_AFTER)]
+#[case::config_with_an_equals_sign(&["--config=lint-ci.toml"], "--config", WRITE_IT_AFTER)]
+#[case::config_in_its_short_form(&["-c", "lint-ci.toml"], "-c", WRITE_IT_AFTER)]
+#[case::fail_on(&["--fail-on", "none"], "--fail-on", WRITE_IT_AFTER)]
+#[case::changed_files(&["--changed-files", INDEX_ORDERS], "--changed-files", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::changed_files_from(&["--changed-files-from", "changed.txt"], "--changed-files-from", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::format(&["--format", "text"], "--format", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::explain(&["--explain", "PGM001"], "--explain", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::explain_config(&["--explain-config=output"], "--explain-config", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::list_rules(&["--list-rules=enabled"], "--list-rules", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[case::validate_config(&["--validate-config"], "--validate-config", NOT_A_FLAG_OF_GITHUB_REVIEW)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flag_of_the_plain_lint_run_before_github_review_exits_2_naming_the_flag_before_any_request(
+    #[case] flag: &[&str],
+    #[case] flag_as_written: &str,
+    #[case] what_to_do: &str,
+) {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    checkout.write(
+        "lint-ci.toml",
+        "[migrations]\npaths = [\"db/migrations\"]\n\n[output]\ndir = \"ci-reports\"\n",
+    );
+    checkout.write("changed.txt", &format!("{INDEX_ORDERS}\n"));
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let step = checkout.step_running(&api, &[flag, &["github-review"]].concat());
+
+    let run = api.run(&checkout, step).await;
+
+    run.assert_exit_code(2);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "error: '{flag_as_written}' {what_to_do}\n\n\
+             Usage: pg-migration-lint [OPTIONS] [COMMAND]\n\n\
+             For more information, try '--help'.\n"
+        )
+    );
+    assert_eq!(run.requests_sent(), Vec::<String>::new());
+    assert_eq!(run.github_output, "");
+    assert_eq!(run.stdout, "");
+    assert!(!checkout.repository().join("reports").exists());
+    assert!(!checkout.repository().join("ci-reports").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_flag_written_before_github_review_gets_a_line_in_the_order_written_and_a_flag_after_it_none()
+ {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let step = checkout.step_running(
+        &api,
+        &[
+            "--format",
+            "text",
+            "-c",
+            "lint-ci.toml",
+            "github-review",
+            "--fail-on",
+            "none",
+        ],
+    );
+
+    let run = api.run(&checkout, step).await;
+
+    run.assert_exit_code(2);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "error: '--format' {NOT_A_FLAG_OF_GITHUB_REVIEW}\n\
+             error: '-c' {WRITE_IT_AFTER}\n\n\
+             Usage: pg-migration-lint [OPTIONS] [COMMAND]\n\n\
+             For more information, try '--help'.\n"
+        )
+    );
+    assert_eq!(run.requests_sent(), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

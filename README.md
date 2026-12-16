@@ -198,13 +198,15 @@ OPTIONS:
   -h, --help                       Print help
 ```
 
+`github-review` reads only the flags written after it. `pg-migration-lint --config ci.toml github-review` is a usage error (exit 2) that names the flag. Write `pg-migration-lint github-review --config ci.toml`. The same goes for `--fail-on`. A flag `github-review` doesn't have, like `--format`, can't be used with it.
+
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | No findings at or above the `fail_on` severity (default `critical`) |
 | 1 | One or more findings at or above it |
-| 2 | Tool error (invalid config, missing files, I/O error) |
+| 2 | Tool error (invalid config, missing files, I/O error) or a command line the linter doesn't accept |
 
 A statement PG can't parse doesn't exit 2. In a changed file it's a PGM902 finding, Critical, and the rest of the file is linted. In an unchanged file it's a warning on stderr and no finding. With PGM902 disabled, a changed file gets a warning too.
 
