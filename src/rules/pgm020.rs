@@ -15,13 +15,15 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
         let IrNode::AlterTable(ref at) = stmt.node else {
             continue;
         };
-        let table_key = at.name.relation();
 
-        let severity = if ctx.is_existing_table(table_key) {
+        let severity = if ctx
+            .table_before_unit(index, at.name.relation())
+            .is_existing()
+        {
             rule.default_severity()
         } else {
             Severity::Info

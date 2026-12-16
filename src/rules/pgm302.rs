@@ -19,14 +19,17 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     statements
         .iter()
-        .filter_map(|stmt| {
+        .enumerate()
+        .filter_map(|(index, stmt)| {
             let change = RowChange::of(&stmt.node)?;
-            if !ctx.is_existing_table(change.table.relation()) {
+            let table = ctx.table_before_unit(index, change.table.relation());
+            if !table.is_existing() {
                 return None;
             }
+            let table_name_before_unit = table.key_before_unit().unwrap_or(change.table.relation());
             let finding = if change.has_where_clause {
                 rule.make_finding(change.filtered_message(), ctx.file, &stmt.span)
-                    .with_dedup_key(change.table.relation().clone())
+                    .with_dedup_key(table_name_before_unit.clone())
             } else {
                 Finding::new(
                     rule.id(),

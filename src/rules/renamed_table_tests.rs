@@ -1,9 +1,9 @@
 //! Statements on a table that an earlier statement of the same file
-//! renamed. The rules behind `alter_table_check::check_alter_actions`, and
-//! PGM005, PGM024, PGM201 and PGM203, judge the table the name means when
-//! the statement runs: the renamed table under its new name, and whatever
-//! took its old name under the old one. A name no rename of the file
-//! touches is judged as in a file without a rename.
+//! renamed. Every rule that asks whether a table is an existing one judges
+//! the table the name means when the statement runs: the renamed table
+//! under its new name, and whatever took its old name under the old one. A
+//! name no rename of the file touches is judged as in a file without a
+//! rename.
 
 use rstest::rstest;
 
@@ -1595,4 +1595,1132 @@ fn a_rename_of_another_table_in_the_file_changes_no_partition_finding(
 
     assert_eq!(lint(&with_a_rename_first, 1), without);
     assert_eq!(lint(&with_a_rename_last, 0), without);
+}
+
+const HISTORY_WITH_INDEXES: &[&str] = &[
+    "CREATE TABLE orders (id bigint, note text, owner_id bigint);",
+    "CREATE INDEX orders_note_idx ON orders (note);",
+    "CREATE UNIQUE INDEX orders_id_key ON orders (id);",
+    "CREATE TABLE t (id bigint, note text, owner_id bigint);",
+    "CREATE INDEX t_note_idx ON t (note);",
+    "CREATE TABLE x (id bigint, note text, owner_id bigint);",
+    "CREATE INDEX x_note_idx ON x (note);",
+    "CREATE TABLE y (id bigint);",
+    "CREATE TABLE events (id bigint, at date) PARTITION BY RANGE (at);",
+    "CREATE INDEX events_at_idx ON events (at);",
+];
+
+const COLUMNS_OF_A_TABLE_WITH_INDEXES: &str = "(id bigint, note text, owner_id bigint)";
+
+#[derive(Debug, Clone, Copy)]
+struct OnExistingTable {
+    rule: RuleId,
+    statement_on_table_name: &'static str,
+}
+
+impl OnExistingTable {
+    fn on(self, table: &str) -> String {
+        self.statement_on_table_name.replace("TABLE_NAME", table)
+    }
+
+    fn findings(self, change: &str) -> Vec<Finding> {
+        findings(&[self.rule], HISTORY_WITH_INDEXES, &[change])
+    }
+
+    fn reported_lines(self, change: &str) -> Vec<usize> {
+        self.findings(change)
+            .iter()
+            .map(|finding| finding.start_line)
+            .collect()
+    }
+}
+
+const CREATE_INDEX: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm001,
+    statement_on_table_name: "CREATE INDEX ON TABLE_NAME (owner_id);",
+};
+const ADD_SERIAL_COLUMN: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm006,
+    statement_on_table_name: "ALTER TABLE TABLE_NAME ADD COLUMN seq bigserial;",
+};
+const SET_NOT_NULL: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm013,
+    statement_on_table_name: "ALTER TABLE TABLE_NAME ALTER COLUMN id SET NOT NULL;",
+};
+const ADD_PRIMARY_KEY: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm016,
+    statement_on_table_name: "ALTER TABLE TABLE_NAME ADD PRIMARY KEY (id);",
+};
+const ADD_UNIQUE: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm017,
+    statement_on_table_name: "ALTER TABLE TABLE_NAME ADD UNIQUE (note);",
+};
+const CLUSTER: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm018,
+    statement_on_table_name: "CLUSTER TABLE_NAME;",
+};
+const VACUUM_FULL: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm021,
+    statement_on_table_name: "VACUUM FULL TABLE_NAME;",
+};
+const UPDATE: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm302,
+    statement_on_table_name: "UPDATE TABLE_NAME SET note = '';",
+};
+const DELETE: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm302,
+    statement_on_table_name: "DELETE FROM TABLE_NAME WHERE id = 1;",
+};
+const RENAME_COLUMN: OnExistingTable = OnExistingTable {
+    rule: RuleId::Pgm505,
+    statement_on_table_name: "ALTER TABLE TABLE_NAME RENAME COLUMN note TO remark;",
+};
+
+#[rstest]
+fn a_statement_on_a_table_renamed_earlier_in_the_file_is_reported_under_the_new_name(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let findings = statement.findings(&format!(
+        "ALTER TABLE orders RENAME TO purchases;\n{}",
+        statement.on("purchases")
+    ));
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert_eq!(finding.start_line, 2);
+    assert!(finding.message.contains("'purchases'"), "{finding:?}");
+    assert!(!finding.has_unseen_table_note, "{finding:?}");
+}
+
+#[rstest]
+fn a_statement_on_the_name_a_table_was_renamed_away_from_is_not_reported(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let reported = statement.reported_lines(&format!(
+        "ALTER TABLE orders RENAME TO purchases;\n{}",
+        statement.on("orders")
+    ));
+
+    assert_eq!(reported, [] as [usize; 0]);
+}
+
+#[rstest]
+fn a_statement_on_a_table_created_and_renamed_in_the_file_is_not_reported(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let reported = statement.reported_lines(&format!(
+        "CREATE TABLE fresh {COLUMNS_OF_A_TABLE_WITH_INDEXES};
+         ALTER TABLE fresh RENAME TO purchases;\n{}",
+        statement.on("purchases")
+    ));
+
+    assert_eq!(reported, [] as [usize; 0]);
+}
+
+#[rstest]
+fn after_a_swap_a_statement_is_reported_on_the_old_table_and_not_on_the_new_one(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+    #[values(
+        "ALTER TABLE t RENAME TO t_old;
+         SELECT 1;
+         CREATE TABLE t (id bigint, note text, owner_id bigint);",
+        "CREATE TABLE t_new (id bigint, note text, owner_id bigint);
+         ALTER TABLE t RENAME TO t_old;
+         ALTER TABLE t_new RENAME TO t;"
+    )]
+    swap: &str,
+) {
+    let on_the_new_table = statement.reported_lines(&format!("{swap}\n{}", statement.on("t")));
+    let on_the_old_table = statement.findings(&format!("{swap}\n{}", statement.on("t_old")));
+
+    assert_eq!(on_the_new_table, [] as [usize; 0]);
+    let [finding] = on_the_old_table.as_slice() else {
+        panic!("expected one finding, got {on_the_old_table:?}");
+    };
+    assert_eq!(finding.start_line, 4);
+    assert!(finding.message.contains("'t_old'"), "{finding:?}");
+}
+
+#[rstest]
+fn a_statement_on_a_table_before_it_is_renamed_away_and_created_again_is_reported(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let reported = statement.reported_lines(&format!(
+        "{}
+         ALTER TABLE t RENAME TO t_old;
+         CREATE TABLE t {COLUMNS_OF_A_TABLE_WITH_INDEXES};",
+        statement.on("t")
+    ));
+
+    assert_eq!(reported, [1]);
+}
+
+#[rstest]
+fn a_statement_is_judged_by_name_alone_in_a_file_that_rolls_something_back(
+    #[values(
+        CREATE_INDEX,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let reported = statement.reported_lines(&format!(
+        "BEGIN;
+         ALTER TABLE orders RENAME TO purchases;
+         ROLLBACK;
+         {}
+         {}",
+        statement.on("purchases"),
+        statement.on("orders")
+    ));
+
+    assert_eq!(reported, [5]);
+}
+
+#[test]
+fn a_serial_column_is_reported_on_every_name_no_changed_file_created_in_a_file_that_rolls_something_back()
+ {
+    let reported = ADD_SERIAL_COLUMN.reported_lines(
+        "BEGIN;
+         ALTER TABLE orders RENAME TO purchases;
+         ROLLBACK;
+         ALTER TABLE purchases ADD COLUMN seq bigserial;
+         ALTER TABLE orders ADD COLUMN seq bigserial;",
+    );
+
+    assert_eq!(reported, [4, 5]);
+}
+
+#[rstest]
+fn a_statement_on_a_renamed_table_of_an_earlier_changed_file_is_not_reported(
+    #[values(
+        CREATE_INDEX,
+        ADD_SERIAL_COLUMN,
+        SET_NOT_NULL,
+        ADD_PRIMARY_KEY,
+        ADD_UNIQUE,
+        CLUSTER,
+        VACUUM_FULL,
+        UPDATE,
+        DELETE,
+        RENAME_COLUMN
+    )]
+    statement: OnExistingTable,
+) {
+    let findings = findings(
+        &[statement.rule],
+        HISTORY_WITH_INDEXES,
+        &[
+            &format!("CREATE TABLE fresh {COLUMNS_OF_A_TABLE_WITH_INDEXES};"),
+            &format!(
+                "ALTER TABLE fresh RENAME TO fresher;\n{}",
+                statement.on("fresher")
+            ),
+        ],
+    );
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+const RULES_FOLLOWING_A_RENAME_BY_STATEMENT: [RuleId; 13] = [
+    RuleId::Pgm001,
+    RuleId::Pgm002,
+    RuleId::Pgm006,
+    RuleId::Pgm013,
+    RuleId::Pgm016,
+    RuleId::Pgm017,
+    RuleId::Pgm018,
+    RuleId::Pgm020,
+    RuleId::Pgm021,
+    RuleId::Pgm302,
+    RuleId::Pgm403,
+    RuleId::Pgm504,
+    RuleId::Pgm505,
+];
+
+#[rstest]
+#[case::existing_table(
+    "CREATE INDEX ON x (owner_id);
+     DROP INDEX x_note_idx;
+     ALTER TABLE x ADD COLUMN seq bigserial;
+     ALTER TABLE x ALTER COLUMN id SET NOT NULL;
+     ALTER TABLE x ADD PRIMARY KEY (id);
+     ALTER TABLE x ADD UNIQUE (note);
+     CLUSTER x;
+     ALTER TABLE x DISABLE TRIGGER ALL;
+     VACUUM FULL x;
+     UPDATE x SET note = '';
+     DELETE FROM x WHERE id = 1;
+     CREATE TABLE IF NOT EXISTS x (id bigint);
+     ALTER TABLE x RENAME COLUMN note TO remark;
+     ALTER TABLE x RENAME TO x_old;"
+)]
+#[case::existing_table_dropped_and_created_again(
+    "DROP TABLE x;
+     CREATE TABLE x (id bigint, note text, owner_id bigint);
+     CREATE INDEX ON x (owner_id);
+     DROP INDEX x_note_idx;
+     ALTER TABLE x ADD COLUMN seq bigserial;
+     ALTER TABLE x ALTER COLUMN id SET NOT NULL;
+     ALTER TABLE x ADD PRIMARY KEY (id);
+     ALTER TABLE x ADD UNIQUE (note);
+     CLUSTER x;
+     ALTER TABLE x DISABLE TRIGGER ALL;
+     VACUUM FULL x;
+     UPDATE x SET note = '';
+     CREATE TABLE IF NOT EXISTS x (id bigint);
+     ALTER TABLE x RENAME COLUMN note TO remark;
+     ALTER TABLE x RENAME TO x_old;"
+)]
+#[case::new_table(
+    "CREATE TABLE fresh (id bigint, note text, owner_id bigint);
+     CREATE INDEX fresh_note_idx ON fresh (note);
+     DROP INDEX fresh_note_idx;
+     ALTER TABLE fresh ADD COLUMN seq bigserial;
+     ALTER TABLE fresh ALTER COLUMN id SET NOT NULL;
+     ALTER TABLE fresh ADD PRIMARY KEY (id);
+     ALTER TABLE fresh ADD UNIQUE (note);
+     CLUSTER fresh;
+     ALTER TABLE fresh DISABLE TRIGGER ALL;
+     VACUUM FULL fresh;
+     DELETE FROM fresh;
+     CREATE TABLE IF NOT EXISTS fresh (id bigint);
+     ALTER TABLE fresh RENAME COLUMN note TO remark;"
+)]
+#[case::unseen_table(
+    "CREATE INDEX ON legacy (owner_id);
+     ALTER TABLE legacy ADD COLUMN seq bigserial;
+     ALTER TABLE legacy ALTER COLUMN id SET NOT NULL;
+     ALTER TABLE legacy ADD PRIMARY KEY (id);
+     ALTER TABLE legacy ADD UNIQUE (note);
+     CLUSTER legacy;
+     ALTER TABLE legacy DISABLE TRIGGER ALL;
+     VACUUM FULL legacy;
+     UPDATE legacy SET note = '';
+     CREATE TABLE IF NOT EXISTS legacy (id bigint);
+     ALTER TABLE legacy RENAME COLUMN note TO remark;"
+)]
+#[case::index_dropped_twice_and_created_again_on_another_table(
+    "DROP INDEX x_note_idx;
+     DROP INDEX x_note_idx;
+     CREATE INDEX x_note_idx ON t (note);
+     DROP INDEX x_note_idx;"
+)]
+#[case::partitioned_table(
+    "CREATE INDEX ON events (id);
+     DROP INDEX events_at_idx;
+     ALTER TABLE events ADD PRIMARY KEY (id, at);
+     ALTER TABLE events ADD UNIQUE (id, at);"
+)]
+fn a_rename_of_another_table_in_the_file_changes_no_finding_of_the_other_rules(
+    #[case] statements_on_other_tables: &str,
+) {
+    let with_a_rename_first = format!("ALTER TABLE y RENAME TO z;\n{statements_on_other_tables}");
+    let with_a_rename_last = format!("{statements_on_other_tables}\nALTER TABLE y RENAME TO z;");
+    let lint = |change: &str, line_offset: usize| -> Vec<_> {
+        findings(
+            &RULES_FOLLOWING_A_RENAME_BY_STATEMENT,
+            HISTORY_WITH_INDEXES,
+            &[change],
+        )
+        .into_iter()
+        .filter(|f| !f.message.contains("'y'"))
+        .map(|f| {
+            (
+                f.start_line - line_offset,
+                f.rule_id,
+                f.severity,
+                f.message,
+                f.dedup_key,
+                f.has_unseen_table_note,
+            )
+        })
+        .collect()
+    };
+
+    let without = lint(statements_on_other_tables, 0);
+
+    assert!(!without.is_empty());
+    assert_eq!(lint(&with_a_rename_first, 1), without);
+    assert_eq!(lint(&with_a_rename_last, 0), without);
+}
+
+fn lines_and_messages(findings: &[Finding]) -> Vec<(usize, &str)> {
+    findings
+        .iter()
+        .map(|finding| (finding.start_line, finding.message.as_str()))
+        .collect()
+}
+
+#[test]
+fn an_index_on_a_renamed_partitioned_table_gets_the_partitioned_table_advice() {
+    let findings = findings(
+        &[RuleId::Pgm001],
+        HISTORY_WITH_INDEXES,
+        &["ALTER TABLE events RENAME TO happenings;
+           CREATE INDEX ON happenings (id);
+           CREATE INDEX ON ONLY happenings (id);"],
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            2,
+            "CREATE INDEX on partitioned table 'happenings' will lock all partitions. \
+             Use CREATE INDEX ON ONLY, then CREATE INDEX CONCURRENTLY on each \
+             partition, then ALTER INDEX ... ATTACH PARTITION."
+        )]
+    );
+}
+
+#[rstest]
+#[case::primary_key(
+    RuleId::Pgm016,
+    "PRIMARY KEY",
+    "ADD PRIMARY KEY on partitioned table 'happenings'"
+)]
+#[case::unique(
+    RuleId::Pgm017,
+    "UNIQUE",
+    "ADD UNIQUE on partitioned table 'happenings'"
+)]
+fn a_key_added_to_a_renamed_partitioned_table_gets_the_partitioned_table_advice(
+    #[case] rule: RuleId,
+    #[case] constraint: &str,
+    #[case] message_start: &str,
+) {
+    let findings = findings(
+        &[rule],
+        HISTORY_WITH_INDEXES,
+        &[&format!(
+            "ALTER TABLE events RENAME TO happenings;
+             ALTER TABLE happenings ADD {constraint} (id, at);
+             ALTER TABLE ONLY happenings ADD {constraint} (id, at);"
+        )],
+    );
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert_eq!(finding.start_line, 2);
+    assert!(finding.message.starts_with(message_start), "{finding:?}");
+}
+
+#[test]
+fn a_primary_key_using_an_index_of_a_renamed_table_is_judged_by_that_tables_columns() {
+    let findings = findings(
+        &[RuleId::Pgm016],
+        HISTORY_WITH_INDEXES,
+        &["ALTER TABLE orders RENAME TO purchases;
+           ALTER TABLE purchases ADD CONSTRAINT purchases_pkey PRIMARY KEY USING INDEX orders_id_key;"],
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            2,
+            "ADD PRIMARY KEY USING INDEX 'orders_id_key' on table 'purchases': column(s) [id] \
+             are nullable. PostgreSQL will implicitly SET NOT NULL under ACCESS EXCLUSIVE \
+             lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK constraint first."
+        )]
+    );
+}
+
+#[test]
+fn set_not_null_on_a_renamed_table_reads_the_check_the_file_validated_under_the_new_name() {
+    let reported = SET_NOT_NULL.reported_lines(
+        "ALTER TABLE orders RENAME TO purchases;
+         ALTER TABLE purchases ADD CONSTRAINT purchases_id_set CHECK (id IS NOT NULL) NOT VALID;
+         ALTER TABLE purchases VALIDATE CONSTRAINT purchases_id_set;
+         ALTER TABLE purchases ALTER COLUMN id SET NOT NULL;",
+    );
+
+    assert_eq!(reported, [] as [usize; 0]);
+}
+
+#[test]
+fn row_changes_on_one_table_under_two_names_share_a_dedup_key_and_two_tables_under_one_name_do_not()
+{
+    let findings = DELETE.findings(
+        "DELETE FROM orders WHERE id = 1;
+         ALTER TABLE orders RENAME TO purchases;
+         DELETE FROM purchases WHERE id = 1;
+         ALTER TABLE t RENAME TO orders;
+         DELETE FROM orders WHERE id = 1;",
+    );
+
+    let named_and_key: Vec<(&str, Option<&str>)> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.message.split('\'').nth(1).unwrap_or_default(),
+                finding.dedup_key.as_ref().map(|key| key.name.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named_and_key,
+        [
+            ("orders", Some("orders")),
+            ("purchases", Some("orders")),
+            ("orders", Some("t")),
+        ]
+    );
+}
+
+#[test]
+fn renaming_a_column_the_file_added_before_it_renamed_the_table_is_not_reported() {
+    let findings = findings(
+        &[RuleId::Pgm505],
+        HISTORY_WITH_INDEXES,
+        &["ALTER TABLE orders ADD COLUMN extra int;
+           ALTER TABLE orders RENAME TO purchases;
+           ALTER TABLE purchases RENAME COLUMN extra TO more;
+           ALTER TABLE purchases RENAME COLUMN more TO most;
+           ALTER TABLE purchases RENAME COLUMN note TO remark;"],
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            5,
+            "Renaming column 'note' to 'remark' on existing table 'purchases' will break \
+             queries referencing the old column name."
+        )]
+    );
+}
+
+#[test]
+fn a_column_added_to_a_table_is_not_one_of_the_table_that_takes_its_name() {
+    let reported = RENAME_COLUMN.reported_lines(
+        "ALTER TABLE t ADD COLUMN note2 text;
+         ALTER TABLE t RENAME TO t_old;
+         ALTER TABLE x RENAME TO t;
+         ALTER TABLE t RENAME COLUMN note TO remark;",
+    );
+
+    assert_eq!(reported, [4]);
+}
+
+fn drop_index_findings(change: &str) -> Vec<Finding> {
+    findings(&[RuleId::Pgm002], HISTORY_WITH_INDEXES, &[change])
+}
+
+#[test]
+fn dropping_an_index_of_a_renamed_table_names_the_table_as_renamed() {
+    let findings = drop_index_findings(
+        "DROP INDEX x_note_idx;
+         ALTER TABLE orders RENAME TO purchases;
+         DROP INDEX orders_note_idx;
+         ALTER TABLE events RENAME TO happenings;
+         DROP INDEX events_at_idx;",
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [
+            (
+                1,
+                "DROP INDEX 'x_note_idx' on existing table 'x' should use CONCURRENTLY \
+                 to avoid holding an exclusive lock."
+            ),
+            (
+                3,
+                "DROP INDEX 'orders_note_idx' on existing table 'purchases' should use \
+                 CONCURRENTLY to avoid holding an exclusive lock."
+            ),
+            (
+                5,
+                "DROP INDEX 'events_at_idx' on partitioned table 'happenings' will lock all \
+                 partitions. CONCURRENTLY is not supported for partitioned parent indexes."
+            ),
+        ]
+    );
+}
+
+#[rstest]
+#[case::dropped_after_the_swap(
+    "ALTER TABLE t RENAME TO t_old;
+     CREATE TABLE t (id bigint, note text, owner_id bigint);
+     DROP INDEX t_note_idx;",
+    3,
+    "'t_old'"
+)]
+#[case::dropped_before_the_swap(
+    "DROP INDEX t_note_idx;
+     ALTER TABLE t RENAME TO t_old;
+     CREATE TABLE t (id bigint, note text, owner_id bigint);",
+    1,
+    "'t'"
+)]
+fn dropping_an_index_of_a_table_whose_name_the_file_gives_to_a_new_table_is_reported(
+    #[case] change: &str,
+    #[case] line: usize,
+    #[case] table_named: &str,
+) {
+    let findings = drop_index_findings(change);
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert_eq!(finding.start_line, line);
+    assert!(
+        finding
+            .message
+            .contains(&format!("on existing table {table_named}")),
+        "{finding:?}"
+    );
+}
+
+#[test]
+fn dropping_an_index_of_a_renamed_table_of_an_earlier_changed_file_is_not_reported() {
+    let findings = findings(
+        &[RuleId::Pgm002],
+        HISTORY_WITH_INDEXES,
+        &[
+            "CREATE TABLE fresh (id bigint, note text);
+             CREATE INDEX fresh_note_idx ON fresh (note);",
+            "ALTER TABLE fresh RENAME TO fresher;
+             DROP INDEX fresh_note_idx;",
+        ],
+    );
+
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+fn lines_and_severities(rule: RuleId, changes: &[&str]) -> Vec<(usize, Severity)> {
+    findings(&[rule], HISTORY_WITH_INDEXES, changes)
+        .iter()
+        .map(|finding| (finding.start_line, finding.severity))
+        .collect()
+}
+
+#[test]
+fn disabling_a_trigger_is_minor_on_a_renamed_existing_table_and_info_on_a_renamed_new_one() {
+    assert_eq!(
+        lines_and_severities(
+            RuleId::Pgm020,
+            &["ALTER TABLE orders RENAME TO purchases;
+               ALTER TABLE purchases DISABLE TRIGGER ALL;
+               ALTER TABLE orders DISABLE TRIGGER ALL;
+               CREATE TABLE fresh (id bigint);
+               ALTER TABLE fresh RENAME TO fresher;
+               ALTER TABLE fresher DISABLE TRIGGER ALL;"]
+        ),
+        [
+            (2, Severity::Minor),
+            (3, Severity::Info),
+            (6, Severity::Info)
+        ]
+    );
+}
+
+#[rstest]
+#[case::new_table_created_under_the_old_name(
+    "ALTER TABLE t RENAME TO t_old;
+     SELECT 1;
+     CREATE TABLE t (id bigint);"
+)]
+#[case::new_table_renamed_to_the_old_name(
+    "CREATE TABLE t_new (id bigint);
+     ALTER TABLE t RENAME TO t_old;
+     ALTER TABLE t_new RENAME TO t;"
+)]
+fn after_a_swap_disabling_a_trigger_is_info_on_the_new_table_and_minor_on_the_old_one(
+    #[case] swap: &str,
+) {
+    assert_eq!(
+        lines_and_severities(
+            RuleId::Pgm020,
+            &[&format!(
+                "ALTER TABLE t DISABLE TRIGGER USER;
+                 {swap}
+                 ALTER TABLE t DISABLE TRIGGER ALL;
+                 ALTER TABLE t_old DISABLE TRIGGER ALL;"
+            )]
+        ),
+        [
+            (1, Severity::Minor),
+            (5, Severity::Info),
+            (6, Severity::Minor)
+        ]
+    );
+}
+
+fn no_op_create_lines(changes: &[&str]) -> Vec<usize> {
+    findings(&[RuleId::Pgm403], HISTORY_WITH_INDEXES, changes)
+        .iter()
+        .map(|finding| finding.start_line)
+        .collect()
+}
+
+#[test]
+fn create_table_if_not_exists_is_a_no_op_under_the_new_name_of_a_renamed_table_only() {
+    let findings = findings(
+        &[RuleId::Pgm403],
+        HISTORY_WITH_INDEXES,
+        &["ALTER TABLE orders RENAME TO purchases;
+           CREATE TABLE IF NOT EXISTS purchases (id bigint);
+           CREATE TABLE IF NOT EXISTS orders (id bigint);"],
+    );
+
+    let [finding] = findings.as_slice() else {
+        panic!("expected one finding, got {findings:?}");
+    };
+    assert_eq!(finding.start_line, 2);
+    assert!(
+        finding
+            .message
+            .starts_with("CREATE TABLE IF NOT EXISTS 'purchases' is a no-op"),
+        "{finding:?}"
+    );
+}
+
+#[test]
+fn create_table_if_not_exists_before_the_rename_is_a_no_op_under_the_old_name() {
+    assert_eq!(
+        no_op_create_lines(&["CREATE TABLE IF NOT EXISTS orders (id bigint);
+                              CREATE TABLE IF NOT EXISTS purchases (id bigint);
+                              ALTER TABLE orders RENAME TO sales;"]),
+        [1]
+    );
+}
+
+#[test]
+fn after_a_swap_create_table_if_not_exists_is_a_no_op_under_the_old_tables_new_name_only() {
+    assert_eq!(
+        no_op_create_lines(&["CREATE TABLE t_new (id bigint);
+                              ALTER TABLE t RENAME TO t_old;
+                              ALTER TABLE t_new RENAME TO t;
+                              CREATE TABLE IF NOT EXISTS t (id bigint);
+                              CREATE TABLE IF NOT EXISTS t_old (id bigint);"]),
+        [5]
+    );
+}
+
+#[test]
+fn create_table_if_not_exists_is_a_no_op_under_the_new_name_of_a_table_of_an_earlier_changed_file()
+{
+    assert_eq!(
+        no_op_create_lines(&[
+            "CREATE TABLE fresh (id bigint);",
+            "ALTER TABLE fresh RENAME TO fresher;
+             CREATE TABLE IF NOT EXISTS fresher (id bigint);
+             CREATE TABLE IF NOT EXISTS fresh (id bigint);"
+        ]),
+        [2]
+    );
+}
+
+fn renames_reported(changes: &[&str]) -> Vec<(usize, String)> {
+    findings(&[RuleId::Pgm504], HISTORY_WITH_INDEXES, changes)
+        .iter()
+        .map(|finding| {
+            let renamed = finding.message.split('\'').nth(1).unwrap_or_default();
+            (finding.start_line, renamed.to_string())
+        })
+        .collect()
+}
+
+fn renamed(line: usize, table: &str) -> (usize, String) {
+    (line, table.to_string())
+}
+
+#[test]
+fn every_rename_of_a_chain_on_an_existing_table_is_reported() {
+    assert_eq!(
+        renames_reported(&["ALTER TABLE orders RENAME TO purchases;
+                            ALTER TABLE purchases RENAME TO sales;
+                            ALTER TABLE orders RENAME TO gone;"]),
+        [renamed(1, "orders"), renamed(2, "purchases")]
+    );
+}
+
+#[test]
+fn no_rename_of_a_chain_on_a_table_the_file_created_is_reported() {
+    assert_eq!(
+        renames_reported(&["CREATE TABLE fresh (id bigint);
+                            ALTER TABLE fresh RENAME TO fresher;
+                            ALTER TABLE fresher RENAME TO freshest;"]),
+        []
+    );
+}
+
+#[test]
+fn after_a_swap_renaming_the_new_table_is_not_reported_and_renaming_the_old_one_is() {
+    assert_eq!(
+        renames_reported(&["CREATE TABLE t_new (id bigint);
+                            ALTER TABLE t RENAME TO t_old;
+                            ALTER TABLE t_new RENAME TO t;
+                            ALTER TABLE t RENAME TO t_newer;
+                            ALTER TABLE t_old RENAME TO t_older;"]),
+        [renamed(2, "t"), renamed(5, "t_old")]
+    );
+}
+
+#[test]
+fn renaming_a_table_away_is_not_reported_when_the_file_creates_a_table_under_its_name_but_renaming_it_again_is()
+ {
+    assert_eq!(
+        renames_reported(&["ALTER TABLE t RENAME TO t_old;
+                            CREATE TABLE t (id bigint);
+                            ALTER TABLE t RENAME TO t_newer;
+                            ALTER TABLE t_old RENAME TO t_older;"]),
+        [renamed(4, "t_old")]
+    );
+}
+
+#[test]
+fn renaming_a_renamed_table_of_an_earlier_changed_file_is_not_reported() {
+    assert_eq!(
+        renames_reported(&[
+            "CREATE TABLE fresh (id bigint);",
+            "ALTER TABLE fresh RENAME TO fresher;
+             ALTER TABLE fresher RENAME TO freshest;"
+        ]),
+        []
+    );
+}
+
+#[test]
+fn renames_are_judged_by_name_alone_in_a_file_that_rolls_something_back() {
+    assert_eq!(
+        renames_reported(&["BEGIN;
+                            ALTER TABLE orders RENAME TO purchases;
+                            ROLLBACK;
+                            ALTER TABLE purchases RENAME TO sales;"]),
+        [renamed(2, "orders")]
+    );
+}
+
+#[rstest]
+#[case::old_table_dropped_and_its_index_name_reused(
+    "ALTER TABLE orders RENAME TO orders_old;
+     DROP TABLE orders_old;
+     CREATE TABLE orders (id bigint, note text);
+     CREATE INDEX orders_note_idx ON orders (note);
+     DROP INDEX orders_note_idx;",
+    &[]
+)]
+#[case::old_index_dropped_and_its_name_reused_after_the_swap(
+    "DROP INDEX t_note_idx;
+     ALTER TABLE t RENAME TO t_old;
+     CREATE TABLE t (id bigint, note text);
+     CREATE INDEX t_note_idx ON t (note);
+     DROP INDEX t_note_idx;",
+    &[(1, "DROP INDEX 't_note_idx' on existing table 't' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+#[case::old_index_dropped_and_its_name_reused_on_the_old_table(
+    "ALTER TABLE t RENAME TO t_old;
+     CREATE TABLE t (id bigint, note text);
+     DROP INDEX t_note_idx;
+     CREATE INDEX t_note_idx ON t_old (id);
+     DROP INDEX t_note_idx;",
+    &[
+        (3, "DROP INDEX 't_note_idx' on existing table 't_old' should use CONCURRENTLY \
+             to avoid holding an exclusive lock."),
+        (5, "DROP INDEX 't_note_idx' on existing table 't_old' should use CONCURRENTLY \
+             to avoid holding an exclusive lock.")
+    ]
+)]
+fn dropping_an_index_the_file_created_on_the_new_table_of_a_swap_is_not_reported(
+    #[case] change: &str,
+    #[case] expected: &[(usize, &str)],
+) {
+    let findings = drop_index_findings(change);
+
+    assert_eq!(lines_and_messages(&findings), expected);
+}
+
+#[rstest]
+#[case::created_after_the_old_index_was_renamed(
+    "ALTER TABLE orders RENAME TO purchases;
+     ALTER INDEX orders_note_idx RENAME TO purchases_note_idx;
+     CREATE INDEX CONCURRENTLY orders_note_idx ON y (id);
+     DROP INDEX orders_note_idx;",
+    &[(4, "DROP INDEX 'orders_note_idx' on existing table 'y' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+#[case::created_after_the_old_index_was_dropped(
+    "ALTER TABLE orders RENAME TO purchases;
+     DROP INDEX CONCURRENTLY orders_note_idx;
+     CREATE INDEX CONCURRENTLY orders_note_idx ON y (id);
+     DROP INDEX orders_note_idx;",
+    &[(4, "DROP INDEX 'orders_note_idx' on existing table 'y' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+#[case::given_by_an_index_rename(
+    "ALTER TABLE orders RENAME TO purchases;
+     DROP INDEX CONCURRENTLY orders_note_idx;
+     ALTER INDEX x_note_idx RENAME TO orders_note_idx;
+     DROP INDEX orders_note_idx;",
+    &[(4, "DROP INDEX 'orders_note_idx' on existing table 'x' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+#[case::created_on_the_existing_table_that_took_the_old_name(
+    "ALTER TABLE orders RENAME TO orders_old;
+     DROP INDEX orders_note_idx;
+     ALTER TABLE t RENAME TO orders;
+     CREATE INDEX orders_note_idx ON orders (note);
+     DROP INDEX orders_note_idx;",
+    &[(2, "DROP INDEX 'orders_note_idx' on existing table 'orders_old' should use CONCURRENTLY \
+           to avoid holding an exclusive lock."), (5, "DROP INDEX 'orders_note_idx' on existing table 'orders' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+fn dropping_an_index_whose_name_the_file_gave_to_another_existing_table_names_that_table(
+    #[case] change: &str,
+    #[case] expected: &[(usize, &str)],
+) {
+    let findings = drop_index_findings(change);
+
+    assert_eq!(lines_and_messages(&findings), expected);
+}
+
+#[rstest]
+#[case::given_to_the_key_of_the_new_table_of_a_swap(
+    "ALTER TABLE orders RENAME TO orders_old;
+     DROP INDEX orders_id_key;
+     CREATE TABLE orders (id bigint, CONSTRAINT orders_id_key PRIMARY KEY (id));
+     DROP INDEX orders_id_key;",
+    &[(2, "DROP INDEX 'orders_id_key' on existing table 'orders_old' should use CONCURRENTLY \
+           to avoid holding an exclusive lock.")]
+)]
+#[case::given_to_a_constraint_added_to_another_existing_table(
+    "ALTER TABLE orders RENAME TO purchases;
+     DROP INDEX orders_id_key;
+     ALTER TABLE y ADD CONSTRAINT orders_id_key UNIQUE (id);
+     DROP INDEX orders_id_key;",
+    &[
+        (2, "DROP INDEX 'orders_id_key' on existing table 'purchases' should use CONCURRENTLY \
+             to avoid holding an exclusive lock."),
+        (4, "DROP INDEX 'orders_id_key' on existing table 'y' should use CONCURRENTLY \
+             to avoid holding an exclusive lock.")
+    ]
+)]
+#[case::given_to_an_index_on_a_partitioned_table_alone(
+    "ALTER TABLE orders RENAME TO purchases;
+     DROP INDEX CONCURRENTLY orders_note_idx;
+     CREATE INDEX orders_note_idx ON ONLY events (id);
+     DROP INDEX orders_note_idx;",
+    &[]
+)]
+#[case::given_to_an_index_on_a_partitioned_table_and_its_partitions(
+    "ALTER TABLE orders RENAME TO purchases;
+     DROP INDEX CONCURRENTLY orders_note_idx;
+     CREATE INDEX orders_note_idx ON events (id);
+     DROP INDEX orders_note_idx;",
+    &[(4, "DROP INDEX 'orders_note_idx' on partitioned table 'events' will lock all \
+           partitions. CONCURRENTLY is not supported for partitioned parent indexes.")]
+)]
+fn dropping_an_index_is_judged_by_the_table_the_file_gave_its_name_to(
+    #[case] change: &str,
+    #[case] expected: &[(usize, &str)],
+) {
+    let findings = drop_index_findings(change);
+
+    assert_eq!(lines_and_messages(&findings), expected);
+}
+
+#[test]
+fn dropping_an_index_whose_name_the_file_gave_to_a_table_in_a_written_schema_names_it_with_the_schema()
+ {
+    let findings = findings(
+        &[RuleId::Pgm002],
+        &[
+            "CREATE TABLE audit.orders (id bigint, note text);",
+            "CREATE INDEX orders_note_idx ON audit.orders (note);",
+            "CREATE TABLE audit.ledger (id bigint);",
+        ],
+        &["ALTER TABLE audit.orders RENAME TO purchases;
+           DROP INDEX CONCURRENTLY audit.orders_note_idx;
+           CREATE INDEX CONCURRENTLY orders_note_idx ON audit.ledger (id);
+           DROP INDEX audit.orders_note_idx;"],
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            4,
+            "DROP INDEX 'audit.orders_note_idx' on existing table 'audit.ledger' should use \
+             CONCURRENTLY to avoid holding an exclusive lock."
+        )]
+    );
+}
+
+#[test]
+fn an_index_name_of_a_table_no_rename_touches_is_judged_as_without_the_rename_when_the_file_reuses_it()
+ {
+    let reuse_of_an_index_name_of_x = "DROP INDEX x_note_idx;
+         CREATE TABLE fresh (id bigint);
+         CREATE INDEX x_note_idx ON fresh (id);
+         DROP INDEX x_note_idx;";
+    let after_a_rename_of_orders = format!(
+        "ALTER TABLE orders RENAME TO purchases;
+         DROP INDEX orders_note_idx;
+         {reuse_of_an_index_name_of_x}"
+    );
+    let on_x = |findings: &[Finding]| -> Vec<_> {
+        findings
+            .iter()
+            .filter(|finding| finding.message.contains("'x'"))
+            .map(|finding| finding.message.clone())
+            .collect()
+    };
+
+    let without_the_rename = on_x(&drop_index_findings(reuse_of_an_index_name_of_x));
+    let with_the_rename = on_x(&drop_index_findings(&after_a_rename_of_orders));
+
+    assert_eq!(without_the_rename.len(), 2);
+    assert_eq!(with_the_rename, without_the_rename);
+}
+
+#[test]
+fn dropping_an_index_of_a_renamed_table_the_file_dropped_names_the_table_as_before_the_file() {
+    let findings = drop_index_findings(
+        "ALTER TABLE orders RENAME TO purchases;
+         DROP TABLE purchases;
+         ALTER TABLE y RENAME TO purchases;
+         DROP INDEX orders_note_idx;",
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            4,
+            "DROP INDEX 'orders_note_idx' on existing table 'orders' should use CONCURRENTLY \
+           to avoid holding an exclusive lock."
+        )]
+    );
+}
+
+#[rstest]
+#[case::created_from_a_query_if_not_exists("CREATE TABLE IF NOT EXISTS orders AS SELECT 1 AS id;")]
+#[case::created_if_not_exists("CREATE TABLE IF NOT EXISTS orders (id bigint);")]
+fn a_rename_is_reported_when_the_create_of_its_old_name_is_a_no_op_written_before_it(
+    #[case] no_op_create: &str,
+) {
+    assert_eq!(
+        renames_reported(&[&format!(
+            "{no_op_create}
+             ALTER TABLE orders RENAME TO orders_old;"
+        )]),
+        [renamed(2, "orders")]
+    );
+}
+
+#[rstest]
+#[case::created("CREATE TABLE t (id bigint);")]
+#[case::created_if_not_exists("CREATE TABLE IF NOT EXISTS t (id bigint);")]
+#[case::created_from_a_query("CREATE TABLE t AS SELECT 1 AS id;")]
+#[case::created_from_a_query_if_not_exists("CREATE TABLE IF NOT EXISTS t AS SELECT 1 AS id;")]
+fn a_rename_is_not_reported_when_a_later_statement_creates_a_relation_under_the_old_name(
+    #[case] replacement: &str,
+) {
+    assert_eq!(
+        renames_reported(&[&format!(
+            "ALTER TABLE t RENAME TO t_old;
+             {replacement}"
+        )]),
+        []
+    );
+}
+
+#[test]
+fn a_rename_is_not_reported_when_its_old_name_is_created_before_and_after_it() {
+    assert_eq!(
+        renames_reported(&["CREATE TABLE IF NOT EXISTS orders (id bigint);
+                            ALTER TABLE orders RENAME TO orders_old;
+                            CREATE TABLE IF NOT EXISTS orders (id bigint);"]),
+        []
+    );
+}
+
+#[test]
+fn a_column_added_to_a_renamed_table_stays_new_when_the_table_is_renamed_again() {
+    let findings = findings(
+        &[RuleId::Pgm505],
+        HISTORY_WITH_INDEXES,
+        &["ALTER TABLE orders RENAME TO purchases;
+           ALTER TABLE purchases ADD COLUMN fresh int;
+           ALTER TABLE purchases RENAME TO sales;
+           ALTER TABLE sales RENAME COLUMN fresh TO fresher;
+           ALTER TABLE sales RENAME COLUMN note TO memo;"],
+    );
+
+    assert_eq!(
+        lines_and_messages(&findings),
+        [(
+            5,
+            "Renaming column 'note' to 'memo' on existing table 'sales' will break \
+             queries referencing the old column name."
+        )]
+    );
 }

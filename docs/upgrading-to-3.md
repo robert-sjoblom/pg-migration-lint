@@ -72,6 +72,16 @@ You'll also get findings 2.x never gave you:
   - A `DROP TABLE` of a partition names the parent `happenings`. 2.x said `events`. If the file also drops `happenings`, the partition's drop isn't reported. 2.x reported it.
   - A new table that takes a renamed table's old name is a new table, so a `CREATE TABLE ... PARTITION OF` it isn't reported. 2.x reported it when the new table got the name by a rename or was created with `IF NOT EXISTS`.
   - After `ALTER TABLE events RENAME TO events_old; CREATE TABLE events (...)`, dropping a partition of the old `events` is reported. So is a `PARTITION OF events` or an `ATTACH PARTITION` to `events` that comes before the rename. 2.x was silent on all three.
+- So do PGM001, PGM002, PGM006, PGM013, PGM016, PGM017, PGM018, PGM020, PGM021, PGM302, PGM403, PGM504 and PGM505. They don't follow a rename in a file with a `ROLLBACK` either.
+  - After `ALTER TABLE orders RENAME TO purchases`, a `CREATE INDEX`, `SET NOT NULL`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CLUSTER`, `VACUUM FULL`, `UPDATE`, `DELETE` or `RENAME COLUMN` on `purchases` is reported. So is a second rename, `ALTER TABLE purchases RENAME TO sales`. 2.x skipped them all. `DISABLE TRIGGER` on `purchases` is Minor. 2.x gave it Info.
+  - The same statements on `orders` after the rename aren't reported, and `DISABLE TRIGGER` there is Info. No table has that name, so PG rejects them. 2.x reported them, and an `ADD COLUMN` of a serial column too.
+  - `DROP INDEX` of an index on the renamed table names the table `purchases`. 2.x said `orders`.
+  - `CREATE TABLE IF NOT EXISTS purchases` after the rename is a no-op and gets PGM403. `CREATE TABLE IF NOT EXISTS orders` creates a table and gets nothing. 2.x had the two the wrong way round.
+  - In a table swap the new table that takes the old name is a new table to these rules. 2.x reported every statement on it when it got the name by a rename or was created with `IF NOT EXISTS`, and it called that `CREATE TABLE IF NOT EXISTS` a no-op.
+  - After a swap, statements on the old table under its new name are reported. 2.x only reported an `ADD COLUMN` of a serial column there, `DISABLE TRIGGER` at Info, and a `DROP INDEX` when the new table got the name by a rename.
+  - A statement on `t` that comes before `ALTER TABLE t RENAME TO t_old; CREATE TABLE t (...)` is on the old table, and these rules report it. 2.x only gave `DISABLE TRIGGER` there, at Info.
+  - `CREATE TABLE IF NOT EXISTS orders (...)` before `ALTER TABLE orders RENAME TO orders_old` is a no-op, so the rename leaves no `orders` and gets PGM504. 2.x skipped that rename.
+  - PGM504 skips `ALTER TABLE t RENAME TO t_old` when a later statement creates `t` again with `CREATE TABLE t AS ...`, with or without `IF NOT EXISTS`. 2.x reported the rename.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
 - A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
 

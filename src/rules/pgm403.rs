@@ -1,7 +1,7 @@
 #![doc = include_str!("docs/pgm403.md")]
 
 use crate::parser::ir::{IrNode, Located};
-use crate::rules::{Finding, LintContext, Rule, Severity};
+use crate::rules::{Finding, LintContext, Rule, Severity, TableScope};
 
 pub(super) const DESCRIPTION: &str =
     "CREATE TABLE IF NOT EXISTS for already-existing table is a misleading no-op";
@@ -17,12 +17,16 @@ pub(super) fn check(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
         if let IrNode::CreateTable(ct) = &stmt.node
             && ct.if_not_exists
         {
-            let key = ct.name.relation();
-            if ctx.catalog_before.has_table(key) {
+            let names_a_table_from_before_the_unit = ctx.table_before_unit_matches_scope(
+                index,
+                ct.name.relation(),
+                TableScope::AnyPreExisting,
+            );
+            if names_a_table_from_before_the_unit {
                 findings.push(rule.make_finding(
                     format!(
                         "CREATE TABLE IF NOT EXISTS '{}' is a no-op \u{2014} the table already \

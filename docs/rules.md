@@ -98,7 +98,7 @@ The linter knows nothing of such a table's columns, indexes or constraints, whic
 
 The linter keeps nothing about such a table, also not what your own migrations add to it. An index, a `CHECK` or a column that an earlier migration added is unknown too. So PGM501 reports a foreign key on it even when an earlier migration created the covering index.
 
-A table that an earlier migration dropped or renamed away is not an existing table, and these rules skip statements on its old name. A statement on a table that no migration creates isn't reported either when a later statement of the same migration renames another table to its name. PGM006 is the exception and reports on every table the changed files don't create.
+A table that an earlier migration dropped or renamed away is not an existing table, and these rules skip statements on its old name. A statement on a table that no migration creates isn't reported either when a later statement of the same migration renames another table to its name. PGM006 is the exception. It reports on every table the changed files don't create. It skips a name whose table the same migration renamed away.
 
 When a finding on such a table is wrong, acknowledge it with a suppression comment. A table created with `CREATE TABLE ... AS`, `SELECT ... INTO` or `CREATE MATERIALIZED VIEW` is not one of these tables: the linter sees it created, though it does not record its columns. A view, a sequence or a foreign table that a migration creates is not one either, so `ALTER TABLE` on it is not reported. Statements written for another kind of relation (`ALTER VIEW`, `ALTER SEQUENCE`, `ALTER FOREIGN TABLE`, `ALTER TYPE`) are never reported by these rules.
 
@@ -1610,7 +1610,7 @@ ALTER TABLE orders RENAME TO orders_v2;
 CREATE VIEW orders AS SELECT * FROM orders_v2;
 ```
 
-Does not fire when a replacement table with the old name is created in the same migration unit (safe swap pattern).
+Does not fire when a later statement of the same migration unit creates a replacement table with the old name (safe swap pattern).
 
 ---
 

@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::LintContext;
+use crate::rules::names_given_by_renames::NamesGivenByRenames;
 
 /// A statement that takes ACCESS EXCLUSIVE on a partitioned parent which
 /// existed before the change.
@@ -62,6 +63,7 @@ pub(super) struct ParentLocks<'s> {
     // A rename keeps a table in its schema, so a schema name is the same
     // before the unit and at any statement.
     schemas_dropped_with_cascade: HashSet<&'s str>,
+    names_given_by_renames: NamesGivenByRenames,
 }
 
 impl<'s> ParentLocks<'s> {
@@ -104,6 +106,7 @@ impl<'s> ParentLocks<'s> {
             names_before_unit_of_detached_partitions,
             names_before_unit_of_dropped_tables,
             schemas_dropped_with_cascade,
+            names_given_by_renames: NamesGivenByRenames::of_unit(statements, ctx),
         }
     }
 
@@ -187,7 +190,7 @@ impl<'s> ParentLocks<'s> {
                     child: &dt.name,
                     parent: LockedParent {
                         key: parent_key.clone(),
-                        display_name: self.display_name_just_before(
+                        display_name: self.names_given_by_renames.display_name_just_before(
                             statement_index,
                             parent_key,
                             ctx,
@@ -215,33 +218,6 @@ impl<'s> ParentLocks<'s> {
             }
             _ => None,
         }
-    }
-
-    fn display_name_just_before(
-        &self,
-        statement_index: usize,
-        key_before_unit: &RelationName,
-        ctx: &LintContext<'_>,
-    ) -> String {
-        let name_a_rename_of_the_unit_gave =
-            self.statements[..statement_index].iter().find_map(|stmt| {
-                let IrNode::RenameTable { name, new_name } = &stmt.node else {
-                    return None;
-                };
-                let renamed_to = name.relation().in_same_schema(new_name);
-                let is_this_table = renamed_to != *key_before_unit
-                    && ctx.name_before_unit(statement_index, &renamed_to) == Some(key_before_unit);
-                // Replay gives a renamed table its bare new name as display
-                // name, so a message after the rename says the same.
-                is_this_table.then(|| new_name.clone())
-            });
-        // A parent `catalog_before` does not hold gets its bare name, so a
-        // default schema never shows up in a message.
-        name_a_rename_of_the_unit_gave.unwrap_or_else(|| {
-            ctx.catalog_before
-                .get_table(key_before_unit)
-                .map_or_else(|| key_before_unit.name.clone(), |t| t.display_name.clone())
-        })
     }
 }
 

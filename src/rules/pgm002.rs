@@ -1,6 +1,9 @@
 #![doc = include_str!("docs/pgm002.md")]
 
+use crate::catalog::Catalog;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::names_given_by_renames::NamesGivenByRenames;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Missing CONCURRENTLY on DROP INDEX";
@@ -14,74 +17,128 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
-
-    for stmt in statements {
-        if let IrNode::DropIndex(ref di) = stmt.node {
-            if di.concurrent {
-                continue;
-            }
-
-            // Look up which table owns this index via the catalog's reverse index.
-            let index_key = di.index_name.relation();
-            let Some(table_name) = ctx.catalog_before.table_for_index(index_key) else {
-                continue;
-            };
-
-            // Skip tables created in the current change set.
-            if ctx.is_created_in_change(table_name) {
-                continue;
-            }
-
-            let table = ctx.catalog_before.get_table(table_name);
-            let display_name = table
-                .map(|t| t.display_name.as_str())
-                .unwrap_or(table_name.name.as_str());
-            let is_partitioned = table.map(|t| t.is_partitioned).unwrap_or(false);
-            let idx_is_only = ctx
+    // Only a table whose name a rename takes or gives is followed, and an
+    // index gets a name only from a statement that creates or renames an
+    // index or a constraint.
+    let unit_can_give_an_index_name_to_another_table = !ctx.tables_before_unit.is_empty()
+        && statements.iter().any(|stmt| {
+            matches!(
+                stmt.node,
+                IrNode::CreateIndex(_)
+                    | IrNode::CreateTable(_)
+                    | IrNode::AlterTable(_)
+                    | IrNode::RenameIndex { .. }
+            )
+        })
+        && statements.iter().any(|stmt| {
+            matches!(&stmt.node, IrNode::DropIndex(di) if ctx
                 .catalog_before
-                .get_index(index_key)
-                .map(|idx| idx.only)
-                .unwrap_or(false);
+                .table_for_index(di.index_name.relation())
+                .is_some_and(|table| ctx.follows_from_statement_to_statement(table)))
+        });
+    let names_given_by_renames = NamesGivenByRenames::of_unit(statements, ctx);
+    map_with_index_and_state_before_if_needed(
+        ctx.catalog_before,
+        statements,
+        |node| unit_can_give_an_index_name_to_another_table && matches!(node, IrNode::DropIndex(_)),
+        |state_before_statement, index, stmt| {
+            drop_index_finding(
+                &rule,
+                unit_can_give_an_index_name_to_another_table.then_some(state_before_statement),
+                &names_given_by_renames,
+                index,
+                stmt,
+                ctx,
+            )
+        },
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+}
 
-            if is_partitioned && idx_is_only {
-                // Case A: ON ONLY stub on partitioned parent — safe to drop without
-                // CONCURRENTLY; it only affects the invalid parent stub.
-                continue;
-            }
-
-            if is_partitioned {
-                // Case B: Recursive/attached index on partitioned parent.
-                // PostgreSQL does NOT support DROP INDEX CONCURRENTLY on partitioned
-                // parent indexes. Emit a partition-specific warning.
-                findings.push(rule.make_finding(
-                    format!(
-                        "DROP INDEX '{}' on partitioned table '{}' will lock all \
-                            partitions. CONCURRENTLY is not supported for partitioned \
-                            parent indexes.",
-                        di.index_name.display_name(),
-                        display_name,
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            } else {
-                // Case C: Non-partitioned table — standard CONCURRENTLY advice.
-                findings.push(rule.make_finding(
-                    format!(
-                        "DROP INDEX '{}' on existing table '{}' should use CONCURRENTLY \
-                            to avoid holding an exclusive lock.",
-                        di.index_name.display_name(),
-                        display_name,
-                    ),
-                    ctx.file,
-                    &stmt.span,
-                ));
-            }
-        }
+fn drop_index_finding(
+    rule: &impl Rule,
+    replayed_state_before_statement: Option<&Catalog>,
+    names_given_by_renames: &NamesGivenByRenames,
+    statement_index: usize,
+    stmt: &Located<IrNode>,
+    ctx: &LintContext<'_>,
+) -> Option<Finding> {
+    let IrNode::DropIndex(ref di) = stmt.node else {
+        return None;
+    };
+    if di.concurrent {
+        return None;
     }
 
-    findings
+    let index_key = di.index_name.relation();
+    let table_name_before_unit = ctx.catalog_before.table_for_index(index_key)?;
+
+    // Any table whose name no rename takes or gives is judged as in a unit
+    // without a rename, where the index is the one `catalog_before` has.
+    let another_table_has_the_name_at_the_statement = replayed_state_before_statement
+        .filter(|_| ctx.follows_from_statement_to_statement(table_name_before_unit))
+        .and_then(|state| {
+            let table_at_statement = state.table_for_index(index_key)?;
+            (ctx.name_before_unit(statement_index, table_at_statement)
+                != Some(table_name_before_unit))
+            .then_some((state, table_at_statement))
+        });
+    let (table, display_name, idx_is_only) = match another_table_has_the_name_at_the_statement {
+        Some((state, table_at_statement)) => (
+            ctx.table_before_unit(statement_index, table_at_statement),
+            state.get_table(table_at_statement).map_or_else(
+                || table_at_statement.name.clone(),
+                |table| table.display_name.clone(),
+            ),
+            state.get_index(index_key).is_some_and(|idx| idx.only),
+        ),
+        None => {
+            const FIRST_STATEMENT: usize = 0;
+            (
+                ctx.table_before_unit(FIRST_STATEMENT, table_name_before_unit),
+                names_given_by_renames.display_name_just_before(
+                    statement_index,
+                    table_name_before_unit,
+                    ctx,
+                ),
+                ctx.catalog_before
+                    .get_index(index_key)
+                    .is_some_and(|idx| idx.only),
+            )
+        }
+    };
+    if !table.is_existing() {
+        return None;
+    }
+    let is_partitioned = table.is_partitioned();
+
+    if is_partitioned && idx_is_only {
+        // Dropping an ON ONLY index touches only the parent's invalid stub,
+        // so it is safe without CONCURRENTLY.
+        return None;
+    }
+
+    let message = if is_partitioned {
+        // PG does not support DROP INDEX CONCURRENTLY on a partitioned
+        // parent's index, so the usual advice would not work here.
+        format!(
+            "DROP INDEX '{}' on partitioned table '{}' will lock all \
+             partitions. CONCURRENTLY is not supported for partitioned \
+             parent indexes.",
+            di.index_name.display_name(),
+            display_name,
+        )
+    } else {
+        format!(
+            "DROP INDEX '{}' on existing table '{}' should use CONCURRENTLY \
+             to avoid holding an exclusive lock.",
+            di.index_name.display_name(),
+            display_name,
+        )
+    };
+    Some(rule.make_finding(message, ctx.file, &stmt.span))
 }
 
 #[cfg(test)]

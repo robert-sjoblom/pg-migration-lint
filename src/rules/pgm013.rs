@@ -1,7 +1,7 @@
 #![doc = include_str!("docs/pgm013.md")]
 
 use crate::catalog::Catalog;
-use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -17,11 +17,11 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
-    map_with_state_before_if_needed(
+    map_with_index_and_state_before_if_needed(
         ctx.catalog_before,
         statements,
         sets_not_null,
-        |state, stmt| statement_findings(&rule, state, stmt, ctx),
+        |state, index, stmt| statement_findings(&rule, state, index, stmt, ctx),
     )
     .into_iter()
     .flatten()
@@ -60,13 +60,17 @@ fn sets_not_null(node: &IrNode) -> bool {
 fn statement_findings(
     rule: &impl Rule,
     state: &Catalog,
+    statement_index: usize,
     stmt: &Located<IrNode>,
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let IrNode::AlterTable(at) = &stmt.node else {
         return Vec::new();
     };
-    if !ctx.is_existing_table(at.name.relation()) {
+    if !ctx
+        .table_before_unit(statement_index, at.name.relation())
+        .is_existing()
+    {
         return Vec::new();
     }
     let table = state.get_table(at.name.relation());

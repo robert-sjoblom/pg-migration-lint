@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::catalog::Catalog;
-use crate::catalog::replay::map_with_state_before_if_needed;
+use crate::catalog::replay::map_with_index_and_state_before_if_needed;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -20,13 +20,17 @@ pub(super) fn check(
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
     let mut added_in_unit = ColumnsAddedInUnit::default();
-    map_with_state_before_if_needed(
+    map_with_index_and_state_before_if_needed(
         ctx.catalog_before,
         statements,
         |node| matches!(node, IrNode::RenameColumn { .. }),
-        |state_before, stmt| match &stmt.node {
+        |state_before, index, stmt| match &stmt.node {
             IrNode::AlterTable(alter_table) => {
-                added_in_unit.record(state_before, alter_table);
+                if let Some(table_name_before_unit) =
+                    ctx.name_before_unit(index, alter_table.name.relation())
+                {
+                    added_in_unit.record(state_before, alter_table, table_name_before_unit);
+                }
                 None
             }
             IrNode::RenameColumn {
@@ -34,9 +38,14 @@ pub(super) fn check(
                 old_name,
                 new_name,
             } => {
-                let renames_added_column =
-                    added_in_unit.follow_rename(table.relation(), old_name, new_name);
-                if renames_added_column || !ctx.is_existing_table(table.relation()) {
+                let renames_added_column = ctx
+                    .name_before_unit(index, table.relation())
+                    .is_some_and(|table_name_before_unit| {
+                        added_in_unit.follow_rename(table_name_before_unit, old_name, new_name)
+                    });
+                if renames_added_column
+                    || !ctx.table_before_unit(index, table.relation()).is_existing()
+                {
                     return None;
                 }
                 let finding = rule.make_finding(
@@ -58,43 +67,54 @@ pub(super) fn check(
     .collect()
 }
 
-/// The columns the unit's statements so far have added and not dropped, under
-/// the names its renames have given them. No deployed code reads such a
-/// column, so renaming it breaks nothing.
+// No deployed code reads a column the unit added, so renaming it breaks
+// nothing.
 #[derive(Default)]
 struct ColumnsAddedInUnit {
-    columns: HashSet<(RelationName, String)>,
+    by_table_name_before_unit: HashSet<(RelationName, String)>,
 }
 
 impl ColumnsAddedInUnit {
-    /// `ADD COLUMN IF NOT EXISTS` of a column the table has adds nothing, so
-    /// only a column absent from `state_before` counts as added.
-    fn record(&mut self, state_before: &Catalog, alter_table: &AlterTable) {
-        let table = alter_table.name.relation();
+    // `ADD COLUMN IF NOT EXISTS` of a column the table has adds nothing, so
+    // only a column absent from `state_before` counts as added.
+    fn record(
+        &mut self,
+        state_before: &Catalog,
+        alter_table: &AlterTable,
+        table_name_before_unit: &RelationName,
+    ) {
         for action in &alter_table.actions {
             match action {
                 AlterTableAction::AddColumn(column) => {
                     let already_exists = state_before
-                        .get_table(table)
+                        .get_table(alter_table.name.relation())
                         .is_some_and(|state| state.get_column(&column.name).is_some());
                     if !already_exists {
-                        self.columns.insert((table.clone(), column.name.clone()));
+                        self.by_table_name_before_unit
+                            .insert((table_name_before_unit.clone(), column.name.clone()));
                     }
                 }
                 AlterTableAction::DropColumn { name } => {
-                    self.columns.remove(&(table.clone(), name.clone()));
+                    self.by_table_name_before_unit
+                        .remove(&(table_name_before_unit.clone(), name.clone()));
                 }
                 _ => {}
             }
         }
     }
 
-    /// Whether `old_name` is a column the unit added; if so it is tracked as
-    /// `new_name` from here on.
-    fn follow_rename(&mut self, table: &RelationName, old_name: &str, new_name: &str) -> bool {
-        let renames_added_column = self.columns.remove(&(table.clone(), old_name.to_string()));
+    fn follow_rename(
+        &mut self,
+        table_name_before_unit: &RelationName,
+        old_name: &str,
+        new_name: &str,
+    ) -> bool {
+        let renames_added_column = self
+            .by_table_name_before_unit
+            .remove(&(table_name_before_unit.clone(), old_name.to_string()));
         if renames_added_column {
-            self.columns.insert((table.clone(), new_name.to_string()));
+            self.by_table_name_before_unit
+                .insert((table_name_before_unit.clone(), new_name.to_string()));
         }
         renames_added_column
     }
