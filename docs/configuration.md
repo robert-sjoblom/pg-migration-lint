@@ -180,6 +180,8 @@ enabled = ["PGM108"]
 
 Some rules are off until you list them under `enabled`. [Opt-in rules](rules#opt-in-rules) lists them, and so does `pg-migration-lint --list-rules disabled`.
 
+With [PGM902](rules#pgm902) disabled, a changed file with statements that fail to parse gets one warning on stderr and no finding. The warning names the first of them and counts the rest.
+
 Rule ids are read in any letter case. An id that isn't a rule is an error (exit 2). So is the same id in both lists.
 
 The id of a [removed rule](rules#removed-rules) is ignored. Each list that names it gets a warning on stderr.

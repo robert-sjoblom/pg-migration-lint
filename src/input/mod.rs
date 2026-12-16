@@ -183,10 +183,45 @@ impl<N> MigrationUnit<N> {
     /// statement parsed. `displayed_file` is the unit's source file as the
     /// reports write it.
     ///
-    /// A changed unit gets a PGM902 finding per such statement instead. A
-    /// unit of the history gets no finding, so that a file merged long ago
-    /// does not fail every later run.
+    /// A changed unit gets a PGM902 finding per such statement instead, or
+    /// [`Self::parse_failure_warning_of_a_changed_unit`] when PGM902 is
+    /// disabled. A unit of the history gets no finding, so that a file
+    /// merged long ago does not fail every later run.
     pub fn parse_failure_warning(&self, displayed_file: &Path) -> Option<String> {
+        self.parse_failure_warning_saying(
+            displayed_file,
+            "It is not replayed, so later migrations are linted as if it changed nothing.",
+            "None of it is replayed, so later migrations are linted as if it changed nothing.",
+            "",
+        )
+    }
+
+    /// The stderr warning for a changed unit that holds a statement that
+    /// fails to parse while PGM902 is disabled, or `None` when every
+    /// statement parsed. `displayed_file` is the unit's source file as the
+    /// reports write it.
+    ///
+    /// It says what the PGM902 finding would have said: the statement is
+    /// not linted either, and the statements after it in the unit are
+    /// linted without it too.
+    pub fn parse_failure_warning_of_a_changed_unit(&self, displayed_file: &Path) -> Option<String> {
+        self.parse_failure_warning_saying(
+            displayed_file,
+            "It is not linted and not replayed, so the statements and migrations after it are \
+             linted as if it changed nothing.",
+            "None of it is linted or replayed, so later migrations are linted as if it changed \
+             nothing.",
+            " PGM902 is disabled, so this is not a finding.",
+        )
+    }
+
+    fn parse_failure_warning_saying(
+        &self,
+        displayed_file: &Path,
+        effect_of_a_statement: &str,
+        effect_of_an_unsplit_source: &str,
+        ending: &str,
+    ) -> Option<String> {
         let mut failures = self.statements.iter().filter_map(|stmt| match &stmt.node {
             IrNode::Unparseable {
                 parse_error: Some(failure),
@@ -197,11 +232,10 @@ impl<N> MigrationUnit<N> {
         let (line, failure) = failures.next()?;
         let file = displayed_file.display();
         let error = &failure.error;
-        const WHAT_FOLLOWS: &str = "so later migrations are linted as if it changed nothing.";
         Some(match failure.extent {
             ParseFailureExtent::UnsplitSource => format!(
                 "Warning: '{file}' line {line}: migration cannot be split into statements \
-                 ({error}). None of it is replayed, {WHAT_FOLLOWS}"
+                 ({error}). {effect_of_an_unsplit_source}{ending}"
             ),
             ParseFailureExtent::Statement => {
                 let others = match failures.count() {
@@ -210,8 +244,8 @@ impl<N> MigrationUnit<N> {
                     more => format!(" {more} more statements of it fail to parse."),
                 };
                 format!(
-                    "Warning: '{file}' line {line}: statement fails to parse ({error}). It is \
-                     not replayed, {WHAT_FOLLOWS}{others}"
+                    "Warning: '{file}' line {line}: statement fails to parse ({error}). \
+                     {effect_of_a_statement}{others}{ending}"
                 )
             }
         })

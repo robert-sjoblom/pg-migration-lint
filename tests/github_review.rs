@@ -1033,6 +1033,44 @@ async fn the_config_flag_names_the_config_file_the_run_lints_with() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_statement_that_fails_to_parse_with_pgm902_disabled_is_warned_about_on_stderr_and_gets_no_comment()
+ {
+    const INDEX_WITH_A_TYPO: &str =
+        "CREATE INDEKS idx_orders_customer_id ON orders (customer_id);\n";
+    let checkout = Checkout::whose_pull_request_adds(INDEX_WITH_A_TYPO);
+    checkout.write(
+        "pg-migration-lint.toml",
+        "[migrations]\npaths = [\"db/migrations\"]\n\n[output]\ndir = \"reports\"\n\n\
+         [rules]\ndisabled = [\"PGM902\"]\n",
+    );
+    let api =
+        GithubApi::of_a_pull_request_with_files(vec![added_file(INDEX_ORDERS, INDEX_WITH_A_TYPO)])
+            .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    run.assert_exit_code(0);
+    assert_eq!(run.writes(), Vec::<String>::new());
+    assert_eq!(run.github_output, "exit-code=0\nfindings-count=0\n");
+    assert_eq!(checkout.sarif_results(), Vec::<String>::new());
+    let warnings: Vec<&str> = run
+        .stderr
+        .lines()
+        .filter(|line| line.contains("fails to parse"))
+        .collect();
+    assert_eq!(
+        warnings,
+        [format!(
+            "Warning: '{INDEX_ORDERS}' line 1: statement fails to parse (syntax error at or \
+             near \"INDEKS\"). It is not linted and not replayed, so the statements and \
+             migrations after it are linted as if it changed nothing. PGM902 is disabled, so \
+             this is not a finding."
+        )]
+    );
+    assert_eq!(run.stdout, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_comment_scope_flag_names_the_scope_in_the_marker_of_each_comment_and_the_summary_title()
  {
     let checkout = Checkout::with_an_index_created_without_concurrently();
