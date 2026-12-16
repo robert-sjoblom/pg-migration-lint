@@ -5,7 +5,7 @@ title: GitHub Actions Integration
 {% raw %}
 # GitHub Actions Integration
 
-pg-migration-lint ships as a GitHub Action, `robert-sjoblom/pg-migration-lint@v2`. It lints the migration files a pull request changes and posts the findings as inline review comments. The same run writes a SARIF report. You can upload that to GitHub Code Scanning if you want.
+pg-migration-lint ships as a GitHub Action, `robert-sjoblom/pg-migration-lint@v3`. It lints the migration files a pull request changes and posts the findings as inline review comments. The same run writes a SARIF report. You can upload that to GitHub Code Scanning if you want.
 
 ## The GitHub Action
 
@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint changed migrations
-        uses: robert-sjoblom/pg-migration-lint@v2
+        uses: robert-sjoblom/pg-migration-lint@v3
         with:
           fail-on: major
 ```
@@ -56,9 +56,9 @@ jobs:
 
 - **`fail-on: major`.** The step fails when a finding has Major severity or higher. That blocks the pull request when branch protection requires the check. Without the input the threshold is `critical`.
 
-`@v2` follows the newest 2.x release. You get fixes and new rules without editing the workflow, so a pull request can get new findings with no change on your side. To upgrade on your own schedule, pin a release tag, like `@v2.17.0`. The commit SHA of a 2.x release doesn't pin the binary, so set the `version` input with it. [Which release each ref installs](#which-release-each-ref-installs) has every case. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists the releases.
+`@v3` follows the newest 3.x release. You get fixes and new rules without editing the workflow, so a pull request can get new findings with no change on your side. To upgrade on your own schedule, pin a release tag, like `@v3.0.0`, or its commit SHA. [Which release each ref installs](#which-release-each-ref-installs) has every case. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists the releases.
 
-The `v2` tag itself can lag behind a release for a while, when the release workflow can't move it and the tag has to be moved by hand. The binary still comes from the newest 2.x release.
+The `v3` tag itself can lag behind a release for a while, when the release workflow can't move it and the tag has to be moved by hand. The binary still comes from the newest 3.x release.
 
 ### Which release each ref installs
 
@@ -66,8 +66,8 @@ The ref after `@` chooses the release whose binary the action installs.
 
 | Ref | Release installed |
 |---|---|
-| `@v2` (a major version) | The newest published release of that major that has the binary and its `.sha256`, and with `bridge: true` the JAR and its `.sha256` too. For some minutes after a release that's the release before it. The first release of a major has none before it, so until its files are uploaded the step fails. The only ref that follows new releases. |
-| `@v2.17.0` (an exact tag) | Exactly that release. |
+| `@v3` (a major version) | The newest published release of that major that has the binary and its `.sha256`, and with `bridge: true` the JAR and its `.sha256` too. For some minutes after a release that's the release before it. The first release of a major has none before it, so until its files are uploaded the step fails. The only ref that follows new releases. |
+| `@v3.0.0` (an exact tag) | Exactly that release. |
 | a commit SHA | Exactly the release that `[package]` `version` in the `Cargo.toml` at that commit names. For the commit of a release tag it is the tag's own release. |
 | a branch, such as `@main` | The release its `Cargo.toml` names, which is the last release made from the branch. It is not a build of the branch. |
 
@@ -126,7 +126,7 @@ Of the build's inputs only the Maven container image the JAR is built in is pinn
 | `config-path` | _(none)_ | Path to a `pg-migration-lint.toml` config file, passed through as `--config`. A path that doesn't exist fails the run (exit 2). Without the input the linter reads `pg-migration-lint.toml` in the working directory, and uses the built-in defaults when that file isn't there. |
 | `fail-on` | _(tool default: `critical`)_ | Severity threshold passed through as `--fail-on`: `critical`, `major`, `minor`, `info`, `none`. |
 | `comment-scope` | _(where the run lints)_ | Names the comments this run owns on the pull request, passed through as `--comment-scope`. A run edits and deletes only the comments of its own scope. Without it the scope is the `config-path` file when one is given and the `working-directory` otherwise, relative to the repository root. Set it when two jobs on one pull request have the same `working-directory` and `config-path`. See [Several jobs on one pull request](#several-jobs-on-one-pull-request). Exists from v3.0.0 on. An older binary rejects the flag, so leave the input unset with one. |
-| `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v2.16.2` or `2.16.2`. The action installs exactly that release. It fails when the release doesn't exist, or has no binary or no checksum for it. Any other value, such as `v2` or `latest`, is an error. So is any release older than v2.16.0. Without the input the ref the action is pinned to chooses the release. Then `@v2` follows the newest v2.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on. Older action code ignores it. |
+| `version` | _(chosen by the action ref)_ | Release whose binary the action runs, written `v3.0.0` or `3.0.0`. The action installs exactly that release. It fails when the release doesn't exist, or has no binary or no checksum for it. Any other value, such as `v3` or `latest`, is an error. So is any release older than v2.16.0. Without the input the ref the action is pinned to chooses the release. Then `@v3` follows the newest v3.x.y release, an exact tag and a commit SHA install exactly their own release, and a branch installs the release its `Cargo.toml` names. Exists from v2.17.0 on. Older action code ignores it. |
 | `bridge` | `false` | `true` also installs the Liquibase bridge JAR of the same release as the binary. The JAR is verified like the binary. The check is against the checksums committed with the action when they are for that release, and against the release's `liquibase-bridge.jar.sha256` otherwise. `true` also sets `PG_MIGRATION_LINT_BRIDGE_JAR` to the JAR's path for the rest of the job, so the linter finds it without a `bridge_jar_path` in the config file. A JAR that can't be verified fails the step and nothing is installed. So does a release older than v3.0.0. `false` downloads no JAR, and so does an empty value. Any other value is an error. Exists from v3.0.0 on. Older action code ignores it. See [Liquibase](#liquibase-changelogs). |
 
 ### Outputs
@@ -235,7 +235,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: robert-sjoblom/pg-migration-lint@v2
+      - uses: robert-sjoblom/pg-migration-lint@v3
         with:
           working-directory: services/${{ matrix.service }}
 ```
@@ -270,7 +270,7 @@ It doesn't depend on the job's name, the run or the runner. In a checkout with `
 Two jobs that have the same `working-directory` and `config-path` have the same scope and would remove each other's comments. That happens with a matrix whose legs differ in something else only, since GitHub gives the legs of a matrix one job id and the action doesn't look at it. Give each leg a scope of its own:
 
 ```yaml
-      - uses: robert-sjoblom/pg-migration-lint@v2
+      - uses: robert-sjoblom/pg-migration-lint@v3
         with:
           comment-scope: ${{ matrix.name }}
 ```
@@ -369,7 +369,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint changed migrations
-        uses: robert-sjoblom/pg-migration-lint@v2
+        uses: robert-sjoblom/pg-migration-lint@v3
         with:
           fail-on: major
 

@@ -49,7 +49,7 @@ The bridge is a Java program that embeds Liquibase. It parses changelogs and has
 - **A file inside the project is readable whatever it holds**, and words from it can show up in findings and errors. Keep credentials out of the checkout. A changelog can also tell whether a path outside the project exists.
 - **`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`** reach the JVM, and the JVM prints their content. Keep secrets out of them. The other variables that are always passed are for paths, the locale and the time zone.
 - **A self-hosted runner.** A pull request can run code in the job (see [What decides what runs](#what-decides-what-runs)). On a self-hosted runner that code has the machine, what earlier jobs left on it, and its network. Lint pull requests from forks on GitHub-hosted or ephemeral runners only.
-- **Releases before v3.0.0** have none of the limits on this page, with or without the bridge. The `@v2` in examples elsewhere in these docs installs such a release.
+- **Releases before v3.0.0** have none of the limits on this page, with or without the bridge.
 - **Windows** is not tested.
 
 ## What decides what runs
