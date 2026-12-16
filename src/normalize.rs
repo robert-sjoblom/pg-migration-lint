@@ -316,10 +316,18 @@ impl<'a> SessionNames<'a> {
                 parent_index_name: self.index(parent_index_name),
                 child_index_name: self.index(child_index_name),
             },
-            IrNode::RenameTable { name, new_name } => {
+            IrNode::RenameTable {
+                name,
+                new_name,
+                if_exists,
+            } => {
                 let name = self.table(name);
                 self.rename_temporary_table(&name, &new_name);
-                IrNode::RenameTable { name, new_name }
+                IrNode::RenameTable {
+                    name,
+                    new_name,
+                    if_exists,
+                }
             }
             IrNode::RenameColumn {
                 table,
@@ -347,9 +355,11 @@ impl<'a> SessionNames<'a> {
             IrNode::CreateTableAs {
                 name,
                 if_not_exists,
+                temporary,
             } => IrNode::CreateTableAs {
                 name: name.resolve(self.default_schema),
                 if_not_exists,
+                temporary,
             },
             IrNode::CreateOtherRelation { name } => IrNode::CreateOtherRelation {
                 name: name.resolve(self.default_schema),
@@ -1264,9 +1274,10 @@ mod tests {
 
     #[test]
     fn rename_table_name_is_resolved_and_new_name_stays_bare() {
-        let IrNode::RenameTable { name, new_name } = resolved(IrNode::RenameTable {
+        let IrNode::RenameTable { name, new_name, .. } = resolved(IrNode::RenameTable {
             name: QualifiedName::unqualified("orders"),
             new_name: "orders_v2".to_string(),
+            if_exists: false,
         }) else {
             panic!("expected RenameTable");
         };

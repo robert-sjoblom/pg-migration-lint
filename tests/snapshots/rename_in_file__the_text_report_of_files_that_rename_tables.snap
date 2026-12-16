@@ -29,9 +29,6 @@ MINOR PGM201 migrations/000006_swap_payments_by_renames.up.sql:26
 MAJOR PGM502 migrations/000006_swap_payments_by_renames.up.sql:3
   Table 'payments_new' has no primary key.
 
-MAJOR PGM504 migrations/000006_swap_payments_by_renames.up.sql:14
-  Renaming existing table 'payments' to 'payments_old' will break all queries, views, and functions referencing the old name.
-
 CRITICAL PGM013 migrations/000007_rename_events_to_audit_events.up.sql:9
   SET NOT NULL on column 'actor' of existing table 'audit_events' requires an ACCESS EXCLUSIVE lock and full table scan. Use a CHECK constraint with NOT VALID, validate it, then set NOT NULL.
 

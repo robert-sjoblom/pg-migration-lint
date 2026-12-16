@@ -278,7 +278,7 @@ fn alter_table_on_a_relation_the_history_creates_that_is_not_a_table_is_not_repo
 }
 
 #[test]
-fn renaming_an_unseen_table_away_before_a_new_table_takes_its_name_is_reported() {
+fn swapping_an_unseen_table_for_a_new_one_by_two_renames_reports_only_the_drop_of_the_old_table() {
     let findings = findings(
         &EXISTING_TABLE_RULES,
         &[],
@@ -290,29 +290,19 @@ fn renaming_an_unseen_table_away_before_a_new_table_takes_its_name_is_reported()
 
     assert_eq!(
         located_messages(&findings),
-        [
-            (
-                RuleId::Pgm201,
-                4,
-                "DROP TABLE 'orders_old' removes an existing table. \
-                 This is irreversible and all data will be lost. \
-                 The linter has not seen 'orders_old' created in the migration history: \
-                 it assumes the table exists and knows nothing else about it."
-            ),
-            (
-                RuleId::Pgm504,
-                2,
-                "Renaming existing table 'orders' to 'orders_old' will break all \
-                 queries, views, and functions referencing the old name. \
-                 The linter has not seen 'orders' created in the migration history: \
-                 it assumes the table exists and knows nothing else about it."
-            ),
-        ]
+        [(
+            RuleId::Pgm201,
+            4,
+            "DROP TABLE 'orders_old' removes an existing table. \
+             This is irreversible and all data will be lost. \
+             The linter has not seen 'orders_old' created in the migration history: \
+             it assumes the table exists and knows nothing else about it."
+        )]
     );
 }
 
 #[test]
-fn renaming_a_table_in_the_history_away_before_a_new_table_takes_its_name_is_reported() {
+fn swapping_a_table_in_the_history_for_a_new_one_by_two_renames_is_not_reported() {
     let findings = findings(
         &EXISTING_TABLE_RULES,
         &["CREATE TABLE orders (id bigint PRIMARY KEY);"],
@@ -321,15 +311,7 @@ fn renaming_a_table_in_the_history_away_before_a_new_table_takes_its_name_is_rep
            ALTER TABLE orders_new RENAME TO orders;"],
     );
 
-    assert_eq!(
-        located_messages(&findings),
-        [(
-            RuleId::Pgm504,
-            2,
-            "Renaming existing table 'orders' to 'orders_old' will break all \
-             queries, views, and functions referencing the old name."
-        )]
-    );
+    assert!(findings.is_empty(), "{findings:?}");
 }
 
 #[test]
@@ -344,17 +326,7 @@ fn a_table_made_from_a_query_and_renamed_onto_an_unseen_tables_name_stays_new() 
            ALTER TABLE legacy ADD PRIMARY KEY (id);"],
     );
 
-    assert_eq!(
-        located_messages(&findings),
-        [(
-            RuleId::Pgm504,
-            2,
-            "Renaming existing table 'legacy' to 'legacy_old' will break all \
-             queries, views, and functions referencing the old name. \
-             The linter has not seen 'legacy' created in the migration history: \
-             it assumes the table exists and knows nothing else about it."
-        )]
-    );
+    assert!(findings.is_empty(), "{findings:?}");
 }
 
 #[rstest]

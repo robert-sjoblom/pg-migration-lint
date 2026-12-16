@@ -217,7 +217,7 @@ impl FkAfterUnit {
     fn followed_through(mut self, units: &[MigrationUnit]) -> Option<Self> {
         for stmt in units.iter().flat_map(|unit| &unit.statements) {
             match &stmt.node {
-                IrNode::RenameTable { name, new_name } if *name.relation() == self.table => {
+                IrNode::RenameTable { name, new_name, .. } if *name.relation() == self.table => {
                     self.table = self.table.in_same_schema(new_name.as_str());
                 }
                 IrNode::RenameConstraint {

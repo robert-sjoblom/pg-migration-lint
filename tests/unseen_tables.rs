@@ -174,7 +174,7 @@ fn findings_on_unseen_tables_and_on_tables_in_the_history_group_separately() {
 }
 
 #[test]
-fn a_swap_reports_the_rename_and_the_drop_of_the_unseen_table_and_nothing_on_its_replacement() {
+fn a_swap_by_two_renames_reports_no_rename_and_notes_the_drop_of_the_unseen_table() {
     let report = lint_fixture_as_text_and_sarif();
 
     let noted: Vec<(String, u64)> = sarif_location_messages(&report, "V005__swap_orders.sql")
@@ -183,14 +183,13 @@ fn a_swap_reports_the_rename_and_the_drop_of_the_unseen_table_and_nothing_on_its
         .filter(|(_, _, message)| message.contains(UNSEEN_TABLE_NOTE_START))
         .map(|(rule, line, _)| (rule, line))
         .collect();
-    assert_eq!(
-        noted,
-        [("PGM201".to_string(), 4), ("PGM504".to_string(), 2)]
+    assert_eq!(noted, [("PGM201".to_string(), 4)]);
+    assert!(
+        !rules_and_lines(&report, "V005__swap_orders.sql")
+            .iter()
+            .any(|(rule, _)| rule == "PGM504")
     );
-    assert_eq!(
-        rules_and_lines(&report, "V006__rebuild_legacy.sql"),
-        [("PGM504".to_string(), 2)]
-    );
+    assert_eq!(rules_and_lines(&report, "V006__rebuild_legacy.sql"), []);
 }
 
 #[test]

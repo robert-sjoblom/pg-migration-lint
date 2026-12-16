@@ -1075,6 +1075,7 @@ fn test_apply_rename_table() {
     let unit = make_unit(vec![IrNode::RenameTable {
         name: QualifiedName::qualified("public", "orders"),
         new_name: "orders_archive".to_string(),
+        if_exists: false,
     }]);
 
     apply(&mut catalog, &unit);
@@ -2551,6 +2552,7 @@ fn test_rename_partitioned_parent() {
     let unit = make_unit(vec![IrNode::RenameTable {
         name: qname("parent"),
         new_name: "parent_v2".to_string(),
+        if_exists: false,
     }]);
     apply(&mut catalog, &unit);
 
@@ -2591,6 +2593,7 @@ fn test_rename_partition_child() {
     let unit = make_unit(vec![IrNode::RenameTable {
         name: qname("child"),
         new_name: "child_v2".to_string(),
+        if_exists: false,
     }]);
     apply(&mut catalog, &unit);
 
@@ -3865,4 +3868,75 @@ fn map_with_state_before_gives_several_statements_a_copy_of_the_catalog() {
     assert_eq!(visited.len(), 2);
     assert!(!visited.contains(&std::ptr::from_ref(&catalog)));
     assert!(catalog.table("orders").get_column("note").is_none());
+}
+
+#[rstest]
+#[case::made_by_create_table_as(&["CREATE TABLE staging AS SELECT 1 AS id;"], "staging", true)]
+#[case::made_by_create_materialized_view(
+    &["CREATE MATERIALIZED VIEW staging AS SELECT 1 AS id;"],
+    "staging",
+    true
+)]
+#[case::under_the_name_a_rename_gave_it(
+    &["CREATE TABLE staging AS SELECT 1 AS id; ALTER TABLE staging RENAME TO staged;"],
+    "staged",
+    true
+)]
+#[case::under_the_name_a_rename_took_from_it(
+    &["CREATE TABLE staging AS SELECT 1 AS id; ALTER TABLE staging RENAME TO staged;"],
+    "staging",
+    false
+)]
+#[case::after_a_rename_onto_a_taken_name(
+    &["CREATE TABLE taken (id bigint);
+       CREATE TABLE staging AS SELECT 1 AS id;
+       ALTER TABLE staging RENAME TO taken;"],
+    "staging",
+    true
+)]
+#[case::dropped(
+    &["CREATE TABLE staging AS SELECT 1 AS id;", "DROP TABLE staging;"],
+    "staging",
+    false
+)]
+#[case::dropped_with_its_schema(
+    &["CREATE SCHEMA audit; CREATE TABLE audit.staging AS SELECT 1 AS id;", "DROP SCHEMA audit CASCADE;"],
+    "audit.staging",
+    false
+)]
+#[case::dropped_and_created_as_a_table(
+    &["CREATE TABLE staging AS SELECT 1 AS id; DROP TABLE staging; CREATE TABLE staging (id bigint);"],
+    "staging",
+    false
+)]
+#[case::a_view_under_the_name_of_a_dropped_materialized_view(
+    &["CREATE MATERIALIZED VIEW staging AS SELECT 1 AS id;
+       DROP MATERIALIZED VIEW staging;
+       CREATE VIEW staging AS SELECT 1 AS id;"],
+    "staging",
+    false
+)]
+#[case::a_view(&["CREATE VIEW staging AS SELECT 1 AS id;"], "staging", false)]
+#[case::a_table(&["CREATE TABLE staging (id bigint);"], "staging", false)]
+#[case::temporary(&["CREATE TEMPORARY TABLE staging AS SELECT 1 AS id;"], "staging", false)]
+#[case::selected_into_a_temporary_table(&["SELECT 1 AS id INTO TEMPORARY staging;"], "staging", false)]
+#[case::written_into_pg_temp(&["CREATE TABLE pg_temp.staging AS SELECT 1 AS id;"], "pg_temp.staging", false)]
+#[case::a_table_under_the_name_of_a_dropped_materialized_view(
+    &["CREATE MATERIALIZED VIEW staging AS SELECT 1 AS id;
+       DROP MATERIALIZED VIEW staging;
+       CREATE TABLE staging (id bigint);"],
+    "staging",
+    false
+)]
+fn a_relation_counts_as_made_from_a_query_until_replay_sees_it_dropped_or_renamed_away(
+    #[case] migrations: &[&str],
+    #[case] name: &str,
+    #[case] made_from_a_query: bool,
+) {
+    let catalog = replay_sql(migrations);
+
+    assert_eq!(
+        catalog.is_made_from_a_query(&crate::catalog::builder::test_relation(name)),
+        made_from_a_query
+    );
 }

@@ -140,7 +140,7 @@ impl TablesCreatedByUnit {
                     self.0.insert(table.clone());
                 }
             }
-            IrNode::RenameTable { name, new_name } => {
+            IrNode::RenameTable { name, new_name, .. } => {
                 let old = name.relation();
                 if !state_before.has_table(old)
                     || state_before.table_rename_clash(old, new_name).is_some()

@@ -1208,13 +1208,34 @@ fn test_parse_add_check_without_not_valid() {
     }
 }
 
+#[rstest]
+#[case::plain("ALTER TABLE orders RENAME TO orders_v2;", false)]
+#[case::if_exists("ALTER TABLE IF EXISTS orders RENAME TO orders_v2;", true)]
+fn rename_table_carries_whether_it_is_written_with_if_exists(
+    #[case] sql: &str,
+    #[case] written_with_if_exists: bool,
+) {
+    let nodes = parse_sql(sql);
+
+    let [
+        Located {
+            node: IrNode::RenameTable { if_exists, .. },
+            ..
+        },
+    ] = nodes.as_slice()
+    else {
+        panic!("expected one RenameTable, got {nodes:?}");
+    };
+    assert_eq!(*if_exists, written_with_if_exists);
+}
+
 #[test]
 fn test_parse_rename_table() {
     let sql = "ALTER TABLE orders RENAME TO orders_v2;";
     let nodes = parse_sql(sql);
     assert_eq!(nodes.len(), 1);
     match &nodes[0].node {
-        IrNode::RenameTable { name, new_name } => {
+        IrNode::RenameTable { name, new_name, .. } => {
             assert_eq!(name.name, "orders");
             assert_eq!(new_name, "orders_v2");
         }
@@ -1681,6 +1702,31 @@ fn a_statement_that_creates_a_relation_from_a_query_names_the_relation(
         None => QualifiedName::unqualified(name),
     };
     assert_eq!(created, [&expected]);
+}
+
+#[rstest]
+#[case::create_table_as("CREATE TABLE staging AS SELECT 1 AS id;", false)]
+#[case::create_unlogged_table_as("CREATE UNLOGGED TABLE staging AS SELECT 1 AS id;", false)]
+#[case::create_materialized_view("CREATE MATERIALIZED VIEW staging AS SELECT 1 AS id;", false)]
+#[case::select_into("SELECT 1 AS id INTO staging;", false)]
+#[case::create_temporary_table_as("CREATE TEMPORARY TABLE staging AS SELECT 1 AS id;", true)]
+#[case::create_temp_table_as("CREATE TEMP TABLE staging AS SELECT 1 AS id;", true)]
+#[case::select_into_temporary("SELECT 1 AS id INTO TEMPORARY staging;", true)]
+#[case::select_into_temp("SELECT 1 AS id INTO TEMP staging;", true)]
+fn a_statement_that_creates_a_relation_from_a_query_carries_whether_it_is_temporary(
+    #[case] sql: &str,
+    #[case] expected: bool,
+) {
+    let nodes = parse_sql(sql);
+
+    let flags: Vec<bool> = nodes
+        .iter()
+        .map(|located| match &located.node {
+            IrNode::CreateTableAs { temporary, .. } => *temporary,
+            other => panic!("Expected CreateTableAs for: {sql}, got: {other:?}"),
+        })
+        .collect();
+    assert_eq!(flags, [expected]);
 }
 
 #[rstest]

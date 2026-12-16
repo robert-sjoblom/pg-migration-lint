@@ -20,9 +20,3 @@ MINOR PGM201 migrations/V005__swap_orders.sql:4
 
 MAJOR PGM502 migrations/V005__swap_orders.sql:1
   Table 'orders_new' has no primary key.
-
-MAJOR PGM504 migrations/V005__swap_orders.sql:2
-  Renaming existing table 'orders' to 'orders_old' will break all queries, views, and functions referencing the old name. The linter has not seen 'orders' created in the migration history: it assumes the table exists and knows nothing else about it.
-
-MAJOR PGM504 migrations/V006__rebuild_legacy.sql:2
-  Renaming existing table 'legacy' to 'legacy_old' will break all queries, views, and functions referencing the old name. The linter has not seen 'legacy' created in the migration history: it assumes the table exists and knows nothing else about it.

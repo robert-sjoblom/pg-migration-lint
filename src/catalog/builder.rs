@@ -132,13 +132,13 @@ pub(crate) trait CatalogAssertions {
     /// Panics if the reverse lookup maps `index` to any table.
     fn assert_index_unregistered(&self, index: &str);
     /// Panics showing both catalogs unless this one holds the same tables,
-    /// in the same state, the same index registrations and the same names
-    /// seen without state as `expected`.
+    /// in the same state, the same index registrations, the same names seen
+    /// without state and the same names made from a query as `expected`.
     fn assert_same_state_as(&self, expected: &Catalog);
 }
 
-/// The catalog's tables, index registrations and names seen without state,
-/// sorted, for comparing two catalogs whatever their hash map order.
+/// The catalog's tables, index registrations, names seen without state and
+/// names made from a query, sorted, for comparing two catalogs whatever their hash map order.
 #[cfg(test)]
 fn sorted_state_description(catalog: &Catalog) -> String {
     let mut tables: Vec<&TableState> = catalog.tables().collect();
@@ -148,9 +148,12 @@ fn sorted_state_description(catalog: &Catalog) -> String {
     registrations.sort();
     let mut seen_without_state: Vec<&RelationName> = catalog.names_seen_without_state().collect();
     seen_without_state.sort();
+    let mut made_from_a_query: Vec<&RelationName> = catalog.names_made_from_a_query().collect();
+    made_from_a_query.sort();
     format!(
         "tables: {tables:#?}\nindex registrations: {registrations:#?}\n\
-         seen without state: {seen_without_state:#?}"
+         seen without state: {seen_without_state:#?}\n\
+         made from a query: {made_from_a_query:#?}"
     )
 }
 
@@ -1155,6 +1158,17 @@ mod tests {
         let expected = catalog_with_public_items_and_audit_orders();
         let mut actual = expected.clone();
         actual.record_relation_without_state(&rel("order_names"));
+
+        actual.assert_same_state_as(&expected);
+    }
+
+    #[test]
+    #[should_panic(expected = "catalog state differs")]
+    fn test_assert_same_state_as_panics_when_only_the_names_made_from_a_query_differ() {
+        let mut expected = catalog_with_public_items_and_audit_orders();
+        expected.record_relation_without_state(&rel("order_names"));
+        let mut actual = expected.clone();
+        actual.record_relation_made_from_a_query(&rel("order_names"));
 
         actual.assert_same_state_as(&expected);
     }

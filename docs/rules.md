@@ -1610,7 +1610,29 @@ ALTER TABLE orders RENAME TO orders_v2;
 CREATE VIEW orders AS SELECT * FROM orders_v2;
 ```
 
-Does not fire when a later statement of the same migration unit creates a replacement table with the old name (safe swap pattern).
+**Still reported** (a table swap, an earlier migration built `orders_new`): the rename of `orders` isn't reported, because the next statement gives the name `orders` to a table again. The rename of `orders_new` is reported. It's an existing table, and the linter can't know that nothing reads it yet. Suppress the finding once you know:
+```sql
+ALTER TABLE orders RENAME TO orders_old;
+-- pgm-lint:suppress PGM504
+ALTER TABLE orders_new RENAME TO orders;
+```
+
+A rename isn't reported when a later statement in the same file (the same changeset with Liquibase) gives the old name to a table again. That statement is a `CREATE TABLE`, a `CREATE TABLE ... AS`, a `CREATE MATERIALIZED VIEW` or a rename of another table to the old name. Whatever reads `orders` still finds a table.
+
+The old name has to keep its table to the end of the file. If a later statement drops that table or renames it away, the first rename is reported. When the table that took the name is an existing table and gets renamed away again, that last rename is the one reported.
+
+A rename of a table that the same pull request created isn't reported, whether this file or another changed file created it. So a swap is silent when the pull request creates `orders_new`.
+
+Some later renames don't count:
+
+- `ALTER TABLE IF EXISTS orders_new RENAME TO orders` counts only when the migrations create `orders_new` with `CREATE TABLE`. PG skips an `IF EXISTS` rename when the table is missing. The linter can't rule that out for a table it has never seen created, or for one made by `CREATE TABLE ... AS`.
+- A rename of a view, a sequence or an index that the migrations create doesn't count.
+- A temporary table doesn't count, whether it's created under the old name or renamed to it.
+- In a file with a `ROLLBACK` a later rename doesn't count.
+
+A table the linter has never seen created is taken for an ordinary table, so a view, a sequence or a partition that no migration creates counts as one. `ALTER TABLE that_view RENAME TO orders` then counts as giving `orders` a table.
+
+The linter doesn't check that the replacement has the columns the old table had. It doesn't check that the two statements run in one transaction either. It doesn't follow `ROLLBACK TO SAVEPOINT`. If one undoes the rename that gave the old name back, the first rename still isn't reported.
 
 ---
 
