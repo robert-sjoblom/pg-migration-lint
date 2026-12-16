@@ -157,9 +157,11 @@ OPTIONS:
   --explain-config [section]       Print configuration reference and exit.
                                    Omit section to print all; valid sections:
                                    migrations, liquibase, output, cli, rules
-  --list-rules [filter]            List rules with severity and enabled-by-
-                                   default status, and exit. Omit filter to
-                                   list all; valid filters: enabled, disabled
+  --list-rules [filter]            List rules with severity and whether each
+                                   is enabled, and exit. With --config: enabled
+                                   under that file. Without it: the defaults,
+                                   and ./pg-migration-lint.toml is not read.
+                                   Filters: enabled, disabled (omit for all)
   --validate-config                Load the configuration, check the migration
                                    paths and the Liquibase bridge JAR, and exit
   -V, --version                    Print version and exit
