@@ -1,0 +1,34 @@
+name: Security audit
+description: >-
+  Runs cargo audit on the Cargo.lock of the checkout and fails on an advisory
+  against a crate in it. Needs a checkout of the repository in the workspace
+  and takes no input, so every job that uses it runs the same audit.
+
+# The jobs that use it: audit of ci.yml and of prepare-release.yml.
+# scripts/tests/test-release-scripts.sh fails when one of them stops using
+# it or a workflow file gets a copy of these steps.
+runs:
+  using: composite
+  steps:
+    # A commit of the master branch: the action's README says a pinned SHA
+    # must be in master's history, as the commits of its stable branch are
+    # garbage-collected. master has no default toolchain, so toolchain is
+    # set here.
+    - name: Install Rust stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
+
+    # Keeps the built cargo-audit between runs. The key has the id of the
+    # job, so the jobs that use this action are all named audit and a
+    # release reads what a run of CI on main saved.
+    - name: Cache Cargo
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+    - name: Install cargo-audit
+      shell: bash
+      run: cargo install cargo-audit --locked
+
+    - name: Run audit
+      shell: bash
+      run: cargo audit

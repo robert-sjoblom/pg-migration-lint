@@ -9,7 +9,7 @@ which a maintainer starts by hand before merging the release pull request.
 In short:
 
 1. Check the release pull request.
-2. Start "Prepare release".
+2. Start "Prepare release". It also looks for advisories and stops on one.
 3. Wait for the green `release-checksums` status on the checksum commit.
 4. Read "Files changed" of that commit, then merge at once, merging nothing
    else in between.
@@ -137,6 +137,10 @@ workflows or scripts reviewed and merged into `main`.
    starts, packs the archive,
    and keeps the files for 90 days as a workflow artifact of that run, named
    `release-files-vX.Y.Z-<hash of release-checksums.txt>`.
+
+   While it builds, three jobs look for advisories. See
+   [The advisory checks](#the-advisory-checks). The files are kept only
+   when all three pass.
 3. It commits `release-checksums.txt` onto the pull request's branch
    (`chore(release): record the checksums of the vX.Y.Z release files`). The
    file names the version, the source id of the tree the files were built
@@ -147,7 +151,8 @@ workflows or scripts reviewed and merged into `main`.
 
 Only one "Prepare release" run works at a time; a second one waits. When the
 pull request already holds checksums of files built from the same sources,
-the run builds nothing and sets the status to success.
+the run builds nothing. It sets the status to pending, runs the advisory
+checks and sets the status to success when they pass.
 
 The built files exist in one place only, as an artifact of the run that
 built them, and GitHub deletes every artifact of a run the moment "Re-run
@@ -184,6 +189,7 @@ other, and this is expected.
 |---|---|---|
 | success | "Checksums of the vX.Y.Z release files, built for main at ..." or "The committed checksums ... match main at ..." | This commit holds the checksums of files built from exactly the sources a merge gives. Ready to merge. |
 | pending | "Building the vX.Y.Z release files ..." | "Prepare release" is running. Wait. |
+| pending | "Checking vX.Y.Z for advisories ..." | "Prepare release" is running. The checksums are current and the advisory checks aren't done. Wait. |
 | pending | "The vX.Y.Z release files are not built ..." | Normal between releases, and after release-please rewrote its branch. Run "Prepare release" when you want to release. |
 | pending | "main moved since the release files were built ..." | A push to `main` changed what a merge gives. Run "Prepare release" again. |
 | pending | "The built vX.Y.Z release files can no longer be used ..." | The artifact expired or was deleted. Run "Prepare release" again. |
@@ -226,6 +232,81 @@ who sees `release-checksums.txt` in an ordinary pull request's diff rejects
 it. A wrong file on `main` cannot get wrong files published, because the
 publish job accepts only files of a "Prepare release" run as described under
 "What is still trusted"; it can make a release unpublishable.
+
+## The advisory checks
+
+"Prepare release" runs three checks on the commit of `main` it was started
+on. They're the CI jobs of the same names, and both workflows run the same
+steps from `.github/actions/`.
+
+| Job | Looks at | Accepted advisories are in |
+|---|---|---|
+| `Bridge advisories` | the libraries in the bridge JAR | `bridge/osv-scanner.toml` |
+| `Security audit` | the crates in `Cargo.lock`, with `cargo audit` | `.cargo/audit.toml`, which doesn't exist while nothing is accepted |
+| `Deny (licenses, advisories, duplicates)` | the crates in `Cargo.lock`, with `cargo deny` | `deny.toml` |
+
+The status is pending while they run. If one of them fails, the run doesn't
+keep the release files and commits nothing, and the status goes to failure.
+That's also true when the pull request came with current checksums and a
+green status from an earlier run. The two build jobs may still finish. What
+they upload is gone after a day, and nothing publishes from it.
+
+What you do next depends on why the job failed.
+
+| The job failed because | Do this |
+|---|---|
+| it found an advisory in a bridge library | [bridge/README.md](bridge/README.md#advisories) says how to fix or accept it. Do that on `main` with a pull request, then start "Prepare release" again. |
+| it found an advisory in a crate that has a fixed version | Raise the crate on `main` with a pull request, then start "Prepare release" again. |
+| it found an advisory in a crate and there's no version to move to | Check whether the linter runs the code it's about. If it doesn't, accept it as below, in a pull request to `main`. Then start "Prepare release" again. |
+| a download failed (Maven Central answers HTTP 429, crates.io or GitHub is down) | Start "Prepare release" again. Don't re-run the failed job. |
+
+`cargo audit` fails on a vulnerability. `cargo deny` fails on a
+vulnerability too, and on a crate RustSec lists as unmaintained or unsound.
+So an accepted vulnerability goes in both files below, and an accepted
+unmaintained or unsound crate only in `deny.toml`. Put the reason in a
+comment.
+
+```toml
+# deny.toml
+[advisories]
+ignore = ["RUSTSEC-0000-0000"]
+```
+
+```toml
+# .cargo/audit.toml
+[advisories]
+ignore = ["RUSTSEC-0000-0000"]
+```
+
+`cargo audit` reads `.cargo/audit.toml` from the directory it runs in, which
+is the root of the checkout in both workflows. Neither file has an expiry
+date, so take the entry out when a fixed version is there.
+
+A release run can only read caches saved by runs on `main`. CI on `main`
+saves them, so a release run normally downloads nothing from Maven Central.
+It has to download when the cache is gone. GitHub drops a cache nobody read
+for 7 days, and a job only saves its cache when it passes.
+
+The jobs get a token that can only read the repository, and no secret.
+
+The checks read `main`, and the files are built from `main` merged with the
+release pull request. The two differ in `CHANGELOG.md`,
+`release-checksums.txt` and the version of `pg-migration-lint` in the two
+Cargo files, and the workflow refuses anything else. So the dependencies
+checked are the ones built.
+
+The checks run when you start "Prepare release". Nothing looks again at
+merge time, and publishing never looks at advisories. An advisory that comes
+out in between is caught by the next CI run or the weekly one.
+
+A failure from these checks doesn't stick. "Release Please" sets the status
+from the checksums alone and runs no check. So after a run failed on an
+advisory with current checksums on the pull request, the status can go back
+to success without a scan. That happens when someone re-runs the latest
+"Release Please" run, or when pushes to `main` add up to no change in the
+tree. If a "Prepare release" run failed on an advisory, don't merge on a
+green status that came later from anything else. Start a new "Prepare
+release" run and read its result first.
 
 ## Moving the Maven image
 
@@ -357,8 +438,14 @@ listed in the `additionalPlugins` of the enforcer rule.
     branch on top of `main`.
   - A build error is fixed by a pull request to `main` like any other; then
     start "Prepare release" again.
-- **"Prepare release" was cancelled.** The status stays at "Building ...".
-  Start it again.
+  - `Bridge advisories`, `Security audit` or `Deny` failed: see
+    [The advisory checks](#the-advisory-checks).
+- **"Prepare release" was cancelled.** The status goes to failure, "Prepare
+  release did not finish". It stays as it was when the run was cancelled
+  before its first job had finished. It stays pending, "Building ..." or
+  "Checking ...", when the cancel also stopped the job that reports the
+  failure, or when it landed in the first job after that job had set the
+  pending status. Start it again in every case.
 - **A re-run of an earlier "Prepare release" run failed at once** with "This
   is attempt 2 of workflow run ...". It always does. If it was "Re-run all
   jobs", it has deleted the files that run had built. If the release pull
@@ -367,9 +454,11 @@ listed in the `additionalPlugins` of the enforcer rule.
   full re-run, the build time. After the merge, run the publish jobs: they
   publish if the files are still there, and otherwise see "When the release
   job fails".
-- **A run that waited in the queue failed at once** with "This run is for
-  main at ..., and main is now at ...". `main` moved while it waited. Start
-  the workflow anew.
+- **A run failed with "This run is for main at ..., and main is now at
+  ...".** `main` moved. At the start of a run it means the run waited in the
+  queue, and no status was set. At the end, in `Confirm the committed
+  checksums`, it means `main` moved while the advisory checks ran, and the
+  status is failure. Start the workflow anew.
 - **"Prepare release" was started on another branch.** It fails in its first
   job and builds nothing. Start it on `main`.
 - **The status is pending "main moved" though "Prepare release" succeeded.**
@@ -482,7 +571,8 @@ branch, and the merge brings it to `main`.
 
 The workflows cannot be run locally. `scripts/tests/test-release-scripts.sh`
 tests every script they run, against a stubbed `gh` and scratch git
-repositories, but not the workflow files themselves. After a change to
+repositories. Of the workflow files it only reads how the advisory jobs are
+wired. It doesn't run them. After a change to
 `.github/workflows/release-please.yml`,
 `.github/workflows/prepare-release.yml` or `scripts/release/`, rehearse in a
 scratch repository: a copy with Actions enabled and "Allow GitHub Actions to
@@ -510,10 +600,13 @@ create and approve pull requests" switched on.
    and that its head gets the pending status "release files are not built".
    Check that the run built nothing.
 2. Start "Prepare release" on `main`. Check the pending "Building" status,
-   then the checksum commit on the release branch and the success status on
-   it, naming the commit of `main`.
-3. Start "Prepare release" again. Check that it builds nothing and leaves the
-   status green.
+   that the three advisory jobs ran and passed, then the checksum commit on
+   the release branch and the success status on it, naming the commit of
+   `main`.
+3. Start "Prepare release" again. Check that it builds nothing and sets the
+   status to pending "Checking ...". Check that it runs the three advisory
+   jobs, and that `Confirm the committed checksums` sets the status to
+   success after them.
 4. Merge a `chore:` pull request. Check that the release branch is untouched
    and that its head goes to pending "main moved" within about a minute.
 5. Start "Prepare release" again. Check that a second checksum commit appears
@@ -544,3 +637,29 @@ create and approve pull requests" switched on.
     the green status and merge the release pull request without preparing
     again. Check that `Upload release assets` fails with "built from other
     sources", publishes nothing and leaves `vN` where it was.
+
+The advisory checks, in a round of their own before the release pull request
+is merged:
+
+1. Make a check fail while the files still have to be built. Merge a pull
+   request that takes `"MIT"` out of the `allow` list in `deny.toml`, then
+   start "Prepare release". Check that `Deny` fails and that the status goes
+   from pending "Building ..." to failure "Prepare release did not finish".
+   Check that `Commit the checksums of the release files` is skipped, that
+   the release branch has no new commit, and that the run has no
+   `release-files-...` artifact. The build jobs may finish and leave
+   `built-binary` and `built-bridge-jar`. Merge a pull request that puts
+   `"MIT"` back, start "Prepare release" and check that it ends green.
+2. Make a check fail when the checksums are current. The tree can't change
+   for this, so the failure has to come from outside. In the scratch
+   repository's settings, under Actions, General, allow only selected
+   actions, and list every action the workflows use but
+   `EmbarkStudios/cargo-deny-action`. Start "Prepare release". Check that
+   nothing is built, that the green status goes to pending "Checking ...",
+   that `Deny` fails, that `Confirm the committed checksums` is skipped and
+   that the status ends at failure "Prepare release did not finish". Allow
+   all actions again, start "Prepare release" and check that it ends green
+   without building. This step was not tried when it was written.
+3. Start "Prepare release" with current checksums and cancel the run while
+   the advisory jobs run. Check that `Report that the release was not
+   prepared` runs and that the status ends at failure.

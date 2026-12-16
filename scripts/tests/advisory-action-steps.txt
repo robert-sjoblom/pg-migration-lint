@@ -1,0 +1,62 @@
+# What each advisory action under .github/actions/ runs: everything from
+# `runs:` on, without comment lines and empty lines, and with the version
+# after the @ of each `uses:` left out, so that a version bump changes
+# nothing here. scripts/tests/test-release-scripts.sh (scenario JQ) fails
+# when an action file and its list differ. A change to a step is made in
+# both.
+# steps of bridge-advisories
+runs:
+  using: composite
+  steps:
+    - name: Set up Java
+      uses: actions/setup-java@
+      with:
+        distribution: temurin
+        java-version: "21"
+    - name: Cache the Maven repository
+      uses: actions/cache@
+      with:
+        path: ~/.m2/repository
+        key: bridge-advisories-maven-${{ hashFiles('bridge/pom.xml') }}
+        restore-keys: |
+          bridge-advisories-maven-
+    - name: List the libraries for the scan
+      shell: bash
+      run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
+    - name: List the libraries the JAR bundles
+      shell: bash
+      run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
+    - name: Check that the scan reads the libraries the JAR bundles
+      shell: bash
+      run: scripts/ci/check-bridge-scanned-libraries.sh bridge/target/bom.json bridge/target/runtime-tree.json
+    - name: Scan the libraries for advisories
+      uses: google/osv-scanner-action/osv-scanner-action@
+      with:
+        scan-args: |-
+          --config=bridge/osv-scanner.toml
+          --lockfile=bridge/target/bom.json
+# end
+# steps of cargo-audit
+runs:
+  using: composite
+  steps:
+    - name: Install Rust stable
+      uses: dtolnay/rust-toolchain@
+      with:
+        toolchain: stable
+    - name: Cache Cargo
+      uses: Swatinem/rust-cache@
+    - name: Install cargo-audit
+      shell: bash
+      run: cargo install cargo-audit --locked
+    - name: Run audit
+      shell: bash
+      run: cargo audit
+# end
+# steps of cargo-deny
+runs:
+  using: composite
+  steps:
+    - name: Run cargo deny
+      uses: EmbarkStudios/cargo-deny-action@
+# end

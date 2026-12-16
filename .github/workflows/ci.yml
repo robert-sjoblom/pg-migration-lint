@@ -359,38 +359,41 @@ jobs:
   # fn_volatility.rs / reserved_keywords.rs freshness checks live in
   # pg-generators.yml so they can path-filter on their inputs.
 
+  # deny, audit and bridge-advisories run on PRs, pushes to main and the
+  # weekly schedule: an advisory can be published with no change in this
+  # repository. Their steps are the actions under .github/actions/, which the
+  # jobs of the same ids in prepare-release.yml run too, before a release.
   deny:
     name: Deny (licenses, advisories, duplicates)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the crates with cargo deny
+        uses: ./.github/actions/cargo-deny
 
   audit:
     name: Security audit
     runs-on: ubuntu-24.04
-    # Run on PRs, pushes to main, and the weekly schedule
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Run audit
-        run: cargo audit
+      - name: Audit the crates
+        uses: ./.github/actions/cargo-audit
 
   bridge-advisories:
     name: Bridge advisories
     runs-on: ubuntu-24.04
-    # Run on PRs, pushes to main, and the weekly schedule: an advisory can be
-    # published against a library with no change in this repository.
     # bridge/README.md, "Advisories", says what to do when this job fails.
     permissions:
       contents: read
@@ -400,50 +403,5 @@ jobs:
         with:
           persist-credentials: false
 
-      # Not the Maven cache of setup-java: build-bridge has that one under a
-      # key of bridge/pom.xml too, and a cache this job saved first would
-      # lack what a build of the JAR needs.
-      - name: Set up Java
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      # Without a cache every run downloads the two plugins and the
-      # libraries, and Maven Central answers a runner that asks too often
-      # with HTTP 429, which fails the job. The fallback key takes this
-      # job's cache of an earlier POM, so a change to the POM downloads only
-      # what it added. Runs on main and the weekly run save the cache that
-      # pull requests read; a pull request's own cache stays in that pull
-      # request. Saved only when the job passes.
-      - name: Cache the Maven repository
-        uses: actions/cache@v6.1.0
-        with:
-          path: ~/.m2/repository
-          key: bridge-advisories-maven-${{ hashFiles('bridge/pom.xml') }}
-          restore-keys: |
-            bridge-advisories-maven-
-
-      # Maven resolves the tree here as it does when it builds the JAR, so
-      # the list has the libraries only liquibase-core pulls in, at the
-      # versions dependencyManagement holds them to. Not -q: the plugin says
-      # at INFO how many components it wrote, or why it wrote none.
-      - name: List the libraries for the scan
-        run: mvn -f bridge/pom.xml -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeBom -DoutputFormat=json
-
-      # The goal and scope that write the list of bundled libraries into the
-      # JAR (bridge/pom.xml, list-bundled-libraries). The path is absolute
-      # so that it does not depend on the directory a relative one is read
-      # from when -f names the POM.
-      - name: List the libraries the JAR bundles
-        run: mvn -f bridge/pom.xml -B -ntp org.apache.maven.plugins:maven-dependency-plugin:tree -Dscope=runtime -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/bridge/target/runtime-tree.json"
-
-      - name: Check that the scan reads the libraries the JAR bundles
-        run: scripts/ci/check-bridge-scanned-libraries.sh bridge/target/bom.json bridge/target/runtime-tree.json
-
-      - name: Scan the libraries for advisories
-        uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
-        with:
-          scan-args: |-
-            --config=bridge/osv-scanner.toml
-            --lockfile=bridge/target/bom.json
+      - name: Scan the bridge's libraries for advisories
+        uses: ./.github/actions/bridge-advisories
