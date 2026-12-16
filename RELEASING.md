@@ -654,12 +654,12 @@ is merged:
    for this, so the failure has to come from outside. In the scratch
    repository's settings, under Actions, General, allow only selected
    actions, and list every action the workflows use but
-   `EmbarkStudios/cargo-deny-action`. Start "Prepare release". Check that
-   nothing is built, that the green status goes to pending "Checking ...",
-   that `Deny` fails, that `Confirm the committed checksums` is skipped and
-   that the status ends at failure "Prepare release did not finish". Allow
-   all actions again, start "Prepare release" and check that it ends green
-   without building. This step was not tried when it was written.
+   `Swatinem/rust-cache`. Start "Prepare release". Check that nothing is
+   built, that the green status goes to pending "Checking ...", that
+   `Security audit` fails, that `Confirm the committed checksums` is skipped
+   and that the status ends at failure "Prepare release did not finish".
+   Allow all actions again, start "Prepare release" and check that it ends
+   green without building. This step was not tried when it was written.
 3. Start "Prepare release" with current checksums and cancel the run while
    the advisory jobs run. Check that `Report that the release was not
    prepared` runs and that the status ends at failure.

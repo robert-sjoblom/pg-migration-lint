@@ -57,6 +57,14 @@ runs:
 runs:
   using: composite
   steps:
+    - name: Download cargo-deny and check its SHA-256
+      shell: bash
+      run: scripts/ci/install-cargo-deny.sh "$RUNNER_TEMP/cargo-deny"
     - name: Run cargo deny
-      uses: EmbarkStudios/cargo-deny-action@
+      shell: bash
+      env:
+        CARGO_TERM_COLOR: always
+      run: >-
+        "$RUNNER_TEMP/cargo-deny/cargo-deny" --log-level warn
+        --manifest-path ./Cargo.toml --all-features check
 # end

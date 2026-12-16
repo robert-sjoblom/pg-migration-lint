@@ -92,6 +92,11 @@
 #      for all three and run only when they passed, no other job can do
 #      those things, and the status is set to failure after a job that
 #      failed and after a cancelled run.
+#  21. scripts/ci/install-cargo-deny.sh, which the cargo-deny action runs,
+#      names one version and one SHA-256, downloads over HTTPS from the
+#      GitHub release of that version with time limits, leaves no
+#      cargo-deny binary when the archive has another hash or the download
+#      fails, and downloads nothing into a directory that already has one.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -2409,6 +2414,78 @@ grep -hv -e '^ *#' -e '^ *uses: \./\.github/actions/[a-z-]*$' "$repo_root"/.gith
 for advisory_command in "cargo audit" "cargo-audit" "cargo-deny" "osv-scanner" "cyclonedx" "check-bridge-scanned-libraries.sh"; do
   assert_not_contains "$SANDBOX/workflow-lines" "$advisory_command" "no workflow file names $advisory_command"
 done
+
+echo
+echo "Scenario JV: install-cargo-deny.sh unpacks nothing from an archive with another SHA-256 or after a failed download, and refuses a directory that has a cargo-deny"
+new_sandbox
+install_cargo_deny="$repo_root/scripts/ci/install-cargo-deny.sh"
+pinned_cargo_deny_version="$(sed -n 's/^readonly CARGO_DENY_VERSION="\([0-9][0-9.]*\)"$/\1/p' "$install_cargo_deny")"
+if [[ -n "$pinned_cargo_deny_version" ]]; then
+  pass "the script names one cargo-deny version"
+else
+  fail "the script names one cargo-deny version"
+fi
+if grep -qE '^readonly CARGO_DENY_ARCHIVE_SHA256="[0-9a-f]{64}"$' "$install_cargo_deny"; then
+  pass "the script names the SHA-256 of the archive"
+else
+  fail "the script names the SHA-256 of the archive"
+fi
+assert_equal "$(grep -v '^#' "$install_cargo_deny" | grep -v '^$' | head -n 1)" "set -euo pipefail" \
+  "the script stops at the first command that fails, tar included"
+cargo_deny_release="cargo-deny-$pinned_cargo_deny_version-x86_64-unknown-linux-musl"
+mkdir -p "$SANDBOX/other-archive/$cargo_deny_release"
+echo "not the released binary" > "$SANDBOX/other-archive/$cargo_deny_release/cargo-deny"
+tar -czf "$SANDBOX/other-archive.tar.gz" -C "$SANDBOX/other-archive" "$cargo_deny_release"
+ln -sf "$script_dir/curl-stub.sh" "$SANDBOX/bin/curl"
+
+run_install_cargo_deny() {
+  RUN_EXIT=0
+  : > "$SANDBOX/curl.log"
+  PATH="$SANDBOX/bin:$PATH" CURL_STUB_LOG="$SANDBOX/curl.log" CURL_STUB_FILE="$1" \
+    "$install_cargo_deny" "$2" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log" || RUN_EXIT=$?
+}
+
+run_install_cargo_deny "$SANDBOX/other-archive.tar.gz" "$SANDBOX/other-hash"
+assert_exit 1 "fails on an archive with another SHA-256"
+assert_contains "$SANDBOX/stderr.log" "Nothing was unpacked and cargo deny did not run." "says that nothing was unpacked"
+if [[ -e "$SANDBOX/other-hash/cargo-deny" ]]; then
+  fail "leaves no cargo-deny binary"
+else
+  pass "leaves no cargo-deny binary"
+fi
+assert_contains "$SANDBOX/curl.log" \
+  "https://github.com/EmbarkStudios/cargo-deny/releases/download/$pinned_cargo_deny_version/$cargo_deny_release.tar.gz" \
+  "downloads the archive of the pinned version from the GitHub release"
+assert_contains "$SANDBOX/curl.log" "--proto =https" "downloads over HTTPS only"
+assert_contains "$SANDBOX/curl.log" "--fail" "takes an HTTP error for a failed download"
+if grep -qE -- '--connect-timeout [1-9][0-9]* ' "$SANDBOX/curl.log"; then
+  pass "limits the time to connect"
+else
+  fail "limits the time to connect"
+fi
+if grep -qE -- '--max-time [1-9][0-9]* ' "$SANDBOX/curl.log"; then
+  pass "limits the time of the download"
+else
+  fail "limits the time of the download"
+fi
+
+run_install_cargo_deny "" "$SANDBOX/failed-download"
+assert_exit 1 "fails when the download fails"
+assert_contains "$SANDBOX/stderr.log" "cargo deny did not run." "says that cargo deny did not run"
+if [[ -e "$SANDBOX/failed-download/cargo-deny" ]]; then
+  fail "leaves no cargo-deny binary after a failed download"
+else
+  pass "leaves no cargo-deny binary after a failed download"
+fi
+
+mkdir "$SANDBOX/has-a-binary"
+echo "left by an earlier run" > "$SANDBOX/has-a-binary/cargo-deny"
+run_install_cargo_deny "$SANDBOX/other-archive.tar.gz" "$SANDBOX/has-a-binary"
+assert_exit 1 "fails when the directory already has a cargo-deny"
+assert_contains "$SANDBOX/stderr.log" "::error::$SANDBOX/has-a-binary already has a cargo-deny" "says that the directory has one"
+assert_equal "$(cat "$SANDBOX/curl.log")" "" "downloads nothing then"
+assert_equal "$(ls "$SANDBOX/has-a-binary")" "cargo-deny" "leaves no archive there"
+assert_equal "$(cat "$SANDBOX/has-a-binary/cargo-deny")" "left by an earlier run" "leaves the file as it was"
 
 echo
 echo "Scenario JS: only record-checksums and confirm-checksums keep files, commit or set a success status in prepare-release.yml"

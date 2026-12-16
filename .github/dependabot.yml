@@ -16,6 +16,8 @@ updates:
 
   # "/" is the workflow files. The second entry is the actions the advisory
   # jobs of ci.yml and prepare-release.yml share, which pin theirs by commit.
+  # Not watched: the cargo-deny version, which
+  # scripts/ci/install-cargo-deny.sh pins with the hash of its archive.
   - package-ecosystem: github-actions
     directories:
       - /
