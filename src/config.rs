@@ -2785,6 +2785,42 @@ mod tests {
     }
 
     #[test]
+    fn pgm026_in_disabled_is_told_to_delete_the_entry_and_not_to_disable_pgm024() {
+        let config = parse_and_validate("[rules]\ndisabled = [\"PGM026\"]").unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM026' in rules.disabled was merged into PGM024 in 3.0 and is \
+                 ignored. It adds no finding to PGM024, so delete the entry."
+            ]
+        );
+    }
+
+    #[test]
+    fn pgm026_in_disabled_next_to_pgm024_is_told_that_pgm024_is_already_disabled() {
+        let config = parse_and_validate("[rules]\ndisabled = [\"PGM026\", \"PGM024\"]").unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM026' in rules.disabled was merged into PGM024 in 3.0 and is \
+                 ignored. PGM024 is already disabled, so delete the entry."
+            ]
+        );
+    }
+
+    #[test]
+    fn pgm026_in_enabled_is_told_that_pgm024_is_on_by_default() {
+        let config = parse_and_validate("[rules]\nenabled = [\"PGM026\"]").unwrap();
+        assert_eq!(
+            removed_rule_warnings(&config),
+            [
+                "Warning: rule 'PGM026' in rules.enabled was merged into PGM024 in 3.0 and is \
+                 ignored. PGM024 is on by default, so delete the entry."
+            ]
+        );
+    }
+
+    #[test]
     fn a_merged_rule_in_disabled_next_to_another_rule_is_told_to_disable_its_successor() {
         let config = parse_and_validate("[rules]\ndisabled = [\"PGM101\", \"PGM303\"]").unwrap();
         assert_eq!(
