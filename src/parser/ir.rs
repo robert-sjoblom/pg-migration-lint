@@ -33,7 +33,7 @@ pub enum IrNode<N = ResolvedName> {
     Cluster(Cluster<N>),
     /// `VACUUM FULL` rewrites the table under ACCESS EXCLUSIVE lock.
     VacuumFull(VacuumFull<N>),
-    /// `REINDEX` without `CONCURRENTLY` acquires ACCESS EXCLUSIVE lock.
+    /// `REINDEX`; without `CONCURRENTLY` it takes SHARE on the table and ACCESS EXCLUSIVE on each rebuilt index.
     Reindex(Reindex<N>),
     /// `ALTER INDEX parent ATTACH PARTITION child` — attaches a child index
     /// to a parent ON ONLY index, making it valid (recursive).

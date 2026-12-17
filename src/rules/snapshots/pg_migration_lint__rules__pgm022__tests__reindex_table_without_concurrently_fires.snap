@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM022
   severity: Critical
-  message: "REINDEX TABLE 'orders' should use CONCURRENTLY to avoid holding an ACCESS EXCLUSIVE lock. Use REINDEX TABLE CONCURRENTLY 'orders' (PostgreSQL 12+)."
+  message: "REINDEX TABLE 'orders' blocks writes and nearly all reads on the table until its transaction ends. Use REINDEX TABLE CONCURRENTLY 'orders' (PostgreSQL 12+)."
   file: migrations/010.sql
   start_line: 1
   end_line: 1
