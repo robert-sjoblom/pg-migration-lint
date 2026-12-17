@@ -4,7 +4,10 @@
 //! Writes block on the table lock. A read blocks when it is planned, because the
 //! planner locks every index of the table, and when a cached plan scans the index.
 //! A cached plan that is a sequential scan gets through only when REINDEX leaves the
-//! table's counts in pg_class unchanged.
+//! table's counts in pg_class unchanged. It writes them in place, so other sessions
+//! see them before it commits. From PG 18 it does not write them for a table with
+//! `autovacuum_enabled = off`, and the cached plan gets through even though the table
+//! changed.
 //!
 //! `REINDEX SCHEMA`, `DATABASE` and `SYSTEM` refuse to run in a transaction block, so
 //! their locks cannot be held open and read from `pg_locks`. For `REINDEX SCHEMA` the
@@ -38,6 +41,15 @@ const SELECT_BY_REBUILT_INDEX_COLUMN: &str =
     "SELECT count(*) FROM test_ri WHERE val = 'c4ca4238a0b923820dcc509a6f75849b'";
 const SELECT_BY_UNINDEXED_COLUMN: &str = "SELECT count(*) FROM test_ri WHERE id = 1";
 const INSERT: &str = "INSERT INTO test_ri VALUES (999999, 'probe', 999999)";
+
+const ROWS_AT_INDEX_BUILD: i64 = 1000;
+const ROWS_AFTER_ADDING: i64 = 1500;
+const ADD_ROWS: &str =
+    "INSERT INTO test_ri SELECT g, md5(g::text), g FROM generate_series(1001, 1500) g";
+const AUTOVACUUM_OFF: &str = "ALTER TABLE test_ri SET (autovacuum_enabled = off)";
+const TOAST_AUTOVACUUM_OFF: &str = "ALTER TABLE test_ri SET (toast.autovacuum_enabled = off)";
+
+const FIRST_PG_WHERE_REINDEX_KEEPS_THE_COUNTS_OF_A_TABLE_WITH_AUTOVACUUM_OFF: u32 = 18;
 
 const READER_LOCK_TIMEOUT: &str = "250ms";
 
@@ -184,6 +196,121 @@ fn reindex_blocks_cached_sequential_scan_when_the_table_changed_since_its_statis
         "REINDEX updates the table's counts in pg_class, the cached plan is discarded, \
          and planning it again waits on the index",
     );
+}
+
+#[rstest]
+#[case::index("index", REINDEX_INDEX)]
+#[case::table("table", REINDEX_TABLE)]
+fn reindex_blocks_cached_sequential_scan_when_only_the_toast_table_has_autovacuum_off(
+    #[case] target: &str,
+    #[case] reindex: &str,
+    #[values(14, 15, 16, 17, 18, 19)] pg: u32,
+) {
+    let Some(db) = database(pg, &format!("pgm022_{target}_cached_seqscan_toast_av_off")) else {
+        return;
+    };
+    db.session().run(TOAST_AUTOVACUUM_OFF);
+    let mut reader = reader_with_a_cached_sequential_scan(&db);
+
+    let _reindexing = db.hold(&format!("{ADD_ROWS}; {reindex}"));
+
+    expect_lock_timeout(
+        &mut reader,
+        "EXECUTE by_unindexed_column",
+        "toast.autovacuum_enabled = off does not stop REINDEX from updating the table's counts",
+    );
+}
+
+#[rstest]
+#[case::index("index", REINDEX_INDEX)]
+#[case::table("table", REINDEX_TABLE)]
+fn cached_sequential_scan_of_a_changed_table_with_autovacuum_off_passes_reindex_from_pg18(
+    #[case] target: &str,
+    #[case] reindex: &str,
+    #[values(14, 15, 16, 17, 18, 19)] pg: u32,
+) {
+    let Some(db) = database(pg, &format!("pgm022_{target}_cached_seqscan_av_off")) else {
+        return;
+    };
+    db.session().run(&format!("{AUTOVACUUM_OFF}; {ADD_ROWS}"));
+    let mut reader = reader_with_a_cached_sequential_scan(&db);
+
+    let _reindexing = db.hold(reindex);
+
+    if pg < FIRST_PG_WHERE_REINDEX_KEEPS_THE_COUNTS_OF_A_TABLE_WITH_AUTOVACUUM_OFF {
+        expect_lock_timeout(
+            &mut reader,
+            "EXECUTE by_unindexed_column",
+            "REINDEX updates the table's counts in pg_class whatever its autovacuum setting",
+        );
+    } else if let Err(e) = reader.try_run("EXECUTE by_unindexed_column") {
+        panic!(
+            "pg{pg}: `{reindex}` should leave the counts of a table with autovacuum off, \
+             and the cached sequential scan should not wait: {}",
+            detail(&e)
+        );
+    }
+    let mut newly_planning_reader = db.session();
+    newly_planning_reader.set_lock_timeout(READER_LOCK_TIMEOUT);
+    expect_lock_timeout(
+        &mut newly_planning_reader,
+        SELECT_BY_UNINDEXED_COLUMN,
+        "a newly planned SELECT still waits for the REINDEX the cached plan passed",
+    );
+}
+
+fn row_count_in_pg_class(db: &TestDb) -> i64 {
+    db.session()
+        .scalar_i64("SELECT reltuples::bigint FROM pg_class WHERE relname = 'test_ri'")
+}
+
+#[rstest]
+#[case::index("index", REINDEX_INDEX)]
+#[case::table("table", REINDEX_TABLE)]
+fn reindex_writes_the_table_row_count_where_other_sessions_see_it_before_it_commits(
+    #[case] target: &str,
+    #[case] reindex: &str,
+    #[values(14, 15, 16, 17, 18, 19)] pg: u32,
+) {
+    let Some(db) = database(pg, &format!("pgm022_{target}_writes_row_count")) else {
+        return;
+    };
+    assert_eq!(
+        row_count_in_pg_class(&db),
+        ROWS_AT_INDEX_BUILD,
+        "pg{pg}: before"
+    );
+
+    let _reindexing = db.hold(&format!("{ADD_ROWS}; {reindex}"));
+
+    assert_eq!(
+        row_count_in_pg_class(&db),
+        ROWS_AFTER_ADDING,
+        "pg{pg}: while `{reindex}` is uncommitted"
+    );
+}
+
+#[rstest]
+#[case::index("index", REINDEX_INDEX)]
+#[case::table("table", REINDEX_TABLE)]
+fn reindex_keeps_the_row_count_of_a_table_with_autovacuum_off_from_pg18(
+    #[case] target: &str,
+    #[case] reindex: &str,
+    #[values(14, 15, 16, 17, 18, 19)] pg: u32,
+) {
+    let Some(db) = database(pg, &format!("pgm022_{target}_row_count_av_off")) else {
+        return;
+    };
+    db.session().run(&format!("{ADD_ROWS}; {AUTOVACUUM_OFF}"));
+
+    let _reindexing = db.hold(reindex);
+
+    let expected = if pg < FIRST_PG_WHERE_REINDEX_KEEPS_THE_COUNTS_OF_A_TABLE_WITH_AUTOVACUUM_OFF {
+        ROWS_AFTER_ADDING
+    } else {
+        ROWS_AT_INDEX_BUILD
+    };
+    assert_eq!(row_count_in_pg_class(&db), expected, "pg{pg}");
 }
 
 #[rstest]

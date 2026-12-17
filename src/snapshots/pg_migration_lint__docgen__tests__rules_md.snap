@@ -954,7 +954,7 @@ Or schedule it for a maintenance window when downtime is acceptable.
 
 **Severity**: Critical
 
-Detects `REINDEX TABLE`, `REINDEX INDEX`, `REINDEX SCHEMA`, `REINDEX DATABASE`, or `REINDEX SYSTEM` without the `CONCURRENTLY` option. A plain `REINDEX` takes a SHARE lock on the table and an ACCESS EXCLUSIVE lock on each index it rebuilds. It holds them until its transaction ends. Writes to the table wait. So does every read that PostgreSQL has to plan, because the planner locks all indexes of the table, even the ones the query won't use. A prepared statement with a cached plan that doesn't use the index can get through, but don't count on it. When the table has changed since its statistics were written, `REINDEX` updates them and PG plans the statement again. `REINDEX SCHEMA` works through one table at a time and releases its locks before the next.
+Detects `REINDEX TABLE`, `REINDEX INDEX`, `REINDEX SCHEMA`, `REINDEX DATABASE`, or `REINDEX SYSTEM` without the `CONCURRENTLY` option. A plain `REINDEX` takes a SHARE lock on the table and an ACCESS EXCLUSIVE lock on each index it rebuilds. It holds them until its transaction ends. Writes to the table wait. So does every read that PostgreSQL has to plan, because the planner locks all indexes of the table, even the ones the query won't use. A prepared statement with a cached plan that doesn't use the index can get through, but don't count on it. When the table has changed since its statistics were written, `REINDEX` updates them and PG plans the statement again. From PG 18, `REINDEX` leaves them alone on a table with `autovacuum_enabled = off`, and the cached plan gets through. `REINDEX SCHEMA` works through one table at a time and releases its locks before the next.
 
 **Example** (bad):
 ```sql
