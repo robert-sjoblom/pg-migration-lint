@@ -78,6 +78,8 @@ So a commit SHA pins the action's code and the binary together. Nothing changes 
         uses: robert-sjoblom/pg-migration-lint@<commit SHA of the v3.0.0 tag> # v3.0.0
 ```
 
+Replace the placeholder with the full SHA of the commit the tag points to. `git ls-remote https://github.com/robert-sjoblom/pg-migration-lint refs/tags/v3.0.0` prints it, and the release page links to the commit.
+
 Dependabot and Renovate, when enabled for GitHub Actions, open a pull request that moves such a pin to each new release. They keep the `# vX.Y.Z` comment up to date. A pin-update pull request can be opened in the minutes after a release, before its assets are uploaded. It then fails once with the run-again message. Renovate's `minimumReleaseAge` avoids that.
 
 Every release commit updates the version in `Cargo.toml` and nothing else changes it, so a commit between two releases installs the earlier one. For a full commit SHA the run names the release in a line of the job log. For a branch or any other such ref it prints a notice that names the release and says that it's not a build of the ref. In the minutes after a release commit is merged, its release or its binary may not be published yet. The run then fails and says to run the job again. That holds for action code from 3.0.0 on. The action code of v2.17.0 installs the newest 2.x release for a commit SHA or a branch, so set the `version` input with it. The action code of v2.16.x fails for a commit SHA while the latest release is a 3.x one. Use `@v2` or an exact tag there.
