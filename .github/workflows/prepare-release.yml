@@ -23,7 +23,9 @@ name: Prepare release
 #   build,            build the binary and the JAR, with a read-only token,
 #   build-bridge      from that tree written out without
 #                     release-checksums.txt, on runners that hold no file
-#                     of that name when the build starts.
+#                     of that name when the build starts. build also writes
+#                     the licence texts of the crates in the binary, from
+#                     the same tree (about.toml).
 #   record-checksums  packs the files, keeps them as a workflow artifact
 #                     named after their checksums, commits
 #                     release-checksums.txt onto the pull request's branch,
@@ -383,6 +385,25 @@ jobs:
           # One upload per run: a second attempt of this run never gets
           # here.
 
+      # After the upload, so that the binary is out of this runner's reach
+      # before a program that is not part of the build is downloaded. The
+      # crates are the ones the build above just compiled from: the same
+      # Cargo.lock, in the same tree.
+      - name: Download cargo-about and check its SHA-256
+        run: tools/scripts/ci/install-cargo-about.sh "$RUNNER_TEMP/cargo-about"
+
+      - name: Write the licences of the crates in the binary
+        working-directory: build
+        run: ../tools/scripts/release/write-crate-licences.sh "$RUNNER_TEMP/cargo-about/cargo-about" "$RUNNER_TEMP/crate-licences/THIRD-PARTY-LICENSES.txt"
+
+      - name: Upload the licences of the crates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-crate-licences
+          path: ${{ runner.temp }}/crate-licences/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 1
+
   build-bridge:
     name: Build Liquibase bridge JAR
     runs-on: ubuntu-24.04
@@ -490,12 +511,22 @@ jobs:
           name: built-binary
           path: built/binary
 
+      - name: Download the licences of the crates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-crate-licences
+          path: built/crate-licences
+
       - name: Download bridge JAR
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built-bridge-jar
           path: built/bridge
 
+      # The project's own licence files are the ones of this checkout, main's
+      # commit, which a merge of the release pull request leaves as they are.
+      # Before a release is published they are compared with the tagged
+      # commit's (verify-release-files.sh).
       - name: Pack the release files and compute their checksums
         id: pack
         env:
@@ -503,7 +534,8 @@ jobs:
           SOURCE_ID: ${{ needs.release-pr.outputs.source_id }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          scripts/release/pack-release-files.sh built/binary/pg-migration-lint built/bridge/liquibase-bridge.jar \
+          scripts/release/pack-release-files.sh built/binary/pg-migration-lint \
+            built/crate-licences/THIRD-PARTY-LICENSES.txt built/bridge/liquibase-bridge.jar \
             "$VERSION" "$SOURCE_ID" "$RUN_ID" release-files
 
       # Before the commit, so that checksums are never committed for files

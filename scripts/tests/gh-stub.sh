@@ -37,8 +37,14 @@
 #
 # Optional environment:
 #   GH_STUB_TARBALL_MODE       the state of the release's tarball asset: `ok`
-#                              (the default: listed and downloadable),
-#                              `unlisted` or `download-fails`, as above,
+#                              (the default: listed and downloadable, with
+#                              the members the published releases of its
+#                              version have: the binary alone below v3.0.0
+#                              and, from v3.0.0 on, the binary, then
+#                              LICENSE-APACHE, LICENSE-MIT and
+#                              THIRD-PARTY-LICENSES.txt, all at the top
+#                              level), `unlisted` or `download-fails`, as
+#                              above,
 #                              `extra-members` (the binary plus a file named
 #                              `git` and one in a `share` directory),
 #                              `without-binary` (only a file named `git`),
@@ -108,16 +114,21 @@ case "$jar_sha256_mode" in
   *) echo "gh-stub: unknown GH_STUB_JAR_SHA256_MODE: $jar_sha256_mode" >&2; exit 99 ;;
 esac
 
+is_from_v3_on() {
+  local major="${1#v}"
+
+  major="${major%%.*}"
+  [[ "$major" =~ ^[0-9]+$ ]] && ((major >= 3))
+}
+
 tarball_name_of_release() {
-  local tag="$1" major
+  local tag="$1"
 
   if [[ -n "${GH_STUB_ARCHIVE_NAME:-}" ]]; then
     printf '%s\n' "$GH_STUB_ARCHIVE_NAME"
     return
   fi
-  major="${tag#v}"
-  major="${major%%.*}"
-  if [[ "$major" =~ ^[0-9]+$ ]] && ((major >= 3)); then
+  if is_from_v3_on "$tag"; then
     echo "pg-migration-lint-${tag#v}-x86_64-unknown-linux-musl.tar.gz"
   else
     echo "pg-migration-lint-x86_64-linux.tar.gz"
@@ -267,6 +278,12 @@ case "${1:-} ${2:-}" in
         chmod 644 "$workdir/pg-migration-lint"
         ;;
     esac
+    if [[ "$tarball_mode" == ok ]] && is_from_v3_on "$tag"; then
+      for licence_member in LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt; do
+        printf 'fake-%s-contents' "$licence_member" > "$workdir/$licence_member"
+        members+=("$licence_member")
+      done
+    fi
     if [[ "$tarball_mode" == extra-members || "$tarball_mode" == without-binary ]]; then
       printf 'not-the-real-git' > "$workdir/git"
     fi

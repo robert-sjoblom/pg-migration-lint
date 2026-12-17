@@ -16,10 +16,10 @@ updates:
 
   # "/" is the workflow files. The second entry is the actions the advisory
   # jobs of ci.yml and prepare-release.yml share, which pin theirs by commit.
-  # Not watched: the cargo-deny version, which
-  # scripts/ci/install-cargo-deny.sh pins with the hash of its archive, and
-  # the cargo-audit version, which .github/actions/cargo-audit/action.yml
-  # pins on its cargo install line.
+  # Not watched: the cargo-deny and cargo-about versions, which
+  # scripts/ci/install-cargo-deny.sh and scripts/ci/install-cargo-about.sh
+  # pin with the hash of their archives, and the cargo-audit version, which
+  # .github/actions/cargo-audit/action.yml pins on its cargo install line.
   - package-ecosystem: github-actions
     directories:
       - /

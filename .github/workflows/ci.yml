@@ -369,6 +369,33 @@ jobs:
       - name: Check the crates with cargo deny
         uses: ./.github/actions/cargo-deny
 
+  # Writes the file a release puts into its archive as
+  # THIRD-PARTY-LICENSES.txt, with the scripts and the cargo-about version
+  # the release build uses, and throws it away. A pull request that brings in
+  # a crate under a licence about.toml does not accept fails here, not when
+  # the release is prepared. RELEASING.md, "The licences in the archive",
+  # says what to do then. Nothing is compiled: cargo-about reads the crates
+  # with the cargo the runner image ships.
+  crate-licences:
+    name: Crate licences (release archive)
+    runs-on: ubuntu-24.04
+    # Skip on scheduled runs: the result changes only with Cargo.lock,
+    # about.toml or the scripts.
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download cargo-about and check its SHA-256
+        run: scripts/ci/install-cargo-about.sh "$RUNNER_TEMP/cargo-about"
+
+      - name: Write the licences of the crates in the binary
+        run: scripts/release/write-crate-licences.sh "$RUNNER_TEMP/cargo-about/cargo-about" "$RUNNER_TEMP/crate-licences/THIRD-PARTY-LICENSES.txt"
+
   audit:
     name: Security audit
     runs-on: ubuntu-24.04
