@@ -924,7 +924,6 @@ ALTER TABLE orders ENABLE TRIGGER ALL;
 **Recommended approach**:
 1. Avoid disabling triggers in migrations entirely.
 2. If you must disable triggers for bulk data loading, make sure the DISABLE and ENABLE are in the same migration and wrapped in a transaction.
-3. On tables created in the same change, and on a name the migration history has used and holds no table for, this rule fires at INFO severity.
 
 ---
 
