@@ -44,7 +44,7 @@ pub(super) fn check(
             findings.push(rule.make_finding(
                 format!(
                     "REINDEX {} '{target_display}' blocks {blocked}. \
-                     Use REINDEX {} CONCURRENTLY '{target_display}' (PostgreSQL 12+).",
+                     Use REINDEX {} CONCURRENTLY '{target_display}'.",
                     r.kind, r.kind,
                 ),
                 ctx.file,

@@ -2,6 +2,6 @@
 source: src/rules/pgm022.rs
 expression: messages
 ---
-- "REINDEX INDEX 'idx_foo' blocks writes and nearly all reads on its table until its transaction ends. Use REINDEX INDEX CONCURRENTLY 'idx_foo' (PostgreSQL 12+)."
-- "REINDEX TABLE 'orders' blocks writes and nearly all reads on the table until its transaction ends. Use REINDEX TABLE CONCURRENTLY 'orders' (PostgreSQL 12+)."
-- "REINDEX SCHEMA 'public' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use REINDEX SCHEMA CONCURRENTLY 'public' (PostgreSQL 12+)."
+- "REINDEX INDEX 'idx_foo' blocks writes and nearly all reads on its table until its transaction ends. Use REINDEX INDEX CONCURRENTLY 'idx_foo'."
+- "REINDEX TABLE 'orders' blocks writes and nearly all reads on the table until its transaction ends. Use REINDEX TABLE CONCURRENTLY 'orders'."
+- "REINDEX SCHEMA 'public' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use REINDEX SCHEMA CONCURRENTLY 'public'."

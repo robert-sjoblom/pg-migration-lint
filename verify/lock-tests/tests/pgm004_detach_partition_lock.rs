@@ -4,7 +4,7 @@
 //! - DETACH PARTITION acquires ACCESS EXCLUSIVE lock on parent (PGM004). The blocking
 //!   is measured here; the exact mode granted on the parent is measured in
 //!   `partition_ddl_lock_matrix.rs`.
-//! - DETACH PARTITION CONCURRENTLY uses SHARE UPDATE EXCLUSIVE (PG14+): while its
+//! - DETACH PARTITION CONCURRENTLY uses SHARE UPDATE EXCLUSIVE: while its
 //!   first phase waits for a lock on the partition, the only lock it holds on the
 //!   parent is SHARE UPDATE EXCLUSIVE, never ACCESS EXCLUSIVE, and reads and writes
 //!   through the parent proceed.

@@ -25,7 +25,7 @@ pub(super) fn check(
                                 format!(
                                     "Column '{}' on '{}' uses a sequence default \
                                      (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                     AS IDENTITY for new tables (PostgreSQL 10+). Identity columns \
+                                     AS IDENTITY for new tables. Identity columns \
                                      have better ownership semantics and are the SQL standard \
                                      approach.",
                                     col.name, ct.name.display_name(),
@@ -45,7 +45,7 @@ pub(super) fn check(
                                     format!(
                                         "Column '{}' on '{}' uses a sequence default \
                                          (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                         AS IDENTITY for new tables (PostgreSQL 10+). Identity columns \
+                                         AS IDENTITY for new tables. Identity columns \
                                          have better ownership semantics and are the SQL standard \
                                          approach.",
                                         col.name, at.name.display_name(),

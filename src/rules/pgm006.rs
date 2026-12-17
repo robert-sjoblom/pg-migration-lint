@@ -360,7 +360,6 @@ mod tests {
     #[test]
     fn test_now_default_no_finding() {
         // now() is STABLE in PostgreSQL — evaluated once at ALTER TABLE time.
-        // No table rewrite occurs on PG 11+, so no finding should be emitted.
         let before = CatalogBuilder::new()
             .table("orders", |t| {
                 t.column("id", "int", false);

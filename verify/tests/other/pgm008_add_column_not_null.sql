@@ -1,5 +1,5 @@
 -- @claim: ADD COLUMN NOT NULL without DEFAULT fails if table has rows (PGM008)
--- @claim: ADD COLUMN NOT NULL DEFAULT <non-volatile> is safe on PG11+ (no rewrite)
+-- @claim: ADD COLUMN NOT NULL DEFAULT <non-volatile> is safe (no rewrite)
 -- @min_version: 14
 
 -- Setup rewrite detection
@@ -18,13 +18,13 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
--- Test 2: ADD COLUMN NOT NULL DEFAULT <literal> succeeds without rewrite (PG11+)
+-- Test 2: ADD COLUMN NOT NULL DEFAULT <literal> succeeds without rewrite
 SELECT rewrite_trap_reset();
 ALTER TABLE test_acnn ADD COLUMN status text NOT NULL DEFAULT 'active';
 
 SELECT assert_false(
     rewrite_trap_fired(),
-    'ADD COLUMN NOT NULL DEFAULT literal does NOT rewrite (PG11+ lazy apply)'
+    'ADD COLUMN NOT NULL DEFAULT literal does NOT rewrite (lazy apply)'
 );
 
 -- Verify column was added correctly

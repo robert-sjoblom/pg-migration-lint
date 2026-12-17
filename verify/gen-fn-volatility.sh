@@ -134,7 +134,7 @@ pub(crate) enum FnVolatility {
     /// Safe as column default — no table rewrite.
     Immutable,
     /// Function returns the same result within a single statement/transaction.
-    /// Safe as column default on PG 11+ — evaluated once at ALTER TABLE time.
+    /// Safe as column default: evaluated once at ALTER TABLE time.
     Stable,
     /// Function can return different results on successive calls.
     /// Forces a full table rewrite when used as ADD COLUMN default.

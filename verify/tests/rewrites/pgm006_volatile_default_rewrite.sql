@@ -1,5 +1,5 @@
 -- @claim: ADD COLUMN with volatile default forces table rewrite (PGM006)
--- @claim: ADD COLUMN with non-volatile default does NOT rewrite on PG11+ (lazy apply)
+-- @claim: ADD COLUMN with non-volatile default does NOT rewrite (lazy apply)
 -- @min_version: 14
 
 -- Setup rewrite detection
@@ -8,13 +8,13 @@ SELECT rewrite_trap_setup();
 CREATE TABLE test_vd(id int, val text);
 INSERT INTO test_vd SELECT g, md5(g::text) FROM generate_series(1, 1000) g;
 
--- Test 1: Non-volatile default should NOT rewrite (PG11+)
+-- Test 1: Non-volatile default should NOT rewrite
 SELECT rewrite_trap_reset();
 ALTER TABLE test_vd ADD COLUMN created_at timestamptz DEFAULT '2024-01-01'::timestamptz;
 
 SELECT assert_false(
     rewrite_trap_fired(),
-    'Non-volatile literal default does NOT rewrite (PG11+ lazy apply)'
+    'Non-volatile literal default does NOT rewrite (lazy apply)'
 );
 
 -- Test 2: Volatile default (clock_timestamp) SHOULD rewrite
