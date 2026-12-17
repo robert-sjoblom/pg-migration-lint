@@ -10,7 +10,7 @@ expression: findings
   end_line: 1
 - rule_id: PGM004
   severity: Critical
-  message: "DETACH PARTITION on existing partitioned table 'legacy_parent' without CONCURRENTLY acquires ACCESS EXCLUSIVE on the entire table, blocking all reads and writes. Use DETACH PARTITION ... CONCURRENTLY (PostgreSQL 14+). The linter has not seen 'legacy_parent' created in the migration history: it assumes the table exists and knows nothing else about it."
+  message: "DETACH PARTITION on existing partitioned table 'legacy_parent' without CONCURRENTLY acquires ACCESS EXCLUSIVE on the entire table, blocking all reads and writes. Use DETACH PARTITION ... CONCURRENTLY. The linter has not seen 'legacy_parent' created in the migration history: it assumes the table exists and knows nothing else about it."
   file: migrations/001.sql
   start_line: 2
   end_line: 2

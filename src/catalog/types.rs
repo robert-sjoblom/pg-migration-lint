@@ -1060,7 +1060,7 @@ impl TableState {
 
     /// The names of the valid CHECK constraints on this table that are
     /// exactly `column IS NOT NULL`, which proves the column holds no NULLs.
-    /// PostgreSQL 12+ then skips the table scan `SET NOT NULL` otherwise
+    /// PostgreSQL then skips the table scan `SET NOT NULL` otherwise
     /// makes (PGM013). A NOT VALID CHECK is left out, and so is a CHECK that
     /// combines the test with anything else, though PostgreSQL may use it.
     pub fn valid_checks_proving_not_null<'a>(

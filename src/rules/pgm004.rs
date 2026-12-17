@@ -29,7 +29,7 @@ pub(super) fn check(
                         "DETACH PARTITION on existing partitioned table '{}' \
                          without CONCURRENTLY acquires ACCESS EXCLUSIVE on the \
                          entire table, blocking all reads and writes. Use \
-                         DETACH PARTITION ... CONCURRENTLY (PostgreSQL 14+).",
+                         DETACH PARTITION ... CONCURRENTLY.",
                         at.name.display_name(),
                     ),
                     ctx.file,

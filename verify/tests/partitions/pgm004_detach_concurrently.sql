@@ -1,4 +1,4 @@
--- @claim: DETACH PARTITION CONCURRENTLY available in PG14+ (PGM004)
+-- @claim: DETACH PARTITION CONCURRENTLY is available (PGM004)
 -- @claim: Regular DETACH requires ACCESS EXCLUSIVE on parent
 -- @min_version: 14
 
@@ -10,7 +10,7 @@ CREATE TABLE test_dc_2025 PARTITION OF test_dc
     FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
 INSERT INTO test_dc VALUES (1, '2024-06-15'), (2, '2025-06-15');
 
--- Test 1: DETACH CONCURRENTLY works (PG14+)
+-- Test 1: DETACH CONCURRENTLY works
 ALTER TABLE test_dc DETACH PARTITION test_dc_2024 CONCURRENTLY;
 
 SELECT assert_eq(

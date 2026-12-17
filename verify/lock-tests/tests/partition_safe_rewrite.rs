@@ -3,7 +3,7 @@
 //! instead of `DROP TABLE <child>` / `CREATE TABLE <child> PARTITION OF <parent>`.
 //!
 //! Claims under test:
-//! - `ALTER TABLE <parent> DETACH PARTITION <child> CONCURRENTLY` (PG 14+) followed by
+//! - `ALTER TABLE <parent> DETACH PARTITION <child> CONCURRENTLY` followed by
 //!   `DROP TABLE <child>` lands on the same catalog and data end state as a bare
 //!   `DROP TABLE <child>`.
 //! - Once the child is detached it is a standalone table, so its `DROP TABLE` no longer
@@ -33,9 +33,6 @@ use pg_lock_tests::{
     expect_sqlstate,
 };
 use rstest::rstest;
-
-// `DETACH PARTITION ... CONCURRENTLY` arrived in PG 14, which is the oldest version the
-// harness covers, so every case here runs the full 14–19 matrix.
 
 /// The drop half of the migration, in miniature: one range-partitioned parent, two
 /// quarterly children, traffic routed through the parent.
