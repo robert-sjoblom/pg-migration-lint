@@ -261,8 +261,9 @@ jobs:
   # git push --force origin <release sha>:refs/tags/vN
   # GITHUB_TOKEN cannot get the workflows permission, which is said to make
   # a move past a change to .github/workflows fail with HTTP 403. A
-  # rehearsal moved the tag past such a commit without trouble, so when
-  # that happens, if ever, is not known.
+  # rehearsal moved the tag past such a commit without trouble, and the
+  # v2.17.0 release created v2 on a commit that follows changes to five
+  # workflow files, so when the 403 happens, if ever, is not known.
   move-major-tag:
     name: Move major version tag
     runs-on: ubuntu-24.04
