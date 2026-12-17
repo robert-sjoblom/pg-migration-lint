@@ -336,7 +336,7 @@ release_tag_for_version() {
   local version="$1" tag
 
   if [[ ! "$version" =~ $BINARY_VERSION_REGEX ]]; then
-    printf "ERROR: the 'version' input of the %s action must be a release version such as v2.16.2 or 2.16.2, but it is %q. Leave it out to derive the release from the ref the action is pinned to.\n" "$BINARY_NAME" "$version" >&2
+    printf "ERROR: the 'version' input of the %s action must be a release version such as v3.0.0 or 3.0.0, but it is %q. Leave it out to derive the release from the ref the action is pinned to.\n" "$BINARY_NAME" "$version" >&2
     return 1
   fi
   tag="v${version#v}"
