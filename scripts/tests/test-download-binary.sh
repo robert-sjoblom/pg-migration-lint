@@ -985,7 +985,7 @@ for malformed_version in "${malformed_versions[@]}"; do
   printf 'Scenario AJ: version is malformed (%q)\n' "$malformed_version"
   SCENARIO_VERSION="$malformed_version" run_scenario "$commit_sha_ref" "match" "Linux" "X64" "$releases_with_a_newer_one"
 
-  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action must be a release version such as v2.16.2 or 2.16.2" \
+  assert_contains "$SANDBOX/stderr.log" "ERROR: the 'version' input of the pg-migration-lint action must be a release version such as v3.0.0 or 3.0.0" \
     "says what shape the version input must have"
   assert_stopped_before_any_gh_call
 
