@@ -30,9 +30,6 @@ cargo build --release
 ## Usage
 
 ```bash
-# Lint all migrations
-pg-migration-lint --config pg-migration-lint.toml
-
 # Lint only changed files (typical CI usage). Paths are relative to the
 # working directory or the repository root.
 pg-migration-lint --changed-files db/migrations/V042__add_index.sql,db/migrations/V043__add_fk.sql
