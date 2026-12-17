@@ -75,9 +75,6 @@ chmod +x pg-migration-lint
 # Lint specific changed files and print the findings
 ./pg-migration-lint --changed-files db/migrations/V042__add_index.sql
 
-# Lint all migrations (useful for first adoption or full-repo scans)
-./pg-migration-lint
-
 # Write a SARIF report to build/reports/migration-lint/findings.sarif instead
 ./pg-migration-lint --format sarif
 
