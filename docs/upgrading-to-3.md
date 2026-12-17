@@ -27,7 +27,7 @@ Then go through the sections in order. Section 1 is what stops a run with exit 2
 | A flag before `github-review`, like `--config ci.toml github-review` | Write `--config` and `--fail-on` after `github-review`. Delete any other flag. 2.x ignored them all. |
 | A SARIF report with `[output] dir` outside the project, or reached through a symbolic link | Use a directory inside the project. Copy the report from there in a later step. |
 
-A symbolic link in a migrations directory that leaves the project also fails the run (exit 2).
+A symbolic link in a migrations directory that leaves the project also fails the run (exit 2). So does a `migrations.paths` entry that is such a link, or goes through one.
 
 `transaction_mode` replaces `run_in_transaction`. Find your runner:
 
@@ -62,11 +62,13 @@ These findings changed severity. The last column is what a 3.0 run does with tha
 | [PGM504](rules#pgm504), [PGM505](rules#pgm505) | rename of an existing table or column | Info | Major | fails with `major` and `minor` |
 | [PGM508](rules#pgm508) | duplicate or redundant index | Info | Minor | fails with `minor` |
 
+The `level` in a SARIF report follows the severity. Critical is `error`, Major is `warning`, Minor and Info are `note`. So it changes for these findings too, except PGM020 and PGM508, which stay `note`.
+
 You'll also get findings 2.x never gave you:
 
 - A table that no migration creates now counts as an existing table. 2.x skipped most statements on those. If your history starts from a baseline you'll see these findings. Each one ends with "The linter has not seen '...' created in the migration history". There's no switch for it, so suppress the ones that are wrong.
 - A statement that fails to parse in a changed file is [PGM902](rules#pgm902), Critical. 2.x skipped the whole file and said nothing. 3.0 lints the other statements in the file, so they can get findings too. If you disable PGM902, you get one warning on stderr per file. It names the first statement that fails and counts the rest.
-- PGM007 reads the column's old type as it is when the `ALTER` runs. 2.x used the type from before the file. So `TYPE varchar(20)` then `TYPE varchar(15)` in one file, on a `varchar(10)` column, passed in 2.x. 3.0 reports the second one at Critical. It also reports the second of two identical changes in one file, such as `TYPE text` twice or `TYPE timestamptz` twice, at Critical, though PG does nothing for it.
+- PGM007 reads the column's old type as it is when the `ALTER` runs. 2.x used the type from before the file. So `TYPE varchar(20)` then `TYPE varchar(15)` in one file, on a `varchar(10)` column, passed in 2.x. 3.0 reports the second one at Critical. It also reports the second of two identical changes in one file to a type without a length or precision, such as `TYPE text` twice or `TYPE timestamptz` twice, at Critical, though PG does nothing for it.
 - An `ALTER TABLE`, `DROP TABLE` or `TRUNCATE` on a table that the same file renamed earlier is reported. After `ALTER TABLE orders RENAME TO purchases`, 2.x took `purchases` for no table it knew and skipped the statements on it. 3.0 reports them under the new name. That's PGM004, PGM007, PGM008, PGM009, PGM014, PGM015, PGM019, PGM201 and PGM203. So the `DROP TABLE t_old` that ends a table swap gets PGM201. In a table swap the new table that takes the old name is a new table to these rules, so they drop the findings 2.x gave on it. An `ALTER TABLE` or `TRUNCATE` on `t` that comes before `ALTER TABLE t RENAME TO t_old; CREATE TABLE t (...)` in the same file is on the old table, and these rules report it. 2.x was silent there. These rules don't follow a rename in a file that has a `ROLLBACK`, `ROLLBACK TO` or `ROLLBACK PREPARED`. There they go by the table names from before the file, as 2.x did.
 - PGM005 and PGM024 follow a table that the same file renamed earlier too. They don't follow a rename in a file with a `ROLLBACK`, like the rules in the bullet above.
   - After `ALTER TABLE events RENAME TO happenings`, an `ATTACH PARTITION` to `happenings` and a `CREATE TABLE ... PARTITION OF happenings` are reported. 2.x skipped both. A partition you drop or a table you attach is found under its new name too when the file renamed it.
@@ -85,6 +87,8 @@ You'll also get findings 2.x never gave you:
   - PGM504 reports `ALTER TABLE t RENAME TO t_old` when a later statement creates `t` again and the file then drops that table or renames it away. 2.x skipped the rename.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
 - A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
+- PGM107 reports a primary key on a serial or identity column that the same `ALTER TABLE` adds, like `ADD COLUMN id serial PRIMARY KEY`. 2.x didn't.
+- PGM016 and [PGM017](rules#pgm017) report `ADD PRIMARY KEY` and `ADD UNIQUE` with `USING INDEX` on a partitioned table, at Critical. PG rejects `USING INDEX` there. 2.x gave nothing.
 
 A changed file picks a migration by its full path. 2.x also picked every migration whose path ended the same way, so a job in `services/a` linted its own `db/migrations/V002__index.sql` when `services/b/db/migrations/V002__index.sql` changed. If your `--changed-files` list isn't relative to the working directory or the repository root, a warning names the migration and says what to write.
 
@@ -98,6 +102,14 @@ And some findings go away:
 - [PGM008](rules#pgm008) and [PGM016](rules#pgm016) don't report a column written `serial2`, `serial4` or `serial8`. 2.x took it for a nullable column with no default.
 - [PGM504](rules#pgm504) skips `ALTER TABLE t RENAME TO t_old` when a later statement in the file renames another table to `t` and `t` keeps that table to the end of the file. 2.x reported the rename.
 - [PGM504](rules#pgm504) skips `ALTER TABLE t RENAME TO t_old` when a later statement in the file creates `t` again with `CREATE TABLE t AS ...`, with or without `IF NOT EXISTS`, and `t` keeps that table to the end of the file. 2.x reported the rename.
+- [PGM502](rules#pgm502) reports a partitioned table without a primary key once, on the parent. 2.x reported every partition too.
+- [PGM505](rules#pgm505) skips the rename of a column that the same file added (the same changeset with Liquibase). 2.x reported it.
+- [PGM508](rules#pgm508) compares sort order, operator class, collation and `INCLUDE` columns. 2.x called `(a, b DESC)` an exact duplicate of `(a, b)`. One `CREATE INDEX` gets at most 11 findings.
+- [PGM016](rules#pgm016) and [PGM017](rules#pgm017) don't report `ALTER TABLE ONLY ... ADD PRIMARY KEY` or `ADD UNIQUE` without `USING INDEX` on a partitioned table. PG builds no index for it.
+- [PGM024](rules#pgm024) doesn't report `DROP TABLE` of a table that an earlier file detached with `DETACH PARTITION ... FINALIZE`. 2.x still took it for a partition.
+- [PGM302](rules#pgm302) gives one finding per table and file (per changeset with Liquibase) for the `UPDATE` and `DELETE` statements that have a `WHERE`. 2.x gave one for the `UPDATE` statements and one for the `DELETE` statements.
+- PGM007 doesn't report the second of two identical changes to a `varchar(n)` or `numeric(p,s)` type in one file, like `TYPE numeric(11,2)` twice. 2.x reported both.
+- A rule id in lower case works. So `-- pgm-lint:suppress pgm201` suppresses the finding. 2.x printed a warning and suppressed nothing.
 - The removed rules in the next section.
 
 ## 3. Rule ids
@@ -121,11 +133,14 @@ You can leave a removed id where it is, but it does nothing:
 
 It goes the other way too. If you disable or suppress PGM201, PGM203 or PGM302, you also lose what PGM202, PGM204 and PGM303 used to report.
 
+A SARIF report has the new id for these findings. Code Scanning will most likely close the alerts under PGM202, PGM204 and PGM303. We haven't tested that.
+
 ## 4. Down migrations
 
 | File name | 2.x | 3.0 |
 |---|---|---|
 | `X.down.sql` | linted, findings capped at Info | ignored |
+| `X.DOWN.sql`, `X.DOWN.SQL` | linted and replayed as a forward migration | ignored |
 | `X_down.sql` | linted, findings capped at Info | linted and replayed as a forward migration |
 
 Rename your `X_down.sql` files to `X.down.sql`, or keep them outside `migrations.paths`.
@@ -137,6 +152,7 @@ The bridge is the only thing that reads changelogs now. The linter doesn't start
 - You need Java 17 or newer and the `liquibase-bridge.jar` from the release. On the GitHub Action, `bridge: true` installs the JAR. Delete any `bridge_jar_path` line from the config file, because it wins over the installed JAR. Anywhere else, download the JAR from the release assets on GitHub and set `bridge_jar_path` to it.
 - A missing JAR fails the run (exit 2), and so does a JAR from before 3.0. The 2.x default fell back to `update-sql`.
 - If 2.x linted your project through `update-sql`, findings move to the lines of the changelog file. Check that your suppression comments still sit above the right statement. See [Upgrading from update-sql or auto](liquibase#upgrading-from-update-sql-or-auto).
+- Findings in formatted SQL, YAML and JSON changelogs move to the lines of the changelog file too, also if 2.x used the bridge. The 2.x bridge counted their lines from the start of the changeset. Check your suppression comments there as well. See [Line numbers](liquibase#line-numbers).
 - The bridge reads changelogs the way Liquibase 4.33.0 does. See [The Liquibase in the bridge](liquibase#the-liquibase-in-the-bridge).
 - `${NAME}` only gets a value from the environment if `pass_env` lists the variable, like `pass_env = ["DEPLOY_REGION"]`. See [Environment variables in changelogs](liquibase#environment-variables-in-changelogs).
 - The bridge only reads files in the project. If a changelog includes a file outside it, the run fails (exit 2). Run the linter from the repository root. See [Which files a changelog can read](liquibase#which-files-a-changelog-can-read).
@@ -144,6 +160,10 @@ The bridge is the only thing that reads changelogs now. The linter doesn't start
 - The linter stops a bridge run after `timeout_seconds`. The default is 300.
 - An `-Xlog` in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS` doesn't log for the bridge's JVM any more. Put it in `_JAVA_OPTIONS` with `file=<path>`. See [Java](liquibase#java).
 - The linter reads the SQL in a `sqlFile`, and in a `createProcedure` or `createView` that has a `path`. Findings point at the SQL file.
+- A changeset with a `loadData` or `loadUpdateData` next to other changes is linted. Only that change is skipped. 2.x skipped the whole changeset, so the linter didn't know a table it created. See [Changes the bridge skips](liquibase#changes-the-bridge-skips).
+- The bridge never runs an `executeCommand` and never loads the class of a `customChange`. It skips those changes with a warning. A `text!{some.Class}` value in a changelog fails the run (exit 2). See [What the bridge runs](liquibase#what-the-bridge-runs).
+- Every line the bridge prints on stderr starts with `[bridge] ` in the linter's output. The skip warning also has new text. 2.x printed `Warning: Skipped changeset '...'`. 3.0 prints `[bridge] Warning: Skipped change '...' of changeset '...'`. A script that looks for the old line finds nothing. See [What the bridge prints](liquibase#what-the-bridge-prints).
+- [PGM501](rules#pgm501) counts an index that a later changeset of the same changelog file creates. 2.x reported a foreign key whose index came in the next changeset, and a dropped index that the next changeset replaced.
 - A changelog that sets `logicalFilePath` is linted under the file it's written in. In 2.x a pull request that only changed those files linted nothing and passed. In 3.0 it's linted and can fail. Code Scanning closes the old alerts and opens new ones.
 
 ## 6. The GitHub Action
@@ -158,5 +178,12 @@ This is what your workflow installs once 3.0.0 is out:
 | a 2.x commit SHA, or a branch | the newest release of any major version, so 3.0.0 | To stay on 2.x, use `@v2` or `@v2.17.0`. To upgrade, pin the commit SHA of the `v3.0.0` tag. |
 
 With 3.0 action code, a commit SHA or a branch installs exactly the release that commit names. See [Which release each ref installs](github-actions#which-release-each-ref-installs).
+
+The Action's pull request comments work differently:
+
+- A finding that is still there keeps its comment, and a thread you resolved stays resolved. 2.x deleted all its inline comments on every push and posted a new review. See [Comments across pushes](github-actions#comments-across-pushes).
+- Several jobs can run the Action on one pull request. Each job only touches its own comments. In 2.x they deleted each other's. See [Several jobs on one pull request](github-actions#several-jobs-on-one-pull-request).
+- A changed file that looks like a migration but wasn't linted gets a warning annotation. See [Changed files that are not linted](github-actions#changed-files-that-are-not-linted).
+- A name from a migration is shown as plain text in a comment. `*x*` isn't emphasis and `@name` notifies nobody.
 
 The Action still writes `findings.sarif` on every run. If your workflow runs the binary itself, it needs `--format sarif`.
