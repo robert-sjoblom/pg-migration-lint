@@ -983,7 +983,7 @@ Detects two kinds of statement that both take ACCESS EXCLUSIVE on an existing pa
 
 For `DROP TABLE`, the safe alternative is `DETACH PARTITION ... CONCURRENTLY` in a migration of its own, then dropping the now-standalone table in a later one. See [PGM004](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm004).
 
-For `CREATE TABLE ... PARTITION OF`, there is no `CONCURRENTLY` form. Create the table standalone and `ATTACH PARTITION` it. `ATTACH` takes only `SHARE UPDATE EXCLUSIVE` on the parent, plus a brief `ACCESS EXCLUSIVE` on the new table itself. Nothing uses that table yet, so nothing contends for the lock. See PGM005 for the `CHECK` constraint that lets the attach skip a full scan of the child.
+For `CREATE TABLE ... PARTITION OF`, there is no `CONCURRENTLY` form. Create the table standalone and `ATTACH PARTITION` it. `ATTACH` takes only `SHARE UPDATE EXCLUSIVE` on the parent, plus a brief `ACCESS EXCLUSIVE` on the new table itself. Nothing uses that table yet, so nothing contends for the lock. See [PGM005](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm005) for the `CHECK` constraint that lets the attach skip a full scan of the child.
 
 The rule doesn't fire when the same migration also drops the parent, whether by name, along with a partitioned table above it, or with `DROP SCHEMA ... CASCADE`. Reads and writes routed through the parent fail once the migration has run, so detaching the partition first would protect none of them. [PGM201](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm201) still reports each `DROP TABLE`.
 
