@@ -950,7 +950,7 @@ Or schedule it for a maintenance window when downtime is acceptable.
 
 **Severity**: Critical
 
-Detects `REINDEX TABLE`, `REINDEX INDEX`, `REINDEX SCHEMA`, `REINDEX DATABASE`, or `REINDEX SYSTEM` without the `CONCURRENTLY` option. Without `CONCURRENTLY`, `REINDEX` takes an ACCESS EXCLUSIVE lock on the target table (or parent table for `REINDEX INDEX`), which blocks all reads and writes for the duration of the rebuild.
+Detects `REINDEX TABLE`, `REINDEX INDEX`, `REINDEX SCHEMA`, `REINDEX DATABASE`, or `REINDEX SYSTEM` without the `CONCURRENTLY` option. A plain `REINDEX` takes a SHARE lock on the table and an ACCESS EXCLUSIVE lock on each index it rebuilds. It holds them until its transaction ends. Writes to the table wait. So does every read that PostgreSQL has to plan, because the planner locks all indexes of the table, even the ones the query won't use. A prepared statement with a cached plan that doesn't use the index can get through, but don't count on it. When the table has changed since its statistics were written, `REINDEX` updates them and PG plans the statement again. `REINDEX SCHEMA` works through one table at a time and releases its locks before the next.
 
 **Example** (bad):
 ```sql
@@ -967,7 +967,7 @@ REINDEX TABLE CONCURRENTLY orders;
 REINDEX INDEX CONCURRENTLY idx_orders_status;
 ```
 
-The `CONCURRENTLY` option (PostgreSQL 12+) rebuilds the index without holding an exclusive lock for the whole operation. It takes longer, but normal reads and writes can go on.
+The `CONCURRENTLY` option (PG 12+) rebuilds the index without holding an exclusive lock for the whole operation. It takes longer, but normal reads and writes can go on.
 
 `REINDEX ... CONCURRENTLY` can't run inside a transaction block, so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere). [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 

@@ -1810,10 +1810,6 @@ fn convert_vacuum_stmt(vacuum: &pg_query::protobuf::VacuumStmt) -> Vec<IrNode<Qu
         .collect()
 }
 
-/// Convert a `ReindexStmt` to IR.
-///
-/// `REINDEX` without `CONCURRENTLY` acquires ACCESS EXCLUSIVE lock on the
-/// target table (or parent table for INDEX). All four object kinds are mapped.
 fn convert_reindex_stmt(reindex: &pg_query::protobuf::ReindexStmt) -> IrNode<QualifiedName> {
     use pg_query::protobuf::ReindexObjectType;
 

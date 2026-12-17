@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm022.md")]
 
-use crate::parser::ir::{IrNode, Located, ReindexTarget};
+use crate::parser::ir::{IrNode, Located, ReindexObjectKind, ReindexTarget};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Missing CONCURRENTLY on REINDEX";
@@ -27,10 +27,23 @@ pub(super) fn check(
                 ReindexTarget::Named(name) => name.clone(),
             };
 
+            let blocked = match r.kind {
+                ReindexObjectKind::Index => {
+                    "writes and nearly all reads on its table until its transaction ends"
+                }
+                ReindexObjectKind::Table => {
+                    "writes and nearly all reads on the table until its transaction ends"
+                }
+                ReindexObjectKind::Schema
+                | ReindexObjectKind::Database
+                | ReindexObjectKind::System => {
+                    "writes and nearly all reads on each table while it rebuilds that table's indexes"
+                }
+            };
+
             findings.push(rule.make_finding(
                 format!(
-                    "REINDEX {} '{target_display}' should use CONCURRENTLY to avoid \
-                     holding an ACCESS EXCLUSIVE lock. \
+                    "REINDEX {} '{target_display}' blocks {blocked}. \
                      Use REINDEX {} CONCURRENTLY '{target_display}' (PostgreSQL 12+).",
                     r.kind, r.kind,
                 ),
@@ -112,6 +125,26 @@ mod tests {
                 findings[0].message,
             );
         }
+    }
+
+    #[test]
+    fn message_names_what_each_reindex_kind_blocks() {
+        let before = Catalog::new();
+        let after = Catalog::new();
+        lint_ctx!(ctx, &before, &after, "migrations/010.sql");
+
+        let stmts = vec![
+            located(Reindex::test_index(QualifiedName::unqualified("idx_foo")).into()),
+            located(Reindex::test_table(QualifiedName::unqualified("orders")).into()),
+            located(Reindex::test_schema("public").into()),
+        ];
+
+        let messages: Vec<String> = RuleId::Pgm022
+            .check(&stmts, &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        insta::assert_yaml_snapshot!(messages);
     }
 
     #[test]

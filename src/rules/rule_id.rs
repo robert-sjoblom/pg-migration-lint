@@ -81,7 +81,7 @@ pub enum RuleId {
     /// `VACUUM FULL` on an existing table (ACCESS EXCLUSIVE lock for full rewrite).
     #[strum(serialize = "PGM021")]
     Pgm021,
-    /// `REINDEX` without `CONCURRENTLY` (ACCESS EXCLUSIVE lock).
+    /// `REINDEX` without `CONCURRENTLY` (SHARE lock on the table, ACCESS EXCLUSIVE on each rebuilt index).
     #[strum(serialize = "PGM022")]
     Pgm022,
     /// `DROP TABLE` or `CREATE TABLE ... PARTITION OF` locking a pre-existing parent.

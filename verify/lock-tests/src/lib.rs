@@ -153,6 +153,11 @@ impl TestDb {
         self.version
     }
 
+    /// The name of this database on its server.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Opens an independent connection to this database.
     ///
     /// Each `Session` is its own backend, which is what makes lock conflicts
