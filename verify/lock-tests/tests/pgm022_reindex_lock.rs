@@ -184,11 +184,9 @@ fn reindex_blocks_cached_sequential_scan_when_the_table_changed_since_its_statis
     let Some(db) = database(pg, &format!("pgm022_{target}_cached_seqscan_stale_stats")) else {
         return;
     };
-    db.session()
-        .run("INSERT INTO test_ri SELECT g, md5(g::text), g FROM generate_series(1001, 1500) g");
     let mut reader = reader_with_a_cached_sequential_scan(&db);
 
-    let _reindexing = db.hold(reindex);
+    let _reindexing = db.hold(&format!("{ADD_ROWS}; {reindex}"));
 
     expect_lock_timeout(
         &mut reader,
