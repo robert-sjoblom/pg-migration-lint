@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm011.md")]
 
 use crate::catalog::types::ConstraintState;
+use crate::names::RelationName;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
 
@@ -21,15 +22,19 @@ pub(super) fn check(
         |name, at, table, stmt, ctx| {
             let mut findings = Vec::new();
 
-            // Check PrimaryKey constraints that include this column.
             for constraint in table.constraints_involving_column(name) {
                 if let ConstraintState::PrimaryKey { .. } = constraint {
+                    let outcome = if has_primary_key_after(statements, ctx, at.name.relation()) {
+                        "This migration adds a new one later, so check that nothing needs the \
+                         key in between."
+                    } else {
+                        "The table will have no row identity. Add a new primary key or \
+                         reconsider the column drop."
+                    };
                     findings.push(rule.make_finding(
                         format!(
                             "Dropping column '{col}' from table '{table}' \
-                             silently removes the primary key. The table will \
-                             have no row identity. Add a new primary key or \
-                             reconsider the column drop.",
+                             silently removes the primary key. {outcome}",
                             col = name,
                             table = at.name.display_name(),
                         ),
@@ -42,6 +47,26 @@ pub(super) fn check(
             findings
         },
     )
+}
+
+fn has_primary_key_after(
+    statements: &[Located<IrNode>],
+    ctx: &LintContext<'_>,
+    table: &RelationName,
+) -> bool {
+    // The table of that name after the migration is another table when the migration
+    // drops or renames this one, wherever in the migration that is.
+    let dropped_or_renamed = statements.iter().any(|stmt| match &stmt.node {
+        IrNode::DropTable(drop_table) => drop_table.name.relation() == table,
+        IrNode::RenameTable { name, .. } => name.relation() == table,
+        IrNode::DropSchema(drop_schema) => drop_schema.schema_name == table.schema,
+        _ => false,
+    });
+    !dropped_or_renamed
+        && ctx
+            .catalog_after
+            .get_table(table)
+            .is_some_and(|after| after.has_primary_key)
 }
 
 #[cfg(test)]
@@ -67,7 +92,11 @@ mod tests {
                     .pk(&["id"]);
             })
             .build();
-        let after = before.clone();
+        let after = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("status", "text", true);
+            })
+            .build();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
@@ -103,7 +132,11 @@ mod tests {
                     .pk(&["id"]);
             })
             .build();
-        let after = before.clone();
+        let after = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("status", "text", true);
+            })
+            .build();
         lint_ctx!(ctx, &before, &after, "migrations/025.sql", created: ["orders"]); // table was created in an earlier changed file
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
@@ -129,7 +162,12 @@ mod tests {
                     .pk(&["a", "b"]);
             })
             .build();
-        let after = before.clone();
+        let after = CatalogBuilder::new()
+            .table("order_items", |t| {
+                t.column("b", "integer", false)
+                    .column("value", "text", true);
+            })
+            .build();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
@@ -286,7 +324,11 @@ mod tests {
         apply(&mut catalog, &unit);
 
         let before = catalog;
-        let after = before.clone();
+        let after = CatalogBuilder::new()
+            .table("orders", |t| {
+                t.column("status", "text", true);
+            })
+            .build();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
@@ -315,7 +357,12 @@ mod tests {
                     .pk(&["user_id", "list_id"]);
             })
             .build();
-        let after = before.clone();
+        let after = CatalogBuilder::new()
+            .table("subscribers", |t| {
+                t.column("user_id", "integer", false)
+                    .column("subscribed_at", "timestamp", true);
+            })
+            .build();
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         let stmts = vec![located(IrNode::AlterTable(AlterTable {
@@ -370,12 +417,7 @@ mod tests {
             ORDERS_WITH_COMPOSITE_PK,
             "ALTER TABLE orders RENAME TO purchases; ALTER TABLE purchases DROP COLUMN id;",
         );
-        assert_eq!(
-            messages,
-            [
-                "Dropping column 'id' from table 'purchases' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
-            ]
-        );
+        assert_eq!(messages, [no_row_identity("id", "purchases")]);
     }
 
     #[test]
@@ -385,12 +427,7 @@ mod tests {
             "CREATE TABLE orders (id bigint NOT NULL, status text);",
             "ALTER TABLE orders ADD PRIMARY KEY (id); ALTER TABLE orders DROP COLUMN id;",
         );
-        assert_eq!(
-            messages,
-            [
-                "Dropping column 'id' from table 'orders' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
-            ]
-        );
+        assert_eq!(messages, [no_row_identity("id", "orders")]);
     }
 
     #[test]
@@ -400,11 +437,182 @@ mod tests {
             ORDERS_WITH_COMPOSITE_PK,
             "ALTER TABLE orders DROP COLUMN id, DROP COLUMN tenant;",
         );
+        assert_eq!(messages, [no_row_identity("id", "orders")]);
+    }
+
+    const ITEM_WITH_PK: &str = "CREATE TABLE item (id int PRIMARY KEY, name text);";
+
+    fn no_row_identity(column: &str, table: &str) -> String {
+        format!(
+            "Dropping column '{column}' from table '{table}' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
+        )
+    }
+
+    fn new_key_later(column: &str, table: &str) -> String {
+        format!(
+            "Dropping column '{column}' from table '{table}' silently removes the primary key. This migration adds a new one later, so check that nothing needs the key in between."
+        )
+    }
+
+    #[test]
+    fn primary_key_added_again_later_in_the_migration_gets_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id int; ALTER TABLE item ADD PRIMARY KEY (id);",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn primary_key_added_again_using_an_index_gets_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id int NOT NULL; CREATE UNIQUE INDEX item_id_idx ON item (id); ALTER TABLE item ADD CONSTRAINT item_pkey PRIMARY KEY USING INDEX item_id_idx;",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn primary_key_added_again_in_the_same_alter_table_gets_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id, ADD COLUMN uid uuid PRIMARY KEY;",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn primary_key_added_to_another_table_keeps_the_no_row_identity_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE tag (id int NOT NULL);",
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE tag ADD PRIMARY KEY (id);",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn composite_primary_key_dropped_in_one_alter_table_and_added_again_gets_the_new_key_message_once()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ORDERS_WITH_COMPOSITE_PK,
+            "ALTER TABLE orders DROP COLUMN id, DROP COLUMN tenant; ALTER TABLE orders ADD COLUMN uid uuid NOT NULL; ALTER TABLE orders ADD PRIMARY KEY (uid);",
+        );
+        assert_eq!(messages, [new_key_later("id", "orders")]);
+    }
+
+    #[test]
+    fn each_of_two_drops_gets_the_no_row_identity_message_when_the_key_added_between_them_is_the_last()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid int NOT NULL; ALTER TABLE item ADD PRIMARY KEY (uid); ALTER TABLE item DROP COLUMN uid;",
+        );
         assert_eq!(
             messages,
             [
-                "Dropping column 'id' from table 'orders' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop."
+                no_row_identity("id", "item"),
+                no_row_identity("uid", "item")
             ]
         );
+    }
+
+    #[test]
+    fn each_of_two_drops_gets_the_new_key_message_when_a_key_is_added_after_the_second() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid int NOT NULL; ALTER TABLE item ADD PRIMARY KEY (uid); ALTER TABLE item DROP COLUMN uid; ALTER TABLE item ADD COLUMN code int NOT NULL; ALTER TABLE item ADD PRIMARY KEY (code);",
+        );
+        assert_eq!(
+            messages,
+            [new_key_later("id", "item"), new_key_later("uid", "item")]
+        );
+    }
+
+    #[test]
+    fn table_renamed_after_the_new_primary_key_keeps_the_no_row_identity_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id int; ALTER TABLE item ADD PRIMARY KEY (id); ALTER TABLE item RENAME TO product;",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn table_renamed_before_the_drop_and_given_a_new_primary_key_gets_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product ADD COLUMN id int; ALTER TABLE product ADD PRIMARY KEY (id);",
+        );
+        assert_eq!(messages, [new_key_later("id", "product")]);
+    }
+
+    #[test]
+    fn table_dropped_later_in_the_migration_keeps_the_no_row_identity_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; DROP TABLE item;",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn dropping_another_table_keeps_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_backup (id int);",
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id bigserial PRIMARY KEY; DROP TABLE item_backup;",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn dropping_another_schema_keeps_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE SCHEMA audit; CREATE TABLE audit.log (id int);",
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id bigserial PRIMARY KEY; DROP SCHEMA audit CASCADE;",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn table_dropped_and_created_again_with_a_primary_key_keeps_the_no_row_identity_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; DROP TABLE item; CREATE TABLE item (id int PRIMARY KEY);",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn table_swapped_for_another_with_a_primary_key_keeps_the_no_row_identity_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_new (id int PRIMARY KEY);",
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO item_old; ALTER TABLE item_new RENAME TO item;",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn schema_dropped_and_table_created_again_with_a_primary_key_keeps_the_no_row_identity_message()
+    {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE SCHEMA shop; CREATE TABLE shop.item (id int PRIMARY KEY, name text);",
+            "ALTER TABLE shop.item DROP COLUMN id; DROP SCHEMA shop CASCADE; CREATE SCHEMA shop; CREATE TABLE shop.item (id int PRIMARY KEY);",
+        );
+        assert_eq!(messages, [no_row_identity("id", "shop.item")]);
     }
 }
