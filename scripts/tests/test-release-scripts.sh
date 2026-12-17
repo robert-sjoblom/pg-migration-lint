@@ -23,9 +23,9 @@
 #      branch of this repository at a commit in the base branch's history
 #      that has the same workflows and scripts;
 #      otherwise it says why not;
-#   5. pack-release-files.sh writes the archive, the JAR and a
-#      release-checksums.txt with their hashes, and names the artifact after
-#      that file;
+#   5. pack-release-files.sh writes the archive, named for the version, the
+#      JAR and a release-checksums.txt with their hashes, and names the
+#      artifact after that file;
 #   6. commit-checksums.sh puts one commit with only release-checksums.txt on
 #      top of the head the files were built for, without force, commits to no
 #      other branch, and fails without committing when a branch has moved;
@@ -33,7 +33,8 @@
 #      published only from a tagged commit whose release-checksums.txt names
 #      the tag's version and the commit's own sources, only from the
 #      workflow run that file names, only when that run is one that builds
-#      release files, and only the files that have the committed hashes;
+#      release files, and only the files that have the committed hashes,
+#      the archive under the name of the tag's version;
 #      every failure says that nothing was published and what the maintainer
 #      does next;
 #   8. check-release-pr-files.sh passes a release pull request that changes
@@ -695,6 +696,8 @@ assert_exit nonzero "fails"
 assert_not_contains "$OUTPUT_FILE" "state=" "gives no state"
 
 echo
+readonly archive_of_3_0_0="pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz"
+
 echo "Scenario ET: pack-release-files.sh"
 new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
@@ -702,12 +705,12 @@ chmod 644 "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit 0 "exits 0"
-assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar pg-migration-lint-x86_64-linux.tar.gz release-checksums.txt " \
-  "the output directory holds the archive, the JAR and the checksums file, and nothing else"
-assert_equal "$(tar -tzf "$SANDBOX/release-files/pg-migration-lint-x86_64-linux.tar.gz")" "pg-migration-lint" \
+assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar $archive_of_3_0_0 release-checksums.txt " \
+  "the output directory holds the archive, named for the version, the JAR and the checksums file, and nothing else"
+assert_equal "$(tar -tzf "$SANDBOX/release-files/$archive_of_3_0_0")" "pg-migration-lint" \
   "the archive holds the binary under its name, and nothing else"
 mkdir "$SANDBOX/extracted"
-tar -xzf "$SANDBOX/release-files/pg-migration-lint-x86_64-linux.tar.gz" -C "$SANDBOX/extracted"
+tar -xzf "$SANDBOX/release-files/$archive_of_3_0_0" -C "$SANDBOX/extracted" || true
 if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg-migration-lint")" == "a built binary" ]]; then
   pass "the binary in the archive is the built one, executable"
 else
@@ -735,6 +738,32 @@ assert_equal "$packed_artifact" "$(release_files_artifact_name "$SANDBOX/release
 PACKED="$SANDBOX/release-files"
 
 echo
+echo "Scenario KU: pack-release-files.sh names the archive for the version it is given"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.1.2 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0"
+assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz release-checksums.txt " \
+  "the archive of 3.1.2 carries 3.1.2 in its name"
+assert_contains "$SANDBOX/release-files/release-checksums.txt" "  pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz" \
+  "the checksums file names the archive of 3.1.2"
+assert_not_contains "$SANDBOX/release-files/release-checksums.txt" "x86_64-linux.tar.gz" \
+  "the checksums file does not name the archive as releases before 3.0.0 did"
+
+echo
+for no_release_version in "3.0.0-rc.1" "03.0.0" "3.0" "v3.0.0"; do
+  echo "Scenario KV: pack-release-files.sh with the version $no_release_version, which is no plain X.Y.Z"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" "$no_release_version" "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "'$no_release_version' is not a plain X.Y.Z release version, so no archive is named for it." \
+    "names the version and says no archive is named for it"
+  assert_equal "$(ls -A "$SANDBOX/release-files")" "" "packs nothing"
+  echo
+done
 echo "Scenario EU: pack-release-files.sh into a directory that holds a file already"
 new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
@@ -1156,14 +1185,51 @@ echo "Scenario FN: verify-release-files.sh with the files the release pull reque
 new_tagged_release
 RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
 assert_exit 0 "exits 0"
-for asset in pg-migration-lint-x86_64-linux.tar.gz liquibase-bridge.jar; do
+for asset in "$archive_of_3_0_0" liquibase-bridge.jar; do
   assert_equal "$(cat "$FILES/$asset.sha256")" "$(cd "$FILES" && sha256sum "$asset")" \
     "writes $asset.sha256 as sha256sum prints it"
 done
-assert_equal "$(cat "$FILES/pg-migration-lint-x86_64-linux.tar.gz.sha256")" "$(grep 'tar.gz$' "$TAGGED/release-checksums.txt")" \
+assert_equal "$(cat "$FILES/$archive_of_3_0_0.sha256")" "$(grep 'tar.gz$' "$TAGGED/release-checksums.txt")" \
   "the .sha256 of the archive is the committed line"
+assert_equal "$(output_value archive_asset)" "$archive_of_3_0_0" "gives the upload step the name of the archive of the tag's version"
+assert_equal "$(cd "$FILES" && printf '%s ' *)" \
+  "liquibase-bridge.jar liquibase-bridge.jar.sha256 $archive_of_3_0_0 $archive_of_3_0_0.sha256 release-checksums.txt " \
+  "the directory holds the four files to upload and the checksums file, and nothing else"
 
-for damaged in pg-migration-lint-x86_64-linux.tar.gz liquibase-bridge.jar; do
+echo
+echo "Scenario KW: verify-release-files.sh when the archive in the artifact is named for another version"
+new_tagged_release
+mv "$FILES/$archive_of_3_0_0" "$FILES/pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz" || true
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The artifact with the v3.0.0 files holds no $archive_of_3_0_0." "names the archive the release needs"
+assert_says_nothing_was_published
+assert_equal "$(output_value archive_asset)" "" "gives the upload step no archive name"
+
+echo
+echo "Scenario KX: verify-release-files.sh when the archive in the artifact has the name releases before 3.0.0 had"
+new_tagged_release
+mv "$FILES/$archive_of_3_0_0" "$FILES/pg-migration-lint-x86_64-linux.tar.gz" || true
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "The artifact with the v3.0.0 files holds no $archive_of_3_0_0." "names the archive the release needs"
+assert_says_nothing_was_published
+
+for misnamed_archive in "pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz" "pg-migration-lint-x86_64-linux.tar.gz"; do
+  echo
+  echo "Scenario KY: verify-release-files.sh when the committed release-checksums.txt of 3.0.0 gives the hash of $misnamed_archive"
+  new_tagged_release
+  commit_file "$TAGGED" "release-checksums.txt" "$(sed "s/  $archive_of_3_0_0\$/  $misnamed_archive/" "$TAGGED/release-checksums.txt")" "chore: name another archive" || true
+  RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "cannot be read as the checksums of a release: line 7 gives the hash of $misnamed_archive, which is neither $archive_of_3_0_0, the archive of version 3.0.0, nor liquibase-bridge.jar." \
+    "says which archive the file of 3.0.0 must name"
+  assert_says_nothing_was_published
+  assert_equal "$(output_value archive_asset)" "" "gives the upload step no archive name"
+  assert_equal "$(cd "$FILES" && printf '%s ' *.sha256)" "*.sha256 " "writes no .sha256"
+done
+
+for damaged in "$archive_of_3_0_0" liquibase-bridge.jar; do
   echo
   echo "Scenario FO: verify-release-files.sh when $damaged is not the file with the committed hash"
   new_tagged_release
@@ -1205,7 +1271,7 @@ new_tagged_release
 SCENARIO_TAG_NAME="v3.0.2" RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
 assert_exit nonzero "fails"
 assert_says_nothing_was_published
-if [[ -e "$FILES/pg-migration-lint-x86_64-linux.tar.gz.sha256" ]]; then
+if [[ -e "$FILES/$archive_of_3_0_0.sha256" ]]; then
   fail "writes no .sha256"
 else
   pass "writes no .sha256"
@@ -2951,6 +3017,31 @@ assert_not_contains "$SANDBOX/workflow-lines" "release-advisories" "no workflow 
 assert_not_contains "$SANDBOX/workflow-lines" "post_commit_status" "no workflow or action calls post_commit_status"
 assert_not_contains "$SANDBOX/workflow-lines" "common.sh" "no workflow or action sources common.sh"
 assert_not_contains "$SANDBOX/workflow-lines" "release-checksums.sh" "no workflow or action sources release-checksums.sh"
+
+echo
+echo "Scenario KZ: the upload step of release-please.yml publishes the four files verify-release-files.sh names, and fails when one is missing"
+new_sandbox
+job_of_workflow "$release_please_workflow" upload-assets > "$SANDBOX/upload-job"
+assert_equal "$(step_that_runs "verify-release-files.sh" "$SANDBOX/upload-job")" \
+  "      - name: Verify them against the committed checksums
+        id: verify
+        working-directory: release
+        run: ../tools/scripts/release/verify-release-files.sh \"\$GITHUB_WORKSPACE/release-files\"" \
+  "the step that verifies the files is the one whose output names the archive"
+assert_equal "$(step_that_runs "softprops/action-gh-release@" "$SANDBOX/upload-job" | grep -v '^        uses: ')" \
+  "      - name: Upload assets to release
+        with:
+          tag_name: \${{ needs.release-tag.outputs.tag_name }}
+          fail_on_unmatched_files: true
+          files: |
+            release-files/\${{ steps.verify.outputs.archive_asset }}
+            release-files/\${{ steps.verify.outputs.archive_asset }}.sha256
+            release-files/liquibase-bridge.jar
+            release-files/liquibase-bridge.jar.sha256
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}" \
+  "the upload step lists the archive under the verified name, its .sha256, the JAR and its .sha256, with no glob"
+assert_equal "$(grep -c 'softprops/action-gh-release@' "$SANDBOX/upload-job")" "1" "no other step uploads to the release"
 
 echo
 echo "Scenario KS: the two release workflows start on the events this test names, and Prepare release runs one at a time"

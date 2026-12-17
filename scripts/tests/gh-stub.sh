@@ -50,6 +50,16 @@
 #                              one mode has the same bytes in every run, so
 #                              a test can know its hash before the script
 #                              under test downloads it.
+#   GH_STUB_ARCHIVE_NAME       the name of the release's tarball asset, which
+#                              its .sha256 asset follows. Without it a
+#                              release has the name the published releases
+#                              of its version have:
+#                              pg-migration-lint-x86_64-linux.tar.gz below
+#                              v3.0.0 and, from v3.0.0 on,
+#                              pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz
+#                              with the release's own version. Downloading
+#                              an asset the release does not have fails, as
+#                              with gh.
 #   GH_STUB_JAR_MODE           the state of the release's liquibase-bridge.jar
 #                              asset: `ok` (the default: listed and
 #                              downloadable), `unlisted` or `download-fails`.
@@ -98,6 +108,22 @@ case "$jar_sha256_mode" in
   *) echo "gh-stub: unknown GH_STUB_JAR_SHA256_MODE: $jar_sha256_mode" >&2; exit 99 ;;
 esac
 
+tarball_name_of_release() {
+  local tag="$1" major
+
+  if [[ -n "${GH_STUB_ARCHIVE_NAME:-}" ]]; then
+    printf '%s\n' "$GH_STUB_ARCHIVE_NAME"
+    return
+  fi
+  major="${tag#v}"
+  major="${major%%.*}"
+  if [[ "$major" =~ ^[0-9]+$ ]] && ((major >= 3)); then
+    echo "pg-migration-lint-${tag#v}-x86_64-unknown-linux-musl.tar.gz"
+  else
+    echo "pg-migration-lint-x86_64-linux.tar.gz"
+  fi
+}
+
 printf 'gh %s\n' "$*" >> "$GH_STUB_LOG"
 
 if [[ "${1:-}" == "api" && "${2:-}" == repos/*/releases* && -n "${GH_STUB_RELEASES_RESPONSE:-}" ]]; then
@@ -144,8 +170,9 @@ case "${1:-} ${2:-}" in
     asset_names=()
     [[ "$jar_mode" == unlisted ]] || asset_names+=("$JAR_NAME")
     [[ "$jar_sha256_mode" == unlisted ]] || asset_names+=("$JAR_NAME.sha256")
-    [[ "$tarball_mode" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz")
-    [[ "$GH_STUB_SHA256_MODE" == unlisted ]] || asset_names+=("pg-migration-lint-x86_64-linux.tar.gz.sha256")
+    tarball_name="$(tarball_name_of_release "$ref")"
+    [[ "$tarball_mode" == unlisted ]] || asset_names+=("$tarball_name")
+    [[ "$GH_STUB_SHA256_MODE" == unlisted ]] || asset_names+=("$tarball_name.sha256")
     if [[ ${#asset_names[@]} -eq 0 ]]; then
       jq -n '{assets: []}' | jq -r "$jq_filter"
       exit
@@ -171,6 +198,15 @@ case "${1:-} ${2:-}" in
     done
     : "$tag" "$repo" # asserted by the caller via the invocation log, not here
     mkdir -p "$dir"
+
+    tarball_name="$(tarball_name_of_release "$tag")"
+    case "$pattern" in
+      "$tarball_name" | "$tarball_name.sha256" | "$JAR_NAME" | "$JAR_NAME.sha256") ;;
+      *)
+        echo "no assets match the file pattern" >&2
+        exit 1
+        ;;
+    esac
 
     checksum_mode="$GH_STUB_SHA256_MODE"
     [[ "$pattern" == "$JAR_NAME.sha256" ]] && checksum_mode="$jar_sha256_mode"

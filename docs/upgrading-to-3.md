@@ -6,7 +6,7 @@ nav_title: Upgrading
 
 # Upgrading from 2.x to 3.0
 
-If you use the GitHub Action, change `@v2` to `@v3` first. If you pin a commit SHA or a branch, read [section 6](#the-github-action) before anything else.
+If you use the GitHub Action, change `@v2` to `@v3` first. If you pin a commit SHA or a branch, or download the binary yourself, read [section 6](#the-github-action) before anything else.
 
 Then go through the sections in order. Section 1 is what stops a run with exit 2. Section 2 is what makes a run pass or fail differently. You can skip the others if you don't use what they're about.
 
@@ -176,7 +176,9 @@ This is what your workflow installs once 3.0.0 is out:
 |---|---|---|
 | `@v2` | the newest 2.x | Change it to `@v3` to upgrade. |
 | `@v2.17.0` or another exact tag | that release | Change it to `@v3` or `@v3.0.0` to upgrade. |
-| a 2.x commit SHA, or a branch | the newest release of any major version, so 3.0.0 | To stay on 2.x, use `@v2` or `@v2.17.0`. To upgrade, pin the commit SHA of the `v3.0.0` tag. |
+| the commit SHA of `v2.17.0` | the newest 2.x, which is 2.17.0 | To upgrade, pin the commit SHA of the `v3.0.0` tag. |
+| the commit SHA of a 2.16.x release | nothing, the step fails at the download while the latest release is a 3.x one | To stay on 2.x, use `@v2` or `@v2.17.0`. To upgrade, pin the commit SHA of the `v3.0.0` tag. |
+| `@main` | 3.0.0 | To stay on 2.x, use `@v2` or `@v2.17.0`. |
 
 With 3.0 action code, a commit SHA or a branch installs exactly the release that commit names. See [Which release each ref installs](github-actions#which-release-each-ref-installs).
 
@@ -188,3 +190,15 @@ The Action's pull request comments work differently:
 - A name from a migration is shown as plain text in a comment. `*x*` isn't emphasis and `@name` notifies nobody.
 
 The Action still writes `findings.sarif` on every run. If your workflow runs the binary itself, it needs `--format sarif`.
+
+The binary archive has a new name, with the version in it. A download of `releases/latest/download/pg-migration-lint-x86_64-linux.tar.gz` fails with a 404 while the latest release is a 3.x one.
+
+| | Archive |
+|---|---|
+| 2.x | `pg-migration-lint-x86_64-linux.tar.gz` |
+| 3.0.0 | `pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz` |
+| any later X.Y.Z | `pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` |
+
+The checksum file is the archive's name plus `.sha256`. The archive still holds one file, `pg-migration-lint`. Download it from `releases/download/v3.0.0/`. There's no `latest` URL for it any more, because the name changes with every release. [Run the binary without the Action](github-actions#alternative-run-the-binary-without-the-action) has the commands. `liquibase-bridge.jar` keeps its name.
+
+The new name is what keeps a 2.x commit SHA pin on 2.x. The 2.17.0 action code picks the newest release that has the old file name, and no 3.x release has it.

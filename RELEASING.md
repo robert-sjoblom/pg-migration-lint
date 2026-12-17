@@ -28,8 +28,8 @@ matter: those can be run again.
 
 ## What is different from a plain release-please setup
 
-The files of a release, `pg-migration-lint-x86_64-linux.tar.gz` and
-`liquibase-bridge.jar`, are built **before** the release pull request is
+The files of a release, the archive and `liquibase-bridge.jar`, are built
+**before** the release pull request is
 merged, and their SHA-256 values are committed onto the pull request in
 `release-checksums.txt`. The commit a release tag points at therefore holds
 the hashes of the release's own files, and the GitHub Action verifies its
@@ -37,6 +37,16 @@ downloads against that committed file. Pinning the Action to a commit SHA then
 fixes the binary and the JAR along with the Action's code: a release asset
 that is replaced later no longer has the committed hash, and the Action
 refuses it.
+
+The archive of release X.Y.Z is
+`pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`.
+`archive_asset_of_version` in `scripts/release-checksums.sh` is the one place
+that makes the name, for the release scripts and for the Action. Releases
+before 3.0.0 have `pg-migration-lint-x86_64-linux.tar.gz`. The Action code of
+2.17.0, pinned by commit SHA, installs the newest release that has an asset
+of that old name, whatever its major version. So never upload a file named
+`pg-migration-lint-x86_64-linux.tar.gz` to a release from 3.0.0 on: those
+pins would install it and run a 3.x binary under 2.x Action code.
 
 After the merge nothing is built. The release job publishes the files that
 were built in the pull request, and only if they have the committed hashes.

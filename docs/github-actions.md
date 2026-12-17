@@ -80,11 +80,11 @@ So a commit SHA pins the action's code and the binary together. Nothing changes 
 
 Dependabot and Renovate, when enabled for GitHub Actions, open a pull request that moves such a pin to each new release. They keep the `# vX.Y.Z` comment up to date. A pin-update pull request can be opened in the minutes after a release, before its assets are uploaded. It then fails once with the run-again message. Renovate's `minimumReleaseAge` avoids that.
 
-Every release commit updates the version in `Cargo.toml` and nothing else changes it, so a commit between two releases installs the earlier one. For a full commit SHA the run names the release in a line of the job log. For a branch or any other such ref it prints a notice that names the release and says that it's not a build of the ref. In the minutes after a release commit is merged, its release or its binary may not be published yet. The run then fails and says to run the job again. That holds for action code from 3.0.0 on. The action code of v2.17.0 and older installs the newest release of any major version for a commit SHA or a branch, so set the `version` input with it.
+Every release commit updates the version in `Cargo.toml` and nothing else changes it, so a commit between two releases installs the earlier one. For a full commit SHA the run names the release in a line of the job log. For a branch or any other such ref it prints a notice that names the release and says that it's not a build of the ref. In the minutes after a release commit is merged, its release or its binary may not be published yet. The run then fails and says to run the job again. That holds for action code from 3.0.0 on. The action code of v2.17.0 installs the newest 2.x release for a commit SHA or a branch, so set the `version` input with it. The action code of v2.16.x fails for a commit SHA while the latest release is a 3.x one. Use `@v2` or an exact tag there.
 
 The `version` input chooses the release whatever the ref is. The action installs exactly that release and fails when it doesn't exist. The action code and the binary then come from different releases, so keep `version` on the same major version as the action code.
 
-The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit doesn't know it. The run only warns about an unexpected input and installs the release its ref leads to. For a commit SHA it installs the newest one of any major version. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
+The `version` input exists from v2.17.0 on. Action code from an older release, tag or commit doesn't know it. The run only warns about an unexpected input and installs the release its ref leads to. For a commit SHA it looks up the newest release of any major version, and fails when that's a 3.x release. The oldest release `version` accepts is v2.16.0, the first whose binary has the `github-review` subcommand the action runs.
 
 ### What a commit SHA pins
 
@@ -442,11 +442,13 @@ jobs:
       - name: Download pg-migration-lint
         if: steps.changes.outputs.found == 'true'
         run: |
-          base=https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download
-          curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz"
-          curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz.sha256"
-          sha256sum -c pg-migration-lint-x86_64-linux.tar.gz.sha256
-          tar xzf pg-migration-lint-x86_64-linux.tar.gz
+          version=3.0.0
+          archive="pg-migration-lint-$version-x86_64-unknown-linux-musl.tar.gz"
+          base="https://github.com/robert-sjoblom/pg-migration-lint/releases/download/v$version"
+          curl -fLO "$base/$archive"
+          curl -fLO "$base/$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          tar xzf "$archive"
           chmod +x pg-migration-lint
 
       - name: Run linter
@@ -475,6 +477,8 @@ jobs:
 - **List changed migration files.** Runs `git diff --name-only` to list the SQL files that changed between the base branch and the PR head, and writes them to a file, one path per line. The paths start at the repository root. The same list works when the `Run linter` step has a `working-directory:`. Only that service's files are linted. The step output `found` is only ever `true` or `false`, and the later steps are skipped when no migration file changed.
 
 - **No workflow expressions inside `run:`.** File names come from the pull request. A `${{ }}` expression is pasted into the script before the shell runs it, so a file named with `$(...)` would run as a command. That is why the base branch reaches the script through `env:` and the file list through `--changed-files-from`.
+
+- **`version=3.0.0`.** The URL names a version on purpose. The archive has no `latest` URL, so the job runs the same release until you change `version`. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists them. Releases before 3.0.0 call the archive `pg-migration-lint-x86_64-linux.tar.gz`.
 
 - **`curl -f`.** Makes the download fail on an HTTP error. Without it curl saves the error page. `sha256sum -c` then checks the archive against the checksum published with the release.
 

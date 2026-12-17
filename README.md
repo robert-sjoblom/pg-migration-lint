@@ -62,14 +62,18 @@ The action lints the migration files the pull request changes and posts the find
 The prebuilt binary is for Linux x86_64. On other platforms, [build from source](#building-from-source).
 
 ```bash
-base=https://github.com/robert-sjoblom/pg-migration-lint/releases/latest/download
-curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz"
+version=3.0.0
+archive="pg-migration-lint-$version-x86_64-unknown-linux-musl.tar.gz"
+base="https://github.com/robert-sjoblom/pg-migration-lint/releases/download/v$version"
+curl -fLO "$base/$archive"
 # Optional: verify the download against the published checksum
-curl -fLO "$base/pg-migration-lint-x86_64-linux.tar.gz.sha256"
-sha256sum -c pg-migration-lint-x86_64-linux.tar.gz.sha256
-tar xzf pg-migration-lint-x86_64-linux.tar.gz
+curl -fLO "$base/$archive.sha256"
+sha256sum -c "$archive.sha256"
+tar xzf "$archive"
 chmod +x pg-migration-lint
 ```
+
+The URL names a version on purpose. The archive has no `latest` URL, so you get a new release when you change `version`. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists them.
 
 ```bash
 # Lint specific changed files and print the findings

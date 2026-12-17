@@ -64,6 +64,15 @@
 #      well formed fails the run before any `gh` call, whatever release is
 #      asked for.
 #
+#  11. the archive asset has the name of the version of the release being
+#      installed: pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz
+#      from v3.0.0 on, pg-migration-lint-x86_64-linux.tar.gz before; a
+#      release whose archive has another name is refused or, for a `vN` ref,
+#      skipped, and no other name is asked for; a release-checksums.txt
+#      whose archive line is not for its own version is malformed; and no
+#      release from v3.0.0 on has an asset under the name by which the
+#      action code of 2.17.0 picks the release a commit SHA pin installs.
+#
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 # Needs `cargo`, for `cargo metadata` only: nothing is built.
 #
@@ -118,6 +127,15 @@ assert_not_contains() {
   fi
 }
 
+readonly ARCHIVE_NAME_BEFORE_V3="pg-migration-lint-x86_64-linux.tar.gz"
+
+published_archive_name_of_release() {
+  case "$1" in
+    v[012].*) printf '%s\n' "$ARCHIVE_NAME_BEFORE_V3" ;;
+    *) printf 'pg-migration-lint-%s-x86_64-unknown-linux-musl.tar.gz\n' "${1#v}" ;;
+  esac
+}
+
 # One entry of a `gh api repos/<repo>/releases` response. The kind is
 # `published` (the default: a full release with the binary and its
 # checksum), `draft`, `prerelease`, `no-binary` (published, but no assets
@@ -125,18 +143,20 @@ assert_not_contains() {
 # yet, or never, as on releases before v2.16.0), `checksum-only` (the
 # .sha256 is uploaded, the binary is not) or `with-bridge-checksum` (a full
 # release that also has the .sha256 of the bridge JAR, as from v3.0.0 on).
+# The archive has the name of the release's version, or the name given as
+# the third argument.
 release_entry() {
-  local tag="$1" kind="${2:-published}"
+  local tag="$1" kind="${2:-published}" archive="${3:-$(published_archive_name_of_release "$1")}"
   local draft=false prerelease=false
-  local assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]'
+  local assets='[{"name": "liquibase-bridge.jar"}, {"name": "'"$archive"'"}, {"name": "'"$archive"'.sha256"}]'
   case "$kind" in
     published) ;;
     draft) draft=true ;;
     prerelease) prerelease=true ;;
     no-binary) assets='[]' ;;
-    no-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}]' ;;
-    with-bridge-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "liquibase-bridge.jar.sha256"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]' ;;
-    checksum-only) assets='[{"name": "liquibase-bridge.jar"}, {"name": "pg-migration-lint-x86_64-linux.tar.gz.sha256"}]' ;;
+    no-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "'"$archive"'"}]' ;;
+    with-bridge-checksum) assets='[{"name": "liquibase-bridge.jar"}, {"name": "liquibase-bridge.jar.sha256"}, {"name": "'"$archive"'"}, {"name": "'"$archive"'.sha256"}]' ;;
+    checksum-only) assets='[{"name": "liquibase-bridge.jar"}, {"name": "'"$archive"'.sha256"}]' ;;
     *) echo "release_entry: unknown kind: $kind" >&2; exit 99 ;;
   esac
   printf '{"tag_name": "%s", "draft": %s, "prerelease": %s, "assets": %s}' \
@@ -183,7 +203,8 @@ MANIFEST
 # executable binary, with the contents `stale-binary-contents`, and a file
 # named `leftover`) or SCENARIO_BRIDGE (INSTALL_BRIDGE, the action's `bridge`
 # input; empty without it) or SCENARIO_JAR_MODE (GH_STUB_JAR_MODE) or
-# SCENARIO_JAR_SHA256_MODE (GH_STUB_JAR_SHA256_MODE) or SCENARIO_STALE_JAR
+# SCENARIO_JAR_SHA256_MODE (GH_STUB_JAR_SHA256_MODE) or
+# SCENARIO_ARCHIVE_NAME (GH_STUB_ARCHIVE_NAME) or SCENARIO_STALE_JAR
 # (any value: the bridge directory already holds a JAR, with the contents
 # `stale-jar-contents`) or SCENARIO_WITHOUT_GITHUB_ENV (any value:
 # GITHUB_ENV is unset).
@@ -265,7 +286,7 @@ run_scenario() {
   PATH="${SCENARIO_PATH:-$stub_bin_dir:$PATH}" \
     GITHUB_ACTION_PATH="$action_checkout" \
     GH_STUB_LOG="$GH_LOG" \
-    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v3.0.0 v3.0.2 v3.1.2 v3.2.0 v9.9.9" \
+    GH_STUB_KNOWN_TAGS="v2.15.0 v2.16.0 v2.16.2 v2.17.0 v3.0.0 v3.0.1 v3.0.2 v3.1.2 v3.2.0 v9.9.9" \
     GH_STUB_SHA256_MODE="$sha256_mode" \
     ACTION_REPOSITORY="test-owner/test-repo" \
     ACTION_REF="$ref" \
@@ -277,7 +298,8 @@ run_scenario() {
     RUNNER_TEMP="$SANDBOX/runner-temp" \
     env -u RUNNER_OS -u RUNNER_ARCH -u GH_STUB_RELEASES_RESPONSE \
     -u GH_STUB_TARBALL_MODE -u GH_STUB_RELEASE_VIEW_ERROR \
-    -u GH_STUB_JAR_MODE -u GH_STUB_JAR_SHA256_MODE \
+    -u GH_STUB_JAR_MODE -u GH_STUB_JAR_SHA256_MODE -u GH_STUB_ARCHIVE_NAME \
+    ${SCENARIO_ARCHIVE_NAME:+"GH_STUB_ARCHIVE_NAME=$SCENARIO_ARCHIVE_NAME"} \
     ${SCENARIO_WITHOUT_GITHUB_ENV:+-u GITHUB_ENV} \
     ${SCENARIO_JAR_MODE:+"GH_STUB_JAR_MODE=$SCENARIO_JAR_MODE"} \
     ${SCENARIO_JAR_SHA256_MODE:+"GH_STUB_JAR_SHA256_MODE=$SCENARIO_JAR_SHA256_MODE"} \
@@ -347,9 +369,9 @@ assert_installed_from_release_list() {
     "lists every page of the repo's releases"
   assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
     "reads the asset list of $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag") --dir $INSTALL_DIR --clobber" \
     "downloads $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag").sha256 --dir $INSTALL_DIR --clobber" \
     "downloads the .sha256 of $expected_tag"
 
   if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
@@ -382,9 +404,9 @@ assert_installed_without_listing_releases() {
     "does not list releases"
   assert_contains "$GH_LOG" "gh release view $expected_tag --repo test-owner/test-repo --json assets" \
     "reads the asset list of $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag") --dir $INSTALL_DIR --clobber" \
     "downloads $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag").sha256 --dir $INSTALL_DIR --clobber" \
     "downloads the .sha256 of $expected_tag"
 
   if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 2 ]]; then
@@ -459,7 +481,7 @@ assert_bridge_jar_installed_from() {
     "downloads the bridge JAR of $expected_tag"
   assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern liquibase-bridge.jar.sha256 --dir $(dirname "$BRIDGE_JAR") --clobber" \
     "downloads the .sha256 of the bridge JAR of $expected_tag"
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag") --dir $INSTALL_DIR --clobber" \
     "downloads the binary of the same release, $expected_tag"
 
   if [[ "$(grep -c '^gh release download' "$GH_LOG")" -eq 4 && "$(grep -c "^gh release download $expected_tag " "$GH_LOG")" -eq 4 ]]; then
@@ -671,7 +693,7 @@ else
   fail "script exits non-zero (got $RUN_EXIT)"
 fi
 
-assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v4.x.y release" \
+assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v4.x.y release (drafts and prereleases do not count). Pin the action to an existing release tag instead." \
   "says no release matches the major version"
 assert_not_contains "$SANDBOX/stderr.log" "::notice::" \
   "does not fall back to the newest release of another major"
@@ -1066,8 +1088,8 @@ run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
   "$(release_entry v3.0.0 no-checksum)" \
   "$(release_entry v2.17.0)")"
 
-assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v3.x.y release with both pg-migration-lint-x86_64-linux.tar.gz and pg-migration-lint-x86_64-linux.tar.gz.sha256 assets" \
-  "says no v3 release has both assets"
+assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v3.x.y release with the assets the action needs (drafts and prereleases do not count). The newest, v3.0.2, needs both pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz and pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz.sha256 assets. A release gets its assets a few minutes after it is published: if v3.0.2 was just released, run the job again, otherwise pin the action to an existing release tag instead." \
+  "says no v3 release has both assets, and names the ones the newest needs"
 assert_not_contains "$GH_LOG" "gh release view" \
   "looks no release up"
 assert_not_contains "$GH_LOG" "gh release download" \
@@ -1414,8 +1436,8 @@ assert_install_dir_holds_only_the_binary_and_the_downloads() {
   local unexpected
   unexpected="$(cd "$INSTALL_DIR" && find . -mindepth 1 \
     ! -name pg-migration-lint \
-    ! -name pg-migration-lint-x86_64-linux.tar.gz \
-    ! -name pg-migration-lint-x86_64-linux.tar.gz.sha256 \
+    ! -name "$ARCHIVE_NAME_BEFORE_V3" \
+    ! -name "$ARCHIVE_NAME_BEFORE_V3.sha256" \
     ! -name leftover)"
   if [[ -z "$unexpected" ]]; then
     pass "puts nothing but the binary on PATH"
@@ -1733,7 +1755,7 @@ SCENARIO_BRIDGE=true run_scenario "v3" "match" "Linux" "X64" "$(releases_respons
   "$(release_entry v2.17.0)" \
   "$(release_entry v3.0.2)")"
 
-assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v3.x.y release with all of the pg-migration-lint-x86_64-linux.tar.gz, pg-migration-lint-x86_64-linux.tar.gz.sha256, liquibase-bridge.jar and liquibase-bridge.jar.sha256 assets" \
+assert_contains "$SANDBOX/stderr.log" "test-owner/test-repo has no published v3.x.y release with the assets the action needs (drafts and prereleases do not count). The newest, v3.0.2, needs all of the pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz, pg-migration-lint-3.0.2-x86_64-unknown-linux-musl.tar.gz.sha256, liquibase-bridge.jar and liquibase-bridge.jar.sha256 assets." \
   "names the four assets a release needs when the bridge is requested"
 assert_not_contains "$GH_LOG" "gh release download" \
   "downloads nothing"
@@ -1845,6 +1867,230 @@ else
   fail "leaves the earlier step's JAR as it is (exit $RUN_EXIT)"
 fi
 
+assert_refused_for_lack_of_asset() {
+  local tag="$1" expected_asset="$2"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: release $tag of test-owner/test-repo has no $expected_asset asset." \
+    "names the asset a release of that version must have"
+  assert_not_contains "$GH_LOG" "gh release download" \
+    "downloads nothing, under no name"
+  assert_failed_without_installing
+}
+
+echo
+echo "Scenario BP: ACTION_REF is the exact release tag v3.1.2; the archive it downloads carries 3.1.2 in its name"
+run_scenario "v3.1.2" "match"
+
+assert_installed_exactly "v3.1.2"
+assert_contains "$GH_LOG" "gh release download v3.1.2 --repo test-owner/test-repo --pattern pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz --dir $INSTALL_DIR --clobber" \
+  "downloads pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz"
+assert_contains "$GH_LOG" "gh release download v3.1.2 --repo test-owner/test-repo --pattern pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz.sha256 --dir $INSTALL_DIR --clobber" \
+  "downloads its .sha256"
+assert_installed_binary_is_the_downloaded_one
+
+echo
+echo "Scenario BQ: ACTION_REF is a commit SHA whose Cargo.toml says 3.0.0 and version is v2.17.0; the 2.x archive keeps its old name"
+SCENARIO_ACTION_VERSION="3.0.0" SCENARIO_VERSION="v2.17.0" run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_installed_exactly "v2.17.0"
+assert_contains "$GH_LOG" "gh release download v2.17.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  "downloads pg-migration-lint-x86_64-linux.tar.gz"
+assert_not_contains "$GH_LOG" "unknown-linux-musl" \
+  "asks for no archive under the name of a release from v3.0.0 on"
+
+echo
+echo "Scenario BR: ACTION_REF is a branch whose Cargo.toml says 2.17.0; the 2.x archive keeps its old name"
+SCENARIO_ACTION_VERSION="2.17.0" run_scenario "main" "match"
+
+assert_installed_release_named_by_manifest_with_notice "main" "v2.17.0"
+assert_contains "$GH_LOG" "gh release download v2.17.0 --repo test-owner/test-repo --pattern pg-migration-lint-x86_64-linux.tar.gz --dir $INSTALL_DIR --clobber" \
+  "downloads pg-migration-lint-x86_64-linux.tar.gz"
+assert_not_contains "$GH_LOG" "unknown-linux-musl" \
+  "asks for no archive under the name of a release from v3.0.0 on"
+
+echo
+echo "Scenario BS: release v3.0.0 has its archive only under the name releases before v3.0.0 had"
+SCENARIO_ARCHIVE_NAME="$ARCHIVE_NAME_BEFORE_V3" run_scenario "v3.0.0" "match"
+
+assert_refused_for_lack_of_asset "v3.0.0" "pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz"
+
+echo
+echo "Scenario BT: release v3.0.1 has its archive only under the name of v3.0.0"
+SCENARIO_ARCHIVE_NAME="pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz" SCENARIO_VERSION="3.0.1" \
+  run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_refused_for_lack_of_asset "v3.0.1" "pg-migration-lint-3.0.1-x86_64-unknown-linux-musl.tar.gz"
+
+echo
+echo "Scenario BU: release v2.17.0 has its archive only under a name of the kind releases from v3.0.0 on have"
+SCENARIO_ARCHIVE_NAME="pg-migration-lint-2.17.0-x86_64-unknown-linux-musl.tar.gz" run_scenario "v2.17.0" "match"
+
+assert_refused_for_lack_of_asset "v2.17.0" "pg-migration-lint-x86_64-linux.tar.gz"
+
+echo
+echo "Scenario BV: ACTION_REF is v3; v3.0.2 has the archive under the old name, v3.0.1 under the name of v3.0.0, and v3.0.0 under its own"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.2 published "$ARCHIVE_NAME_BEFORE_V3")" \
+  "$(release_entry v3.0.1 published "$(published_archive_name_of_release v3.0.0)")" \
+  "$(release_entry v3.0.0)" \
+  "$(release_entry v2.17.0)")"
+
+assert_resolved_major_ref_to "v3.0.0"
+assert_not_contains "$GH_LOG" "gh release view v3.0.2" \
+  "does not look up the release whose archive has the old name"
+assert_not_contains "$GH_LOG" "gh release view v3.0.1" \
+  "does not look up the release whose archive is named for another version"
+
+echo
+echo "Scenario BW: ACTION_REF is v3 and every v3 release has its archive under another name than its version's"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.1 published "$(published_archive_name_of_release v3.0.0)")" \
+  "$(release_entry v3.0.0 published "$ARCHIVE_NAME_BEFORE_V3")" \
+  "$(release_entry v2.17.0)")"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v3.x.y release with the assets the action needs (drafts and prereleases do not count). The newest, v3.0.1, needs both pg-migration-lint-3.0.1-x86_64-unknown-linux-musl.tar.gz and pg-migration-lint-3.0.1-x86_64-unknown-linux-musl.tar.gz.sha256 assets." \
+  "names the assets the newest v3 release needs"
+assert_not_contains "$GH_LOG" "gh release view" \
+  "looks no release up"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
+echo
+echo "Scenario BX: ACTION_REF is v2 and v2.17.0 has its archive under a name of the kind releases from v3.0.0 on have"
+run_scenario "v2" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.0.0)" \
+  "$(release_entry v2.17.0 published "pg-migration-lint-2.17.0-x86_64-unknown-linux-musl.tar.gz")" \
+  "$(release_entry v2.16.2)")"
+
+assert_resolved_major_ref_to "v2.16.2"
+
+echo
+echo "Scenario BY: no release from v3.0.0 on has an asset under the name the action code of 2.17.0 picks releases by"
+archive_names_keep_2x_action_code_off_3x_releases() (
+  # shellcheck source=scripts/release-checksums.sh
+  source "$release_checksums_library"
+  local version name
+  [[ "$ARCHIVE_ASSET_OF_OLDER_RELEASES" == "pg-migration-lint-x86_64-linux.tar.gz" ]] || return 1
+  [[ "$FIRST_VERSION_WITH_VERSIONED_ARCHIVE_ASSET" == "3.0.0" ]] || return 1
+  for version in 2.16.0 2.16.2 2.17.0 2.99.99; do
+    [[ "$(archive_asset_of_version "$version")" == "pg-migration-lint-x86_64-linux.tar.gz" ]] || return 1
+  done
+  for version in 3.0.0 3.0.1 3.9.0 3.10.2 4.0.0 10.0.0 30.1.0; do
+    name="$(archive_asset_of_version "$version")"
+    [[ "$name" == "pg-migration-lint-${version}-x86_64-unknown-linux-musl.tar.gz" ]] || return 1
+    [[ "$name" != "pg-migration-lint-x86_64-linux.tar.gz" && "${name}.sha256" != "pg-migration-lint-x86_64-linux.tar.gz.sha256" ]] || return 1
+  done
+)
+if archive_names_keep_2x_action_code_off_3x_releases; then
+  pass "releases below 3.0.0 have pg-migration-lint-x86_64-linux.tar.gz, and every release from 3.0.0 on has another name, with its own version in it"
+else
+  fail "releases below 3.0.0 have pg-migration-lint-x86_64-linux.tar.gz, and every release from 3.0.0 on has another name, with its own version in it"
+fi
+archive_asset_the_library_names() (
+  # shellcheck source=scripts/release-checksums.sh
+  source "$release_checksums_library"
+  archive_asset_of_version "$1"
+)
+releases_named_by_the_library="$(releases_response \
+  "$(release_entry v3.0.1 published "$(archive_asset_the_library_names 3.0.1)")" \
+  "$(release_entry v3.0.0 with-bridge-checksum "$(archive_asset_the_library_names 3.0.0)")" \
+  "$(release_entry v2.17.0 published "$(archive_asset_the_library_names 2.17.0)")")"
+releases_the_2_17_0_selection_finds="$(jq -r '.[] | select(any(.assets[]; .name == "pg-migration-lint-x86_64-linux.tar.gz") and any(.assets[]; .name == "pg-migration-lint-x86_64-linux.tar.gz.sha256")) | .tag_name' <<<"$releases_named_by_the_library")"
+if [[ "$releases_the_2_17_0_selection_finds" == "v2.17.0" ]]; then
+  pass "a selection of releases by those two exact asset names finds v2.17.0 and no 3.x release"
+else
+  fail "a selection of releases by those two exact asset names finds v2.17.0 and no 3.x release (found: ${releases_the_2_17_0_selection_finds//$'\n'/ })"
+fi
+
+echo
+echo "Scenario BZ: the library names no archive for a version that is not a plain X.Y.Z"
+library_names_no_archive_for() (
+  # shellcheck source=scripts/release-checksums.sh
+  source "$release_checksums_library"
+  local name
+  [[ -z "${2-}" ]] || LC_ALL="$2"
+  if name="$(archive_asset_of_version "$1")"; then
+    return 1
+  fi
+  [[ -z "$name" ]]
+)
+for no_release_version in "03.0.0" "3.0" "" "3.00.1" "v3.0.0" "3.0.0-rc.1" "3.0.0.1" "٣.0.0"; do
+  if library_names_no_archive_for "$no_release_version"; then
+    pass "fails and prints no name for '$no_release_version'"
+  else
+    fail "fails and prints no name for '$no_release_version'"
+  fi
+done
+installed_utf8_locales="$(locale -a 2>/dev/null | grep -i 'utf-\?8$' || true)"
+for utf8_locale in $installed_utf8_locales; do
+  if library_names_no_archive_for "٣.0.0" "$utf8_locale"; then
+    pass "fails and prints no name for '٣.0.0', whose first digit is not ASCII, in the locale $utf8_locale"
+  else
+    fail "fails and prints no name for '٣.0.0', whose first digit is not ASCII, in the locale $utf8_locale"
+  fi
+done
+
+assert_refused_as_no_plain_release_version() {
+  local tag="$1" tag_source="$2"
+
+  assert_contains "$SANDBOX/stderr.log" "ERROR: release ${tag}${tag_source} is not a plain vX.Y.Z release version: a number in it has a leading zero. No archive is named for it, so nothing was installed." \
+    "names the version and says no archive is named for it"
+  assert_stopped_before_any_gh_call
+}
+
+echo
+echo "Scenario CZ: version is 03.0.0, with a leading zero; ACTION_REF is a commit SHA"
+SCENARIO_VERSION="03.0.0" run_scenario "0123456789abcdef0123456789abcdef01234567" "match"
+
+assert_refused_as_no_plain_release_version "v03.0.0" " (from the action's 'version' input, '03.0.0')"
+
+echo
+echo "Scenario LA: version is v3.00.1, with a leading zero; ACTION_REF is v3"
+SCENARIO_VERSION="v3.00.1" run_scenario "v3" "match"
+
+assert_refused_as_no_plain_release_version "v3.00.1" " (from the action's 'version' input, 'v3.00.1')"
+
+echo
+echo "Scenario LB: ACTION_REF is shaped like a release tag with a leading zero (v3.00.1)"
+run_scenario "v3.00.1" "match"
+
+assert_refused_as_no_plain_release_version "v3.00.1" ""
+
+echo
+echo "Scenario LC: ACTION_REF is v3 and the newest v3 release has a tag with a leading zero (v3.01.0); v3.0.0 has its assets"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.01.0 published "pg-migration-lint-x86_64-linux.tar.gz")" \
+  "$(release_entry v3.0.0)")"
+
+assert_resolved_major_ref_to "v3.0.0"
+assert_not_contains "$GH_LOG" "v3.01.0" \
+  "does not touch the release no archive is named for"
+
+echo
+echo "Scenario LD: ACTION_REF is v3 and the newest v3 release has a tag with a leading zero (v3.01.0) and no assets; v3.0.0 has its assets"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.01.0 no-binary)" \
+  "$(release_entry v3.0.0)")"
+
+assert_resolved_major_ref_to "v3.0.0"
+assert_not_contains "$GH_LOG" "v3.01.0" \
+  "does not touch the release no archive is named for"
+
+echo
+echo "Scenario LE: ACTION_REF is v3 and the only v3 release has a tag with a leading zero (v3.01.0)"
+run_scenario "v3" "match" "Linux" "X64" "$(releases_response \
+  "$(release_entry v3.01.0 published "pg-migration-lint-x86_64-linux.tar.gz")" \
+  "$(release_entry v2.17.0)")"
+
+assert_contains "$SANDBOX/stderr.log" "ERROR: test-owner/test-repo has no published v3.x.y release that the action can install (drafts and prereleases do not count). The tag of the newest, v3.01.0, is not a plain vX.Y.Z release version, so no archive is named for it. Pin the action to an existing release tag instead." \
+  "names the tag and says no archive is named for it"
+assert_not_contains "$GH_LOG" "gh release view" \
+  "looks no release up"
+assert_not_contains "$GH_LOG" "gh release download" \
+  "downloads nothing"
+assert_failed_without_installing
+
 # Prints the SHA-256 of the named release asset as the gh stub serves it.
 stub_asset_hash() {
   local asset="$1" dir line
@@ -1855,7 +2101,8 @@ stub_asset_hash() {
   printf '%s\n' "${line%% *}"
 }
 
-readonly TARBALL_NAME="pg-migration-lint-x86_64-linux.tar.gz"
+TARBALL_NAME="$(published_archive_name_of_release v3.0.0)"
+readonly TARBALL_NAME
 readonly JAR_NAME="liquibase-bridge.jar"
 stub_tarball_hash="$(stub_asset_hash "$TARBALL_NAME")"
 stub_jar_hash="$(stub_asset_hash "$JAR_NAME")"
@@ -1875,7 +2122,8 @@ file_with_lines() {
 
 # Prints the path of a well-formed release-checksums.txt for the given
 # version, with the given hashes of the tarball and the JAR (by default the
-# hashes of the files the gh stub serves).
+# hashes of the files the gh stub serves). The tarball has the name of the
+# version.
 checksums_file() {
   local version="$1" tarball="${2-$stub_tarball_hash}" jar="${3-$stub_jar_hash}"
   file_with_lines \
@@ -1883,7 +2131,7 @@ checksums_file() {
     "version ${version}" \
     "source ${a_source_id}" \
     "run 4242" \
-    "${tarball}  ${TARBALL_NAME}" \
+    "${tarball}  $(published_archive_name_of_release "v${version}")" \
     "${jar}  ${JAR_NAME}"
 }
 
@@ -1897,7 +2145,7 @@ assert_verified_against_committed_checksums() {
     sed 's/^/    stderr: /' "$SANDBOX/stderr.log"
   fi
 
-  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $TARBALL_NAME --dir $INSTALL_DIR --clobber" \
+  assert_contains "$GH_LOG" "gh release download $expected_tag --repo test-owner/test-repo --pattern $(published_archive_name_of_release "$expected_tag") --dir $INSTALL_DIR --clobber" \
     "downloads the tarball of $expected_tag"
   assert_not_contains "$GH_LOG" ".sha256 --dir" \
     "downloads no .sha256 asset"
@@ -1993,7 +2241,7 @@ SCENARIO_ACTION_VERSION=3.0.0 SCENARIO_CHECKSUMS="$(checksums_file 3.0.0)" \
   "$(release_entry v3.0.2)" \
   "$(release_entry v3.0.0)")"
 
-assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $TARBALL_NAME (release v3.0.2). Refusing to install." \
+assert_contains "$SANDBOX/stderr.log" "ERROR: checksum verification failed for $(published_archive_name_of_release v3.0.2) (release v3.0.2). Refusing to install." \
   "fails on the release's own .sha256, though the committed hash of 3.0.0 equals the tarball's"
 assert_failed_without_installing
 
@@ -2168,6 +2416,10 @@ malformed_checksums_case() {
       printf '%s\n' "$jar_line" >> "$2"
       ;;
     "one space between hash and name") printf '%s\n' "$version_line" "$source_line" "$run_line" "$stub_tarball_hash $TARBALL_NAME" "$jar_line" > "$2" ;;
+    "the tarball of another version") printf '%s\n' "$version_line" "$source_line" "$run_line" "$stub_tarball_hash  $(published_archive_name_of_release v3.0.2)" "$jar_line" > "$2" ;;
+    "the tarball under the name it had before v3.0.0") printf '%s\n' "$version_line" "$source_line" "$run_line" "$stub_tarball_hash  $ARCHIVE_NAME_BEFORE_V3" "$jar_line" > "$2" ;;
+    "the tarball of another version before the version line") printf '%s\n' "$stub_tarball_hash  $(published_archive_name_of_release v3.0.2)" "$version_line" "$source_line" "$run_line" "$jar_line" > "$2" ;;
+    "the tarballs of two versions") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$stub_tarball_hash  $(published_archive_name_of_release v3.0.2)" "$jar_line" > "$2" ;;
     "the hash of another file as well") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" "$another_hash  pg-migration-lint" > "$2" ;;
     "a line of another shape") printf '%s\n' "$version_line" "$source_line" "$run_line" "$tarball_line" "$jar_line" "SHA256 ($TARBALL_NAME) = $stub_tarball_hash" > "$2" ;;
     "a blank line") printf '%s\n' "$version_line" "" "$source_line" "$run_line" "$tarball_line" "$jar_line" > "$2" ;;
@@ -2190,6 +2442,8 @@ for malformed in "an empty file" "no version line" "no source line" "no run line
   "two version lines" "two run lines" "two lines for the tarball" "a version with a v" "a version with a pre-release suffix" \
   "a version with a digit that is not ASCII" "a run id with a leading zero" "a run id that is no number" \
   "a hash in upper case" "a hash that lacks its last digit" "a NUL byte inside a hash" "one space between hash and name" \
+  "the tarball of another version" "the tarball under the name it had before v3.0.0" \
+  "the tarball of another version before the version line" "the tarballs of two versions" \
   "the hash of another file as well" "a line of another shape" "a blank line" "CRLF line ends" \
   "a carriage return at the end of a comment line" "a carriage return inside a comment line" \
   "no newline after the last line" "more lines than a checksums file has"; do
@@ -2213,6 +2467,13 @@ for malformed in "an empty file" "no version line" "no source line" "no run line
     "CRLF line ends" | "a carriage return at the end of a comment line" | "a carriage return inside a comment line")
       expected_reason="of a release: line 1 holds a carriage return." ;;
     "two run lines") expected_reason="of a release: line 4 is a second run line." ;;
+    "two lines for the tarball") expected_reason="of a release: line 5 is a second line for $TARBALL_NAME." ;;
+    "the tarball of another version") expected_reason="of a release: line 4 gives the hash of $(published_archive_name_of_release v3.0.2), which is neither $TARBALL_NAME, the archive of version 3.0.0, nor $JAR_NAME." ;;
+    "the tarball under the name it had before v3.0.0") expected_reason="of a release: line 4 gives the hash of $ARCHIVE_NAME_BEFORE_V3, which is neither $TARBALL_NAME, the archive of version 3.0.0, nor $JAR_NAME." ;;
+    "the tarball of another version before the version line") expected_reason="of a release: line 1 gives the hash of $(published_archive_name_of_release v3.0.2), which is neither $TARBALL_NAME, the archive of version 3.0.0, nor $JAR_NAME." ;;
+    "the tarballs of two versions") expected_reason="of a release: lines 4 and 5 give the hashes of two files that are not $JAR_NAME, and a release has one archive." ;;
+    "the hash of another file as well") expected_reason="of a release: lines 4 and 6 give the hashes of two files that are not $JAR_NAME, and a release has one archive." ;;
+    "no line for the tarball") expected_reason="of a release: it has no line for $TARBALL_NAME." ;;
     "a run id with a leading zero" | "a run id that is no number") expected_reason="of a release: line 3 is not a comment, a version line, a source line, a run line or a SHA-256 line as sha256sum writes it." ;;
     *) expected_reason="" ;;
   esac
@@ -2272,7 +2533,7 @@ printed_checksums_are_read_back() (
     && read_release_checksums "$printed_file" \
     && [[ "$RELEASE_CHECKSUMS_VERSION" == "3.1.2" && "$RELEASE_CHECKSUMS_SOURCE" == "$a_source_id" && "$RELEASE_CHECKSUMS_RUN_ID" == "4242" ]] \
     && [[ "$RELEASE_CHECKSUMS_ARCHIVE_HASH" == "$stub_tarball_hash" && "$RELEASE_CHECKSUMS_JAR_HASH" == "$stub_jar_hash" ]] \
-    && [[ "$(grep -c "^$stub_tarball_hash  $TARBALL_NAME\$" "$printed_file")" -eq 1 ]] \
+    && [[ "$(grep -c "^$stub_tarball_hash  pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz\$" "$printed_file")" -eq 1 ]] \
     && [[ "$(grep -c "^$stub_jar_hash  $JAR_NAME\$" "$printed_file")" -eq 1 ]]
 )
 printer_refuses() (
