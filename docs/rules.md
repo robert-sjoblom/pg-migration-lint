@@ -862,7 +862,7 @@ See also [PGM016](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 
 **Severity**: Critical
 
-Detects a `CLUSTER` statement on a table that already exists in the database. `CLUSTER` rewrites the whole table and all its indexes in a new physical order, and holds an ACCESS EXCLUSIVE lock the whole time. Unlike `VACUUM FULL`, there is no online alternative. On large tables the table is completely unavailable for minutes to hours.
+Detects a `CLUSTER` statement on a table that already exists in the database. `CLUSTER` rewrites the whole table and all its indexes in a new physical order, and holds an ACCESS EXCLUSIVE lock the whole time. `CLUSTER` has no `CONCURRENTLY` option. On large tables the table is completely unavailable for minutes to hours.
 
 **Example**:
 ```sql
