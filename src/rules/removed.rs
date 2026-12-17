@@ -13,7 +13,9 @@ const REMOVED_RULES: &[RemovedRule] = &[
     RemovedRule::new("PGM012", "3.0"),
     RemovedRule::new("PGM023", "3.0"),
     RemovedRule::new("PGM025", "3.0"),
-    RemovedRule::merged("PGM026", "3.0", RuleId::Pgm024),
+    // PGM024 puts what PGM026 said into the findings it had in 2.x (#552),
+    // so a user who had PGM026 disabled gets no finding back.
+    RemovedRule::merged_into_existing_findings("PGM026", "3.0", RuleId::Pgm024),
     RemovedRule::new("PGM027", "3.0"),
     RemovedRule::merged("PGM202", "3.0", RuleId::Pgm201),
     RemovedRule::merged("PGM204", "3.0", RuleId::Pgm203),
@@ -29,7 +31,19 @@ const REMOVED_RULES: &[RemovedRule] = &[
 pub struct RemovedRule {
     id: &'static str,
     removed_in: &'static str,
-    merged_into: Option<RuleId>,
+    successor: Option<Successor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Successor {
+    rule: RuleId,
+    reports_the_removed_rule_in: SuccessorFindings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuccessorFindings {
+    New,
+    Existing,
 }
 
 impl RemovedRule {
@@ -37,7 +51,7 @@ impl RemovedRule {
         Self {
             id,
             removed_in,
-            merged_into: None,
+            successor: None,
         }
     }
 
@@ -45,7 +59,25 @@ impl RemovedRule {
         Self {
             id,
             removed_in,
-            merged_into: Some(into),
+            successor: Some(Successor {
+                rule: into,
+                reports_the_removed_rule_in: SuccessorFindings::New,
+            }),
+        }
+    }
+
+    const fn merged_into_existing_findings(
+        id: &'static str,
+        removed_in: &'static str,
+        into: RuleId,
+    ) -> Self {
+        Self {
+            id,
+            removed_in,
+            successor: Some(Successor {
+                rule: into,
+                reports_the_removed_rule_in: SuccessorFindings::Existing,
+            }),
         }
     }
 
@@ -75,13 +107,13 @@ impl RemovedRule {
     /// The rule that reports what this one did, when it was merged into
     /// another rule.
     pub fn merged_into(&self) -> Option<RuleId> {
-        self.merged_into
+        self.successor.map(|successor| successor.rule)
     }
 
     /// What `--explain` says about the rule: that it was removed and in which
     /// version, and for a merged rule which rule to ask about.
     pub fn notice(&self) -> String {
-        match self.merged_into {
+        match self.merged_into() {
             Some(successor) => format!(
                 "rule {} was merged into {successor} in {}. Run --explain {successor}",
                 self.id, self.removed_in
@@ -92,9 +124,14 @@ impl RemovedRule {
 
     /// The warning for a mention of the rule in the `[rules]` list `list`.
     /// For a merged rule it names the rule to write in that list, or says
-    /// that `rules.disabled` already has it (`successor`).
+    /// that `rules.disabled` already has it (`successor`), or that no finding
+    /// comes back for the entry.
     pub fn warning(&self, list: RulesList, successor: SuccessorInRulesDisabled) -> String {
-        let Some(successor_id) = self.merged_into else {
+        let Some(Successor {
+            rule: successor_id,
+            reports_the_removed_rule_in,
+        }) = self.successor
+        else {
             return format!(
                 "Warning: rule '{}' in {list} was removed in {} and is ignored",
                 self.id, self.removed_in
@@ -103,6 +140,9 @@ impl RemovedRule {
         let advice = match list {
             RulesList::Disabled if successor == SuccessorInRulesDisabled::Listed => {
                 format!("{successor_id} is already disabled, so delete the entry.")
+            }
+            RulesList::Disabled if reports_the_removed_rule_in == SuccessorFindings::Existing => {
+                "It adds no finding to PGM024, so delete the entry.".to_string()
             }
             RulesList::Disabled => format!(
                 "To keep its findings off, disable {successor_id}. \
@@ -152,6 +192,8 @@ impl std::fmt::Display for RulesList {
 mod tests {
     use super::*;
 
+    const RULES_MERGED_INTO_EXISTING_FINDINGS: [&str; 1] = ["PGM026"];
+
     const SUCCESSOR_OF_EACH_REMOVED_RULE: [(&str, Option<&str>); 11] = [
         ("PGM012", None),
         ("PGM023", None),
@@ -184,17 +226,25 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_disabled_warning_of_each_merged_rule_says_to_disable_its_successor() {
+    fn the_rules_disabled_warning_of_each_merged_rule_says_to_disable_its_successor_when_findings_come_back()
+     {
         assert_eq!(
             texts_of_each_removed_rule(
                 |rule| rule.warning(RulesList::Disabled, SuccessorInRulesDisabled::NotListed)
             ),
             expected_texts(
-                |id, successor| format!(
-                    "Warning: rule '{id}' in rules.disabled was merged into {successor} in 3.0 \
-                     and is ignored. To keep its findings off, disable {successor}. That turns \
-                     off everything else {successor} reports too."
-                ),
+                |id, successor| if RULES_MERGED_INTO_EXISTING_FINDINGS.contains(&id) {
+                    format!(
+                        "Warning: rule '{id}' in rules.disabled was merged into {successor} in \
+                         3.0 and is ignored. It adds no finding to PGM024, so delete the entry."
+                    )
+                } else {
+                    format!(
+                        "Warning: rule '{id}' in rules.disabled was merged into {successor} in \
+                         3.0 and is ignored. To keep its findings off, disable {successor}. That \
+                         turns off everything else {successor} reports too."
+                    )
+                },
                 |id| format!(
                     "Warning: rule '{id}' in rules.disabled was removed in 3.0 and is ignored"
                 ),
@@ -271,6 +321,24 @@ mod tests {
                 .warning(RulesList::Enabled, SuccessorInRulesDisabled::NotListed),
             "Warning: rule 'PGM999' in rules.enabled was merged into PGM402 in 3.0 and is \
              ignored. Write PGM402 to turn its findings on."
+        );
+    }
+
+    #[test]
+    fn only_pgm026_was_merged_into_findings_its_successor_already_had() {
+        let merged_into_existing_findings: Vec<&str> = RemovedRule::all()
+            .iter()
+            .filter(|removed| {
+                removed.successor.is_some_and(|successor| {
+                    successor.reports_the_removed_rule_in == SuccessorFindings::Existing
+                })
+            })
+            .map(RemovedRule::id)
+            .collect();
+
+        assert_eq!(
+            merged_into_existing_findings,
+            RULES_MERGED_INTO_EXISTING_FINDINGS
         );
     }
 
