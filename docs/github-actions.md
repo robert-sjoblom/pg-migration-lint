@@ -44,6 +44,8 @@ jobs:
 
 ### What each part does
 
+- **`on: pull_request`.** The action needs a pull request event. It takes the pull request's number from the event. On an event without one, such as `push`, `merge_group` or `workflow_dispatch`, it fails with exit code 2. To lint on those events, run the binary yourself. See [Alternative: run the binary without the Action](#alternative-run-the-binary-without-the-action). That workflow runs on `pull_request` as well. For another event, change `on:` and the base its `git diff` step compares with. `github.base_ref` is empty outside a pull request.
+
 - **`runs-on: ubuntu-latest`.** The action installs the Linux x86_64 release binary, so it needs a Linux x86_64 runner. On a macOS, Windows or ARM runner it stops with an error.
 
 - **`permissions:`** `pull-requests: write` lets the action post review comments. A `permissions:` block sets every scope it doesn't list to `none`, so `contents: read` has to be listed too, or `actions/checkout` can't read a private repository.
