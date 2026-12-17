@@ -7,7 +7,8 @@
 # downloaded from the artifact locate-release-files.sh found, against the
 # SHA-256 values in the tagged commit's release-checksums.txt, and writes
 # next to each its `.sha256` asset, the line `sha256sum` prints for it.
-# FILES_DIR then holds the four files to upload.
+# FILES_DIR then holds the four files to upload, and $GITHUB_OUTPUT gets
+# `archive_asset`, the name of the archive, which carries the version.
 #
 # Fails, and the workflow then publishes nothing and leaves the major version
 # tag where it is, when a file is missing or does not have the committed
@@ -45,5 +46,8 @@ verify_release_file() {
   echo "${asset}: OK (SHA-256 ${actual_hash}, as committed)"
 }
 
-verify_release_file "$RELEASE_ARCHIVE_ASSET" "$RELEASE_CHECKSUMS_ARCHIVE_HASH"
+archive_asset="$(archive_asset_of_version "$RELEASE_CHECKSUMS_VERSION")" \
+  || fail "No archive is named for version '${RELEASE_CHECKSUMS_VERSION}' of ${RELEASE_CHECKSUMS_FILE_NAME} in the commit of ${TAG_NAME}: it is not a plain X.Y.Z release version. ${NOTHING_PUBLISHED}"
+verify_release_file "$archive_asset" "$RELEASE_CHECKSUMS_ARCHIVE_HASH"
 verify_release_file "$RELEASE_BRIDGE_JAR_ASSET" "$RELEASE_CHECKSUMS_JAR_HASH"
+write_output archive_asset "$archive_asset"

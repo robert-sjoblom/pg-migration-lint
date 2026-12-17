@@ -238,6 +238,7 @@ jobs:
           path: release-files
 
       - name: Verify them against the committed checksums
+        id: verify
         working-directory: release
         run: ../tools/scripts/release/verify-release-files.sh "$GITHUB_WORKSPACE/release-files"
 
@@ -247,8 +248,8 @@ jobs:
           tag_name: ${{ needs.release-tag.outputs.tag_name }}
           fail_on_unmatched_files: true
           files: |
-            release-files/pg-migration-lint-x86_64-linux.tar.gz
-            release-files/pg-migration-lint-x86_64-linux.tar.gz.sha256
+            release-files/${{ steps.verify.outputs.archive_asset }}
+            release-files/${{ steps.verify.outputs.archive_asset }}.sha256
             release-files/liquibase-bridge.jar
             release-files/liquibase-bridge.jar.sha256
         env:

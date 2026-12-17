@@ -189,6 +189,13 @@
 # Running the JAR takes a `java` on PATH, which this script neither installs
 # nor checks.
 #
+# The archive is the asset that archive_asset_of_version
+# (scripts/release-checksums.sh) names for the version of the release being
+# installed: pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz from
+# v3.0.0 on, pg-migration-lint-x86_64-linux.tar.gz before. No other name is
+# tried. A release without the asset of its version is an error that names
+# it, and a `vN` ref skips such a release.
+#
 # Only the member named `pg-migration-lint` is extracted from the archive,
 # after any binary a previous run left in the install directory is removed,
 # so the directory added to PATH never holds another member of the archive
@@ -208,7 +215,6 @@ esac
 # shellcheck source=scripts/release-checksums.sh
 source "${SCRIPT_DIR}/release-checksums.sh"
 
-readonly ASSET_PATTERN="$RELEASE_ARCHIVE_ASSET"
 readonly ASSET_RUNNER_OS='Linux'
 readonly ASSET_RUNNER_ARCH='X64'
 readonly BINARY_NAME='pg-migration-lint'
@@ -260,26 +266,62 @@ done
 # assets, so the newest release can lack the binary or its checksum for a few
 # minutes. Requiring both keeps a `vN` ref on the previous release of its
 # major during that window instead of failing. The first release of a major
-# has no previous one: until its assets are uploaded the run fails and says
-# that the major has no release with both assets.
+# has no previous one: until its assets are uploaded the run fails and names
+# the assets its newest release needs.
 # When the bridge JAR is requested, a release also needs the JAR and its
 # checksum, for the same reason. This applies to a `vN` ref only: every
 # other ref and the `version` input name one release exactly, which is
 # installed whole or not at all.
-if [[ "$BRIDGE_REQUESTED" == true ]]; then
-  readonly REQUIRED_ASSETS_JQ="any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\") and any(.assets[]; .name == \"${BRIDGE_JAR_ASSET}\") and any(.assets[]; .name == \"${BRIDGE_JAR_ASSET}.sha256\")"
-  readonly REQUIRED_ASSETS="all of the ${ASSET_PATTERN}, ${ASSET_PATTERN}.sha256, ${BRIDGE_JAR_ASSET} and ${BRIDGE_JAR_ASSET}.sha256 assets"
-else
-  readonly REQUIRED_ASSETS_JQ="any(.assets[]; .name == \"${ASSET_PATTERN}\") and any(.assets[]; .name == \"${ASSET_PATTERN}.sha256\")"
-  readonly REQUIRED_ASSETS="both ${ASSET_PATTERN} and ${ASSET_PATTERN}.sha256 assets"
-fi
-readonly RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ=".[] | select((.draft or .prerelease) | not) | select(${REQUIRED_ASSETS_JQ}) | .tag_name"
+assets_a_major_ref_requires_of_release() {
+  local tag="$1" archive_asset
+
+  archive_asset="$(archive_asset_of_version "${tag#v}")" || return 1
+  printf '%s\n' "$archive_asset" "${archive_asset}.sha256"
+  if [[ "$BRIDGE_REQUESTED" == true ]]; then
+    printf '%s\n' "$BRIDGE_JAR_ASSET" "${BRIDGE_JAR_ASSET}.sha256"
+  fi
+}
+
+described_assets_a_major_ref_requires_of_release() {
+  local required_assets
+  local -a assets
+
+  required_assets="$(assets_a_major_ref_requires_of_release "$1")" || return 1
+  mapfile -t assets <<<"$required_assets"
+  if [[ ${#assets[@]} -eq 2 ]]; then
+    printf 'both %s and %s assets\n' "${assets[@]}"
+  else
+    printf 'all of the %s, %s, %s and %s assets\n' "${assets[@]}"
+  fi
+}
+
+readonly PUBLISHED_RELEASES_WITH_ASSET_NAMES_JQ='.[] | select((.draft or .prerelease) | not) | [.tag_name, .assets[].name] | @tsv'
+
+published_releases_with_asset_names() {
+  gh api "repos/$1/releases?per_page=100" --paginate --jq "$PUBLISHED_RELEASES_WITH_ASSET_NAMES_JQ"
+}
+
+newest_release() {
+  local releases="$1" tag_regex="$2" tag matching_tags=""
+
+  while IFS=$'\t' read -r tag _; do
+    [[ "$tag" =~ $tag_regex ]] && matching_tags+="${tag}"$'\n'
+  done <<<"$releases"
+  printf '%s' "$matching_tags" | sort -V | tail -n 1
+}
 
 newest_verifiable_release() {
-  local repo="$1" tag_regex="$2" release_tags
+  local releases="$1" tag_regex="$2" tag tab_separated_asset_names required_assets required_asset verifiable_releases=""
 
-  release_tags="$(gh api "repos/${repo}/releases?per_page=100" --paginate --jq "$RELEASE_TAGS_WITH_VERIFIABLE_BINARY_JQ")" || return 1
-  { grep -E "$tag_regex" <<<"$release_tags" || true; } | sort -V | tail -n 1
+  while IFS=$'\t' read -r tag tab_separated_asset_names; do
+    [[ "$tag" =~ $tag_regex ]] || continue
+    required_assets="$(assets_a_major_ref_requires_of_release "$tag")" || continue
+    while IFS= read -r required_asset; do
+      [[ $'\t'"$tab_separated_asset_names"$'\t' == *$'\t'"$required_asset"$'\t'* ]] || continue 2
+    done <<<"$required_assets"
+    verifiable_releases+="${tag}"$'\n'
+  done <<<"$releases"
+  newest_release "$verifiable_releases" "$tag_regex"
 }
 
 is_at_least() {
@@ -422,7 +464,7 @@ fail_if_bridge_needs_a_newer_major() {
 # Any other ref, such as `@main` or a commit SHA, is not resolved here:
 # release_tag_named_by_manifest names its release.
 resolve_tag() {
-  local repo="$1" ref="$2" tag kind
+  local repo="$1" ref="$2" tag kind releases releases_of_major newest_of_major assets_the_newest_needs
 
   kind="$(kind_of_ref "$ref")"
   if [[ "$kind" == release_tag ]]; then
@@ -432,12 +474,23 @@ resolve_tag() {
 
   if [[ "$kind" == major_tag ]]; then
     fail_if_bridge_needs_a_newer_major "$ref" || return 1
-    if ! tag="$(newest_verifiable_release "$repo" "^${ref}\.[0-9]+\.[0-9]+$")"; then
+    releases_of_major="^${ref}\.[0-9]+\.[0-9]+$"
+    if ! releases="$(published_releases_with_asset_names "$repo")"; then
       echo "ERROR: could not list the releases of ${repo} to resolve ${ref}." >&2
       return 1
     fi
+    tag="$(newest_verifiable_release "$releases" "$releases_of_major")"
+    newest_of_major="$(newest_release "$releases" "$releases_of_major")"
+    if [[ -z "$newest_of_major" ]]; then
+      echo "ERROR: ${repo} has no published ${ref}.x.y release (drafts and prereleases do not count). Pin the action to an existing release tag instead." >&2
+      return 1
+    fi
+    if [[ -z "$tag" ]] && ! assets_the_newest_needs="$(described_assets_a_major_ref_requires_of_release "$newest_of_major")"; then
+      echo "ERROR: ${repo} has no published ${ref}.x.y release that the action can install (drafts and prereleases do not count). The tag of the newest, ${newest_of_major}, is not a plain vX.Y.Z release version, so no archive is named for it. Pin the action to an existing release tag instead." >&2
+      return 1
+    fi
     if [[ -z "$tag" ]]; then
-      echo "ERROR: ${repo} has no published ${ref}.x.y release with ${REQUIRED_ASSETS} (drafts and prereleases do not count). Pin the action to an existing release tag instead." >&2
+      echo "ERROR: ${repo} has no published ${ref}.x.y release with the assets the action needs (drafts and prereleases do not count). The newest, ${newest_of_major}, needs ${assets_the_newest_needs}. A release gets its assets a few minutes after it is published: if ${newest_of_major} was just released, run the job again, otherwise pin the action to an existing release tag instead." >&2
       return 1
     fi
     printf '%s\n' "$tag"
@@ -514,6 +567,12 @@ else
   refuse_ref_whose_checksums_are_of_another_release "its Cargo.toml names" \
     "Pin the action to a release tag (vX.Y.Z), to the commit SHA of one or to a major version tag (vN), or set the action's 'version' input to a published release."
 fi
+
+if ! ARCHIVE_ASSET="$(archive_asset_of_version "${tag#v}")"; then
+  echo "ERROR: release ${tag}${TAG_SOURCE} is not a plain vX.Y.Z release version: a number in it has a leading zero. No archive is named for it, so nothing was installed. Write the version as the release's tag has it." >&2
+  exit 1
+fi
+readonly ARCHIVE_ASSET
 
 if [[ "$BRIDGE_REQUESTED" == true ]] && ! is_at_least "$tag" "$MINIMUM_BRIDGE_VERSION"; then
   echo "ERROR: the 'bridge' input of the ${BINARY_NAME} action is true, but release ${tag}${TAG_SOURCE} is older than ${MINIMUM_BRIDGE_VERSION}, the first release with a ${BRIDGE_JAR_ASSET}.sha256 asset, so its bridge JAR cannot be verified. Nothing was installed. Install ${MINIMUM_BRIDGE_VERSION} or newer, or set 'bridge' to false and give the linter a JAR of your own with liquibase.bridge_jar_path in its config file." >&2
@@ -614,7 +673,7 @@ install_dir="${scratch_dir}/pg-migration-lint-bin"
 mkdir -p "$install_dir"
 rm -rf -- "${install_dir:?}/$BINARY_NAME"
 
-download_verified_asset "$ASSET_PATTERN" "$install_dir" "$COMMITTED_ARCHIVE_HASH" || exit 1
+download_verified_asset "$ARCHIVE_ASSET" "$install_dir" "$COMMITTED_ARCHIVE_HASH" || exit 1
 
 if [[ "$BRIDGE_REQUESTED" == true ]]; then
   if ! download_verified_asset "$BRIDGE_JAR_ASSET" "$bridge_dir" "$COMMITTED_BRIDGE_JAR_HASH"; then
@@ -624,13 +683,13 @@ if [[ "$BRIDGE_REQUESTED" == true ]]; then
   fi
 fi
 
-if ! tar -xzf "$install_dir/$ASSET_PATTERN" -C "$install_dir" "$BINARY_NAME" \
+if ! tar -xzf "$install_dir/$ARCHIVE_ASSET" -C "$install_dir" "$BINARY_NAME" \
   || [[ ! -f "$install_dir/$BINARY_NAME" || -L "$install_dir/$BINARY_NAME" ]]; then
   rm -rf -- "${install_dir:?}/$BINARY_NAME"
   if [[ "$BRIDGE_REQUESTED" == true ]]; then
     rm -rf -- "${bridge_dir:?}/$BRIDGE_JAR_ASSET"
   fi
-  echo "ERROR: could not extract ${BINARY_NAME} from ${ASSET_PATTERN} of release ${tag}: the archive must hold the binary as a regular file named ${BINARY_NAME}. Nothing was installed." >&2
+  echo "ERROR: could not extract ${BINARY_NAME} from ${ARCHIVE_ASSET} of release ${tag}: the archive must hold the binary as a regular file named ${BINARY_NAME}. Nothing was installed." >&2
   exit 1
 fi
 chmod +x "$install_dir/$BINARY_NAME"
