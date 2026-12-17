@@ -303,7 +303,7 @@ ALTER TABLE measurements DETACH PARTITION measurements_2023 CONCURRENTLY;
 
 **Severity**: Major
 
-Detects `ALTER TABLE ... ATTACH PARTITION` where the child table already exists and has no CHECK constraint that references the partition key columns. Without an already validated CHECK constraint that implies the partition bound, PostgreSQL scans the whole table under ACCESS EXCLUSIVE lock to verify every row.
+Detects `ALTER TABLE ... ATTACH PARTITION` where the child table already exists and has no validated CHECK constraint that references every partition key column. Without a validated CHECK constraint that implies the partition bound, PostgreSQL scans the whole table under ACCESS EXCLUSIVE lock to verify every row.
 
 **Example**:
 ```sql
