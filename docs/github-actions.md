@@ -339,6 +339,8 @@ None of this has been tested against a real Enterprise Server installation.
 
 This part is optional. Every run of the action also writes a SARIF report to `findings.sarif` in the output directory, which is `build/reports/migration-lint` unless `[output] dir` in your config file says otherwise. The action writes the report whatever formats `[output] formats` lists. That setting applies to the plain `pg-migration-lint` run only, not to the action. Upload the report with `github/codeql-action/upload-sarif` and the findings also show up as Code Scanning alerts.
 
+Code Scanning is free for public repositories. A private repository needs [GitHub Code Security](https://docs.github.com/en/get-started/learning-about-github/about-github-advanced-security), a paid GitHub Advanced Security product. Only organisations on GitHub Team or GitHub Enterprise can buy it, so a private repository owned by a personal account or by an organisation on the Free plan can't use Code Scanning. Without it the upload step fails. The action's pull request comments need no licence.
+
 ```yaml
 name: PostgreSQL Migration Lint
 
@@ -399,6 +401,8 @@ Code Scanning has to be enabled for the repository. For a pull request from a fo
 ## Alternative: run the binary without the Action
 
 Use this workflow when you want Code Scanning alerts but no pull request comments. It downloads the release binary, which is built for Linux x86_64 only, and passes it the changed files itself.
+
+Code Scanning in a private repository needs a licence here too, see [Uploading SARIF to Code Scanning](#uploading-sarif-to-code-scanning).
 
 ```yaml
 name: Migration Lint
