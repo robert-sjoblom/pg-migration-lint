@@ -76,7 +76,7 @@ chmod +x pg-migration-lint
 ./pg-migration-lint --changed-files db/migrations/V042__add_index.sql
 
 # Write a SARIF report to build/reports/migration-lint/findings.sarif instead
-./pg-migration-lint --format sarif
+./pg-migration-lint --changed-files db/migrations/V042__add_index.sql --format sarif
 
 # Explain what a specific rule checks for
 ./pg-migration-lint --explain PGM001
