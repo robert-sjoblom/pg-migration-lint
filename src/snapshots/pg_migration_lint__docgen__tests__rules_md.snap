@@ -470,7 +470,7 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on existing tables. Most typ
 
 The old type is the type the column has when the `ALTER` runs. If an earlier statement in the same file added, renamed or retyped the column, the rule goes by that.
 
-A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, even for a safe cast and for a change to the same type. It's always reported. `USING` that is only the column, alone, qualified by its table or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`), converts as no `USING` does and is judged by the types.
+A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, even for a safe cast and for a change to the same type. It's always reported. A `USING` that is just the column changes nothing, so the rule looks only at the old and new types. That covers the column alone, qualified by its table, or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`).
 
 **`timestamp` → `timestamptz`** depends on the session's `TimeZone`. At UTC (also `GMT`, `Etc/UTC` or `+00`), PostgreSQL keeps the table. It still rebuilds every index that has the column as a key, in an expression or in its `WHERE`, and it holds the ACCESS EXCLUSIVE lock while it does. With a zone that has rules of its own, such as `Europe/Stockholm` or `Europe/London`, it rewrites the table. Measured on PG 14 to 19.
 
