@@ -255,8 +255,11 @@ steps from `.github/actions/`.
 The status is pending while they run. If one of them fails, the run doesn't
 keep the release files and commits nothing, and the status goes to failure.
 That's also true when the pull request came with current checksums and a
-green status from an earlier run. The two build jobs may still finish. What
-they upload is gone after a day, and nothing publishes from it.
+green status from an earlier run. When files are being built, the two build
+jobs still finish, and the status goes to failure only after them. That's
+as long as the binary takes to build, four to six minutes in the
+rehearsals. Until then it reads "Building ...". What the build jobs upload
+is gone after a day, and nothing publishes from it.
 
 What you do next depends on why the job failed.
 
@@ -629,17 +632,29 @@ create and approve pull requests" switched on.
 - Push the tag of the last release, and its major version tag, along with
   `main`. Without them release-please does not know the last release and
   proposes the wrong version.
+- To bring a scratch repository you already have up to date, merge one pull
+  request there that makes every file the same as on the project's `main`,
+  except `CHANGELOG.md`, `release-checksums.txt` and the version of
+  `pg-migration-lint` in `Cargo.toml` and `Cargo.lock`. Those stay as the
+  scratch repository has them, or release-please loses count. Give the pull
+  request a `feat!:` title when the next release should be the first of a
+  major version, the release that creates `vN`. If the merge changes
+  `.github/dependabot.yml`, Dependabot runs (see below).
 - A ruleset on `main` that requires pull requests and allows squash merges
-  only makes the rehearsal like the real repository. The rehearsals so far
-  ran without one, in a private scratch repository whose settings were left
-  as they were; whether such a repository can have one was not tried. The
-  rehearsal works without it; what is then not rehearsed is that GitHub
-  refuses a direct push to `main` and any merge but a squash, so merge every
-  pull request as a squash yourself.
+  only makes the rehearsal like the real repository. A private repository
+  of an account on GitHub's free plan can't have one. The rulesets API
+  answers HTTP 403, "Upgrade to GitHub Pro or make this repository public
+  to enable this feature". The rehearsal works without it. What's then not rehearsed is that GitHub refuses a
+  direct push to `main` and any merge but a squash, so merge every pull
+  request as a squash yourself.
 - The repository's own files switch on weekly scheduled workflows and
   Dependabot in the copy too. They use Actions minutes until the scratch
   repository is deleted, so delete it when the rehearsal is over, or disable
-  them there.
+  them there. A push to the scratch `main` that changes
+  `.github/dependabot.yml` makes Dependabot run at once. It can open several
+  pull requests. Each starts CI, and most start `Dockerfile.test` too, about
+  30 Actions minutes a pull request if left to finish. You can cancel those
+  runs.
 - Workflow runs on the release pull request wait for approval and show as
   failed runs without jobs after the merge, as in the real repository (step
   3 of "Making a release").
@@ -666,7 +681,7 @@ create and approve pull requests" switched on.
    fails in its first job with "This is attempt 2 of workflow run ...",
    builds nothing, lists no artifacts any more, and that the status of the
    release pull request's head, which was green, turns to failure "Run N was
-   re-run ..." about ten seconds after the re-run started. Then start
+   re-run ..." within half a minute of the re-run. Then start
    "Prepare release" anew and check that it builds again, commits a third
    checksum commit and sets the green status. A re-run of one job of a green
    run is refused in the same way, keeps the artifacts, and a new run then
@@ -681,7 +696,9 @@ create and approve pull requests" switched on.
    publishes the same four files again (they get new asset ids).
 10. Use the Action from the scratch repository at that commit SHA and look for
    the log line that says the release is verified against the committed
-   checksums.
+   checksums. Right after the release, `@vN`, `@vX.Y.Z` and `@main` are
+   that same commit. Each installs the same release and prints the same
+   line.
 11. For the failure path, in a second round: merge another pull request after
     the green status and merge the release pull request without preparing
     again. Check that `Upload release assets` fails with "built from other
@@ -690,30 +707,36 @@ create and approve pull requests" switched on.
 The advisory checks, in a round of their own before the release pull request
 is merged:
 
-1. Make a check fail while the files still have to be built. Merge a pull
-   request that takes `"MIT"` out of the `allow` list in `deny.toml`, then
-   start "Prepare release". Check that `Deny` fails and that the status goes
+1. Make a check fail while the files still have to be built. Merge a
+   `chore:` pull request that takes `"MIT"` out of the `allow` list in
+   `deny.toml`, then start "Prepare release". Check that `Deny` fails and that the status goes
    from pending "Building ..." to failure "Prepare release did not finish".
-   Check that `Commit the checksums of the release files` is skipped, that
-   the release branch has no new commit, and that the run has no
-   `release-files-...` artifact. The build jobs may finish and leave
-   `built-binary` and `built-bridge-jar`. Merge a pull request that puts
-   `"MIT"` back, start "Prepare release" and check that it ends green.
+   The failure comes when the build jobs are done, one binary build (four to
+   six minutes) after `Deny` failed. Check that `Commit the checksums of the release files` is
+   skipped, that the release branch has no new commit, and that the run has
+   no `release-files-...` artifact. The build jobs leave `built-binary` and
+   `built-bridge-jar`. Merge a `chore:` pull request that puts `"MIT"`
+   back. If the release pull request held current
+   checksums before this step, the tree is now the one they were built
+   from: the status stays failure and reads "The advisory checks failed for
+   this commit", and a new "Prepare release" builds nothing and ends green.
+   If it held none, the new run builds and commits them.
 2. Make a check fail when the checksums are current. The tree can't change
    for this, so the failure has to come from outside. In the scratch
    repository's settings, under Actions, General, allow only selected
    actions, and list every action the workflows use but
-   `Swatinem/rust-cache`. Start "Prepare release". Check that nothing is
-   built, that the green status goes to pending "Checking ...", that
+   `Swatinem/rust-cache`. Wait for running CI to finish first. In a run
+   that's under way, a job that uses the action and hasn't started yet
+   fails. Start "Prepare release". Check that nothing is built, that the
+   green status goes to pending "Checking ...", that
    `Security audit` fails, that `Confirm the committed checksums` is skipped
    and that the status ends at failure "Prepare release did not finish".
-   Check that `release-advisories` on the same commit is failure. This step
-   was not tried when it was written.
+   Check that `release-advisories` on the same commit is failure.
 3. Check that the failure stays. Leave the actions setting as it is.
-   `ci.yml` uses `Swatinem/rust-cache` itself, so CI on the two pull
-   requests below will probably fail when it starts. That wasn't tried.
-   Merge them without waiting for CI. A scratch repository without a
-   ruleset has no required checks, so nothing stops the merge.
+   `ci.yml` names `Swatinem/rust-cache` in its own steps, so every run of
+   the CI workflow is a startup failure with no jobs. Merge the two pull requests below without waiting
+   for CI. A scratch repository without a ruleset has no required checks,
+   so nothing stops the merge.
    - Use "Re-run all jobs" on the newest "Release Please" run. Check that
      `release-checksums` is set again and is failure, "The advisory checks
      failed for this commit".
@@ -731,9 +754,8 @@ is merged:
    checks have not passed for this commit". Start "Prepare release" and
    check that it ends green.
 
-Steps 3 and 4, and every check of `release-advisories` on this page, were
-not tried when they were written. The script tests cover the logic. They
-can't show that the job tokens may read and write that status, or that
-GitHub returns a status right after it was set. If it doesn't, a run that
-passed ends at pending "The advisory checks have not passed for this
-commit", and a re-run of the newest "Release Please" run sets it right.
+The job tokens can read and write `release-advisories`. In the rehearsals
+GitHub returned a status right after it was set, every time. If it ever
+doesn't, a run that passed ends at
+pending "The advisory checks have not passed for this commit", and a re-run
+of the newest "Release Please" run sets it right.
