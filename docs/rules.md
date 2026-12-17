@@ -161,7 +161,7 @@ CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);
 
 `CREATE INDEX CONCURRENTLY` can't run inside a transaction block (SQLSTATE 25001), so it gets a migration of its own that runs outside one (`runInTransaction="false"` for Liquibase, the equivalent setting elsewhere). [PGM003](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm003) reports it otherwise. For plain SQL files the linter reads no per-file setting, only `[migrations] transaction_mode` for all of them. Under `"one_query_per_file"`, the default, a file that holds nothing but the `CONCURRENTLY` statement runs outside a transaction block. Under `"one_transaction_per_file"`, PGM003 reports such a migration even when the tool runs it outside a transaction, and `-- pgm-lint:suppress-file PGM003` in the file silences that.
 
-Doesn't fire when the table is created in the same set of changed files (locking an empty table is harmless).
+Doesn't fire when the table is created in the same set of changed files (nothing uses the table yet, so the lock blocks no one).
 
 On a partitioned table `CONCURRENTLY` isn't possible, and the finding says what to do there. Create the index `ON ONLY` the parent, build each partition's index with `CONCURRENTLY`, and attach it with `ALTER INDEX ... ATTACH PARTITION`. `CREATE INDEX ... ON ONLY` isn't reported.
 
