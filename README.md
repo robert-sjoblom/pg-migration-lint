@@ -84,7 +84,7 @@ chmod +x pg-migration-lint
 
 ### Liquibase
 
-Liquibase changelogs are read by a Java program that ships with every release, `liquibase-bridge.jar`. It needs Java 17 or newer. On the GitHub Action from v3.0.0 on, `bridge: true` installs it. The [Liquibase quick start](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#quick-start) has the setup.
+A Java program that ships with every release, `liquibase-bridge.jar`, reads Liquibase changelogs. It needs Java 17 or newer. On the GitHub Action from v3.0.0 on, `bridge: true` installs it. The [Liquibase quick start](https://robert-sjoblom.github.io/pg-migration-lint/liquibase#quick-start) has the setup.
 
 ## Rules
 
@@ -96,7 +96,7 @@ pg-migration-lint ships with 47 rules in seven families. Some are opt-in and run
 - **DML in Migrations (PGM302)**. `UPDATE` and `DELETE` on existing tables.
 - **Idempotency Guards (PGM401-PGM403)**, opt-in. Missing `IF EXISTS` / `IF NOT EXISTS`, misleading no-ops.
 - **Schema Design (PGM501-PGM509)**. Missing foreign key index, no primary key, risky renames, unlogged tables, redundant indexes, mixed-case identifiers.
-- **Meta-behavior (PGM902)**. A statement that fails to parse, which the linter could not check.
+- **Meta-behavior (PGM902)**. A statement that fails to parse, so the linter couldn't check it.
 
 The [rule reference](https://robert-sjoblom.github.io/pg-migration-lint/rules) has every rule with its severity, examples and fixes. It also says how to [suppress a finding](https://robert-sjoblom.github.io/pg-migration-lint/rules#suppression) with a comment, and how the linter treats [tables the migration history never creates](https://robert-sjoblom.github.io/pg-migration-lint/rules#tables-the-migration-history-never-creates).
 
@@ -130,7 +130,7 @@ fail_on = "major"
 - [Configuration](https://robert-sjoblom.github.io/pg-migration-lint/configuration). Every key of the config file.
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions). The action, its inputs, pinning, SARIF upload.
 - [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase). The bridge, changelog formats, line numbers.
-- [Security model](https://robert-sjoblom.github.io/pg-migration-lint/security). What linting runs and reads, what is trusted, and how to lint pull requests from forks.
+- [Security model](https://robert-sjoblom.github.io/pg-migration-lint/security). What linting runs and reads, what's trusted, and how to lint pull requests from forks.
 - [Upgrading to 3.0](https://robert-sjoblom.github.io/pg-migration-lint/upgrading-to-3). What breaks when you come from 2.x, and what to change.
 
 ## CLI reference
@@ -171,9 +171,9 @@ COMMANDS:
   help                             Print help for the tool or for a subcommand
 ```
 
-Without `--changed-files` or `--changed-files-from`, every migration file is linted. With one of them, the rest of the history is still replayed, so the linter knows the schema the changed files run against.
+Without `--changed-files` or `--changed-files-from`, the linter lints every migration file. With one of them, it still replays the rest of the history, so it knows the schema the changed files run against.
 
-`--changed-files` picks a migration by its full path. A relative path is tried from the working directory and from the repository root, so `git diff --name-only` output works in a subdirectory. [Changed files](https://robert-sjoblom.github.io/pg-migration-lint/configuration#changed-files) has the details.
+`--changed-files` picks a migration by its full path. The linter tries a relative path from the working directory and from the repository root, so `git diff --name-only` output works in a subdirectory. [Changed files](https://robert-sjoblom.github.io/pg-migration-lint/configuration#changed-files) has the details.
 
 `github-review` reads the pull request from the GitHub Actions environment, or from its own options:
 
@@ -209,13 +209,13 @@ A statement PG can't parse doesn't exit 2. In a changed file it's a PGM902 findi
 
 ## PostgreSQL version support
 
-pg-migration-lint targets the supported PostgreSQL versions, 14 and up. The advice in the rules, such as `REINDEX CONCURRENTLY` or `DETACH PARTITION CONCURRENTLY`, assumes one of them. Migrations written for an older version can get findings that are wrong for it.
+pg-migration-lint targets the supported PG versions, 14 and up. The advice in the rules, such as `REINDEX CONCURRENTLY` or `DETACH PARTITION CONCURRENTLY`, assumes one of them. Migrations written for an older version can get findings that are wrong for it.
 
-Migrations are parsed with the PostgreSQL 18 grammar, so PostgreSQL 18 syntax such as a table-level `NOT NULL column` constraint is understood. A statement that uses syntax added after PostgreSQL 18 fails to parse and is reported as PGM902.
+The linter parses migrations with the PG 18 grammar, so it understands PG 18 syntax such as a table-level `NOT NULL column` constraint. A statement that uses syntax added after PG 18 fails to parse and gets a PGM902 finding.
 
 ## Comparison with Squawk and Eugene
 
-Three active static analyzers exist for PostgreSQL migrations. This is how their linting coverage differs:
+There are three active static analyzers for PG migrations. This is how their linting coverage differs:
 
 | What gets checked | pg-migration-lint | [Squawk](https://squawkhq.com/) | [Eugene](https://kaveland.no/eugene/) |
 |---|---|---|---|
@@ -233,13 +233,13 @@ Three active static analyzers exist for PostgreSQL migrations. This is how their
 
 **pg-migration-lint** replays your full migration history before linting. That lets it report an unsafe `ALTER TABLE` only on a table that already exists, find a missing foreign key index when the key and the index are in different migration files, and spot redundant indexes that piled up over time.
 
-**Squawk** focuses on safety-critical DDL patterns and type preferences. It also ships a VS Code extension for live feedback while writing migrations.
+**Squawk** is mostly about safety-critical DDL patterns and type preferences. It also has a VS Code extension that gives live feedback while you write migrations.
 
-**Eugene** specializes in lock safety. Its `trace` mode runs your SQL against an actual Postgres instance and records exactly which locks each statement acquires, making it the most precise tool for diagnosing lock contention and verifying safe migration sequences.
+**Eugene** is about lock safety. Its `trace` mode runs your SQL against a real PG instance and records exactly which locks each statement takes. That makes it the most precise tool for diagnosing lock contention and for checking that a sequence of migrations is safe.
 
 ## Building from source
 
-Requires a recent stable Rust toolchain and a C compiler (for the `pg_query` native bindings). A default build needs Rust 1.91 or later, as required by the locked dependencies (`Cargo.lock`); the crate's own code needs 1.88 (2024 edition with let chains). No minimum version is declared in `Cargo.toml`, so a dependency update can raise it; CI builds with the current stable release.
+You need a recent stable Rust toolchain and a C compiler (for the `pg_query` native bindings). A default build needs Rust 1.91 or later, because the locked dependencies (`Cargo.lock`) need it. The crate's own code needs 1.88 (2024 edition with let chains). `Cargo.toml` declares no minimum version, so a dependency update can raise it. CI builds with the current stable release.
 
 ```bash
 # Install system dependencies (Debian/Ubuntu)
@@ -257,7 +257,7 @@ To run the test suite:
 cargo test
 ```
 
-To build the Liquibase bridge JAR (requires Docker; `bridge/Dockerfile` names the Maven image, pinned by digest):
+To build the Liquibase bridge JAR you need Docker. `bridge/Dockerfile` names the Maven image, pinned by digest. This builds it:
 
 ```bash
 ./bridge/build.sh
@@ -267,7 +267,7 @@ To build the Liquibase bridge JAR (requires Docker; `bridge/Dockerfile` names th
 # directory of the config file).
 ```
 
-With a local Maven 3.9 or a later 3.x (the POM refuses Maven 4 and its pre-releases) and a JDK of version 17 or later (the POM compiles for Java 17; CI tests on 17 and 21, and the release build uses 21), `mvn -f bridge/pom.xml package -DskipTests` builds `bridge/target/liquibase-bridge-1.0.0.jar` instead. The POM names the version of every Maven plugin the build runs, so the plugins are the same with any such Maven.
+With a local Maven and JDK, `mvn -f bridge/pom.xml package -DskipTests` builds `bridge/target/liquibase-bridge-1.0.0.jar` instead. You need Maven 3.9 or a later 3.x. The POM refuses Maven 4 and its pre-releases. You need JDK 17 or later. The POM compiles for Java 17, CI tests on 17 and 21, and the release build uses 21. The POM names the version of every Maven plugin the build runs, so the plugins are the same with any Maven it accepts.
 
 ## License
 
@@ -278,6 +278,6 @@ Licensed under either of
 
 at your option.
 
-Copyright 2026 pg-migration-lint contributors. `LICENSE-APACHE` is the Apache License 2.0 as the Apache Software Foundation publishes it, unchanged, so it names no copyright holder; this line and the one in `LICENSE-MIT` do.
+Copyright 2026 pg-migration-lint contributors. `LICENSE-APACHE` is the Apache License 2.0 as the Apache Software Foundation publishes it, unchanged, so it names no copyright holder. This line and the one in `LICENSE-MIT` do.
 
-That is the licence of this project's own code. The `liquibase-bridge.jar` of a release also contains third-party libraries under their own licences: Liquibase 4.33.0, the last Liquibase release under the Apache License 2.0, the libraries it needs and Gson, which are under the Apache License 2.0 except `jaxb-api` (CDDL 1.1 or GPL 2 with the Classpath Exception). The JAR carries the texts: `META-INF/LICENSE` in it is the Apache License 2.0 followed by a list of every library with its licence, the other licence texts are under `META-INF/licenses/`, and `META-INF/NOTICE` holds the libraries' notices. See [Bundled libraries](bridge/README.md#bundled-libraries).
+That's the licence of this project's own code. The `liquibase-bridge.jar` of a release also contains third-party libraries under their own licences. They are Liquibase 4.33.0 (the last Liquibase release under the Apache License 2.0), the libraries it needs, and Gson. All of them are under the Apache License 2.0 except `jaxb-api` (CDDL 1.1 or GPL 2 with the Classpath Exception). The JAR carries the licence texts and the notices. `META-INF/LICENSE` in it is the Apache License 2.0 followed by a list of every library with its licence. The other licence texts are under `META-INF/licenses/`. `META-INF/NOTICE` holds the libraries' notices. See [Bundled libraries](bridge/README.md#bundled-libraries).
