@@ -577,18 +577,33 @@ message says which case it is:
 | a file does not have the committed hash | The artifact is not what the workflow built. Run the job again once; if it repeats, treat it as an incident. | No |
 | could not ask for the run, could not read the release, or a download failed | A GitHub API error. | Yes: run the publish jobs again |
 
-In every "No" row release `vX.Y.Z` is dead. Its tag is on a commit whose
-checksums match no file that may be published, and neither the commit nor what
-the tag means to those who have seen it can be changed afterwards. Rebuilding
-is not a way out: a new build has other hashes. What that leaves behind, until
-the next patch release is out:
+In every "No" row where release-please made the tag, release `vX.Y.Z` is dead.
+Its tag is on a commit that has no checksums for it, or whose checksums match
+no file that may be published, and neither the commit nor what the tag means
+to those who have seen it can be changed afterwards. Rebuilding is not a way
+out: a new build has other hashes. What that leaves behind. The next patch
+release fixes `@main` and moves `vN`. `@vX.Y.Z` and commit SHA pins from the
+dead release up to the patch release fail for good:
 
 - release-please has already made the tag and a GitHub release without files.
 - The Action fails for `@vX.Y.Z`, for the commit SHA of the tag, **and for
-  `@main` and every later commit**: they all name `X.Y.Z` in `Cargo.toml` and
-  install that release, which has no files. Its log first says that the
-  release "is verified against" the committed checksums, which names where
-  the hashes come from, and then fails at the download.
+  `@main` and every later commit** up to the next release commit. They all
+  name release `X.Y.Z`, by the tag or in `Cargo.toml`, and it has no files.
+  Nothing is downloaded. What the log says depends on `release-checksums.txt`
+  at that commit:
+  - It is for another version, because the pull request was merged without
+    "Prepare release". The run stops before it looks the release up: "is not
+    the commit of a release whose files were built". There is no "is verified
+    against" line.
+  - It is for `X.Y.Z`, as in the other "No" rows. The log says the release
+    "is verified against the SHA-256 values committed in
+    release-checksums.txt". That line only names where the hashes would come
+    from. The run then fails with "release vX.Y.Z ... has no ... asset" and
+    says to run the job again if the release was just made. Running it again
+    does not help.
+  - There is none, which only 3.0.0 merged without "Prepare release" can
+    have. The log says the release "is verified against its own .sha256
+    assets" and then fails with the same "has no ... asset" error.
 - `@vN` keeps working on the previous release of the same major. When the dead
   release is the first of its major, as 3.0.0 is, there is no `vN` tag yet
   and no previous release for it: `@vN` does not exist until the patch release
