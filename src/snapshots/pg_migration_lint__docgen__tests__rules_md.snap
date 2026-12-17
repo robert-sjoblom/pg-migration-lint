@@ -1040,7 +1040,7 @@ These rules flag column types that should be avoided per the PostgreSQL wiki's [
 
 **Severity**: Minor
 
-Detects columns declared as `timestamp` (which PostgreSQL interprets as `timestamp without time zone`). This type stores no timezone context, so values are ambiguous across environments.
+Detects columns declared as `timestamp` (which PostgreSQL interprets as `timestamp without time zone`). A `timestamp` value isn't a point in time. Which instant it means depends on the time zone its writer had in mind, and the column doesn't record that.
 
 **Example** (bad):
 ```sql
