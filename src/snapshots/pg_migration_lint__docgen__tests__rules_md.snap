@@ -1712,7 +1712,7 @@ CREATE INDEX idx_orders_cust_short ON orders (customer_id);
 
 **Why**:
 - Every INSERT, UPDATE, and DELETE must maintain all indexes on the table.
-- Redundant indexes double the I/O cost for no query benefit.
+- A redundant index is one more to maintain, for no query benefit.
 - A btree index on `(a, b)` already serves lookups on `(a)` alone.
 
 **Does NOT fire when**:
