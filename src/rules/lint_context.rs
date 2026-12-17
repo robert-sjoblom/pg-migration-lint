@@ -590,7 +590,7 @@ mod tests {
             transaction_mode: TransactionMode::OneTransactionPerFile,
         };
         let mut after = before.clone();
-        let traced = replay::apply_statements_tracing(&mut after, &unit, &created);
+        let (traced, _warnings) = replay::apply_statements_tracing(&mut after, &unit, &created);
         created.extend(unit.statements.iter().filter_map(|stmt| match &stmt.node {
             IrNode::CreateTable(create_table) => Some(create_table.name.relation().clone()),
             _ => None,

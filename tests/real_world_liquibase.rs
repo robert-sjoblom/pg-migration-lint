@@ -247,10 +247,14 @@ mod bridge {
             .collect();
         assert_eq!(
             about_an_overwritten_table,
-            ["late_fees", "notices"].map(|table| format!(
-                "Warning: CREATE TABLE `{table}` overwrites existing table in catalog. The \
-                 table may have been dropped outside tracked migrations, or this is a duplicate \
-                 definition."
+            [
+                ("changelog/022-create-late-fees.xml:6", "late_fees"),
+                ("changelog/023-create-notices.xml:6", "notices")
+            ]
+            .map(|(place, table)| format!(
+                "Warning: {place}: CREATE TABLE `{table}` overwrites existing table in catalog. \
+                 The table may have been dropped outside tracked migrations, or this is a \
+                 duplicate definition."
             )),
             "{stderr:#?}"
         );

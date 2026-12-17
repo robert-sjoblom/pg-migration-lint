@@ -2521,35 +2521,91 @@ fn a_suppress_file_comment_naming_pgm108_gets_no_warning_while_the_rule_is_off()
 fn replay_warnings(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stderr)
         .lines()
-        .filter(|line| line.starts_with("Warning: CREATE "))
+        .filter(|line| line.starts_with("Warning: ") && line.contains(": CREATE "))
         .map(str::to_owned)
         .collect()
 }
 
+fn lint_migrations_from_their_project(migrations: &[(&str, &str)]) -> Output {
+    let project = tempfile::tempdir().expect("tempdir");
+    let migrations_dir = project.path().join("migrations");
+    std::fs::create_dir_all(&migrations_dir).expect("create migrations dir");
+    for (file_name, sql) in migrations {
+        std::fs::write(migrations_dir.join(file_name), sql).expect("write migration");
+    }
+    write_temp_config(project.path(), "migrations", "out", &["text"], "none");
+
+    Command::new(binary_path())
+        .current_dir(project.path())
+        .output()
+        .expect("failed to execute pg-migration-lint binary")
+}
+
 #[test]
 fn create_index_if_not_exists_onto_a_name_another_relation_has_warns_on_stderr() {
-    let output = lint_orders_migrations(
-        "",
-        &[
-            (
-                "V001__create_tables.sql",
-                "CREATE TABLE customers (id bigint PRIMARY KEY, email text);\n\
-                 CREATE TABLE orders (id bigint PRIMARY KEY, status text);\n\
-                 CREATE INDEX lookup_idx ON customers (email);\n",
-            ),
-            (
-                "V002__index_orders_status.sql",
-                "CREATE INDEX IF NOT EXISTS lookup_idx ON orders (status);\n",
-            ),
-        ],
-    );
+    let output = lint_migrations_from_their_project(&[
+        (
+            "V001__create_tables.sql",
+            "CREATE TABLE customers (id bigint PRIMARY KEY, email text);\n\
+             CREATE TABLE orders (id bigint PRIMARY KEY, status text);\n\
+             CREATE INDEX lookup_idx ON customers (email);\n",
+        ),
+        (
+            "V002__index_orders_status.sql",
+            "CREATE INDEX IF NOT EXISTS lookup_idx ON orders (status);\n",
+        ),
+    ]);
 
     assert_eq!(
         replay_warnings(&output),
         [
-            "Warning: CREATE INDEX IF NOT EXISTS `lookup_idx` skipped: a relation of that name \
-             already exists in catalog. The migration chain may be inconsistent."
+            "Warning: migrations/V002__index_orders_status.sql:1: CREATE INDEX IF NOT EXISTS \
+             `lookup_idx` skipped: a relation of that name already exists in catalog. The \
+             migration chain may be inconsistent."
         ]
+    );
+}
+
+const ORDERS_WITH_A_STATUS_INDEX: &str = "CREATE TABLE orders (id bigint PRIMARY KEY, status text);\n\
+     CREATE INDEX orders_status_idx ON orders (status);\n";
+
+const ORDERS_CREATED_AGAIN_THREE_WAYS: &str = "-- Orders, again.\n\
+     \n\
+     CREATE TABLE IF NOT EXISTS orders (\n\
+     \x20   id bigint PRIMARY KEY,\n\
+     \x20   placed_at timestamp\n\
+     );\n\
+     \n\
+     CREATE INDEX orders_status_idx\n\
+     \x20   ON orders (id);\n\
+     CREATE TABLE orders (id bigint PRIMARY KEY);\n";
+
+#[test]
+fn each_replay_warning_is_printed_once_with_the_file_and_line_a_finding_on_its_statement_names() {
+    let output = lint_migrations_from_their_project(&[
+        ("000011_orders.up.sql", ORDERS_WITH_A_STATUS_INDEX),
+        ("000012_orders.up.sql", ORDERS_CREATED_AGAIN_THREE_WAYS),
+    ]);
+
+    assert_eq!(
+        replay_warnings(&output),
+        [
+            "Warning: migrations/000012_orders.up.sql:3: CREATE TABLE IF NOT EXISTS `orders` \
+             skipped: table already exists in catalog. The migration chain may be inconsistent.",
+            "Warning: migrations/000012_orders.up.sql:8: CREATE INDEX `orders_status_idx` \
+             skipped: a relation of that name already exists in catalog. The migration chain \
+             may be inconsistent.",
+            "Warning: migrations/000012_orders.up.sql:10: CREATE TABLE `orders` overwrites \
+             existing table in catalog. The table may have been dropped outside tracked \
+             migrations, or this is a duplicate definition."
+        ]
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "MINOR PGM101 migrations/000012_orders.up.sql:3"),
+        "stdout: {stdout}"
     );
 }
 
@@ -2557,11 +2613,10 @@ fn create_index_if_not_exists_onto_a_name_another_relation_has_warns_on_stderr()
 fn catalog_ops_fixture_warns_about_its_create_index_onto_a_taken_name_and_not_about_its_reused_temporary_names()
  {
     let tmp = tempfile::tempdir().expect("tempdir");
+    let migrations = fixture_path("catalog-ops").join("migrations");
     let config_path = write_temp_config(
         tmp.path(),
-        &fixture_path("catalog-ops")
-            .join("migrations")
-            .to_string_lossy(),
+        &migrations.to_string_lossy(),
         &tmp.path().join("output").to_string_lossy(),
         &["text"],
         "none",
@@ -2571,10 +2626,13 @@ fn catalog_ops_fixture_warns_about_its_create_index_onto_a_taken_name_and_not_ab
 
     assert_eq!(
         replay_warnings(&output),
-        [
-            "Warning: CREATE INDEX `customers_id_idx` skipped: a relation of that name already \
-             exists in catalog. The migration chain may be inconsistent."
-        ]
+        [format!(
+            "Warning: {}:5: CREATE INDEX `customers_id_idx` skipped: a relation of that name \
+             already exists in catalog. The migration chain may be inconsistent.",
+            migrations
+                .join("V006__create_index_onto_taken_name.sql")
+                .display()
+        )]
     );
 }
 

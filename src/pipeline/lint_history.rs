@@ -4,13 +4,14 @@
 //! what a test sees is what a run reports.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::changed_files::{ChangedFiles, UnmatchedChangedFile, unmatched_changed_file};
 use crate::input::project_files::{ProjectFiles, ReadError};
 use crate::input::{MigrationHistory, MigrationUnit};
 use crate::normalize;
 use crate::paths::{RunDirectories, report_path};
+use crate::pipeline::ReplayWarningOfFile;
 use crate::rules::{RuleId, dedup_findings, group_repeated_findings};
 use crate::suppress::{SuppressionScope, parse_suppressions_of_file};
 use crate::{Config, Finding, LintPipeline};
@@ -48,15 +49,17 @@ pub struct LintRun {
 /// accepted as a directory to read from, so that no suppression comment is
 /// read, a source file that cannot be read for suppression comments or
 /// that the run refuses to read, a unit with a statement that fails to
-/// parse when the unit is only replayed or PGM902 is disabled, a catalog
+/// parse when the unit is only replayed or PGM902 is disabled, a statement
+/// that contradicts the replayed catalog (a `CREATE TABLE` or
+/// `CREATE INDEX` of a name the catalog already has), a catalog
 /// whose kept names differ from its tables, a changed file that names two
 /// files, a changed file that matches no unit
 /// and plausibly is a migration ([`LintRun::unmatched_changed_files`]), and
 /// a single file that contributes many changed changesets. The command line
 /// writes them to
-/// stderr. Replay and the suppression parser still write their own warnings
-/// to stderr directly, which is why the warnings are handed over as they
-/// arise instead of being returned: a run's stderr keeps its order.
+/// stderr. The suppression parser still writes its own warnings to stderr
+/// directly, which is why the warnings are handed over as they arise instead
+/// of being returned: a run's stderr keeps its order.
 ///
 /// Deliberately does **not** apply `config.output.strip_prefix`: every
 /// returned finding's `file` is the same raw path `unit.source_file` had.
@@ -110,12 +113,21 @@ pub fn lint_history(
     let changed_units = changed_with_the_rest_of_their_changeset(&units, &units_in_a_changed_file);
 
     let parse_failures_are_findings = active_rules.contains(&RuleId::Pgm902);
-    let displayed_file_of = |unit: &MigrationUnit| {
+    let displayed_file_of = |source_file: &Path| {
         report_path(
-            &unit.source_file,
+            source_file,
             Some(directories.working_dir()),
             config.output.strip_prefix.as_deref(),
         )
+    };
+
+    let hand_over_replay_warnings = |pipeline: &mut LintPipeline, warn: &mut dyn FnMut(&str)| {
+        for warning in pipeline.take_replay_warnings() {
+            warn(&replay_warning_line(
+                &displayed_file_of(warning.source_file()),
+                &warning,
+            ));
+        }
     };
 
     for (index, unit) in units.iter().enumerate() {
@@ -127,13 +139,14 @@ pub fn lint_history(
                 .or_insert(0) += 1;
 
             if !parse_failures_are_findings
-                && let Some(warning) =
-                    unit.parse_failure_warning_of_a_changed_unit(&displayed_file_of(unit))
+                && let Some(warning) = unit
+                    .parse_failure_warning_of_a_changed_unit(&displayed_file_of(&unit.source_file))
             {
                 warn(&warning);
             }
 
             let mut unit_findings = pipeline.lint(unit, &units[index + 1..], &active_rules);
+            hand_over_replay_warnings(&mut pipeline, warn);
 
             let source = match project_files.read_to_string(&unit.source_file) {
                 Ok(s) => s,
@@ -162,10 +175,12 @@ pub fn lint_history(
 
             all_findings.append(&mut unit_findings);
         } else {
-            if let Some(warning) = unit.parse_failure_warning(&displayed_file_of(unit)) {
+            if let Some(warning) = unit.parse_failure_warning(&displayed_file_of(&unit.source_file))
+            {
                 warn(&warning);
             }
             pipeline.replay(unit);
+            hand_over_replay_warnings(&mut pipeline, warn);
         }
     }
     if let Some(drift) = pipeline.name_index_drift() {
@@ -236,6 +251,15 @@ pub fn lint_history(
         linted_files,
         unmatched_changed_files,
     }
+}
+
+fn replay_warning_line(displayed_file: &Path, warning: &ReplayWarningOfFile) -> String {
+    format!(
+        "Warning: {}:{}: {}",
+        crate::output::normalize_path(displayed_file),
+        warning.line(),
+        warning.message()
+    )
 }
 
 /// The warning for a catalog whose kept names no longer match its
@@ -1400,6 +1424,154 @@ mod tests {
             assert_eq!(
                 warnings_of_linting_the_file_with_a_typo(&Config::default()),
                 Vec::<String>::new()
+            );
+        }
+
+        fn sql_file(file: &str, sql: &str) -> MigrationUnit<crate::parser::QualifiedName> {
+            RawMigrationUnit {
+                id: file.to_string(),
+                sql: sql.to_string(),
+                source_file: PathBuf::from(file),
+                source_line_offset: 1,
+                changelog_file: None,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
+            }
+            .into_migration_unit()
+        }
+
+        fn history_creating_orders_twice() -> MigrationHistory {
+            MigrationHistory {
+                units: vec![
+                    sql_file(
+                        "migrations/V001__orders.sql",
+                        "CREATE TABLE orders (id bigint PRIMARY KEY);",
+                    ),
+                    sql_file(
+                        "migrations/V002__orders_again.sql",
+                        "-- Orders, again.\n\nCREATE TABLE IF NOT EXISTS orders (\n    id bigint PRIMARY KEY,\n    placed_at timestamp\n);\n",
+                    ),
+                ],
+            }
+        }
+
+        const ORDERS_CREATED_AGAIN_ON_LINE_3: &str = "Warning: V002__orders_again.sql:3: CREATE \
+             TABLE IF NOT EXISTS `orders` skipped: table already exists in catalog. The \
+             migration chain may be inconsistent.";
+
+        fn config_stripping_the_migrations_directory() -> Config {
+            let mut config = Config::default();
+            config.output.strip_prefix = Some("migrations/".to_string());
+            config
+        }
+
+        fn replay_warnings(warnings: &[String]) -> Vec<&str> {
+            warnings
+                .iter()
+                .map(String::as_str)
+                .filter(|warning| warning.contains(": CREATE "))
+                .collect()
+        }
+
+        #[test]
+        fn a_replay_warning_of_a_linted_file_starts_with_the_file_and_line_its_finding_is_reported_at()
+         {
+            let config = config_stripping_the_migrations_directory();
+            let directories = RunDirectories::of_the_service_directory_of_a_checkout();
+            let mut warnings: Vec<String> = Vec::new();
+
+            let run = lint_history(
+                history_creating_orders_twice(),
+                &config,
+                &directories,
+                None,
+                &mut |warning| warnings.push(warning.to_string()),
+            );
+
+            assert_eq!(replay_warnings(&warnings), [ORDERS_CREATED_AGAIN_ON_LINE_3]);
+            let timestamp_findings: Vec<String> = run
+                .findings
+                .iter()
+                .filter(|finding| finding.rule_id == RuleId::Pgm101)
+                .map(|finding| {
+                    let file = report_path(
+                        &finding.file,
+                        Some(directories.working_dir()),
+                        config.output.strip_prefix.as_deref(),
+                    );
+                    format!("{}:{}", file.display(), finding.start_line)
+                })
+                .collect();
+            assert_eq!(timestamp_findings, ["V002__orders_again.sql:3"]);
+        }
+
+        #[test]
+        fn a_replay_warning_of_a_file_that_is_only_replayed_names_its_file_and_line_too() {
+            let changed_files = ChangedFiles::given_in_the_service_directory_of_a_checkout(&[
+                "migrations/V001__orders.sql",
+            ]);
+            let mut warnings: Vec<String> = Vec::new();
+
+            lint_history(
+                history_creating_orders_twice(),
+                &config_stripping_the_migrations_directory(),
+                &RunDirectories::of_the_service_directory_of_a_checkout(),
+                Some(&changed_files),
+                &mut |warning| warnings.push(warning.to_string()),
+            );
+
+            assert_eq!(replay_warnings(&warnings), [ORDERS_CREATED_AGAIN_ON_LINE_3]);
+        }
+
+        const BRIDGE_OUTPUT_OF_A_CHANGESET_AT_LINE_9_AND_A_SQL_FILE: &str = r#"[
+            {"changeset_id": "orders", "xml_file": "db/changelog.xml", "xml_line": 9,
+             "sql": "CREATE TABLE orders (id bigint PRIMARY KEY);\nCREATE TABLE orders (id bigint PRIMARY KEY, placed_at timestamp);"},
+            {"changeset_id": "index", "xml_file": "db/changelog.xml", "xml_line": 14,
+             "sql_file": "db/sql/index.sql",
+             "sql": "\n\nCREATE INDEX orders_pkey\n    ON orders (id);"}
+        ]"#;
+
+        #[test]
+        fn a_replay_warning_of_a_liquibase_unit_names_the_line_of_the_changelog_or_of_the_sql_file_as_findings_do()
+         {
+            let history = MigrationHistory {
+                units: crate::input::liquibase_bridge::parse_bridge_json(
+                    BRIDGE_OUTPUT_OF_A_CHANGESET_AT_LINE_9_AND_A_SQL_FILE,
+                )
+                .expect("bridge json")
+                .into_iter()
+                .map(RawMigrationUnit::into_migration_unit)
+                .collect(),
+            };
+            let mut warnings: Vec<String> = Vec::new();
+
+            let run = lint_history(
+                history,
+                &Config::default(),
+                &RunDirectories::of_the_service_directory_of_a_checkout(),
+                None,
+                &mut |warning| warnings.push(warning.to_string()),
+            );
+
+            assert_eq!(
+                replay_warnings(&warnings),
+                [
+                    "Warning: db/changelog.xml:10: CREATE TABLE `orders` overwrites existing \
+                     table in catalog. The table may have been dropped outside tracked \
+                     migrations, or this is a duplicate definition.",
+                    "Warning: db/sql/index.sql:3: CREATE INDEX `orders_pkey` skipped: a relation \
+                     of that name already exists in catalog. The migration chain may be \
+                     inconsistent."
+                ]
+            );
+            let timestamp_findings: Vec<(&std::path::Path, usize)> = run
+                .findings
+                .iter()
+                .filter(|finding| finding.rule_id == RuleId::Pgm101)
+                .map(|finding| (finding.file.as_path(), finding.start_line))
+                .collect();
+            assert_eq!(
+                timestamp_findings,
+                [(std::path::Path::new("db/changelog.xml"), 10)]
             );
         }
 

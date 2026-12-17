@@ -33,7 +33,7 @@ fn traced_with_created(unit: &str, created_before_unit: &[&str]) -> TablesBefore
         .map(|name| test_relation(name))
         .collect();
     let mut after = before.clone();
-    let traced = apply_statements_tracing(&mut after, &unit, &created);
+    let (traced, _warnings) = apply_statements_tracing(&mut after, &unit, &created);
     traced.assert_agrees_with_replay(&before, &unit.statements);
     traced
 }

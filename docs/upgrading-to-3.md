@@ -92,6 +92,8 @@ You'll also get findings 2.x never gave you:
 
 A changed file picks a migration by its full path. 2.x also picked every migration whose path ended the same way, so a job in `services/a` linted its own `db/migrations/V002__index.sql` when `services/b/db/migrations/V002__index.sql` changed. If your `--changed-files` list isn't relative to the working directory or the repository root, a warning names the migration and says what to write.
 
+The warning about a `CREATE TABLE` or `CREATE INDEX` of a name that already exists starts with the file and line of the statement. 2.x printed ``Warning: CREATE TABLE `orders` overwrites existing table in catalog. ...``. 3.0 prints ``Warning: migrations/000012_orders.up.sql:3: CREATE TABLE `orders` overwrites existing table in catalog. ...``. A script that looks for `Warning: CREATE` finds nothing. The `CREATE TABLE IF NOT EXISTS` warning also reads `skipped: table already exists`, where 2.x had a dash for the colon.
+
 And some findings go away:
 
 - [PGM108](rules#pgm108) (`varchar(n)`) is off by default. Write `enabled = ["PGM108"]` under `[rules]` if you want it.
