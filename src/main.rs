@@ -163,13 +163,13 @@ struct GithubReviewArgs {
     #[arg(long)]
     github_token: Option<String>,
 
-    /// Path to configuration file. Identical semantics to the flat CLI
-    /// mode's `--config` (see `load_config`): reused, not reimplemented.
+    /// Path to configuration file. Works like `--config` of the main
+    /// command.
     #[arg(short, long)]
     config: Option<PathBuf>,
 
     /// Override exit code threshold (critical, major, minor, info, none).
-    /// Identical semantics to the flat CLI mode's `--fail-on`.
+    /// Works like `--fail-on` of the main command.
     #[arg(long)]
     fail_on: Option<String>,
 
