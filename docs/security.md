@@ -123,6 +123,8 @@ jobs:
           fail-on: major
 ```
 
+Replace the placeholder with the full SHA of the commit the tag points to. `git ls-remote https://github.com/robert-sjoblom/pg-migration-lint refs/tags/v3.0.0` prints it, and the release page links to the commit.
+
 Leave `bridge: true` out for plain SQL migrations.
 
 - **`pull_request`.** GitHub's documentation of [the trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) says that for a pull request from a fork the `GITHUB_TOKEN` is read-only and secrets aren't passed to the runner. A private repository has [settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) that send write tokens and secrets to pull requests from forks. Leave them off.
