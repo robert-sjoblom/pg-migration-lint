@@ -1094,7 +1094,7 @@ CREATE TABLE countries (id bigint PRIMARY KEY, code text NOT NULL);
 
 **Severity**: Minor
 
-Detects columns declared as `money`. The `money` type formats output according to the `lc_monetary` locale setting. That makes it unreliable across environments and corrupts data when you move it between servers.
+Detects columns declared as `money`. The `money` type formats output according to the `lc_monetary` locale setting. So a dump of `money` values may not load correctly on a server with another `lc_monetary` setting.
 
 **Example** (bad):
 ```sql
