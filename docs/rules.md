@@ -592,7 +592,7 @@ See also [PGM011](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm01
 
 Detects `ALTER TABLE ... DROP COLUMN` where the dropped column is part of the table's primary key. The table loses its row identity. That affects replication, ORMs, query planning, and data integrity.
 
-Nothing is reported when the migration drops the primary key itself in an earlier statement or in the same `ALTER TABLE`, or on a table the same migration creates.
+Nothing is reported when the migration drops the primary key itself in an earlier statement or in the same `ALTER TABLE`, or on a table the same migration creates. A drop is still reported when the same migration adds a new primary key later. The message then says so.
 
 **Example** (bad):
 ```sql
