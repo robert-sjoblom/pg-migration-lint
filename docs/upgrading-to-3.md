@@ -12,7 +12,7 @@ Then go through the sections in order. Section 1 is what stops a run with exit 2
 
 ## 1. Config file
 
-2.x accepted sections, keys, strategies and output formats it didn't know. 3.0 exits 2 on them. The error says what's wrong and what's valid. For a section or key it also gives the line.
+2.x accepted sections, keys, strategies and output formats it didn't know. 3.0 exits 2 on them. The error says what's wrong and what's valid. For a section or key it also gives the line. A run reports every unknown section and key together. After that it stops at the first bad value. So go through the whole table before you push, or you'll fix one line per run.
 
 | 2.x | 3.0 |
 |---|---|
