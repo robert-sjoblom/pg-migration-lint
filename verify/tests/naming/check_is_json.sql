@@ -20,3 +20,11 @@ SELECT assert_eq(constraint_names('app.ck_json_array', 'c'), 'ck_json_array_v_ch
 CREATE TABLE ck_json_object (k text, v int, CHECK (JSON_OBJECT(k: v) IS NOT NULL));
 SELECT assert_eq(constraint_names('app.ck_json_object', 'c'), 'ck_json_object_check',
     'CHECK referencing a key column and a value column inside JSON_OBJECT is {table}_check');
+
+CREATE TABLE ck_json_object_key (k text, CHECK (JSON_OBJECT(k: 1) IS NOT NULL));
+SELECT assert_eq(constraint_names('app.ck_json_object_key', 'c'), 'ck_json_object_key_k_check',
+    'CHECK referencing one column as a JSON_OBJECT key is {table}_{col}_check');
+
+CREATE TABLE ck_json_object_value (v int, CHECK (JSON_OBJECT('k': v) IS NOT NULL));
+SELECT assert_eq(constraint_names('app.ck_json_object_value', 'c'), 'ck_json_object_value_v_check',
+    'CHECK referencing one column as a JSON_OBJECT value is {table}_{col}_check');

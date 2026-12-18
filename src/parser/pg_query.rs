@@ -2063,7 +2063,9 @@ fn extract_string_list(nodes: &[pg_query::protobuf::Node]) -> Vec<String> {
 /// (`XMLELEMENT`, `XMLSERIALIZE`, `IS DOCUMENT`, `JSON_OBJECT`, `JSON_VALUE`,
 /// ...). PostgreSQL drops an index whose expression references a dropped
 /// column through any of these
-/// (`verify/tests/other/drop_column_expression_index.sql`).
+/// (`verify/tests/other/drop_column_expression_index.sql`, and for the
+/// SQL/JSON forms `drop_column_sql_json_constructor_expression_index.sql` and
+/// `drop_column_sql_json_expression_index.sql` beside it).
 ///
 /// Limits:
 /// - A reference contributes its last name, so `t.a` and `s.t.a` give `a`.

@@ -1789,6 +1789,27 @@ mod tests {
     }
 
     #[test]
+    fn test_add_column_with_twelve_unknown_functions_in_the_default_names_ten_and_counts_the_rest()
+    {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN c text DEFAULT f1() || f2() || f3() || f4() || f5() \
+             || f6() || f7() || f8() || f9() || f10() || f11() || f12();",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "Column 'c' on 'orders' calls functions 'f1()', 'f2()', 'f3()', 'f4()', 'f5()', \
+                 'f6()', 'f7()', 'f8()', 'f9()', 'f10()', and 2 more in its default."
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
     fn test_add_column_whose_whole_default_is_one_unknown_function_called_twice_keeps_the_single_text()
      {
         let messages = messages_for_change(

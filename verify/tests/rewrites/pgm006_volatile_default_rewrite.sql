@@ -152,7 +152,7 @@ SELECT assert_true(
     'Volatile call inside an XML form (XMLELEMENT(name a, random())) DOES rewrite'
 );
 
--- Test 16: Volatile call inside XMLELEMENT SHOULD rewrite
+-- Test 16: Volatile call inside XMLATTRIBUTES of XMLELEMENT SHOULD rewrite
 SELECT rewrite_trap_reset();
 ALTER TABLE test_vd ADD COLUMN xml_attribute xml DEFAULT XMLELEMENT(name a, XMLATTRIBUTES(random() AS r));
 
@@ -326,7 +326,7 @@ SELECT assert_eq(
     'Volatile call inside a SQL/JSON form (JSON_EXISTS(to_jsonb(random()), ''$'')) DOES rewrite from PG 17; earlier versions reject it'
 );
 
--- Test 34: Volatile call inside JSON_VALUE SHOULD rewrite (PG 17+)
+-- Test 34: Volatile call in the PASSING clause of JSON_VALUE SHOULD rewrite (PG 17+)
 SELECT rewrite_trap_reset();
 ALTER TABLE test_vd ADD COLUMN json_value_passing text DEFAULT JSON_VALUE('{}'::jsonb, '$.a' PASSING random() AS v);
 
@@ -335,7 +335,7 @@ SELECT assert_eq(
     'Volatile call inside a SQL/JSON form (JSON_VALUE(''{}''::jsonb, ''$.a'' PASSING random() AS v)) DOES rewrite from PG 17; earlier versions reject it'
 );
 
--- Test 35: Volatile call inside JSON_VALUE SHOULD rewrite (PG 17+)
+-- Test 35: Volatile call in the ON EMPTY default of JSON_VALUE SHOULD rewrite (PG 17+)
 SELECT rewrite_trap_reset();
 ALTER TABLE test_vd ADD COLUMN json_value_on_empty text DEFAULT JSON_VALUE('{}'::jsonb, '$.a' DEFAULT random()::text ON EMPTY);
 
