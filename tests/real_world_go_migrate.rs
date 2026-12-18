@@ -406,6 +406,26 @@ fn timestamp_to_timestamptz_using_at_time_zone_is_reported_as_a_critical_rewrite
 }
 
 #[test]
+fn widening_the_elements_of_a_varchar_array_is_reported_as_a_critical_rewrite() {
+    let file_name = "000032_widen_shelf_genres.up.sql";
+
+    assert_eq!(
+        reported(file_name),
+        [(RuleId::Pgm007, 1), (RuleId::Pgm108, 1)]
+    );
+    let rewrite = the_one_finding_of(RuleId::Pgm007, file_name);
+    assert_eq!(rewrite.severity, Severity::Critical);
+    assert!(
+        rewrite.message.starts_with(
+            "Changing column type on existing table 'shelf' ('genres': varchar(20)[] \u{2192} \
+             varchar(40)[]) rewrites the entire table"
+        ),
+        "Got: {}",
+        rewrite.message
+    );
+}
+
+#[test]
 fn alter_table_statements_on_either_side_of_create_hypertable_get_no_finding() {
     assert_eq!(reported("000023_door_counts_hypertable.up.sql"), []);
 }

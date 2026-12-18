@@ -93,7 +93,7 @@ Supporting types:
 - `ResolvedName` (`src/names.rs`) - a resolved name: `relation()` is its catalog key, `name()` the bare name, `display_name()` the name for messages (bare when the schema came from `default_schema`, `schema.name` when the SQL wrote one)
 - `RelationName { schema, name }` (`src/names.rs`) - the catalog key; the schema is never optional, and there is no `Display` impl, so a key can't leak `public.` into messages
 - `ColumnDef { name, type_name, nullable, default_expr, is_inline_pk, is_serial, generated }` - `generated` is `Some(GeneratedColumn::Identity)`, `Some(GeneratedColumn::StoredExpression)` (`STORED`) or `Some(GeneratedColumn::VirtualExpression)` (`VIRTUAL` or neither keyword) for a `GENERATED` column
-- `TypeName { name, modifiers }` - e.g., `varchar(100)` has modifiers `[100]`
+- `TypeName { name, modifiers, is_array, written }` - e.g., `varchar(100)` has modifiers `[100]`; `varchar(100)[]` is the same with `is_array` set, and prints with `[]`. `written` (`WrittenType`) is the qualified name and every modifier as the SQL wrote them (`s2.label`, `"Text"`, `geometry(Point,4326)`); `==` leaves it out, and PGM007 compares array types by it
 - `DefaultExpr` - enum: `Literal`, `FunctionCall { name, args }`, `Other`
 - `TableConstraint` - enum: `PrimaryKey`, `ForeignKey`, `Unique`, `Check`, `Exclude`
 - `AlterTableAction` - enum: `AddColumn`, `DropColumn`, `AddConstraint { constraint, origin }`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`, `DropDefault`, `SetExpression`, `DropConstraint`, `ValidateConstraint`, `AttachPartition`, `DetachPartition { child, mode }`, `DisableTrigger`, `Other`

@@ -464,6 +464,10 @@ Detects `ALTER TABLE ... ALTER COLUMN ... TYPE ...` on existing tables. Most typ
 - `numeric(P,S)` → `numeric` with no precision
 - `varbit(N)` → `varbit(M)` where M > N
 
+That list is for plain columns. On an array column PG rewrites the table when the element type changes, also for `varchar(10)[]` → `varchar(20)[]`, `varchar(20)[]` → `text[]` and, at UTC, `timestamp[]` → `timestamptz[]`. Those are CRITICAL. Two changes of an array column rewrite nothing and aren't reported. One is a change to the array type the column has. The other only takes the length or precision off the element type, like `varchar(20)[]` → `varchar[]` or `numeric(12,2)[]` → `numeric[]`. Measured on PG 14 to 19.
+
+The rule goes by how the two array types are written. `int[]` and `integer[]` are one type, and so are `text[]` and `pg_catalog.text[]`. A type with a schema on one side only, like `label[]` → `public.label[]`, is reported even if both are the same type, because the rule doesn't know the search path. So is a type whose modifiers differ, like `geometry(Point)[]` → `geometry(Polygon)[]`.
+
 The old type is the type the column has when the `ALTER` runs. If an earlier statement in the same file added, renamed or retyped the column, the rule goes by that.
 
 A `USING` expression that computes a value (`USING upper(code)`) rewrites the table whatever the two types are, even for a safe cast and for a change to the same type. It's always reported. A `USING` that is just the column changes nothing, so the rule looks only at the old and new types. That covers the column alone, qualified by its table, or cast to the new type (`USING code`, `USING orders.code`, `USING code::text`).

@@ -154,6 +154,151 @@ fn spike_serial_alias_spellings() {
     }
 }
 
+fn array_bounds_of_first_column(sql: &str) -> Vec<i32> {
+    let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
+    let stmt = result.protobuf.stmts[0]
+        .stmt
+        .as_ref()
+        .and_then(|stmt| stmt.node.as_ref())
+        .expect("statement");
+    let pg_query::NodeEnum::CreateStmt(create) = stmt else {
+        panic!("not a CREATE TABLE: {stmt:?}");
+    };
+    let Some(pg_query::NodeEnum::ColumnDef(column)) = create.table_elts[0].node.as_ref() else {
+        panic!("not a column");
+    };
+    column
+        .type_name
+        .as_ref()
+        .expect("type name")
+        .array_bounds
+        .iter()
+        .map(|bound| match bound.node.as_ref() {
+            Some(pg_query::NodeEnum::Integer(size)) => size.ival,
+            other => panic!("unexpected bound: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn spike_array_type_bounds() {
+    let bounds = |column_type: &str| {
+        array_bounds_of_first_column(&format!("CREATE TABLE t (col {column_type});"))
+    };
+
+    assert_eq!(bounds("text"), [] as [i32; 0]);
+    assert_eq!(bounds("varchar(20)"), [] as [i32; 0]);
+    assert_eq!(bounds("text[]"), [-1]);
+    assert_eq!(bounds("text[][]"), [-1, -1]);
+    assert_eq!(bounds("text[3]"), [3]);
+    assert_eq!(bounds("text ARRAY"), [-1]);
+    assert_eq!(bounds("text ARRAY[3]"), [3]);
+    assert_eq!(bounds("varchar(20)[]"), [-1]);
+    assert_eq!(bounds("serial4[]"), [-1]);
+    assert_eq!(bounds("pg_catalog.int4[]"), [-1]);
+}
+
+fn type_of_first_column(sql: &str) -> pg_query::protobuf::TypeName {
+    let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
+    let stmt = result.protobuf.stmts[0]
+        .stmt
+        .as_ref()
+        .and_then(|stmt| stmt.node.as_ref())
+        .expect("statement");
+    let pg_query::NodeEnum::CreateStmt(create) = stmt else {
+        panic!("not a CREATE TABLE: {stmt:?}");
+    };
+    let Some(pg_query::NodeEnum::ColumnDef(column)) = create.table_elts[0].node.as_ref() else {
+        panic!("not a column");
+    };
+    column.type_name.clone().expect("type name")
+}
+
+fn string_values(nodes: &[pg_query::protobuf::Node]) -> Vec<String> {
+    nodes
+        .iter()
+        .map(|node| match node.node.as_ref() {
+            Some(pg_query::NodeEnum::String(s)) => s.sval.clone(),
+            other => panic!("not a string: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn spike_written_type_names_and_modifiers() {
+    let names = |column_type: &str| {
+        string_values(&type_of_first_column(&format!("CREATE TABLE t (col {column_type});")).names)
+    };
+
+    for grammar_qualified in ["int", "integer", "pg_catalog.int4"] {
+        assert_eq!(names(grammar_qualified), ["pg_catalog", "int4"]);
+    }
+    assert_eq!(names("int4"), ["int4"]);
+    assert_eq!(names("boolean"), ["pg_catalog", "bool"]);
+    assert_eq!(names("bool"), ["bool"]);
+    assert_eq!(names("float(53)"), ["pg_catalog", "float8"]);
+    assert_eq!(names("float(24)"), ["pg_catalog", "float4"]);
+    assert_eq!(
+        names("timestamp with time zone"),
+        ["pg_catalog", "timestamptz"]
+    );
+    assert_eq!(names("timestamptz"), ["timestamptz"]);
+    assert_eq!(names("text"), ["text"]);
+    assert_eq!(names("\"text\""), ["text"]);
+    assert_eq!(names("\"Text\""), ["Text"]);
+    assert_eq!(names("TEXT"), ["text"]);
+    assert_eq!(names("s2.label[]"), ["s2", "label"]);
+    for always_numeric in ["numeric", "decimal", "dec", "numeric(10,2)", "decimal(10)"] {
+        assert_eq!(names(always_numeric), ["pg_catalog", "numeric"]);
+    }
+    assert_eq!(names("\"decimal\""), ["decimal"]);
+
+    pg_query::parse(
+        "CREATE TABLE t (col orders.code%TYPE);",
+        pg_query::ParserOptions::DEFAULT,
+    )
+    .expect_err("%TYPE is not accepted for a column");
+
+    let modifiers = |column_type: &str| {
+        type_of_first_column(&format!("CREATE TABLE t (col {column_type});"))
+            .typmods
+            .iter()
+            .map(|modifier| match modifier.node.as_ref() {
+                Some(pg_query::NodeEnum::AConst(constant)) => match &constant.val {
+                    Some(pg_query::protobuf::a_const::Val::Ival(integer)) => {
+                        format!("integer {}", integer.ival)
+                    }
+                    Some(pg_query::protobuf::a_const::Val::Sval(string)) => {
+                        format!("string {}", string.sval)
+                    }
+                    other => panic!("unexpected constant: {other:?}"),
+                },
+                Some(pg_query::NodeEnum::ColumnRef(name)) => {
+                    format!("name {}", string_values(&name.fields).join("."))
+                }
+                Some(pg_query::NodeEnum::AExpr(_)) => "expression".to_string(),
+                other => panic!("unexpected modifier: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(modifiers("float(53)"), [] as [&str; 0]);
+    assert_eq!(modifiers("varchar(20)[]"), ["integer 20"]);
+    assert_eq!(
+        modifiers("geometry(Point,4326)[]"),
+        ["name point", "integer 4326"]
+    );
+    assert_eq!(modifiers("geometry(\"Point\")"), ["name Point"]);
+    assert_eq!(modifiers("measure('m')"), ["string m"]);
+    assert_eq!(modifiers("measure(-1)"), ["integer -1"]);
+    assert_eq!(modifiers("measure(1 + 1)"), ["expression"]);
+    assert_eq!(modifiers("interval day to second"), ["integer 7176"]);
+    assert_eq!(
+        modifiers("interval day to second(0)"),
+        ["integer 7176", "integer 0"]
+    );
+}
+
 /// Extract constraint info from CREATE TABLE to compare inline vs table-level
 fn extract_create_info(sql: &str) -> String {
     let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");

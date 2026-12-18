@@ -719,27 +719,132 @@ pub enum GeneratedColumn {
     VirtualExpression,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct TypeName {
     /// The base type name, lowercased: "integer", "varchar", "numeric", etc.
     pub name: String,
     /// Type modifiers. For varchar(100): `modifiers = [100]`.
     /// For numeric(10,2): `modifiers = [10, 2]`.
     pub modifiers: Vec<i64>,
+    /// True for an array type: `text[]`, `varchar(20)[]`, `int ARRAY`.
+    /// `name` and `modifiers` are then the element type's. PostgreSQL does
+    /// not keep the number of dimensions or their sizes
+    /// (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`), so neither
+    /// does this.
+    pub is_array: bool,
+    /// What `name` and `modifiers` leave out of the type the SQL wrote.
+    pub written: WrittenType,
+}
+
+/// Two spellings that `name`, `modifiers` and `is_array` cannot tell apart
+/// are equal, because the type rules, the `USING` check of a scalar column
+/// and the catalog comparisons in tests compare types this way.
+/// [`WrittenType`] is for the caller that must not take `s2.label` for
+/// `public.label`.
+impl PartialEq for TypeName {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.modifiers == other.modifiers
+            && self.is_array == other.is_array
+    }
 }
 
 impl TypeName {
     pub fn simple(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into().to_lowercase(),
-            modifiers: vec![],
-        }
+        Self::with_modifiers(name, vec![])
     }
 
     pub fn with_modifiers(name: impl Into<String>, modifiers: Vec<i64>) -> Self {
+        let name = name.into().to_lowercase();
         Self {
-            name: name.into().to_lowercase(),
+            written: WrittenType::new(
+                vec![name.clone()],
+                modifiers
+                    .iter()
+                    .map(|modifier| WrittenModifier::Constant(modifier.to_string()))
+                    .collect(),
+            ),
+            name,
             modifiers,
+            is_array: false,
+        }
+    }
+
+    /// The array type with this type as its element type.
+    pub fn array(mut self) -> Self {
+        self.is_array = true;
+        self
+    }
+
+    /// This type, written in the SQL as `written`.
+    pub fn written_as(mut self, written: WrittenType) -> Self {
+        self.written = written;
+        self
+    }
+}
+
+/// A type's name and modifiers as the SQL wrote them, to tell whether two
+/// written types can be different types. [`TypeName::name`] has lost the
+/// schema and the case of a quoted name, and [`TypeName::modifiers`] every
+/// modifier that is not an integer, so `s2.label` and `public.label`,
+/// `"Text"` and `text`, `geometry(Point,4326)` and `geometry(Polygon,4326)`
+/// are the same there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenType {
+    qualified_name: Vec<String>,
+    modifiers: Vec<WrittenModifier>,
+}
+
+/// One modifier of a written type, such as `Point` or `4326` in
+/// `geometry(Point,4326)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WrittenModifier {
+    /// A constant, as text that differs between kinds of constant: `4326`,
+    /// `'Point'`.
+    Constant(String),
+    /// A name, with the case PostgreSQL reads it in: `point` for `Point`.
+    Name(Vec<String>),
+    /// Anything else. It is never taken to equal another modifier.
+    Expression,
+}
+
+impl WrittenType {
+    /// `qualified_name` is every part of the name, with the case PostgreSQL
+    /// reads it in: `["s2", "label"]` for `s2.label`, `["Text"]` for
+    /// `"Text"`, and `["pg_catalog", "int4"]` for `int`, which the grammar
+    /// qualifies itself.
+    pub fn new(qualified_name: Vec<String>, modifiers: Vec<WrittenModifier>) -> Self {
+        Self {
+            qualified_name,
+            modifiers,
+        }
+    }
+
+    /// True when the two names are one type under the default search path:
+    /// the same name written the same way, or a name written with and
+    /// without `pg_catalog`, which PostgreSQL searches first unless the
+    /// search path lists it later. A name with a schema and the same name
+    /// without one are not, because the search path decides which type the
+    /// second one is.
+    pub fn names_the_same_type_as(&self, other: &Self) -> bool {
+        self.name_outside_pg_catalog() == other.name_outside_pg_catalog()
+    }
+
+    /// True when the type is written without modifiers.
+    pub fn has_no_modifiers(&self) -> bool {
+        self.modifiers.is_empty()
+    }
+
+    /// True when both types are written with the same modifiers, none of
+    /// them an expression.
+    pub fn has_the_same_modifiers_as(&self, other: &Self) -> bool {
+        self.modifiers == other.modifiers && !self.modifiers.contains(&WrittenModifier::Expression)
+    }
+
+    fn name_outside_pg_catalog(&self) -> &[String] {
+        match self.qualified_name.as_slice() {
+            [schema, name] if schema == "pg_catalog" => std::slice::from_ref(name),
+            name => name,
         }
     }
 }
@@ -750,6 +855,9 @@ impl fmt::Display for TypeName {
         if !self.modifiers.is_empty() {
             let mods: Vec<String> = self.modifiers.iter().map(|m| m.to_string()).collect();
             write!(f, "({})", mods.join(","))?;
+        }
+        if self.is_array {
+            write!(f, "[]")?;
         }
         Ok(())
     }

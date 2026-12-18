@@ -55,6 +55,7 @@ These findings changed severity. The last column is what a 3.0 run does with tha
 | [PGM007](rules#pgm007) | `ALTER COLUMN TYPE` with a `USING` expression that computes a value, where 2.x only looked at the two types | none, or Info | Critical | fails with `critical`, `major` and `minor`, and with `info` where 2.x gave no finding |
 | [PGM007](rules#pgm007) | `timestamp` to `timestamptz` on a column that has an index | Info | Major | fails with `major` and `minor` |
 | [PGM007](rules#pgm007) | `timestamp` to `timestamptz(n)` with `n` below 6 | Info | Critical | fails with `critical`, `major` and `minor` |
+| [PGM007](rules#pgm007) | a change of an array column's element type that 2.x took for a change of a plain column, such as `varchar(10)[]` to `varchar(20)[]`, `varchar(20)[]` to `text[]` or `timestamp[]` to `timestamptz[]` | none, or Info | Critical | fails with `critical`, `major` and `minor`, and with `info` where 2.x gave no finding |
 | [PGM016](rules#pgm016) | `ADD PRIMARY KEY` without `USING INDEX` | Major | Critical | fails with `critical` |
 | [PGM020](rules#pgm020) | `DISABLE TRIGGER` on a table the history never creates | Info | Minor | fails with `minor` |
 | [PGM024](rules#pgm024) | a transaction that locks one partitioned parent | Critical | Major | passes with `critical` |
@@ -112,6 +113,9 @@ And some findings go away:
 - [PGM024](rules#pgm024) doesn't report `DROP TABLE` of a table that an earlier file detached with `DETACH PARTITION ... FINALIZE`. 2.x still took it for a partition.
 - [PGM302](rules#pgm302) gives one finding per table and file (per changeset with Liquibase) for the `UPDATE` and `DELETE` statements that have a `WHERE`. 2.x gave one for the `UPDATE` statements and one for the `DELETE` statements.
 - PGM007 doesn't report the second of two identical changes to a `varchar(n)` or `numeric(p,s)` type in one file, like `TYPE numeric(11,2)` twice. 2.x reported both.
+- PGM007 doesn't report a change of an array column to the type it has, like `TYPE text[]` on a `text[]` column. 2.x reported it unless the element type was `varchar`, `numeric` or `varbit`.
+- PGM007 doesn't report a change that only takes the precision off an array column's element type, like `timestamptz(0)[]` to `timestamptz[]` or `interval(3)[]` to `interval[]`. 2.x reported both.
+- PGM007 prints an array type with its brackets, like `varchar(20)[]`. 2.x printed `varchar(20)`.
 - A rule id in lower case works. So `-- pgm-lint:suppress pgm201` suppresses the finding. 2.x printed a warning and suppressed nothing.
 - The removed rules in the next section.
 
