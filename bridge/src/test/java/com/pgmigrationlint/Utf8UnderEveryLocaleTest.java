@@ -46,6 +46,8 @@ class Utf8UnderEveryLocaleTest {
         "the tests under an ISO-8859-1 locale compile it with localedef, from the locale"
         + " en_US and the charmap ISO-8859-1 (on Debian and Ubuntu, the package locales)";
 
+    private static final String MISSING_FILE_NAMED_OUTSIDE_ASCII = "saknas-åäö.xml";
+
     @TempDir
     static Path project;
 
@@ -253,6 +255,11 @@ class Utf8UnderEveryLocaleTest {
         write("names/missing-sql-file.xml", xmlWith("    <changeSet id=\"1\" author=\"dev\">\n"
             + "        <sqlFile path=\"sql/saknas-åäö.sql\" relativeToChangelogFile=\"true\"/>\n"
             + "    </changeSet>\n"));
+        write("names/include-of-a-missing-file.yaml", "databaseChangeLog:\n"
+            + "  - include:\n"
+            + "      file: " + MISSING_FILE_NAMED_OUTSIDE_ASCII + "\n"
+            + "      relativeToChangelogFile: true\n"
+            + "      errorIfMissing: false\n");
         write("names/include-all.xml",
             includeAllOf(FilesNamedOutsideAscii.DIRECTORY_OF_AN_INCLUDE_ALL));
         write("names/include-all-beside-a-readme.xml",
@@ -387,11 +394,12 @@ class Utf8UnderEveryLocaleTest {
     @MethodSource("jvmOptionsThatGiveTheLogHandlerAnotherCharset")
     void whatLiquibaseLogsIsUtf8WhenTheCharsetItsHandlerWouldUseIsNot(String jvmOption)
             throws Exception {
-        Run run = bridge(UTF_8_LOCALE, List.of(jvmOption), "--changelog", "names/include-all.xml");
+        Run run = bridge(UTF_8_LOCALE, List.of(jvmOption),
+            "--changelog", "names/include-of-a-missing-file.yaml");
 
         assertEquals(0, run.exitStatus, run.stderrAsUtf8());
         assertTrue(run.stderrAsUtf8().contains(
-            "Reading resource: " + FilesNamedOutsideAscii.CHANGELOG_OF_THE_INCLUDE_ALL),
+            "WARNING: The file " + MISSING_FILE_NAMED_OUTSIDE_ASCII + " was not found"),
             run.stderrAsUtf8());
     }
 

@@ -101,6 +101,7 @@ final class ProjectFiles {
     private final long maxFileBytes;
     private RefusedFileException firstRefusal;
     private Path lastOpened;
+    private String lastOpenedAs;
 
     /**
      * Run once a path has passed the rules, before its file is opened, and
@@ -152,6 +153,7 @@ final class ProjectFiles {
         try {
             InputStream stream = opened(file, writtenAs);
             lastOpened = file;
+            lastOpenedAs = writtenAs;
             return stream;
         } catch (RefusedFileException refusal) {
             throw kept(refusal);
@@ -169,6 +171,16 @@ final class ProjectFiles {
         Path opened = lastOpened;
         lastOpened = null;
         return opened;
+    }
+
+    /**
+     * The path the changelog names the last opened file by, or null when
+     * none was opened. Liquibase reads one changelog file at a time, so
+     * when it fails to parse, this is the file it was reading or the last
+     * one it had read.
+     */
+    String lastOpenedAs() {
+        return lastOpenedAs;
     }
 
     /**

@@ -271,6 +271,7 @@ The linter shows what the bridge prints on stderr. After a run that succeeded, i
 
 ```text
 Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR exited with exit status: 1 and printed on stderr:
+[bridge] Last file read before the failure: master.xml
 [bridge] Error processing changelog: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
 [bridge] More locations can be added with the 'searchPath' parameter.
 [bridge] liquibase.exception.ChangeLogParseException: liquibase.exception.SetupException: The file changes/001-orders.xml was not found in the configured search path:
@@ -278,13 +279,24 @@ Error: Failed to load Liquibase migrations: Liquibase bridge failed: Bridge JAR 
 [bridge] 	at liquibase.parser.core.xml.AbstractChangeLogParser.parse(AbstractChangeLogParser.java:25)
 ```
 
-That's the start of what a run prints for a master changelog that includes a file which doesn't exist. The rest of the Java stack trace follows, about 30 more lines, each marked the same way. When the linter has a hint of its own for the failure, such as `Hint: ${NAME} was not filled in ...`, the hint follows the marked lines without the mark.
+That's the start of what a run prints for a master changelog that includes a file which doesn't exist. When a changelog fails to parse, the line before `Error processing changelog:` names the last file the bridge read. That's usually the file with the problem, and Liquibase's own message often doesn't name it. When the problem is in a changelog that includes other files, the line can name the last file it included without trouble. The rest of the Java stack trace follows, about 30 more lines, each marked the same way. When the linter has a hint of its own for the failure, such as `Hint: ${NAME} was not filled in ...`, the hint follows the marked lines without the mark.
 
 Much of what Liquibase prints is up to the changelog, like a changeset id, a file name or a value it quotes. On a pull request that's the author's text, so the mark is there to tell it from the linter's own. A line that starts with `[bridge] ` was printed by the bridge, whatever it says after that. A `Hint:`, `Warning:` or `Error:` line without the mark is the linter's.
 
 In a marked line a control character is written out. An escape character becomes `\u{1b}` and a carriage return becomes `\r`. A tab is kept, because the frames of a stack trace start with one. That way a changelog can't overwrite the mark, recolour the log or hide lines, and no line can be a GitHub Actions workflow command.
 
 Before v3.0.0 these lines were printed as they came, and a failed run had the bridge's first line directly after `Bridge JAR exited with status ...: `. A script that picks `Warning: Skipped change` lines out of the linter's stderr by their start now finds them after `[bridge] `.
+
+Liquibase logs to stderr too. Its warnings and errors are printed. Its INFO lines aren't, such as the `Reading resource: ...` line an `includeAll` logs for every file it reads.
+
+To see the INFO lines while you debug a changelog, give the JVM a `java.util.logging` config file that sets the level of the `liquibase` logger:
+
+```properties
+handlers=java.util.logging.ConsoleHandler
+liquibase.level=INFO
+```
+
+Pass it with `JAVA_TOOL_OPTIONS=-Djava.util.logging.config.file=<absolute path>`. If the path doesn't exist, the JVM says nothing about it and none of Liquibase's log is printed, warnings included. `-Dliquibase.logLevel` does nothing in the bridge. Only the Liquibase CLI reads it.
 
 ## Encoding and locale
 

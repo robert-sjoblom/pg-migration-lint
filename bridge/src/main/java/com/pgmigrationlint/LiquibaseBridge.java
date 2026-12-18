@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
@@ -129,6 +130,10 @@ import java.util.stream.Collectors;
  *
  * Output: JSON array to stdout matching the format expected by pg-migration-lint's
  * BridgeChangeset struct.
+ *
+ * Of what Liquibase logs, only warnings and errors are written to stderr
+ * (logOnlyWarningsAndErrorsOfLiquibase). When a changelog fails to parse,
+ * one line on stderr names the last file read (nameTheLastFileRead).
  *
  * Everything the bridge writes is UTF-8, whatever the locale and the
  * default charset of the JVM: stdout and stderr (writeUtf8). What it reads
@@ -217,8 +222,37 @@ public class LiquibaseBridge {
         return new PrintStream(new FileOutputStream(descriptor), true, StandardCharsets.UTF_8);
     }
 
+    /**
+     * Held here because java.util.logging keeps a logger only weakly, and
+     * one that is collected comes back without the level it was given.
+     */
+    private static Logger logOfLiquibase;
+
+    /**
+     * Liquibase logs every file an includeAll reads at INFO, hundreds of
+     * lines for some projects, among which the bridge's own warnings are
+     * not found. Every logger Liquibase writes to is "liquibase" or below
+     * it (JavaLogService.getLogName). Liquibase gives a logger a level in
+     * two places: its command line, which the bridge does not run, and
+     * JavaLogService.setChannelLogLevel, which does nothing unless the
+     * Scope holds logChannels, and only the command line puts it there.
+     * So the level stays.
+     *
+     * A level that a logging configuration gives the logger is kept
+     * (liquibase.level=INFO in the file java.util.logging.config.file
+     * names), so the INFO lines can be had for debugging.
+     */
+    private static void logOnlyWarningsAndErrorsOfLiquibase() {
+        logOfLiquibase = Logger.getLogger("liquibase");
+        if (logOfLiquibase.getLevel() == null) {
+            logOfLiquibase.setLevel(Level.WARNING);
+        }
+    }
+
     public static void main(String[] args) {
-        run(args, writeUtf8());
+        PrintStream jsonOutput = writeUtf8();
+        logOnlyWarningsAndErrorsOfLiquibase();
+        run(args, jsonOutput);
     }
 
     /**
@@ -682,7 +716,13 @@ public class LiquibaseBridge {
         ChangeLogParser parser = ChangeLogParserFactory.getInstance()
                 .getParser(relativeChangelog, resourceAccessor);
         RefusingChangeLogParameters parameters = new RefusingChangeLogParameters(database, passedVariables);
-        DatabaseChangeLog changeLog = parser.parse(relativeChangelog, parameters, resourceAccessor);
+        DatabaseChangeLog changeLog;
+        try {
+            changeLog = parser.parse(relativeChangelog, parameters, resourceAccessor);
+        } catch (Exception e) {
+            nameTheLastFileRead(files, e);
+            throw e;
+        }
 
         List<ChangesetEntry> entries = new ArrayList<>();
         Map<Path, ChangelogFile> changelogFiles = new HashMap<>();
@@ -846,6 +886,22 @@ public class LiquibaseBridge {
         resolveXmlLineNumbers(entries, files);
 
         return entries;
+    }
+
+    /** Start of the stderr line that names the last file read before parsing failed. */
+    static final String LAST_FILE_READ_LINE_START = "Last file read before the failure: ";
+
+    /**
+     * Liquibase's message for a changelog that fails to parse often names
+     * no file, or the file an include asks for and not the one that holds
+     * the include. A refusal names its file itself.
+     */
+    private static void nameTheLastFileRead(ProjectFiles files, Exception parseFailure) {
+        if (files.lastOpenedAs() != null && files.firstRefusal() == null
+                && refusalIn(parseFailure) == null) {
+            System.err.println(LAST_FILE_READ_LINE_START
+                + FileNameEncoding.OF_THIS_JVM.shown(files.lastOpenedAs()));
+        }
     }
 
     /**
