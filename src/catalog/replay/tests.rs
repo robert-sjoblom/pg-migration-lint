@@ -656,6 +656,7 @@ fn test_column_with_default_expr() {
                     .with_default(DefaultExpr::FunctionCall {
                         name: "now".to_string(),
                         args: vec![],
+                        calls_in_args: vec![],
                     }),
             ])
             .into(),
@@ -3651,6 +3652,7 @@ fn test_set_default_function_call_preserved() {
             default_expr: DefaultExpr::FunctionCall {
                 name: "gen_random_uuid".to_string(),
                 args: vec![],
+                calls_in_args: vec![],
             },
         }],
     })]);
@@ -3667,6 +3669,7 @@ fn test_set_default_function_call_preserved() {
         Some(DefaultExpr::FunctionCall {
             name: "gen_random_uuid".to_string(),
             args: vec![],
+            calls_in_args: vec![],
         }),
         "FunctionCall default should be preserved in catalog"
     );

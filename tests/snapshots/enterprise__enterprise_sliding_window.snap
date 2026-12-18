@@ -713,6 +713,10 @@ expression: snapshot
       message: "Adding column 'tracking_id' to 'orders' with the volatile default 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
       rule: PGM006
       severity: Critical
+    - line: 6
+      message: "Adding column 'public_ref' to 'orders' with a default that calls the volatile function 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs."
+      rule: PGM006
+      severity: Critical
   step: step_22_V022__add_volatile_defaults
 - findings:
     - line: 4

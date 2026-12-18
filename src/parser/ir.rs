@@ -867,10 +867,17 @@ impl fmt::Display for TypeName {
 pub enum DefaultExpr {
     /// A constant literal: 0, 'active', TRUE, etc.
     Literal(String),
-    /// A function call: now(), gen_random_uuid(), my_func(), etc.
-    FunctionCall { name: String, args: Vec<String> },
-    /// An expression we parsed but can't categorize. Treated as opaque.
-    Other(String),
+    /// The whole default is one function call: now(), gen_random_uuid(),
+    /// md5(random()::text), etc. `calls_in_args` has the bare name of every
+    /// function called inside the arguments, outermost first.
+    FunctionCall {
+        name: String,
+        args: Vec<String>,
+        calls_in_args: Vec<String>,
+    },
+    /// Any other expression, kept as its SQL text. `calls` has the bare name
+    /// of every function the parser found called in it, outermost first.
+    Other { sql: String, calls: Vec<String> },
 }
 
 impl DefaultExpr {
@@ -878,6 +885,24 @@ impl DefaultExpr {
     /// sequence. A serial column has it too: the parser writes it out.
     pub fn is_nextval(&self) -> bool {
         matches!(self, DefaultExpr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("nextval"))
+    }
+
+    /// The bare name of every function the expression calls, at any depth,
+    /// outermost first. PostgreSQL treats a default as volatile when any of
+    /// them is.
+    pub fn called_functions(&self) -> Vec<&str> {
+        match self {
+            DefaultExpr::Literal(_) => Vec::new(),
+            DefaultExpr::FunctionCall {
+                name,
+                calls_in_args,
+                ..
+            } => std::iter::once(name)
+                .chain(calls_in_args)
+                .map(String::as_str)
+                .collect(),
+            DefaultExpr::Other { calls, .. } => calls.iter().map(String::as_str).collect(),
+        }
     }
 }
 
@@ -1105,6 +1130,7 @@ impl ColumnDef {
         self.default_expr = Some(DefaultExpr::FunctionCall {
             name: "nextval".to_string(),
             args: vec![],
+            calls_in_args: vec![],
         });
         self
     }

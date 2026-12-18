@@ -82,6 +82,7 @@ fn test_matrix_add_column_not_null_with_volatile_default() {
             default_expr: Some(DefaultExpr::FunctionCall {
                 name: "gen_random_uuid".to_string(),
                 args: vec![],
+                calls_in_args: vec![],
             }),
             is_inline_pk: false,
             is_serial: false,
@@ -465,6 +466,7 @@ fn test_matrix_create_table_with_bad_types() {
                 default_expr: Some(DefaultExpr::FunctionCall {
                     name: "nextval".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 }),
                 is_inline_pk: true,
                 is_serial: true,

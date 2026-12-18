@@ -87,6 +87,7 @@ You'll also get findings 2.x never gave you:
   - `CREATE TABLE IF NOT EXISTS orders (...)` before `ALTER TABLE orders RENAME TO orders_old` is a no-op, so the rename leaves no `orders` and gets PGM504. 2.x skipped that rename.
   - PGM504 reports `ALTER TABLE t RENAME TO t_old` when a later statement creates `t` again and the file then drops that table or renames it away. 2.x skipped the rename.
 - PGM006 reports `ADD COLUMN` of an identity or stored generated column, and `ALTER COLUMN ... SET EXPRESSION`, at Critical.
+- PGM006 reports a volatile call anywhere in the default of an `ADD COLUMN`, at Critical. `DEFAULT (gen_random_uuid())::text` and `DEFAULT md5(random()::text)` got no finding in 2.x. An unknown function inside the default gets the Info finding, and so does `SET DEFAULT` with a volatile or unknown call inside its expression.
 - A column written `serial2`, `serial4` or `serial8` is a serial column. It gets [PGM105](rules#pgm105), [PGM107](rules#pgm107) when it's an `integer` or `smallint` primary key, and PGM006 at Critical when you add it to an existing table. 2.x didn't know those spellings.
 - PGM107 reports a primary key on a serial or identity column that the same `ALTER TABLE` adds, like `ADD COLUMN id serial PRIMARY KEY`. 2.x didn't.
 - PGM016 and [PGM017](rules#pgm017) report `ADD PRIMARY KEY` and `ADD UNIQUE` with `USING INDEX` on a partitioned table, at Critical. PG rejects `USING INDEX` there. 2.x gave nothing.

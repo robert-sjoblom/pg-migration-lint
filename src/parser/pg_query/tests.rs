@@ -952,6 +952,7 @@ fn serial_alias_column_parses_to_the_same_column_as_its_long_name(
             Some(DefaultExpr::FunctionCall {
                 name: "nextval".to_string(),
                 args: vec![],
+                calls_in_args: vec![],
             })
         );
     }
@@ -2125,7 +2126,7 @@ fn test_parse_default_typecast() {
         IrNode::CreateTable(ct) => {
             assert!(matches!(
                 ct.columns[0].default_expr,
-                Some(DefaultExpr::Other(_))
+                Some(DefaultExpr::Other { .. })
             ));
         }
         other => panic!("Expected CreateTable, got: {:?}", other),
@@ -3011,7 +3012,7 @@ fn test_parse_alter_column_set_default_typecast() {
                 } => {
                     assert_eq!(column_name, "created_at");
                     assert!(
-                        matches!(default_expr, DefaultExpr::Other(s) if s.contains("timestamptz")),
+                        matches!(default_expr, DefaultExpr::Other { sql, .. } if sql.contains("timestamptz")),
                         "Expected Other with typecast, got: {:?}",
                         default_expr,
                     );
@@ -3194,4 +3195,70 @@ fn every_statement_of_a_multi_statement_source_yields_at_least_one_node(#[case] 
         .collect();
 
     assert_eq!(statements_with_a_node, ONE_STATEMENT_OF_EACH_KIND);
+}
+
+#[rstest]
+#[case::literal("0", &[])]
+#[case::cast_literal("'2024-01-01'::timestamptz", &[])]
+#[case::sql_value_keyword("CURRENT_TIMESTAMP", &[])]
+#[case::whole_default_is_one_call("gen_random_uuid()", &["gen_random_uuid"])]
+#[case::schema_qualified_call("public.uuid_generate_v4()", &["uuid_generate_v4"])]
+#[case::cast_of_a_call("(gen_random_uuid())::text", &["gen_random_uuid"])]
+#[case::operator("(random() * 10)", &["random"])]
+#[case::call_in_the_arguments_of_a_call("md5(random()::text)", &["md5", "random"])]
+#[case::named_argument("make_interval(secs => random())", &["make_interval", "random"])]
+#[case::coalesce("COALESCE(nextval('s'), 0)", &["nextval"])]
+#[case::nullif("NULLIF(random(), 0)", &["random"])]
+#[case::greatest("GREATEST(0.5, random())", &["random"])]
+#[case::case_condition_and_results(
+    "CASE WHEN random() > 0.5 THEN clock_timestamp() ELSE now() END",
+    &["random", "clock_timestamp", "now"]
+)]
+#[case::array_elements("ARRAY[random(), floor(1.5)]", &["random", "floor"])]
+#[case::row_fields("ROW(random(), 1)", &["random"])]
+#[case::subscript("(ARRAY[random()])[1]", &["random"])]
+#[case::in_list("(1 IN (2, floor(random())::int))", &["floor", "random"])]
+#[case::between_bounds("(0.5 BETWEEN 0 AND random())", &["random"])]
+#[case::boolean_logic_and_null_test("(true AND NOT (random() IS NULL))", &["random"])]
+#[case::collate("(md5('a') COLLATE \"C\")", &["md5"])]
+#[case::at_time_zone("(now() AT TIME ZONE 'UTC')", &["timezone", "now"])]
+#[case::extract("EXTRACT(epoch FROM now())", &["extract", "now"])]
+#[case::subquery_is_not_searched("(SELECT random())", &[])]
+fn default_expression_lists_every_function_it_calls_outermost_first(
+    #[case] default: &str,
+    #[case] called_functions: &[&str],
+) {
+    let added = column_definitions(&format!(
+        "ALTER TABLE t ADD COLUMN c text DEFAULT {default};"
+    ));
+    let added_default = added[0].default_expr.as_ref().expect("ADD COLUMN default");
+    assert_eq!(added_default.called_functions(), called_functions);
+
+    let set_default = parse_sql(&format!(
+        "ALTER TABLE t ALTER COLUMN c SET DEFAULT {default};"
+    ));
+    let IrNode::AlterTable(alter_table) = &set_default[0].node else {
+        panic!("unexpected node: {:?}", set_default[0].node);
+    };
+    let [AlterTableAction::SetDefault { default_expr, .. }] = alter_table.actions.as_slice() else {
+        panic!("unexpected actions: {:?}", alter_table.actions);
+    };
+    assert_eq!(default_expr.called_functions(), called_functions);
+}
+
+#[test]
+fn call_with_a_call_in_its_arguments_stays_a_function_call_default() {
+    let columns = column_definitions(
+        "CREATE TABLE t (c bigint DEFAULT nextval(pg_get_serial_sequence('t', 'c')));",
+    );
+
+    assert!(
+        matches!(
+            &columns[0].default_expr,
+            Some(DefaultExpr::FunctionCall { name, calls_in_args, .. })
+                if name == "nextval" && calls_in_args == &["pg_get_serial_sequence"]
+        ),
+        "{:?}",
+        columns[0].default_expr
+    );
 }

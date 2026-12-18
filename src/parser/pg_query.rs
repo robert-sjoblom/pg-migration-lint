@@ -668,6 +668,7 @@ fn convert_column_def(
         default_expr = Some(DefaultExpr::FunctionCall {
             name: "nextval".to_string(),
             args: vec![],
+            calls_in_args: vec![],
         });
     }
 
@@ -933,19 +934,7 @@ fn extract_type_modifiers(typmods: &[pg_query::protobuf::Node]) -> Vec<i64> {
 /// - Everything else -> `DefaultExpr::Other`
 fn convert_default_expr(node: &pg_query::protobuf::Node) -> DefaultExpr {
     match node.node.as_ref() {
-        Some(inner) => convert_default_expr_from_node(inner),
-        None => DefaultExpr::Other("NULL".to_string()),
-    }
-}
-
-/// Convert a `NodeEnum` directly into a `DefaultExpr`.
-///
-/// Core implementation shared by `convert_default_expr` (which unwraps the outer
-/// `Node` wrapper first) and the `AtColumnDefault` handler (which already has the
-/// inner `NodeEnum`).
-fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
-    match node {
-        NodeEnum::AConst(ac) => {
+        Some(NodeEnum::AConst(ac)) => {
             let literal_str = match ac.val.as_ref() {
                 Some(pg_query::protobuf::a_const::Val::Ival(i)) => i.ival.to_string(),
                 Some(pg_query::protobuf::a_const::Val::Sval(s)) => s.sval.clone(),
@@ -958,25 +947,51 @@ fn convert_default_expr_from_node(node: &NodeEnum) -> DefaultExpr {
             };
             DefaultExpr::Literal(literal_str)
         }
-        NodeEnum::FuncCall(fc) => {
-            let name = fc
-                .funcname
-                .iter()
-                .rev()
-                .find_map(|n| match n.node.as_ref() {
-                    Some(NodeEnum::String(s)) => Some(s.sval.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "unknown".to_string());
-            let args: Vec<String> = fc.args.iter().map(deparse_node).collect();
-            DefaultExpr::FunctionCall { name, args }
-        }
-        _ => {
-            let wrapper = pg_query::protobuf::Node {
-                node: Some(node.clone()),
-            };
-            DefaultExpr::Other(deparse_node(&wrapper))
-        }
+        Some(NodeEnum::FuncCall(fc)) => DefaultExpr::FunctionCall {
+            name: bare_function_name(fc),
+            args: fc.args.iter().map(deparse_node).collect(),
+            calls_in_args: fc.args.iter().flat_map(called_function_names).collect(),
+        },
+        Some(_) => DefaultExpr::Other {
+            sql: deparse_node(node),
+            calls: called_function_names(node),
+        },
+        None => DefaultExpr::Other {
+            sql: "NULL".to_string(),
+            calls: Vec::new(),
+        },
+    }
+}
+
+fn bare_function_name(call: &pg_query::protobuf::FuncCall) -> String {
+    call.funcname
+        .iter()
+        .rev()
+        .find_map(|n| match n.node.as_ref() {
+            Some(NodeEnum::String(s)) => Some(s.sval.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// A call inside a form [`sub_expressions`] does not descend into is not
+/// found: a subquery, which PostgreSQL rejects in a column default, and the
+/// XML and SQL/JSON special forms.
+fn called_function_names(node: &pg_query::protobuf::Node) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_called_function_names(node, &mut names);
+    names
+}
+
+fn collect_called_function_names(node: &pg_query::protobuf::Node, names: &mut Vec<String>) {
+    let Some(inner) = &node.node else {
+        return;
+    };
+    if let NodeEnum::FuncCall(call) = inner {
+        names.push(bare_function_name(call));
+    }
+    for sub_expression in sub_expressions(inner) {
+        collect_called_function_names(sub_expression, names);
     }
 }
 
@@ -1170,12 +1185,11 @@ fn convert_alter_table_cmd(
         pg_query::protobuf::AlterTableType::AtColumnDefault => {
             // pg_query uses a single enum value for both SET DEFAULT and DROP DEFAULT.
             // cmd.def being Some = SET DEFAULT, None = DROP DEFAULT.
-            match cmd.def.as_ref().and_then(|d| d.node.as_ref()) {
-                Some(node) => {
-                    let default_expr = convert_default_expr_from_node(node);
+            match cmd.def.as_deref().filter(|def| def.node.is_some()) {
+                Some(def) => {
                     vec![AlterTableAction::SetDefault {
                         column_name: cmd.name.clone(),
-                        default_expr,
+                        default_expr: convert_default_expr(def),
                     }]
                 }
                 None => vec![AlterTableAction::DropDefault {
