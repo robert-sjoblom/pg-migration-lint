@@ -96,6 +96,13 @@ pub enum IrNode<N = ResolvedName> {
     CreateOtherRelation {
         name: N,
     },
+    /// A `SELECT` that calls TimescaleDB's `create_hypertable` or
+    /// `create_distributed_hypertable`: each of `tables`, one per call that
+    /// names its table with a string constant, becomes a hypertable. Never
+    /// empty: a `SELECT` whose calls name no table is `Ignored`.
+    CreateHypertable {
+        tables: Vec<N>,
+    },
     /// SQL that parsed successfully but has no IR mapping (e.g., GRANT, COMMENT ON).
     /// Not an error — just not relevant to linting.
     Ignored {
@@ -220,6 +227,10 @@ impl<N> IrNode<N> {
                 new_name: _,
             }
             | IrNode::TransactionControl(_)
+            // Counted here, the table of a `create_hypertable` call would no
+            // longer be an unseen table to the rules, in a unit that also
+            // creates a temporary table of its name.
+            | IrNode::CreateHypertable { tables: _ }
             | IrNode::Ignored { raw_sql: _ }
             | IrNode::Unparseable {
                 raw_sql: _,
@@ -308,6 +319,9 @@ pub struct CreateTable<N = ResolvedName> {
     pub partition_by: Option<PartitionBy>,
     /// Parent table for `CREATE TABLE child PARTITION OF parent ...`.
     pub partition_of: Option<N>,
+    /// `WITH (tsdb.hypertable)`: TimescaleDB creates the table as a
+    /// hypertable.
+    pub is_hypertable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1005,6 +1019,7 @@ impl CreateTable<QualifiedName> {
             if_not_exists: false,
             partition_by: None,
             partition_of: None,
+            is_hypertable: false,
         }
     }
 

@@ -1120,6 +1120,7 @@ mod strip_prefix_hunk_routing_tests {
             if_not_exists: false,
             partition_by: None,
             partition_of: None,
+            is_hypertable: false,
         };
 
         let statement = Located {

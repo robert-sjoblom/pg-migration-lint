@@ -105,6 +105,7 @@ And some findings go away:
 - [PGM504](rules#pgm504) skips `ALTER TABLE t RENAME TO t_old` when a later statement in the file renames another table to `t` and `t` keeps that table to the end of the file. 2.x reported the rename.
 - [PGM504](rules#pgm504) skips `ALTER TABLE t RENAME TO t_old` when a later statement in the file creates `t` again with `CREATE TABLE t AS ...`, with or without `IF NOT EXISTS`, and `t` keeps that table to the end of the file. 2.x reported the rename.
 - [PGM502](rules#pgm502) reports a partitioned table without a primary key once, on the parent. 2.x reported every partition too.
+- [PGM502](rules#pgm502) doesn't report a table without a primary key when the file that creates it also makes it a TimescaleDB hypertable. 2.x reported it.
 - [PGM505](rules#pgm505) skips the rename of a column that the same file added (the same changeset with Liquibase). 2.x reported it.
 - [PGM508](rules#pgm508) compares sort order, operator class, collation and `INCLUDE` columns. 2.x called `(a, b DESC)` an exact duplicate of `(a, b)`. One `CREATE INDEX` gets at most 11 findings.
 - [PGM016](rules#pgm016) and [PGM017](rules#pgm017) don't report `ALTER TABLE ONLY ... ADD PRIMARY KEY` or `ADD UNIQUE` without `USING INDEX` on a partitioned table. PG builds no index for it.

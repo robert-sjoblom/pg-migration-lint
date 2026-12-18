@@ -1,5 +1,6 @@
 //! SQL parsing and IR generation
 
+mod hypertable;
 pub mod ir;
 pub(crate) mod pg_query;
 

@@ -1569,11 +1569,13 @@ CREATE TABLE events (at timestamptz NOT NULL, payload jsonb) PARTITION BY RANGE 
 CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
 ```
 
+A table that the same file turns into a TimescaleDB hypertable isn't reported. A primary key on a hypertable has to include the partitioning column, so most hypertables have none. A table is a hypertable when it's created `WITH (tsdb.hypertable)` (or `timescaledb.hypertable`), or when a later statement in the same file calls `create_hypertable` with its name, as in `SELECT create_hypertable('metrics', 'at');` or `SELECT * FROM create_hypertable('metrics', 'at');`. With Liquibase the call can be in a later changeset of the same changelog file. `create_distributed_hypertable` counts too. Any function named `create_hypertable` counts, whatever its schema. The table name has to be a string like `'metrics'` or `'audit."Metrics"'`. A call that gets the name from a variable isn't seen, and a call inside a `DO` block isn't either. The call has to be the whole query: one inside a `CASE` or a cast isn't seen, and neither is one in a query with `WHERE`, `GROUP BY`, `LIMIT`, `UNION` or another table in `FROM`. A call the file rolls back still counts. When the call is in a later file, the table is reported in the file that creates it.
+
 Temporary tables are excluded. When [PGM503](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm503) fires (UNIQUE NOT NULL substitute detected), PGM502 doesn't fire for the same table.
 
 `CREATE TABLE IF NOT EXISTS` of a table that already exists is judged like any `CREATE TABLE`. The table is reported when it has no primary key.
 
-**Known limitation**: a table that the same migration renames after creating it is reported under its first name, even when it has a primary key ([#434](https://github.com/robert-sjoblom/pg-migration-lint/issues/434)).
+**Known limitation**: a table that the same migration renames after creating it is reported under its first name, even when it has a primary key or is a hypertable ([#434](https://github.com/robert-sjoblom/pg-migration-lint/issues/434)).
 
 ---
 

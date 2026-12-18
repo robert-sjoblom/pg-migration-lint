@@ -356,8 +356,36 @@ fn create_table_if_not_exists_after_drop_table_cascade_is_reported_as_a_no_op_th
             (RuleId::Pgm201, 1),
             (RuleId::Pgm401, 1),
             (RuleId::Pgm403, 3),
-            (RuleId::Pgm502, 3),
         ]
+    );
+}
+
+#[test]
+fn keyless_tables_are_reported_in_the_file_that_creates_them_though_later_files_make_them_hypertables()
+ {
+    assert_eq!(
+        reported("000005_create_visits.up.sql"),
+        [
+            (RuleId::Pgm402, 1),
+            (RuleId::Pgm402, 8),
+            (RuleId::Pgm402, 15),
+            (RuleId::Pgm502, 1),
+            (RuleId::Pgm502, 8),
+        ]
+    );
+}
+
+#[test]
+fn keyless_table_made_a_hypertable_by_a_schema_qualified_call_in_its_own_file_gets_no_finding() {
+    assert_eq!(reported("000029_create_gate_readings.up.sql"), []);
+}
+
+#[test]
+fn keyless_table_created_with_the_hypertable_option_is_not_reported_and_the_plain_one_after_it_is()
+{
+    assert_eq!(
+        reported("000030_create_shelf_scans.up.sql"),
+        [(RuleId::Pgm502, 12)]
     );
 }
 

@@ -991,6 +991,22 @@ mod tests {
     }
 
     #[test]
+    fn create_hypertable_call_named_like_a_later_temporary_table_leaves_the_permanent_table_unseen()
+    {
+        let changed = unit(
+            "V001__scratch.sql",
+            "SELECT create_hypertable('scratch', 'at');
+             CREATE TEMP TABLE scratch (at timestamptz);
+             ALTER TABLE public.scratch ADD COLUMN x int NOT NULL;",
+        );
+
+        let findings = LintPipeline::new().lint(&changed, &[], &[RuleId::Pgm008]);
+
+        let lines: Vec<usize> = findings.iter().map(|finding| finding.start_line).collect();
+        assert_eq!(lines, [3]);
+    }
+
+    #[test]
     fn the_catalog_kept_for_the_next_unit_has_none_of_the_linted_units_temporary_tables() {
         let mut pipeline = pipeline_with_users_replayed();
 

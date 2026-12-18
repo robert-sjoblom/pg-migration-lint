@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm502.md")]
 
 use crate::catalog::Catalog;
+use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, CreateTable, IrNode, Located, TablePersistence};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -41,6 +42,13 @@ pub(super) fn check(
         if table_state.is_some_and(|table| table.has_primary_key || table.has_unique_not_null()) {
             continue;
         }
+        // A primary key on a hypertable has to include the partitioning
+        // column, so most hypertables have none on purpose.
+        if table_state.is_some_and(|table| {
+            table.is_hypertable || is_made_a_hypertable_by(ctx.units_in_rest_of_file(), &table.name)
+        }) {
+            continue;
+        }
 
         let table = ct.name.display_name();
         let message = if ct.partition_by.is_some() {
@@ -67,6 +75,42 @@ fn was_created_with_a_key_from_its_parent(ct: &CreateTable, catalog_after: &Cata
             .get_table(parent.relation())
             .is_none_or(|parent| parent.has_primary_key)
     })
+}
+
+// A Liquibase changelog creates the table in one changeset and calls
+// `create_hypertable` in a later one (#960). The table is followed by name
+// through the rest of its file: a table that takes the name after a drop or
+// in place of it is another table.
+fn is_made_a_hypertable_by(units_in_rest_of_file: &[MigrationUnit], table: &RelationName) -> bool {
+    let mut table = table.clone();
+    for stmt in units_in_rest_of_file
+        .iter()
+        .flat_map(|unit| &unit.statements)
+    {
+        match &stmt.node {
+            IrNode::CreateHypertable { tables }
+                if tables.iter().any(|named| *named.relation() == table) =>
+            {
+                return true;
+            }
+            IrNode::RenameTable { name, new_name, .. } if *name.relation() == table => {
+                table = table.in_same_schema(new_name.as_str());
+            }
+            IrNode::DropTable(drop_table) if *drop_table.name.relation() == table => return false,
+            IrNode::DropSchema(drop_schema)
+                if drop_schema.cascade && drop_schema.schema_name == table.schema =>
+            {
+                return false;
+            }
+            IrNode::CreateTable(create_table)
+                if !create_table.if_not_exists && *create_table.name.relation() == table =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Replay records no `ATTACH PARTITION` to a parent the catalog does not
@@ -106,11 +150,14 @@ fn ends_attached_to_a_parent_missing_from_the_catalog(
 mod tests {
     use super::*;
     use crate::catalog::builder::CatalogBuilder;
+    use crate::input::TransactionMode;
     use crate::parser::ir::*;
     use crate::parser::pg_query::parse_sql;
+    use crate::pipeline::LintPipeline;
     use crate::rules::RuleId;
     use crate::rules::test_helpers::*;
     use rstest::rstest;
+    use std::path::PathBuf;
 
     #[rstest]
     #[case::index_of_another_table("customers_id_idx", &["Table 'orders' has no primary key."])]
@@ -350,6 +397,345 @@ mod tests {
             .into_iter()
             .map(|finding| finding.message)
             .collect()
+    }
+
+    const KEYLESS_METRICS: &str = "CREATE TABLE metrics (at timestamptz NOT NULL, device_id bigint NOT NULL, reading numeric);";
+
+    #[rstest]
+    #[case::time_column_name("SELECT create_hypertable('metrics', 'at');")]
+    #[case::dimension_and_options(
+        "SELECT create_hypertable('metrics', by_range('at', INTERVAL '1 day'), \
+         if_not_exists => TRUE, migrate_data => true);"
+    )]
+    #[case::function_in_a_schema("SELECT public.create_hypertable('metrics', 'at');")]
+    #[case::named_and_cast(
+        "SELECT create_hypertable(relation => 'public.metrics'::regclass, \
+         dimension => by_range('at'));"
+    )]
+    #[case::in_from("SELECT * FROM create_hypertable('metrics', 'at');")]
+    #[case::distributed("SELECT create_distributed_hypertable('metrics', 'at', 'device_id');")]
+    fn keyless_table_made_a_hypertable_later_in_the_file_is_not_reported(#[case] call: &str) {
+        let messages = messages_for(&Catalog::new(), &format!("{KEYLESS_METRICS}\n{call}"));
+
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[test]
+    fn keyless_table_made_a_hypertable_by_a_call_the_file_rolls_back_is_not_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            &format!(
+                "{KEYLESS_METRICS}\nBEGIN;\nSELECT create_hypertable('metrics', 'at');\nROLLBACK;"
+            ),
+        );
+
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[rstest]
+    #[case::in_a_case("SELECT CASE WHEN true THEN create_hypertable('metrics', 'at') END;")]
+    #[case::in_a_cast("SELECT create_hypertable('metrics', 'at')::text;")]
+    #[case::group_by("SELECT create_hypertable('metrics', 'at') GROUP BY 1;")]
+    #[case::limit("SELECT create_hypertable('metrics', 'at') LIMIT 0;")]
+    #[case::union("SELECT create_hypertable('metrics', 'at') UNION SELECT NULL;")]
+    #[case::another_table_in_from("SELECT * FROM create_hypertable('metrics', 'at'), devices;")]
+    fn keyless_table_is_reported_when_the_call_is_not_the_whole_query(#[case] statement: &str) {
+        let messages = messages_for(&Catalog::new(), &format!("{KEYLESS_METRICS}\n{statement}"));
+
+        assert_eq!(messages, ["Table 'metrics' has no primary key."]);
+    }
+
+    #[test]
+    fn keyless_table_created_with_the_hypertable_option_is_not_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE metrics (at timestamptz NOT NULL, reading numeric)
+                 WITH (tsdb.hypertable, tsdb.partition_column = 'at');",
+        );
+
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[test]
+    fn keyless_table_created_with_the_hypertable_option_switched_off_is_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE metrics (at timestamptz NOT NULL, reading numeric)
+                 WITH (tsdb.hypertable = false);",
+        );
+
+        assert_eq!(messages, ["Table 'metrics' has no primary key."]);
+    }
+
+    #[test]
+    fn quoted_mixed_case_table_in_a_schema_made_a_hypertable_is_not_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE audit.\"Metrics\" (at timestamptz NOT NULL, reading numeric);
+             SELECT create_hypertable('audit.\"Metrics\"', 'at');",
+        );
+
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[test]
+    fn several_calls_in_one_select_cover_each_table_they_name() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE metrics (at timestamptz NOT NULL);
+             CREATE TABLE events (at timestamptz NOT NULL);
+             CREATE TABLE devices (name text);
+             SELECT create_hypertable('metrics', 'at'), create_hypertable('events', 'at');",
+        );
+
+        assert_eq!(messages, ["Table 'devices' has no primary key."]);
+    }
+
+    #[rstest]
+    #[case::another_table("SELECT create_hypertable('events', 'at');")]
+    #[case::same_name_in_another_schema("SELECT create_hypertable('audit.metrics', 'at');")]
+    #[case::quoted_name_in_another_case("SELECT create_hypertable('\"Metrics\"', 'at');")]
+    #[case::table_from_a_variable("SELECT create_hypertable(table_name, 'at') FROM to_convert;")]
+    #[case::call_filtered_away("SELECT create_hypertable('metrics', 'at') WHERE false;")]
+    #[case::drop_chunks("SELECT drop_chunks('metrics', INTERVAL '3 months');")]
+    #[case::add_dimension("SELECT add_dimension('metrics', by_hash('device_id', 4));")]
+    #[case::add_retention_policy("SELECT add_retention_policy('metrics', INTERVAL '1 year');")]
+    #[case::add_compression_policy(
+        "SELECT add_compression_policy('metrics', compress_after => INTERVAL '14 days');"
+    )]
+    fn keyless_table_that_no_statement_makes_a_hypertable_is_reported(#[case] statement: &str) {
+        let messages = messages_for(&Catalog::new(), &format!("{KEYLESS_METRICS}\n{statement}"));
+
+        assert_eq!(messages, ["Table 'metrics' has no primary key."]);
+    }
+
+    #[test]
+    fn create_hypertable_before_the_table_is_created_does_not_cover_it() {
+        let messages = messages_for(
+            &Catalog::new(),
+            &format!("SELECT create_hypertable('metrics', 'at');\n{KEYLESS_METRICS}"),
+        );
+
+        assert_eq!(messages, ["Table 'metrics' has no primary key."]);
+    }
+
+    #[test]
+    fn keyless_table_created_again_after_the_hypertable_was_dropped_is_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm502,
+            &format!("{KEYLESS_METRICS}\nSELECT create_hypertable('metrics', 'at');"),
+            &format!("DROP TABLE metrics;\n{KEYLESS_METRICS}"),
+        );
+
+        assert_eq!(messages, ["Table 'metrics' has no primary key."]);
+    }
+
+    #[test]
+    fn create_table_if_not_exists_of_a_hypertable_from_an_earlier_migration_is_not_reported() {
+        let messages = messages_for_change(
+            RuleId::Pgm502,
+            &format!("{KEYLESS_METRICS}\nSELECT create_hypertable('metrics', 'at');"),
+            "CREATE TABLE IF NOT EXISTS metrics (at timestamptz NOT NULL);",
+        );
+
+        assert_eq!(messages, Vec::<String>::new());
+    }
+
+    #[test]
+    fn keyless_table_is_reported_when_only_a_later_migration_makes_it_a_hypertable() {
+        let changed = |sql| ChangedMigration {
+            sql,
+            transaction_mode: TransactionMode::OneQueryPerFile,
+        };
+        let findings = findings_per_changed_migration(
+            &[RuleId::Pgm502],
+            &[],
+            &[
+                changed(KEYLESS_METRICS),
+                changed("SELECT create_hypertable('metrics', 'at');"),
+            ],
+        );
+
+        let messages: Vec<Vec<String>> = findings
+            .into_iter()
+            .map(|of_one_file| of_one_file.into_iter().map(|f| f.message).collect())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                vec!["Table 'metrics' has no primary key.".to_string()],
+                vec![]
+            ]
+        );
+    }
+
+    fn messages_per_changeset(changesets: &[&str]) -> Vec<Vec<String>> {
+        let units: Vec<MigrationUnit> = changesets
+            .iter()
+            .enumerate()
+            .map(|(index, sql)| MigrationUnit {
+                id: format!("changelog.xml::{index}"),
+                statements: normalized(parse_sql(sql)),
+                source_file: PathBuf::from("changelog.xml"),
+                source_line_offset: 1,
+                changelog_file: None,
+                transaction_mode: TransactionMode::OneTransactionPerFile,
+            })
+            .collect();
+        let mut pipeline = LintPipeline::new();
+        units
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| {
+                pipeline
+                    .lint(unit, &units[index + 1..], &[RuleId::Pgm502])
+                    .into_iter()
+                    .map(|finding| finding.message)
+                    .collect()
+            })
+            .collect()
+    }
+
+    const NO_MESSAGES: Vec<String> = Vec::new();
+
+    fn metrics_has_no_primary_key() -> Vec<String> {
+        vec!["Table 'metrics' has no primary key.".to_string()]
+    }
+
+    #[rstest]
+    #[case::the_next_changeset(&[KEYLESS_METRICS, "SELECT create_hypertable('metrics', 'at');"])]
+    #[case::a_changeset_further_on(&[
+        KEYLESS_METRICS,
+        "CREATE INDEX metrics_device_id_idx ON metrics (device_id);",
+        "SELECT create_hypertable('metrics', by_range('at'));",
+    ])]
+    #[case::after_the_table_was_renamed(&[
+        KEYLESS_METRICS,
+        "ALTER TABLE metrics RENAME TO readings;",
+        "SELECT create_hypertable('readings', 'at');",
+    ])]
+    #[case::after_create_table_if_not_exists_of_the_same_table(&[
+        KEYLESS_METRICS,
+        "CREATE TABLE IF NOT EXISTS metrics (at timestamptz NOT NULL);",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::after_drop_schema_without_cascade_of_its_schema(&[
+        KEYLESS_METRICS,
+        "DROP SCHEMA public;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::after_drop_schema_cascade_of_another_schema(&[
+        KEYLESS_METRICS,
+        "DROP SCHEMA audit CASCADE;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::after_the_rename_of_another_table_in_its_schema(&[
+        KEYLESS_METRICS,
+        "CREATE TABLE events (id bigint PRIMARY KEY);",
+        "ALTER TABLE events RENAME TO occurrences;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::after_drop_table_of_its_name_in_another_schema(&[
+        KEYLESS_METRICS,
+        "DROP TABLE audit.metrics;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    fn keyless_table_made_a_hypertable_by_a_later_changeset_of_the_same_file_is_not_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(messages, vec![NO_MESSAGES; changesets.len()]);
+    }
+
+    #[rstest]
+    #[case::no_call(&[KEYLESS_METRICS, "SELECT add_retention_policy('metrics', INTERVAL '1 year');"])]
+    #[case::call_names_another_table(&[
+        KEYLESS_METRICS,
+        "CREATE TABLE events (id bigint PRIMARY KEY);",
+        "SELECT create_hypertable('events', 'id');",
+    ])]
+    #[case::call_uses_the_name_the_table_was_renamed_from(&[
+        KEYLESS_METRICS,
+        "ALTER TABLE metrics RENAME TO readings;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::table_dropped_before_the_call(&[
+        KEYLESS_METRICS,
+        "DROP TABLE metrics;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::schema_dropped_before_the_call(&[
+        KEYLESS_METRICS,
+        "DROP SCHEMA public CASCADE;",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    fn keyless_table_that_no_later_changeset_makes_a_hypertable_is_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(messages.first(), Some(&metrics_has_no_primary_key()));
+    }
+
+    #[rstest]
+    #[case::after_a_drop(&[
+        KEYLESS_METRICS,
+        "DROP TABLE metrics;",
+        "CREATE TABLE metrics (at timestamptz NOT NULL, id bigint, PRIMARY KEY (id, at));",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::in_place_of_it(&[
+        KEYLESS_METRICS,
+        "CREATE TABLE metrics (at timestamptz NOT NULL, id bigint, PRIMARY KEY (id, at));",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    #[case::after_a_rename(&[
+        KEYLESS_METRICS,
+        "ALTER TABLE metrics RENAME TO metrics_old;",
+        "CREATE TABLE metrics (at timestamptz NOT NULL, id bigint, PRIMARY KEY (id, at));",
+        "SELECT create_hypertable('metrics', 'at');",
+    ])]
+    fn keyless_table_is_reported_when_another_table_of_its_name_is_made_a_hypertable_later_in_the_file(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(
+            messages,
+            [
+                vec![metrics_has_no_primary_key()],
+                vec![NO_MESSAGES; changesets.len() - 1]
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn temporary_table_of_the_same_name_made_a_hypertable_later_in_the_file_does_not_cover_the_table()
+     {
+        let messages = messages_per_changeset(&[
+            KEYLESS_METRICS,
+            "CREATE TEMPORARY TABLE metrics (at timestamptz NOT NULL);
+             SELECT create_hypertable('metrics', 'at');",
+        ]);
+
+        assert_eq!(messages, [metrics_has_no_primary_key(), NO_MESSAGES]);
+    }
+
+    #[test]
+    fn hypertable_with_a_primary_key_is_not_reported() {
+        let messages = messages_for(
+            &Catalog::new(),
+            "CREATE TABLE metrics (
+                 at timestamptz NOT NULL,
+                 device_id bigint NOT NULL,
+                 PRIMARY KEY (device_id, at)
+             );
+             SELECT create_hypertable('metrics', 'at');",
+        );
+
+        assert_eq!(messages, Vec::<String>::new());
     }
 
     const KEYLESS_PARENT_MESSAGE: &str = "Partitioned table 'events' has no primary key. Its partitions are not reported separately.";

@@ -325,6 +325,7 @@ impl TableBuilder {
                 is_partitioned: false,
                 partition_by: None,
                 parent_table: None,
+                is_hypertable: false,
             },
         }
     }

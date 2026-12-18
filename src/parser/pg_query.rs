@@ -5,6 +5,7 @@
 //! normalization, and source location tracking.
 
 use crate::catalog::types::IndexState;
+use crate::parser::hypertable::{is_created_as_hypertable, tables_made_hypertables_by};
 use crate::parser::ir::{
     AlterTable, AlterTableAction, Cluster, ColumnDef, CreateIndex, CreateTable, DefaultExpr,
     DeleteFrom, DetachPartitionMode, DropIndex, DropSchema, DropTable, GeneratedColumn,
@@ -394,6 +395,7 @@ fn convert_node(node: &NodeEnum, raw_sql: &str) -> Vec<IrNode<QualifiedName>> {
                 raw_sql,
             )]
         }
+        NodeEnum::SelectStmt(select) => vec![convert_select_without_into(select, raw_sql)],
         NodeEnum::ViewStmt(view) => {
             vec![convert_create_other_relation(view.view.as_ref(), raw_sql)]
         }
@@ -439,6 +441,20 @@ fn convert_into_clause(
         None => IrNode::Ignored {
             raw_sql: raw_sql.to_string(),
         },
+    }
+}
+
+fn convert_select_without_into(
+    select: &pg_query::protobuf::SelectStmt,
+    raw_sql: &str,
+) -> IrNode<QualifiedName> {
+    let tables = tables_made_hypertables_by(select);
+    if tables.is_empty() {
+        IrNode::Ignored {
+            raw_sql: raw_sql.to_string(),
+        }
+    } else {
+        IrNode::CreateHypertable { tables }
     }
 }
 
@@ -616,6 +632,7 @@ fn convert_create_table(
         if_not_exists: create.if_not_exists,
         partition_by,
         partition_of,
+        is_hypertable: is_created_as_hypertable(create),
     })
 }
 
