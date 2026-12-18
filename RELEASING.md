@@ -541,8 +541,27 @@ listed in the `additionalPlugins` of the enforcer rule.
 6. If `Move major version tag` fails, move the tag by hand as the job's
    error message says. `GITHUB_TOKEN` is said not to be allowed to move a
    tag past a commit that changes files under `.github/workflows` (an HTTP
-   403); in a rehearsal the move past such a commit succeeded, so whether
-   and when that happens is not known.
+   403); in a rehearsal the move past such a commit succeeded, and the
+   2.17.0 release created `v2` on a commit that follows changes to five
+   workflow files, so whether and when that happens is not known.
+7. **For the first release of a major version, check that `vN` exists.**
+   The README and the docs tell users to write `@vN`, and until the tag
+   exists every job that uses it fails in "Set up job", as GitHub cannot
+   resolve the action. `Move major version tag` creates the tag with the
+   same token it moves it with. Its log then says "Created vN at vX.Y.Z".
+   Look at `https://github.com/robert-sjoblom/pg-migration-lint/tree/vN`
+   all the same. The job only runs after `Upload release assets`. If that
+   job failed, fix it first: re-running the failed jobs creates the tag.
+   If the tag is still not there, create it on the release commit, with an
+   account that may push tags:
+
+   ```bash
+   git fetch origin --tags
+   git push origin "$(git rev-parse 'vX.Y.Z^{commit}')":refs/tags/vN
+   ```
+
+   Then use the Action at `@vN` in any repository and check that the log
+   says it installed `vX.Y.Z`.
 
 ## When the status does not turn green
 

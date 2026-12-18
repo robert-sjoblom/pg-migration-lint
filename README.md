@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint changed migrations
-        uses: robert-sjoblom/pg-migration-lint@v2
+        uses: robert-sjoblom/pg-migration-lint@v3
         with:
           fail-on: major
 ```

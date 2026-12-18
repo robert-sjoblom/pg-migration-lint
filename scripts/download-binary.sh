@@ -9,7 +9,7 @@
 # way, and hands its path to the linter through $GITHUB_ENV.
 #
 # Which release a ref installs:
-#   `vN`, such as `v2`    the newest published release of that major. It is
+#   `vN`, such as `v3`    the newest published release of that major. It is
 #                         the one ref that follows new releases.
 #   `vX.Y.Z`              exactly that release.
 #   a commit SHA          exactly the release that `[package]` `version` in
@@ -48,8 +48,8 @@
 #   ACTION_REF         Same two caveats as above, for
 #                      `${{ github.action_ref }}`. This is the ref the
 #                      consumer pinned the action to (the moving
-#                      major-version tag like `v2`, a released tag like
-#                      `v1.2.3`, a branch like `main`, or a commit SHA).
+#                      major-version tag like `v3`, a released tag like
+#                      `v3.0.0`, a branch like `main`, or a commit SHA).
 #   GH_TOKEN           Token for `gh` CLI API auth (forwarded from this
 #                      action's `github-token` input).
 #   GITHUB_PATH        Runner-provided file; appended to so the extracted
@@ -458,11 +458,11 @@ fail_if_bridge_needs_a_newer_major() {
 }
 
 # Resolve the release tag to download from the ref the action was pinned to:
-#   - a major-version tag such as `v2` (moved to each v2.x.y release by
-#     .github/workflows/release-please.yml): the newest published v2.x.y
+#   - a major-version tag such as `v3` (moved to each v3.x.y release by
+#     .github/workflows/release-please.yml): the newest published v3.x.y
 #     release that ships the binary and its .sha256, so a newer major is
 #     never picked up;
-#   - an exact release tag such as `v1.2.3`: that release and no other. It is
+#   - an exact release tag such as `v3.0.0`: that release and no other. It is
 #     returned without a lookup; the asset lookup below fails if it does not
 #     exist or cannot be read;
 # Any other ref, such as `@main` or a commit SHA, is not resolved here:
