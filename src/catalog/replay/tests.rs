@@ -656,6 +656,7 @@ fn test_column_with_default_expr() {
                     .with_default(DefaultExpr::FunctionCall {
                         name: "now".to_string(),
                         args: vec![],
+                        calls_in_args: vec![],
                     }),
             ])
             .into(),
@@ -2025,6 +2026,9 @@ const USERS_WITH_EXPRESSION_INDEX_INPUTS: &str = "CREATE TABLE users (a int, b i
 #[case::named_argument("make_interval(days => a)", "a")]
 #[case::row_constructor("(ROW(a, b)::pair)", "b")]
 #[case::is_json("(doc IS JSON)", "doc")]
+#[case::xmlelement_content("(XMLELEMENT(name e, email)::text)", "email")]
+#[case::json_value_context_item("(JSON_VALUE(doc::jsonb, '$.region'))", "doc")]
+#[case::json_object_value("(JSON_OBJECT('k': a RETURNING jsonb))", "a")]
 #[case::field_selection("((p).x)", "p")]
 fn drop_column_removes_the_expression_index_that_references_it(
     #[case] element: &str,
@@ -3651,6 +3655,7 @@ fn test_set_default_function_call_preserved() {
             default_expr: DefaultExpr::FunctionCall {
                 name: "gen_random_uuid".to_string(),
                 args: vec![],
+                calls_in_args: vec![],
             },
         }],
     })]);
@@ -3667,6 +3672,7 @@ fn test_set_default_function_call_preserved() {
         Some(DefaultExpr::FunctionCall {
             name: "gen_random_uuid".to_string(),
             args: vec![],
+            calls_in_args: vec![],
         }),
         "FunctionCall default should be preserved in catalog"
     );

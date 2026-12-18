@@ -730,6 +730,7 @@ mod tests {
                     DefaultExpr::FunctionCall {
                         name: "nextval".to_string(),
                         args: vec!["'orders_id_seq'".to_string()],
+                        calls_in_args: vec![],
                     },
                 );
             })

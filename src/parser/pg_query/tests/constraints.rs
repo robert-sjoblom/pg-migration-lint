@@ -68,6 +68,31 @@ fn check_referenced_columns(sql: &str) -> Vec<Vec<String>> {
     "CREATE TABLE ck_is_json_two (doc text, alt text, CHECK (doc IS JSON OR alt IS JSON));",
     &["doc", "alt"]
 )]
+#[case::is_document("CREATE TABLE ck_is_document (x xml, CHECK (x IS DOCUMENT));", &["x"])]
+#[case::xmlelement_attribute_and_content(
+    "CREATE TABLE ck_xmlelement (a text, b text, CHECK (XMLELEMENT(name e, XMLATTRIBUTES(a AS k), b) IS DOCUMENT));",
+    &["a", "b"]
+)]
+#[case::xmlserialize(
+    "CREATE TABLE ck_xmlserialize (x xml, CHECK (XMLSERIALIZE(CONTENT x AS text) <> ''));",
+    &["x"]
+)]
+#[case::json_object_key_and_value(
+    "CREATE TABLE ck_json_object (k text, v int, CHECK (JSON_OBJECT(k: v) IS JSON));",
+    &["k", "v"]
+)]
+#[case::json_array("CREATE TABLE ck_json_array (v int, CHECK (JSON_ARRAY(v, 1) IS JSON));", &["v"])]
+#[case::json_parse("CREATE TABLE ck_json_parse (doc text, CHECK (JSON(doc) IS JSON));", &["doc"])]
+#[case::json_scalar("CREATE TABLE ck_json_scalar (v int, CHECK (JSON_SCALAR(v) IS JSON));", &["v"])]
+#[case::json_serialize(
+    "CREATE TABLE ck_json_serialize (doc json, CHECK (JSON_SERIALIZE(doc) <> ''));",
+    &["doc"]
+)]
+#[case::json_value_context_item_and_passing(
+    "CREATE TABLE ck_json_value (doc jsonb, k int, CHECK (JSON_VALUE(doc, '$.a[$k]' PASSING k AS k RETURNING int) > 0));",
+    &["doc", "k"]
+)]
+#[case::json_exists("CREATE TABLE ck_json_exists (doc jsonb, CHECK (JSON_EXISTS(doc, '$.a')));", &["doc"])]
 #[case::alter_table_add_check("ALTER TABLE ck_alter ADD CHECK (a < b);", &["a", "b"])]
 #[case::alter_table_add_column_check(
     "ALTER TABLE ck_add_column ADD COLUMN c int CHECK (c > a);",

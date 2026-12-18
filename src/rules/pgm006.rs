@@ -8,6 +8,7 @@ use crate::parser::ir::{
     SourceSpan,
 };
 use crate::rules::fn_volatility::{self, FnVolatility};
+use crate::rules::listing::listed_quoted;
 use crate::rules::{Finding, LintContext, Rule, Severity, TableBeforeUnit};
 use std::path::Path;
 
@@ -18,10 +19,62 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm006.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
 
-/// Returns true if the function name is `nextval` (case-insensitive).
-/// A sequence default gets a message that names the serial types.
-fn is_nextval(func_name: &str) -> bool {
-    func_name.eq_ignore_ascii_case("nextval")
+struct ReportedCalls<'a> {
+    distinct_functions_in_text_order: Vec<&'a str>,
+    known_volatile: bool,
+    one_function_is_the_whole_default: bool,
+}
+
+impl ReportedCalls<'_> {
+    fn only_function(&self) -> Option<&str> {
+        match self.distinct_functions_in_text_order.as_slice() {
+            [function] => Some(function),
+            _ => None,
+        }
+    }
+
+    fn listed(&self) -> String {
+        listed_quoted(
+            self.distinct_functions_in_text_order
+                .iter()
+                .map(|function| format!("{function}()")),
+        )
+    }
+}
+
+/// One volatile call anywhere in a default makes PostgreSQL rewrite the table
+/// (`verify/tests/rewrites/pgm006_volatile_default_rewrite.sql`), so the calls
+/// known to be volatile are named, and those of unknown volatility only when
+/// there is none.
+fn calls_to_report(default_expr: &DefaultExpr) -> Option<ReportedCalls<'_>> {
+    let called = default_expr.called_functions();
+    let distinct_with = |volatility: Option<FnVolatility>| {
+        let mut distinct: Vec<&str> = Vec::new();
+        for function in &called {
+            if fn_volatility::lookup(function) == volatility && !distinct.contains(function) {
+                distinct.push(function);
+            }
+        }
+        distinct
+    };
+    let volatile = distinct_with(Some(FnVolatility::Volatile));
+    let known_volatile = !volatile.is_empty();
+    let distinct_functions_in_text_order = if known_volatile {
+        volatile
+    } else {
+        distinct_with(None)
+    };
+    if distinct_functions_in_text_order.is_empty() {
+        return None;
+    }
+    Some(ReportedCalls {
+        one_function_is_the_whole_default: matches!(
+            (default_expr, distinct_functions_in_text_order.as_slice()),
+            (DefaultExpr::FunctionCall { name, .. }, [function]) if name == function
+        ),
+        distinct_functions_in_text_order,
+        known_volatile,
+    })
 }
 
 pub(super) fn check(
@@ -223,60 +276,68 @@ fn check_column(
         Some(GeneratedColumn::VirtualExpression) | None => {}
     }
 
-    let func_name = match &col.default_expr {
-        Some(DefaultExpr::FunctionCall { name, .. }) => name,
-        Some(DefaultExpr::Literal(_)) | Some(DefaultExpr::Other(_)) | None => return None,
-    };
+    let default_expr = col.default_expr.as_ref()?;
+    let calls = calls_to_report(default_expr)?;
+    let col = &col.name;
+    let table = table_name.display_name();
+    let listed = calls.listed();
 
-    match fn_volatility::lookup(func_name) {
-        Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
-        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(rule.make_finding(
-            format!(
-                "Adding column '{col}' to '{table}' with a sequence default \
-                 (smallserial, serial or bigserial, or nextval()) rewrites the whole table \
-                 under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
-                 finishes: a sequence value is written to every existing row. Create the \
-                 sequence, add the column as a plain integer type without a default, set the \
-                 default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only \
-                 change that applies to new rows), then backfill the existing rows with \
-                 batched UPDATEs.",
-                col = col.name,
-                table = table_name.display_name(),
+    if !calls.known_volatile {
+        let message = match calls.only_function() {
+            Some(function) => {
+                let uses_function = if calls.one_function_is_the_whole_default {
+                    format!("uses function '{function}()' as default")
+                } else {
+                    format!("calls function '{function}()' in its default")
+                };
+                format!(
+                    "Column '{col}' on '{table}' {uses_function}. \
+                     If this function is volatile (the default for user-defined functions), \
+                     it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead \
+                     of a cheap catalog-only change. Verify the function's volatility \
+                     classification.",
+                )
+            }
+            None => format!(
+                "Column '{col}' on '{table}' calls functions {listed} in its default. \
+                 If any of these functions is volatile (the default for user-defined \
+                 functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock \
+                 instead of a cheap catalog-only change. Verify each function's volatility \
+                 classification.",
             ),
-            file,
-            span,
-        )),
-        Some(FnVolatility::Volatile) => Some(rule.make_finding(
-            format!(
-                "Adding column '{col}' to '{table}' with the volatile default '{fn_name}()' \
-                 rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all \
-                 reads and writes until it finishes: the default is computed for every \
-                 existing row. Add the column without a default, set the default with \
-                 ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
-                 rows), then backfill the existing rows with batched UPDATEs.",
-                col = col.name,
-                table = table_name.display_name(),
-                fn_name = func_name,
-            ),
-            file,
-            span,
-        )),
-        None => Some(Finding::new(
-            rule.id(),
-            Severity::Info,
-            format!(
-                "Column '{col}' on '{table}' uses function '{fn_name}()' as default. \
-                 If this function is volatile (the default for user-defined functions), \
-                 it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead \
-                 of a cheap catalog-only change. Verify the function's volatility classification.",
-                col = col.name,
-                table = table_name.display_name(),
-                fn_name = func_name,
-            ),
-            file,
-            span,
-        )),
+        };
+        return Some(Finding::new(rule.id(), Severity::Info, message, file, span));
     }
+
+    let message = if default_expr.is_nextval() {
+        format!(
+            "Adding column '{col}' to '{table}' with a sequence default \
+             (smallserial, serial or bigserial, or nextval()) rewrites the whole table \
+             under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
+             finishes: a sequence value is written to every existing row. Create the \
+             sequence, add the column as a plain integer type without a default, set the \
+             default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only \
+             change that applies to new rows), then backfill the existing rows with \
+             batched UPDATEs.",
+        )
+    } else {
+        let the_default = if calls.one_function_is_the_whole_default {
+            format!("the volatile default {listed}")
+        } else if calls.only_function().is_some() {
+            format!("a default that calls the volatile function {listed}")
+        } else {
+            format!("a default that calls the volatile functions {listed}")
+        };
+        format!(
+            "Adding column '{col}' to '{table}' with {the_default} \
+             rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all \
+             reads and writes until it finishes: the default is computed for every \
+             existing row. Add the column without a default, set the default with \
+             ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
+             rows), then backfill the existing rows with batched UPDATEs.",
+        )
+    };
+    Some(rule.make_finding(message, file, span))
 }
 
 /// Check a `SET DEFAULT` action for a volatile function default.
@@ -293,55 +354,48 @@ fn check_set_default(
     file: &Path,
     span: &SourceSpan,
 ) -> Option<Finding> {
-    let func_name = match default_expr {
-        DefaultExpr::FunctionCall { name, .. } => name,
-        DefaultExpr::Literal(_) | DefaultExpr::Other(_) => return None,
-    };
+    let calls = calls_to_report(default_expr)?;
+    let col = column_name;
+    let table = table_name.display_name();
+    let listed = calls.listed();
 
-    match fn_volatility::lookup(func_name) {
-        Some(FnVolatility::Stable | FnVolatility::Immutable) => None,
-        Some(FnVolatility::Volatile) if is_nextval(func_name) => Some(Finding::new(
-            rule.id(),
-            Severity::Info,
+    let message = if default_expr.is_nextval() {
+        format!(
+            "SET DEFAULT 'nextval()' on column '{col}' of '{table}' sets a sequence \
+             default. It applies to new rows only and rewrites nothing: existing rows \
+             are NOT backfilled. To populate them, use batched UPDATEs.",
+        )
+    } else {
+        let set_default = if calls.one_function_is_the_whole_default {
+            format!("SET DEFAULT {listed} on column '{col}' of '{table}'")
+        } else {
+            format!("SET DEFAULT on column '{col}' of '{table}' calls {listed}")
+        };
+        if calls.known_volatile {
             format!(
-                "SET DEFAULT 'nextval()' on column '{col}' of '{table}' sets a sequence \
-                 default. It applies to new rows only and rewrites nothing: existing rows \
-                 are NOT backfilled. To populate them, use batched UPDATEs.",
-                col = column_name,
-                table = table_name.display_name(),
-            ),
-            file,
-            span,
-        )),
-        Some(FnVolatility::Volatile) => Some(Finding::new(
-            rule.id(),
-            Severity::Info,
-            format!(
-                "SET DEFAULT '{fn_name}()' on column '{col}' of '{table}' (known volatile). \
+                "{set_default} (known volatile). \
                  Note: SET DEFAULT only affects future INSERTs; existing rows are NOT \
                  backfilled. If you need to populate existing rows, use a batched UPDATE.",
-                fn_name = func_name,
-                col = column_name,
-                table = table_name.display_name(),
-            ),
-            file,
-            span,
-        )),
-        None => Some(Finding::new(
-            rule.id(),
-            Severity::Info,
+            )
+        } else if calls.one_function_is_the_whole_default {
             format!(
-                "SET DEFAULT '{fn_name}()' on column '{col}' of '{table}' uses a function \
+                "{set_default} uses a function \
                  default. If this function is volatile, note that SET DEFAULT only affects \
                  future INSERTs; existing rows are NOT backfilled.",
-                fn_name = func_name,
-                col = column_name,
-                table = table_name.display_name(),
-            ),
-            file,
-            span,
-        )),
-    }
+            )
+        } else if calls.only_function().is_some() {
+            format!(
+                "{set_default}. If this function is volatile, note that SET DEFAULT only \
+                 affects future INSERTs; existing rows are NOT backfilled.",
+            )
+        } else {
+            format!(
+                "{set_default}. If any of these functions is volatile, note that SET DEFAULT \
+                 only affects future INSERTs; existing rows are NOT backfilled.",
+            )
+        }
+    };
+    Some(Finding::new(rule.id(), Severity::Info, message, file, span))
 }
 
 #[cfg(test)]
@@ -376,6 +430,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "now".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -405,6 +460,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "clock_timestamp".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -426,6 +482,7 @@ mod tests {
                     DefaultExpr::FunctionCall {
                         name: "gen_random_uuid".to_string(),
                         args: vec![],
+                        calls_in_args: vec![],
                     },
                 ),
             ]),
@@ -457,6 +514,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: function.to_string(),
                     args: args.iter().map(|arg| arg.to_string()).collect(),
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -523,6 +581,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "my_custom_func".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -545,6 +604,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "nextval".to_string(),
                     args: vec!["orders_id_seq".to_string()],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -588,6 +648,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "NOW".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -617,6 +678,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "Gen_Random_Uuid".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -649,6 +711,7 @@ mod tests {
                 DefaultExpr::FunctionCall {
                     name: "txid_current".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             ))],
         }))];
@@ -678,6 +741,7 @@ mod tests {
                 default_expr: DefaultExpr::FunctionCall {
                     name: "gen_random_uuid".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             }],
         }))];
@@ -707,6 +771,7 @@ mod tests {
                 default_expr: DefaultExpr::FunctionCall {
                     name: "now".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             }],
         }))];
@@ -759,6 +824,7 @@ mod tests {
                 default_expr: DefaultExpr::FunctionCall {
                     name: "nextval".to_string(),
                     args: vec!["orders_seq_col_seq".to_string()],
+                    calls_in_args: vec![],
                 },
             }],
         }))];
@@ -786,6 +852,7 @@ mod tests {
                 default_expr: DefaultExpr::FunctionCall {
                     name: "my_custom_func".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             }],
         }))];
@@ -814,6 +881,7 @@ mod tests {
                 default_expr: DefaultExpr::FunctionCall {
                     name: "gen_random_uuid".to_string(),
                     args: vec![],
+                    calls_in_args: vec![],
                 },
             }],
         }))];
@@ -1473,5 +1541,520 @@ mod tests {
             "got {}",
             messages[0]
         );
+    }
+
+    #[rstest]
+    #[case::cast_of_a_call("text DEFAULT (gen_random_uuid())::text", "gen_random_uuid")]
+    #[case::cast_function_syntax("text DEFAULT CAST(gen_random_uuid() AS text)", "gen_random_uuid")]
+    #[case::cast_of_a_sequence_value("int DEFAULT nextval('orders_position_seq')::int", "nextval")]
+    #[case::coalesce_of_a_sequence_value(
+        "bigint DEFAULT COALESCE(nextval('orders_position_seq'), 0)",
+        "nextval"
+    )]
+    #[case::sequence_value_with_a_prefix(
+        "text DEFAULT 'INV-' || nextval('orders_position_seq')",
+        "nextval"
+    )]
+    #[case::operator("double precision DEFAULT (random() * 10)", "random")]
+    #[case::argument_of_an_immutable_call("text DEFAULT md5(random()::text)", "random")]
+    #[case::argument_two_calls_deep(
+        "text DEFAULT upper(md5(clock_timestamp()::text))",
+        "clock_timestamp"
+    )]
+    #[case::named_argument("interval DEFAULT make_interval(secs => random())", "random")]
+    #[case::nullif("double precision DEFAULT NULLIF(random(), 0)", "random")]
+    #[case::greatest("double precision DEFAULT GREATEST(0.5, random())", "random")]
+    #[case::least("double precision DEFAULT LEAST(0.5, random())", "random")]
+    #[case::case_condition(
+        "text DEFAULT CASE WHEN random() > 0.5 THEN 'a' ELSE 'b' END",
+        "random"
+    )]
+    #[case::case_result(
+        "timestamptz DEFAULT CASE WHEN true THEN clock_timestamp() ELSE now() END",
+        "clock_timestamp"
+    )]
+    #[case::array_element("uuid[] DEFAULT ARRAY[gen_random_uuid()]", "gen_random_uuid")]
+    #[case::row_field("record DEFAULT ROW(random(), 1)", "random")]
+    #[case::subscript("double precision DEFAULT (ARRAY[random()])[1]", "random")]
+    #[case::boolean_logic("boolean DEFAULT (true AND NOT (random() > 0.5))", "random")]
+    #[case::null_test("boolean DEFAULT (random() IS NULL)", "random")]
+    #[case::in_list("boolean DEFAULT (1 IN (2, floor(random())::int))", "random")]
+    #[case::between_bound("boolean DEFAULT (0.5 BETWEEN 0 AND random())", "random")]
+    #[case::collate("text DEFAULT (md5(random()::text) COLLATE \"C\")", "random")]
+    #[case::at_time_zone(
+        "timestamp DEFAULT (clock_timestamp() AT TIME ZONE 'UTC')",
+        "clock_timestamp"
+    )]
+    #[case::extract(
+        "numeric DEFAULT EXTRACT(epoch FROM clock_timestamp())",
+        "clock_timestamp"
+    )]
+    #[case::schema_qualified_call(
+        "text DEFAULT pg_catalog.gen_random_uuid()::text",
+        "gen_random_uuid"
+    )]
+    #[case::volatile_call_after_a_stable_one(
+        "text DEFAULT to_char(now(), 'YYYY') || random()",
+        "random"
+    )]
+    #[case::volatile_call_after_an_unknown_one(
+        "text DEFAULT my_func(1) || md5(random()::text)",
+        "random"
+    )]
+    #[case::volatile_call_before_an_unknown_one("text DEFAULT random()::text || my_a()", "random")]
+    #[case::the_same_volatile_function_twice(
+        "double precision DEFAULT random() + random()",
+        "random"
+    )]
+    #[case::xmlelement_content("xml DEFAULT XMLELEMENT(name a, random())", "random")]
+    #[case::xmlelement_attribute(
+        "xml DEFAULT XMLELEMENT(name a, XMLATTRIBUTES(random() AS r))",
+        "random"
+    )]
+    #[case::xmlforest("xml DEFAULT XMLFOREST(random() AS a)", "random")]
+    #[case::xmlconcat("xml DEFAULT XMLCONCAT(random()::text::xml, '<a/>')", "random")]
+    #[case::xmlpi("xml DEFAULT XMLPI(name a, random()::text)", "random")]
+    #[case::xmlroot("xml DEFAULT XMLROOT('<a/>'::xml, VERSION random()::text)", "random")]
+    #[case::xmlparse("xml DEFAULT XMLPARSE(DOCUMENT random()::text)", "random")]
+    #[case::xmlserialize(
+        "text DEFAULT XMLSERIALIZE(CONTENT random()::text::xml AS text)",
+        "random"
+    )]
+    #[case::is_document("boolean DEFAULT (random()::text::xml IS DOCUMENT)", "random")]
+    #[case::xmlexists(
+        "boolean DEFAULT XMLEXISTS('//a' PASSING BY REF (random()::text::xml))",
+        "random"
+    )]
+    #[case::json_object("json DEFAULT JSON_OBJECT('a': random())", "random")]
+    #[case::json_array("json DEFAULT JSON_ARRAY(random(), 1)", "random")]
+    #[case::json_parse("json DEFAULT JSON(random()::text)", "random")]
+    #[case::json_scalar("json DEFAULT JSON_SCALAR(random())", "random")]
+    #[case::json_serialize("text DEFAULT JSON_SERIALIZE(to_json(random()))", "random")]
+    #[case::json_value("text DEFAULT JSON_VALUE(to_jsonb(random()), '$')", "random")]
+    #[case::json_query("jsonb DEFAULT JSON_QUERY(to_jsonb(random()), '$')", "random")]
+    #[case::json_exists("boolean DEFAULT JSON_EXISTS(to_jsonb(random()), '$')", "random")]
+    #[case::json_value_passing(
+        "text DEFAULT JSON_VALUE('{}'::jsonb, '$.a' PASSING random() AS v)",
+        "random"
+    )]
+    #[case::json_value_default_on_empty(
+        "text DEFAULT JSON_VALUE('{}'::jsonb, '$.a' DEFAULT random()::text ON EMPTY)",
+        "random"
+    )]
+    fn test_add_column_with_a_volatile_call_inside_the_default_is_critical(
+        #[case] type_and_default: &str,
+        #[case] function: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Adding column 'c' to 'orders' with a default that calls the volatile function \
+                 '{function}()' rewrites the whole table"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::in_text_order(
+        "text DEFAULT random()::text || clock_timestamp()::text",
+        "'random()', 'clock_timestamp()'"
+    )]
+    #[case::in_reversed_text_order(
+        "text DEFAULT clock_timestamp()::text || random()::text",
+        "'clock_timestamp()', 'random()'"
+    )]
+    #[case::each_once(
+        "text DEFAULT random()::text || clock_timestamp()::text || random()::text",
+        "'random()', 'clock_timestamp()'"
+    )]
+    #[case::whole_default_with_another_in_its_arguments(
+        "text DEFAULT timeofday() || md5(random()::text)",
+        "'timeofday()', 'random()'"
+    )]
+    #[case::a_sequence_value_and_another_volatile_call(
+        "bigint DEFAULT nextval('orders_position_seq') + floor(random() * 10)::bigint",
+        "'nextval()', 'random()'"
+    )]
+    #[case::not_the_unknown_or_stable_ones(
+        "text DEFAULT my_a() || random()::text || now()::text || gen_random_uuid()::text",
+        "'random()', 'gen_random_uuid()'"
+    )]
+    fn test_add_column_with_several_volatile_functions_in_the_default_names_each_in_text_order(
+        #[case] type_and_default: &str,
+        #[case] functions: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Adding column 'c' to 'orders' with a default that calls the volatile functions \
+                 {functions} rewrites the whole table"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn test_add_column_whose_whole_default_calls_a_second_volatile_function_names_both() {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN c double precision DEFAULT setseed(random());",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "Adding column 'c' to 'orders' with a default that calls the volatile functions \
+                 'setseed()', 'random()' rewrites the whole table"
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_add_column_with_several_volatile_functions_in_the_default_snapshot() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN token text \
+             DEFAULT md5(random()::text || clock_timestamp()::text);",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::in_text_order("text DEFAULT my_a() || my_b()", "'my_a()', 'my_b()'")]
+    #[case::in_reversed_text_order("text DEFAULT my_b() || my_a()", "'my_b()', 'my_a()'")]
+    #[case::each_once("text DEFAULT my_a() || my_b() || my_a()", "'my_a()', 'my_b()'")]
+    #[case::whole_default_with_another_in_its_arguments(
+        "text DEFAULT my_a(my_b())",
+        "'my_a()', 'my_b()'"
+    )]
+    #[case::not_the_stable_or_immutable_ones(
+        "text DEFAULT my_a() || now()::text || md5(app.my_b())",
+        "'my_a()', 'my_b()'"
+    )]
+    #[case::inside_an_xml_form(
+        "xml DEFAULT XMLELEMENT(name a, my_a(), my_b())",
+        "'my_a()', 'my_b()'"
+    )]
+    fn test_add_column_with_several_unknown_functions_in_the_default_names_each_in_text_order(
+        #[case] type_and_default: &str,
+        #[case] functions: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Column 'c' on 'orders' calls functions {functions} in its default. \
+                 If any of these functions is volatile"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn test_add_column_with_several_unknown_functions_in_the_default_snapshot() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN label text DEFAULT my_a() || my_b();",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[test]
+    fn test_add_column_with_twelve_unknown_functions_in_the_default_names_ten_and_counts_the_rest()
+    {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN c text DEFAULT f1() || f2() || f3() || f4() || f5() \
+             || f6() || f7() || f8() || f9() || f10() || f11() || f12();",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "Column 'c' on 'orders' calls functions 'f1()', 'f2()', 'f3()', 'f4()', 'f5()', \
+                 'f6()', 'f7()', 'f8()', 'f9()', 'f10()', and 2 more in its default."
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_add_column_whose_whole_default_is_one_unknown_function_called_twice_keeps_the_single_text()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN c text DEFAULT my_a(my_a());",
+        );
+
+        assert_eq!(messages.len(), 1, "got {messages:?}");
+        assert!(
+            messages[0].starts_with(
+                "Column 'c' on 'orders' uses function 'my_a()' as default. \
+                 If this function is volatile"
+            ),
+            "got {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn test_add_column_with_a_volatile_call_inside_the_default_snapshot() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN public_ref text DEFAULT (gen_random_uuid())::text;",
+        );
+        insta::assert_yaml_snapshot!(findings);
+    }
+
+    #[rstest]
+    #[case::stable_call_plus_interval("timestamptz DEFAULT (now() + interval '30 days')")]
+    #[case::cast_of_a_stable_call("date DEFAULT now()::date")]
+    #[case::at_time_zone("timestamp DEFAULT (now() AT TIME ZONE 'UTC')")]
+    #[case::timezone_function("timestamp DEFAULT timezone('UTC', now())")]
+    #[case::date_trunc("timestamptz DEFAULT date_trunc('day', now())")]
+    #[case::immutable_call_of_a_stable_call("text DEFAULT upper(to_char(now(), 'YYYY'))")]
+    #[case::extract("numeric DEFAULT EXTRACT(epoch FROM now())")]
+    #[case::statement_timestamp("timestamptz DEFAULT (statement_timestamp() - interval '1 hour')")]
+    #[case::transaction_timestamp("timestamptz DEFAULT transaction_timestamp()::timestamptz(0)")]
+    #[case::current_timestamp("timestamptz DEFAULT CURRENT_TIMESTAMP")]
+    #[case::current_timestamp_with_precision("timestamptz DEFAULT CURRENT_TIMESTAMP(3)")]
+    #[case::current_date_plus_days("date DEFAULT (CURRENT_DATE + 30)")]
+    #[case::current_time("timetz DEFAULT CURRENT_TIME")]
+    #[case::localtime("time DEFAULT LOCALTIME")]
+    #[case::localtimestamp("timestamp DEFAULT LOCALTIMESTAMP")]
+    #[case::current_user("text DEFAULT CURRENT_USER")]
+    #[case::session_user_cast("text DEFAULT SESSION_USER::text")]
+    #[case::current_role("text DEFAULT CURRENT_ROLE")]
+    #[case::current_schema("text DEFAULT CURRENT_SCHEMA")]
+    #[case::current_catalog("text DEFAULT CURRENT_CATALOG")]
+    #[case::user("text DEFAULT USER")]
+    #[case::current_setting("text DEFAULT COALESCE(current_setting('app.tenant', true), 'none')")]
+    #[case::cast_literal("jsonb DEFAULT '{}'::jsonb")]
+    #[case::empty_array("text[] DEFAULT ARRAY[]::text[]")]
+    #[case::jsonb_build_object("jsonb DEFAULT jsonb_build_object('version', 1)")]
+    #[case::arithmetic("int DEFAULT (1 + 2)")]
+    #[case::negative_number("int DEFAULT -1")]
+    #[case::concat_operator("text DEFAULT 'a' || 'b'")]
+    #[case::substring("text DEFAULT substring('abc' FROM 1 FOR 2)")]
+    #[case::trim("text DEFAULT trim(BOTH ' ' FROM ' x ')")]
+    #[case::position("int DEFAULT position('b' IN 'abc')")]
+    #[case::overlay("text DEFAULT overlay('abc' PLACING 'x' FROM 2)")]
+    #[case::lpad_of_a_cast("text DEFAULT lpad(1::text, 5, '0')")]
+    #[case::case_on_a_stable_call(
+        "text DEFAULT CASE WHEN EXTRACT(dow FROM now()) = 0 THEN 'sun' ELSE 'other' END"
+    )]
+    #[case::null_default("text DEFAULT NULL")]
+    fn test_add_column_with_a_default_that_calls_no_volatile_or_unknown_function_no_finding(
+        #[case] type_and_default: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::operator("int DEFAULT (my_func() + 1)", "my_func")]
+    #[case::cast("text DEFAULT uuid_generate_v4()::text", "uuid_generate_v4")]
+    #[case::argument_of_a_stable_call(
+        "text DEFAULT to_char(my_schema.my_clock(), 'YYYY')",
+        "my_clock"
+    )]
+    fn test_add_column_with_an_unknown_function_inside_the_default_is_info(
+        #[case] type_and_default: &str,
+        #[case] function: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Column 'c' on 'orders' calls function '{function}()' in its default. \
+                 If this function is volatile"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::plain("bigint DEFAULT nextval('orders_position_seq')")]
+    #[case::regclass_argument("bigint DEFAULT nextval('orders_position_seq'::regclass)")]
+    #[case::sequence_looked_up_by_a_call(
+        "bigint DEFAULT nextval(pg_get_serial_sequence('orders', 'id'))"
+    )]
+    fn test_add_column_whose_whole_default_is_nextval_gets_the_sequence_message(
+        #[case] type_and_default: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ADD COLUMN c {type_and_default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("Adding column 'c' to 'orders' with a sequence default"),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn test_add_column_with_a_subquery_default_that_postgres_rejects_no_finding() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "ALTER TABLE orders ADD COLUMN c double precision DEFAULT (SELECT random());",
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn test_add_column_with_a_nested_volatile_default_on_table_created_in_same_change_no_finding() {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            "CREATE TABLE events (id bigint); \
+             ALTER TABLE events ADD COLUMN token text DEFAULT md5(random()::text);",
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::volatile_call_in_a_cast(
+        "(gen_random_uuid())::text",
+        "SET DEFAULT on column 'total' of 'orders' calls 'gen_random_uuid()' (known volatile). \
+         Note: SET DEFAULT only affects future INSERTs"
+    )]
+    #[case::sequence_value_in_an_expression(
+        "nextval('orders_position_seq') + 1",
+        "SET DEFAULT on column 'total' of 'orders' calls 'nextval()' (known volatile)."
+    )]
+    #[case::unknown_function_in_an_expression(
+        "(my_func() + 1)",
+        "SET DEFAULT on column 'total' of 'orders' calls 'my_func()'. \
+         If this function is volatile, note that SET DEFAULT only affects future INSERTs"
+    )]
+    #[case::two_volatile_functions(
+        "floor(random() * 10) + nextval('orders_position_seq')",
+        "SET DEFAULT on column 'total' of 'orders' calls 'random()', 'nextval()' \
+         (known volatile). Note: SET DEFAULT only affects future INSERTs"
+    )]
+    #[case::two_volatile_functions_in_reversed_text_order(
+        "nextval('orders_position_seq') + floor(random() * 10)",
+        "SET DEFAULT on column 'total' of 'orders' calls 'nextval()', 'random()' \
+         (known volatile). Note: SET DEFAULT only affects future INSERTs"
+    )]
+    #[case::volatile_function_before_an_unknown_one(
+        "floor(random() * 10) + my_a()",
+        "SET DEFAULT on column 'total' of 'orders' calls 'random()' (known volatile)."
+    )]
+    #[case::two_unknown_functions(
+        "my_a() + my_b()",
+        "SET DEFAULT on column 'total' of 'orders' calls 'my_a()', 'my_b()'. \
+         If any of these functions is volatile, note that SET DEFAULT only affects future INSERTs"
+    )]
+    #[case::two_unknown_functions_in_reversed_text_order(
+        "my_b() + my_a()",
+        "SET DEFAULT on column 'total' of 'orders' calls 'my_b()', 'my_a()'. \
+         If any of these functions is volatile"
+    )]
+    #[case::whole_default_is_an_unknown_function_with_another_in_its_arguments(
+        "my_a(my_b())",
+        "SET DEFAULT on column 'total' of 'orders' calls 'my_a()', 'my_b()'. \
+         If any of these functions is volatile"
+    )]
+    #[case::volatile_call_inside_a_json_form(
+        "JSON_VALUE(to_jsonb(random()), '$' RETURNING int)",
+        "SET DEFAULT on column 'total' of 'orders' calls 'random()' (known volatile)."
+    )]
+    #[case::whole_default_is_a_volatile_call(
+        "random()",
+        "SET DEFAULT 'random()' on column 'total' of 'orders' (known volatile)."
+    )]
+    #[case::whole_default_is_an_unknown_function(
+        "my_func()",
+        "SET DEFAULT 'my_func()' on column 'total' of 'orders' uses a function default."
+    )]
+    #[case::whole_default_is_nextval(
+        "nextval('orders_position_seq')",
+        "SET DEFAULT 'nextval()' on column 'total' of 'orders' sets a sequence default."
+    )]
+    fn test_set_default_that_calls_a_volatile_or_unknown_function_is_info(
+        #[case] default: &str,
+        #[case] message_start: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ALTER COLUMN total SET DEFAULT {default};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert!(
+            findings[0].message.starts_with(message_start),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::stable_call_in_an_expression("(now() + interval '1 day')")]
+    #[case::keyword("CURRENT_TIMESTAMP")]
+    #[case::cast_literal("'0'::int")]
+    fn test_set_default_that_calls_no_volatile_or_unknown_function_no_finding(
+        #[case] default: &str,
+    ) {
+        let findings = findings_for_change(
+            RuleId::Pgm006,
+            ORDERS_IN_THE_HISTORY,
+            &format!("ALTER TABLE orders ALTER COLUMN total SET DEFAULT {default};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
     }
 }
