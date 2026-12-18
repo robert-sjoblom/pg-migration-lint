@@ -411,7 +411,7 @@ impl<'a> LintContext<'a> {
             .iter()
             .flat_map(|unit| &unit.statements)
             .try_fold(table.clone(), |name, stmt| {
-                same_table_after_a_statement_replay_applied(&stmt.node, name)
+                same_table_after_unless_a_skipped_statement_names_it(&stmt.node, name)
             })
             .and_then(|name| self.catalog_at_end_of_file()?.get_table(&name))
             .is_some_and(|table| table.has_primary_key)
@@ -434,7 +434,7 @@ impl<'a> LintContext<'a> {
 // looks the constraint up and drops it. Replay skips a `DO` block and a
 // statement that fails to parse, so one that names the table may have dropped
 // its key or the table itself.
-fn same_table_after_a_statement_replay_applied(
+fn same_table_after_unless_a_skipped_statement_names_it(
     statement: &IrNode,
     table: RelationName,
 ) -> Option<RelationName> {
