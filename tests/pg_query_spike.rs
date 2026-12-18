@@ -3023,3 +3023,207 @@ fn spike_create_table_with_options_are_def_elems_with_a_namespace() {
         ]
     );
 }
+
+fn select_value(expression: &str) -> pg_query::NodeEnum {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::SelectStmt(select) = first_statement(&format!("SELECT {expression};")) else {
+        panic!("not a SelectStmt: {expression}");
+    };
+    let Some(NodeEnum::ResTarget(target)) = select.target_list[0].node.as_ref() else {
+        panic!("not a ResTarget: {expression}");
+    };
+    target
+        .val
+        .as_ref()
+        .and_then(|value| value.node.clone())
+        .expect("a value")
+}
+
+fn node_kind(node: &pg_query::protobuf::Node) -> String {
+    let debug = format!("{:?}", node.node.as_ref().expect("a node"));
+    debug.split('(').next().expect("a variant name").to_string()
+}
+
+fn node_kinds(nodes: &[pg_query::protobuf::Node]) -> Vec<String> {
+    nodes.iter().map(node_kind).collect()
+}
+
+#[test]
+fn spike_xml_forms_are_xml_expr_with_named_args_as_res_targets_and_plain_args() {
+    use pg_query::NodeEnum;
+    use pg_query::protobuf::XmlExprOp;
+
+    let xml_expr = |expression: &str| match select_value(expression) {
+        NodeEnum::XmlExpr(xml) => *xml,
+        other => panic!("{expression} is not an XmlExpr: {other:?}"),
+    };
+
+    let element = xml_expr("XMLELEMENT(name a, XMLATTRIBUTES(x AS b, y), z)");
+    assert_eq!(element.op(), XmlExprOp::IsXmlelement);
+    assert_eq!(node_kinds(&element.named_args), ["ResTarget", "ResTarget"]);
+    assert_eq!(node_kinds(&element.args), ["ColumnRef"]);
+    let Some(NodeEnum::ResTarget(attribute)) = element.named_args[0].node.as_ref() else {
+        panic!("not a ResTarget");
+    };
+    assert_eq!(node_kind(attribute.val.as_ref().unwrap()), "ColumnRef");
+
+    let forest = xml_expr("XMLFOREST(x AS a, y)");
+    assert_eq!(forest.op(), XmlExprOp::IsXmlforest);
+    assert_eq!(node_kinds(&forest.named_args), ["ResTarget", "ResTarget"]);
+    assert!(forest.args.is_empty());
+
+    for (expression, op, args) in [
+        (
+            "XMLCONCAT(x, y)",
+            XmlExprOp::IsXmlconcat,
+            vec!["ColumnRef", "ColumnRef"],
+        ),
+        ("XMLPI(name a, x)", XmlExprOp::IsXmlpi, vec!["ColumnRef"]),
+        (
+            "XMLROOT(x, VERSION y, STANDALONE YES)",
+            XmlExprOp::IsXmlroot,
+            vec!["ColumnRef", "ColumnRef", "AConst"],
+        ),
+        (
+            "XMLPARSE(DOCUMENT x)",
+            XmlExprOp::IsXmlparse,
+            vec!["ColumnRef", "AConst"],
+        ),
+        ("(x IS DOCUMENT)", XmlExprOp::IsDocument, vec!["ColumnRef"]),
+    ] {
+        let xml = xml_expr(expression);
+        assert_eq!(xml.op(), op, "{expression}");
+        assert_eq!(node_kinds(&xml.args), args, "{expression}");
+        assert!(xml.named_args.is_empty(), "{expression}");
+    }
+}
+
+#[test]
+fn spike_xmlserialize_is_its_own_node_and_xmlexists_is_a_func_call() {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::XmlSerialize(serialize) = select_value("XMLSERIALIZE(CONTENT x AS text)") else {
+        panic!("not an XmlSerialize");
+    };
+    assert_eq!(node_kind(serialize.expr.as_ref().unwrap()), "ColumnRef");
+
+    let NodeEnum::FuncCall(exists) = select_value("XMLEXISTS('//a' PASSING BY REF x)") else {
+        panic!("not a FuncCall");
+    };
+    assert_eq!(name_parts(&exists.funcname), ["pg_catalog", "xmlexists"]);
+    assert_eq!(node_kinds(&exists.args), ["AConst", "ColumnRef"]);
+}
+
+#[test]
+fn spike_sql_json_constructors_hold_their_values_in_json_value_expr_raw_expr() {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::JsonObjectConstructor(object) = select_value("JSON_OBJECT(k: x, 'b' VALUE y)")
+    else {
+        panic!("not a JsonObjectConstructor");
+    };
+    assert_eq!(node_kinds(&object.exprs), ["JsonKeyValue", "JsonKeyValue"]);
+    let Some(NodeEnum::JsonKeyValue(pair)) = object.exprs[0].node.as_ref() else {
+        panic!("not a JsonKeyValue");
+    };
+    assert_eq!(node_kind(pair.key.as_ref().unwrap()), "ColumnRef");
+    let value = pair.value.as_ref().unwrap();
+    assert_eq!(node_kind(value.raw_expr.as_ref().unwrap()), "ColumnRef");
+    assert!(value.formatted_expr.is_none());
+
+    let NodeEnum::JsonArrayConstructor(array) = select_value("JSON_ARRAY(x, 1)") else {
+        panic!("not a JsonArrayConstructor");
+    };
+    assert_eq!(node_kinds(&array.exprs), ["JsonValueExpr", "JsonValueExpr"]);
+
+    let NodeEnum::JsonArrayQueryConstructor(array_of_query) =
+        select_value("JSON_ARRAY(SELECT x FROM t)")
+    else {
+        panic!("not a JsonArrayQueryConstructor");
+    };
+    assert_eq!(
+        node_kind(array_of_query.query.as_ref().unwrap()),
+        "SelectStmt"
+    );
+
+    let NodeEnum::JsonParseExpr(parse) = select_value("JSON(x)") else {
+        panic!("not a JsonParseExpr");
+    };
+    let parsed = parse.expr.as_ref().unwrap();
+    assert_eq!(node_kind(parsed.raw_expr.as_ref().unwrap()), "ColumnRef");
+
+    let NodeEnum::JsonScalarExpr(scalar) = select_value("JSON_SCALAR(x)") else {
+        panic!("not a JsonScalarExpr");
+    };
+    assert_eq!(node_kind(scalar.expr.as_ref().unwrap()), "ColumnRef");
+
+    let NodeEnum::JsonSerializeExpr(serialize) = select_value("JSON_SERIALIZE(x)") else {
+        panic!("not a JsonSerializeExpr");
+    };
+    let serialized = serialize.expr.as_ref().unwrap();
+    assert_eq!(
+        node_kind(serialized.raw_expr.as_ref().unwrap()),
+        "ColumnRef"
+    );
+
+    let NodeEnum::JsonObjectAgg(object_agg) = select_value("JSON_OBJECTAGG(k: v)") else {
+        panic!("not a JsonObjectAgg");
+    };
+    let aggregated_pair = object_agg.arg.as_ref().unwrap();
+    assert_eq!(
+        node_kind(aggregated_pair.key.as_ref().unwrap()),
+        "ColumnRef"
+    );
+
+    let NodeEnum::JsonArrayAgg(array_agg) = select_value("JSON_ARRAYAGG(v)") else {
+        panic!("not a JsonArrayAgg");
+    };
+    let aggregated = array_agg.arg.as_ref().unwrap();
+    assert_eq!(
+        node_kind(aggregated.raw_expr.as_ref().unwrap()),
+        "ColumnRef"
+    );
+}
+
+#[test]
+fn spike_sql_json_query_functions_are_json_func_expr_with_passing_and_behavior_expressions() {
+    use pg_query::NodeEnum;
+    use pg_query::protobuf::JsonExprOp;
+
+    let NodeEnum::JsonFuncExpr(value) = select_value(
+        "JSON_VALUE(x, p PASSING y AS v RETURNING int DEFAULT z ON EMPTY DEFAULT w ON ERROR)",
+    ) else {
+        panic!("not a JsonFuncExpr");
+    };
+    assert_eq!(value.op(), JsonExprOp::JsonValueOp);
+    let context_item = value.context_item.as_ref().unwrap();
+    assert_eq!(
+        node_kind(context_item.raw_expr.as_ref().unwrap()),
+        "ColumnRef"
+    );
+    assert_eq!(node_kind(value.pathspec.as_ref().unwrap()), "ColumnRef");
+    assert_eq!(node_kinds(&value.passing), ["JsonArgument"]);
+    let Some(NodeEnum::JsonArgument(passed)) = value.passing[0].node.as_ref() else {
+        panic!("not a JsonArgument");
+    };
+    let passed_value = passed.val.as_ref().unwrap();
+    assert_eq!(
+        node_kind(passed_value.raw_expr.as_ref().unwrap()),
+        "ColumnRef"
+    );
+    let on_empty = value.on_empty.as_ref().unwrap();
+    assert_eq!(node_kind(on_empty.expr.as_ref().unwrap()), "ColumnRef");
+    let on_error = value.on_error.as_ref().unwrap();
+    assert_eq!(node_kind(on_error.expr.as_ref().unwrap()), "ColumnRef");
+
+    for (expression, op) in [
+        ("JSON_QUERY(x, '$.a')", JsonExprOp::JsonQueryOp),
+        ("JSON_EXISTS(x, '$.a')", JsonExprOp::JsonExistsOp),
+    ] {
+        let NodeEnum::JsonFuncExpr(function) = select_value(expression) else {
+            panic!("{expression} is not a JsonFuncExpr");
+        };
+        assert_eq!(function.op(), op, "{expression}");
+    }
+}

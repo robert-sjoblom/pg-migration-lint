@@ -4,6 +4,7 @@
 -- @claim: A column-level CHECK that references another column, or no column, also gets {table}_check
 -- @claim: A column referenced twice in one expression counts once
 -- @claim: ALTER TABLE ADD CHECK and ADD COLUMN ... CHECK follow the same rule
+-- @claim: A column referenced inside an XML form (XMLELEMENT content or attribute, XMLSERIALIZE, IS DOCUMENT) counts like any other referenced column
 -- @min_version: 14
 
 CREATE SCHEMA app;
@@ -72,3 +73,19 @@ ALTER TABLE ck_add_column ADD COLUMN b int CHECK (b > 0);
 ALTER TABLE ck_add_column ADD COLUMN c int CHECK (c > a);
 SELECT assert_eq(constraint_names('app.ck_add_column', 'c'), 'ck_add_column_b_check,ck_add_column_check',
     'ADD COLUMN ... CHECK: own column only gives {table}_{col}_check, referencing another gives {table}_check');
+
+CREATE TABLE ck_xml_element (x text, CHECK (XMLELEMENT(name e, x) IS NOT NULL));
+SELECT assert_eq(constraint_names('app.ck_xml_element', 'c'), 'ck_xml_element_x_check',
+    'CHECK referencing one column inside XMLELEMENT is {table}_{col}_check');
+
+CREATE TABLE ck_xml_attribute (a text, b text, CHECK (XMLELEMENT(name e, XMLATTRIBUTES(a AS k), b) IS NOT NULL));
+SELECT assert_eq(constraint_names('app.ck_xml_attribute', 'c'), 'ck_xml_attribute_check',
+    'CHECK referencing one column in XMLATTRIBUTES and another in the content is {table}_check');
+
+CREATE TABLE ck_xml_serialize (x xml, CHECK (XMLSERIALIZE(CONTENT x AS text) <> ''));
+SELECT assert_eq(constraint_names('app.ck_xml_serialize', 'c'), 'ck_xml_serialize_x_check',
+    'CHECK referencing one column inside XMLSERIALIZE is {table}_{col}_check');
+
+CREATE TABLE ck_is_document (x xml, CHECK (x IS DOCUMENT));
+SELECT assert_eq(constraint_names('app.ck_is_document', 'c'), 'ck_is_document_x_check',
+    'CHECK (x IS DOCUMENT) references x: {table}_{col}_check');

@@ -6,6 +6,7 @@
 -- @claim: A qualified reference ((t.a)) is indexed as the plain column a, with no expression
 -- @claim: An index on a whole-row reference ((t)) survives DROP COLUMN
 -- @claim: DROP COLUMN drops a partial index whose WHERE clause references the column
+-- @claim: DROP COLUMN drops an expression index that references the column inside an XML form (XMLELEMENT content, XMLFOREST, XMLSERIALIZE, IS DOCUMENT)
 -- @min_version: 14
 
 CREATE SCHEMA app;
@@ -151,3 +152,38 @@ CREATE INDEX ex_partial_idx ON ex_partial (a) WHERE b > 0;
 ALTER TABLE ex_partial DROP COLUMN b;
 SELECT assert_eq(index_names('app.ex_partial'), '<none>',
     '(a) WHERE b > 0: dropping b drops the partial index');
+
+CREATE TABLE ex_xml_element (email text, a int);
+CREATE INDEX ex_xml_element_idx ON ex_xml_element ((XMLELEMENT(name e, email)::text));
+SELECT assert_eq(index_names('app.ex_xml_element'), 'app.ex_xml_element_idx',
+    'XMLELEMENT(name e, email)::text: the index is created');
+ALTER TABLE ex_xml_element DROP COLUMN a;
+SELECT assert_eq(index_names('app.ex_xml_element'), 'app.ex_xml_element_idx',
+    'XMLELEMENT(name e, email)::text: dropping a keeps the index');
+ALTER TABLE ex_xml_element DROP COLUMN email;
+SELECT assert_eq(index_names('app.ex_xml_element'), '<none>',
+    'XMLELEMENT(name e, email)::text: dropping email drops the index');
+
+CREATE TABLE ex_xml_forest (a int, b int);
+CREATE INDEX ex_xml_forest_idx ON ex_xml_forest ((XMLFOREST(a AS first, b)::text));
+SELECT assert_eq(index_names('app.ex_xml_forest'), 'app.ex_xml_forest_idx',
+    'XMLFOREST(a AS first, b)::text: the index is created');
+ALTER TABLE ex_xml_forest DROP COLUMN b;
+SELECT assert_eq(index_names('app.ex_xml_forest'), '<none>',
+    'XMLFOREST(a AS first, b)::text: dropping b drops the index');
+
+CREATE TABLE ex_xml_serialize (x xml, a int);
+CREATE INDEX ex_xml_serialize_idx ON ex_xml_serialize (XMLSERIALIZE(CONTENT x AS text));
+SELECT assert_eq(index_names('app.ex_xml_serialize'), 'app.ex_xml_serialize_idx',
+    'XMLSERIALIZE(CONTENT x AS text): the index is created');
+ALTER TABLE ex_xml_serialize DROP COLUMN x;
+SELECT assert_eq(index_names('app.ex_xml_serialize'), '<none>',
+    'XMLSERIALIZE(CONTENT x AS text): dropping x drops the index');
+
+CREATE TABLE ex_is_document (x xml, a int);
+CREATE INDEX ex_is_document_idx ON ex_is_document ((x IS DOCUMENT));
+SELECT assert_eq(index_names('app.ex_is_document'), 'app.ex_is_document_idx',
+    'x IS DOCUMENT: the index is created');
+ALTER TABLE ex_is_document DROP COLUMN x;
+SELECT assert_eq(index_names('app.ex_is_document'), '<none>',
+    'x IS DOCUMENT: dropping x drops the index');

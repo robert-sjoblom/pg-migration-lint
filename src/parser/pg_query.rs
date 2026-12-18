@@ -974,9 +974,8 @@ fn bare_function_name(call: &pg_query::protobuf::FuncCall) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// A call inside a form [`sub_expressions`] does not descend into is not
-/// found: a subquery, which PostgreSQL rejects in a column default, and the
-/// XML and SQL/JSON special forms.
+/// A call inside a subquery is not found: [`sub_expressions`] does not
+/// descend into one, and PostgreSQL rejects a subquery in a column default.
 fn called_function_names(node: &pg_query::protobuf::Node) -> Vec<String> {
     let mut names = Vec::new();
     collect_called_function_names(node, &mut names);
@@ -2060,8 +2059,10 @@ fn extract_string_list(nodes: &[pg_query::protobuf::Node]) -> Vec<String> {
 /// It descends into operators, boolean logic, function arguments (named ones
 /// too), casts, COLLATE, NULL, boolean and `IS JSON` tests, CASE, COALESCE,
 /// GREATEST and LEAST, ROW and ARRAY constructors, IN lists, BETWEEN bounds,
-/// subscripts and field selections. PostgreSQL drops an index whose expression
-/// references a dropped column through any of these
+/// subscripts, field selections, and the XML and SQL/JSON special forms
+/// (`XMLELEMENT`, `XMLSERIALIZE`, `IS DOCUMENT`, `JSON_OBJECT`, `JSON_VALUE`,
+/// ...). PostgreSQL drops an index whose expression references a dropped
+/// column through any of these
 /// (`verify/tests/other/drop_column_expression_index.sql`).
 ///
 /// Limits:
@@ -2073,13 +2074,10 @@ fn extract_string_list(nodes: &[pg_query::protobuf::Node]) -> Vec<String> {
 ///   the whole-row reference `t` in an index on `t`, gives a column of that
 ///   name. PostgreSQL keeps such an index on DROP COLUMN, as replay does while
 ///   the table has no column of that name. `t.*` gives nothing.
-/// - Subqueries, aggregate `FILTER` and `ORDER BY`, and window clauses are not
-///   searched; PostgreSQL rejects them in index expressions, partition keys
-///   and CHECK constraints.
-/// - XML and SQL/JSON special forms (`XMLELEMENT`, `XMLSERIALIZE`,
-///   `IS DOCUMENT`, `JSON_VALUE`, `JSON_OBJECT`, ...) are not searched, so a
-///   column referenced only inside one is missed. A partition key element
-///   left with no column keeps its deparsed text instead.
+/// - Subqueries (`JSON_ARRAY(SELECT ...)` too), aggregate `FILTER` and
+///   `ORDER BY`, and window clauses are not searched; PostgreSQL rejects them
+///   in index expressions, partition keys and CHECK constraints. A partition
+///   key element left with no column keeps its deparsed text instead.
 fn distinct_column_refs_in_order(node: &pg_query::protobuf::Node) -> Vec<String> {
     let mut refs = Vec::new();
     collect_distinct_column_refs(node, &mut refs);
@@ -2146,8 +2144,62 @@ fn sub_expressions(node: &NodeEnum) -> Vec<&pg_query::protobuf::Node> {
             .into_iter()
             .flatten()
             .collect(),
+        NodeEnum::XmlExpr(xml) => xml.named_args.iter().chain(&xml.args).collect(),
+        // XMLATTRIBUTES and XMLFOREST hold each item as a ResTarget.
+        NodeEnum::ResTarget(target) => target.val.as_deref().into_iter().collect(),
+        NodeEnum::XmlSerialize(serialize) => serialize.expr.as_deref().into_iter().collect(),
+        NodeEnum::JsonObjectConstructor(object) => object.exprs.iter().collect(),
+        NodeEnum::JsonArrayConstructor(array) => array.exprs.iter().collect(),
+        NodeEnum::JsonKeyValue(pair) => json_key_value_expressions(pair).collect(),
+        NodeEnum::JsonValueExpr(value) => json_value_expressions(Some(value)).collect(),
+        NodeEnum::JsonParseExpr(parse) => json_value_expressions(parse.expr.as_deref()).collect(),
+        NodeEnum::JsonScalarExpr(scalar) => scalar.expr.as_deref().into_iter().collect(),
+        NodeEnum::JsonSerializeExpr(serialize) => {
+            json_value_expressions(serialize.expr.as_deref()).collect()
+        }
+        NodeEnum::JsonFuncExpr(function) => {
+            json_value_expressions(function.context_item.as_deref())
+                .chain(function.pathspec.as_deref())
+                .chain(&function.passing)
+                .chain(
+                    [function.on_empty.as_deref(), function.on_error.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|behavior| behavior.expr.as_deref()),
+                )
+                .collect()
+        }
+        NodeEnum::JsonArgument(passed) => json_value_expressions(passed.val.as_deref()).collect(),
+        NodeEnum::JsonObjectAgg(aggregate) => aggregate
+            .arg
+            .as_deref()
+            .into_iter()
+            .flat_map(json_key_value_expressions)
+            .collect(),
+        NodeEnum::JsonArrayAgg(aggregate) => {
+            json_value_expressions(aggregate.arg.as_deref()).collect()
+        }
         _ => Vec::new(),
     }
+}
+
+fn json_key_value_expressions(
+    pair: &pg_query::protobuf::JsonKeyValue,
+) -> impl Iterator<Item = &pg_query::protobuf::Node> {
+    pair.key
+        .as_deref()
+        .into_iter()
+        .chain(json_value_expressions(pair.value.as_deref()))
+}
+
+fn json_value_expressions(
+    value: Option<&pg_query::protobuf::JsonValueExpr>,
+) -> impl Iterator<Item = &pg_query::protobuf::Node> {
+    value.into_iter().flat_map(|value| {
+        [value.raw_expr.as_deref(), value.formatted_expr.as_deref()]
+            .into_iter()
+            .flatten()
+    })
 }
 
 /// Deparse a pg_query node back to SQL text using pg_query's deparser.

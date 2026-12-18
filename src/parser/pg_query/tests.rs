@@ -2690,6 +2690,10 @@ fn test_partition_by_expression_arithmetic() {
 #[case::named_argument("((make_interval(days => a)))", &["a"])]
 #[case::row_constructor("((ROW(a, b)))", &["a", "b"])]
 #[case::is_json("((t IS JSON))", &["t"])]
+#[case::json_value("((JSON_VALUE(doc, '$.region')))", &["doc"])]
+#[case::is_document("((x IS DOCUMENT))", &["x"])]
+#[case::xmlforest("((XMLFOREST(a AS first, b)::text))", &["a", "b"])]
+#[case::json_object("((JSON_OBJECT('k': t)::text))", &["t"])]
 #[case::plain_column_then_expression("(flag, (b + a))", &["flag", "b", "a"])]
 fn test_partition_by_expression_records_its_distinct_columns_in_first_appearance_order(
     #[case] key: &str,
@@ -2710,21 +2714,16 @@ fn test_partition_by_expression_records_its_distinct_columns_in_first_appearance
     }
 }
 
-#[rstest]
-#[case::json_value("((JSON_VALUE(doc, '$.region')))", "JSON_VALUE(doc , '$.region')")]
-#[case::is_document("((x IS DOCUMENT))", "x IS DOCUMENT")]
-fn test_partition_by_expression_with_no_searched_column_keeps_its_text(
-    #[case] key: &str,
-    #[case] expected: &str,
-) {
-    let sql = format!("CREATE TABLE data (doc jsonb, x xml) PARTITION BY LIST {key};");
-    match &parse_sql(&sql)[0].node {
+#[test]
+fn test_partition_by_expression_with_no_searched_column_keeps_its_text() {
+    let sql = "CREATE TABLE data (doc jsonb) PARTITION BY LIST ((JSON_ARRAY(SELECT doc)::text));";
+    match &parse_sql(sql)[0].node {
         IrNode::CreateTable(ct) => {
             let pb = ct
                 .partition_by
                 .as_ref()
                 .expect("partition_by should be set");
-            assert_eq!(pb.columns, [expected]);
+            assert_eq!(pb.columns, ["JSON_ARRAY(SELECT doc)::text"]);
         }
         other => panic!("Expected CreateTable, got {:?}", other),
     }
@@ -3224,6 +3223,35 @@ fn every_statement_of_a_multi_statement_source_yields_at_least_one_node(#[case] 
 #[case::at_time_zone("(now() AT TIME ZONE 'UTC')", &["timezone", "now"])]
 #[case::extract("EXTRACT(epoch FROM now())", &["extract", "now"])]
 #[case::subquery_is_not_searched("(SELECT random())", &[])]
+#[case::xmlelement_attributes_and_content(
+    "XMLELEMENT(name a, XMLATTRIBUTES(md5('k') AS k), random())",
+    &["md5", "random"]
+)]
+#[case::xmlforest("XMLFOREST(random() AS a)", &["random"])]
+#[case::xmlconcat("XMLCONCAT(random()::text::xml, '<a/>')", &["random"])]
+#[case::xmlpi("XMLPI(name a, random()::text)", &["random"])]
+#[case::xmlroot("XMLROOT('<a/>'::xml, VERSION random()::text)", &["random"])]
+#[case::xmlparse("XMLPARSE(DOCUMENT random()::text)", &["random"])]
+#[case::xmlserialize("XMLSERIALIZE(CONTENT random()::text::xml AS text)", &["random"])]
+#[case::is_document("(random()::text::xml IS DOCUMENT)", &["random"])]
+#[case::xmlexists("XMLEXISTS('//a' PASSING BY REF (random()::text::xml))", &["xmlexists", "random"])]
+#[case::json_object_value("JSON_OBJECT('a': random())", &["random"])]
+#[case::json_object_key_and_value("JSON_OBJECT(md5('k') VALUE random())", &["md5", "random"])]
+#[case::json_array("JSON_ARRAY(random(), 1)", &["random"])]
+#[case::json_parse("JSON(random()::text)", &["random"])]
+#[case::json_scalar("JSON_SCALAR(random())", &["random"])]
+#[case::json_serialize("JSON_SERIALIZE(to_json(random()))", &["to_json", "random"])]
+#[case::json_value("JSON_VALUE(to_jsonb(random()), '$')", &["to_jsonb", "random"])]
+#[case::json_query("JSON_QUERY(to_jsonb(random()), '$')", &["to_jsonb", "random"])]
+#[case::json_exists("JSON_EXISTS(to_jsonb(random()), '$')", &["to_jsonb", "random"])]
+#[case::json_value_path_passing_and_behaviors(
+    "JSON_VALUE('{}'::jsonb, concat('$', '.a')::jsonpath PASSING random() AS v \
+     DEFAULT floor(1.5) ON EMPTY DEFAULT clock_timestamp() ON ERROR)",
+    &["concat", "random", "floor", "clock_timestamp"]
+)]
+#[case::json_objectagg("JSON_OBJECTAGG(md5('k'): random())", &["md5", "random"])]
+#[case::json_arrayagg("JSON_ARRAYAGG(random())", &["random"])]
+#[case::json_array_of_a_subquery_is_not_searched("JSON_ARRAY(SELECT random())", &[])]
 fn default_expression_lists_every_function_it_calls_outermost_first(
     #[case] default: &str,
     #[case] called_functions: &[&str],
