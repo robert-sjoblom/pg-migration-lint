@@ -385,15 +385,14 @@ impl<'a> LintContext<'a> {
     /// True when the table `catalog_after` holds as `table` has a primary key
     /// once the unit's migration file is done
     /// ([`catalog_at_end_of_file`](Self::catalog_at_end_of_file)): with
-    /// Liquibase a changeset creates the table, or drops a key column, and a
-    /// later one of the same changelog file adds the key (#970, #954).
+    /// Liquibase a changeset creates the table and a later one of the same
+    /// changelog file adds the key (#970).
     ///
     /// The table is followed through the rest of the file
     /// (`same_table_after`), so the key of another table that has taken its
     /// name by then does not count, and neither does one the table has lost
-    /// again or had when it was dropped. For the last unit of a file the end
-    /// of the file is `catalog_after`. False for a name `catalog_after` holds
-    /// no table under.
+    /// again or had when it was dropped. False for the last unit of a file,
+    /// and for a name `catalog_after` holds no table under.
     ///
     /// False as well when the catalog at the end of the file is no evidence
     /// of the table's key: a later unit rolls something back, which replay
@@ -414,11 +413,7 @@ impl<'a> LintContext<'a> {
             .try_fold(table.clone(), |name, stmt| {
                 same_table_after_unless_a_skipped_statement_names_it(&stmt.node, name)
             })
-            .and_then(|name| {
-                self.catalog_at_end_of_file()
-                    .unwrap_or(self.catalog_after)
-                    .get_table(&name)
-            })
+            .and_then(|name| self.catalog_at_end_of_file()?.get_table(&name))
             .is_some_and(|table| table.has_primary_key)
     }
 

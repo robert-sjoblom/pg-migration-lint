@@ -62,7 +62,11 @@ fn has_primary_key_after(
         IrNode::DropSchema(drop_schema) => drop_schema.schema_name == table.schema,
         _ => false,
     });
-    !dropped_or_renamed && ctx.has_primary_key_at_end_of_file(table)
+    let keyed_by_this_migration = ctx
+        .catalog_after
+        .get_table(table)
+        .is_some_and(|after| after.has_primary_key);
+    !dropped_or_renamed && (keyed_by_this_migration || ctx.has_primary_key_at_end_of_file(table))
 }
 
 #[cfg(test)]
@@ -718,10 +722,6 @@ mod tests {
         "ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);",
         "ALTER TABLE item DROP CONSTRAINT pk_item;",
     ])]
-    #[case::the_changeset_adds_a_key_and_a_later_one_drops_it_again(&[
-        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);",
-        "ALTER TABLE item DROP CONSTRAINT pk_item;",
-    ])]
     #[case::a_later_changeset_creates_the_table_again_with_a_key(&[
         DROP_ITEM_ID,
         "CREATE TABLE item (uid uuid PRIMARY KEY);",
@@ -740,10 +740,6 @@ mod tests {
         "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
         "DO $$ BEGIN EXECUTE 'ALTER TABLE item DROP CONSTRAINT item_pkey'; END $$;",
     ])]
-    #[case::the_changeset_adds_a_key_and_a_later_do_block_names_the_table(&[
-        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
-        "DO $$ BEGIN EXECUTE 'ALTER TABLE item DROP CONSTRAINT item_pkey'; END $$;",
-    ])]
     #[case::a_later_changeset_adds_a_key_and_a_statement_that_fails_to_parse_names_the_table(&[
         DROP_ITEM_ID,
         "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
@@ -754,6 +750,60 @@ mod tests {
             "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_new (id int PRIMARY KEY);",
             changesets,
         );
+
+        assert_eq!(message, [no_row_identity("id", "item")]);
+    }
+
+    const DROP_ITEM_ID_AND_ADD_A_KEY: &str = "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);";
+
+    #[rstest]
+    #[case::a_later_changeset_rolls_something_unrelated_back(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "BEGIN; UPDATE item_new SET id = 1; ROLLBACK;",
+    ])]
+    #[case::a_later_do_block_names_the_table(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "DO $$ BEGIN UPDATE item SET name = upper(name); END $$;",
+    ])]
+    #[case::a_later_statement_that_fails_to_parse_names_the_table(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "ALTER TABLE item ADD COLUMN ${column_name} text;",
+    ])]
+    #[case::a_later_changeset_drops_the_key_by_name(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "ALTER TABLE item DROP CONSTRAINT pk_item;",
+    ])]
+    #[case::a_later_do_block_drops_the_key_without_naming_it(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "DO $$ DECLARE key_name text; BEGIN SELECT conname INTO key_name FROM pg_constraint WHERE conrelid = 'item'::regclass AND contype = 'p'; EXECUTE 'ALTER TABLE item DROP CONSTRAINT ' || key_name; END $$;",
+    ])]
+    #[case::a_later_changeset_drops_the_table(&[
+        DROP_ITEM_ID_AND_ADD_A_KEY,
+        "DROP TABLE item;",
+    ])]
+    fn primary_key_added_by_the_changeset_that_drops_the_column_gets_the_new_key_message_whatever_later_changesets_do(
+        #[case] changesets: &[&str],
+    ) {
+        let message = message_of_the_first_changeset(
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_new (id int PRIMARY KEY);",
+            changesets,
+        );
+
+        assert_eq!(message, [new_key_later("id", "item")]);
+    }
+
+    #[rstest]
+    #[case::the_next_changeset_keys_the_new_name(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product;",
+        "ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::the_changeset_itself_keys_the_new_name(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    fn table_renamed_by_the_changeset_that_drops_the_column_keeps_the_no_row_identity_message(
+        #[case] changesets: &[&str],
+    ) {
+        let message = message_of_the_first_changeset(ITEM_WITH_PK, changesets);
 
         assert_eq!(message, [no_row_identity("id", "item")]);
     }
