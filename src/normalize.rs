@@ -179,6 +179,7 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of,
+                is_hypertable,
             }) => IrNode::CreateTable(CreateTable {
                 name: self.created_table(name, persistence),
                 columns,
@@ -190,6 +191,7 @@ impl<'a> SessionNames<'a> {
                 if_not_exists,
                 partition_by,
                 partition_of: partition_of.map(|parent| self.table(parent)),
+                is_hypertable,
             }),
             IrNode::AlterTable(AlterTable {
                 name,
@@ -363,6 +365,9 @@ impl<'a> SessionNames<'a> {
             },
             IrNode::CreateOtherRelation { name } => IrNode::CreateOtherRelation {
                 name: name.resolve(self.default_schema),
+            },
+            IrNode::CreateHypertable { tables } => IrNode::CreateHypertable {
+                tables: tables.into_iter().map(|table| self.table(table)).collect(),
             },
             IrNode::TransactionControl(control) => IrNode::TransactionControl(control),
             IrNode::Ignored { raw_sql } => IrNode::Ignored { raw_sql },
@@ -1364,6 +1369,38 @@ mod tests {
                 raw_sql: raw_sql.clone()
             }),
             IrNode::Ignored { raw_sql }
+        );
+    }
+
+    #[test]
+    fn create_hypertable_tables_resolve_like_the_tables_of_other_statements() {
+        let mut session = SessionNames::new("telemetry");
+        session.resolve_node(IrNode::CreateTable(
+            CreateTable::test(QualifiedName::unqualified("scratch"))
+                .with_persistence(TablePersistence::Temporary),
+        ));
+
+        let IrNode::CreateHypertable { tables } = session.resolve_node(IrNode::CreateHypertable {
+            tables: vec![
+                QualifiedName::unqualified("metrics"),
+                QualifiedName::qualified("audit", "metrics"),
+                QualifiedName::unqualified("scratch"),
+            ],
+        }) else {
+            panic!("not a CreateHypertable");
+        };
+
+        let relations: Vec<(&str, &str)> = tables
+            .iter()
+            .map(|table| (table.relation().schema.as_str(), table.name()))
+            .collect();
+        assert_eq!(
+            relations,
+            [
+                ("telemetry", "metrics"),
+                ("audit", "metrics"),
+                (TEMPORARY_SCHEMA, "scratch")
+            ]
         );
     }
 

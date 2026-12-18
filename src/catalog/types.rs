@@ -828,6 +828,10 @@ pub struct TableState {
     pub partition_by: Option<PartitionByInfo>,
     /// The parent table, if this table is a partition child.
     pub parent_table: Option<RelationName>,
+    /// True for a TimescaleDB hypertable: a table created
+    /// `WITH (tsdb.hypertable)`, or one a `create_hypertable` call named
+    /// since it was created.
+    pub is_hypertable: bool,
 }
 
 impl TableState {

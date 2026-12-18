@@ -238,6 +238,7 @@ fn test_matrix_create_table_no_pk_with_fk_no_index() {
         if_not_exists: false,
         partition_by: None,
         partition_of: None,
+        is_hypertable: false,
     }))];
 
     let findings = run_selected_rules(&stmts, &ctx, &["PGM501", "PGM502"]);
@@ -291,6 +292,7 @@ fn test_matrix_create_table_no_pk_but_unique_not_null() {
         if_not_exists: false,
         partition_by: None,
         partition_of: None,
+        is_hypertable: false,
     }))];
 
     let findings = run_selected_rules(&stmts, &ctx, &["PGM502", "PGM503"]);
@@ -504,6 +506,7 @@ fn test_matrix_create_table_with_bad_types() {
         if_not_exists: false,
         partition_by: None,
         partition_of: None,
+        is_hypertable: false,
     }))];
 
     let findings = run_selected_rules(&stmts, &ctx, &["PGM101", "PGM103", "PGM104", "PGM105"]);

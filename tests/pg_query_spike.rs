@@ -2707,3 +2707,174 @@ fn spike_statement_location_is_the_first_token_after_comments_and_its_length_end
         [(8, 8)]
     );
 }
+
+fn target_list_function_calls(sql: &str) -> Vec<pg_query::protobuf::FuncCall> {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::SelectStmt(select) = first_statement(sql) else {
+        panic!("not a SelectStmt: {sql}");
+    };
+    select
+        .target_list
+        .iter()
+        .map(|target| match target.node.as_ref() {
+            Some(NodeEnum::ResTarget(target)) => match target.val.as_ref().unwrap().node.as_ref() {
+                Some(NodeEnum::FuncCall(call)) => (**call).clone(),
+                other => panic!("not a FuncCall: {other:?}"),
+            },
+            other => panic!("not a ResTarget: {other:?}"),
+        })
+        .collect()
+}
+
+fn name_parts(nodes: &[pg_query::protobuf::Node]) -> Vec<&str> {
+    nodes
+        .iter()
+        .map(|node| match node.node.as_ref() {
+            Some(pg_query::NodeEnum::String(part)) => part.sval.as_str(),
+            other => panic!("not a String: {other:?}"),
+        })
+        .collect()
+}
+
+fn string_constant(node: Option<&pg_query::NodeEnum>) -> Option<&str> {
+    use pg_query::protobuf::a_const::Val;
+
+    match node {
+        Some(pg_query::NodeEnum::AConst(constant)) => match constant.val.as_ref() {
+            Some(Val::Sval(text)) => Some(text.sval.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[test]
+fn spike_select_function_call_is_a_func_call_in_the_target_list_with_its_name_folded_unless_quoted()
+{
+    let calls = target_list_function_calls(
+        "SELECT Create_Hypertable('Metrics', 'time'), Public.\"Create_Hypertable\"('b', 'time');",
+    );
+
+    assert_eq!(name_parts(&calls[0].funcname), ["create_hypertable"]);
+    assert_eq!(
+        name_parts(&calls[1].funcname),
+        ["public", "Create_Hypertable"]
+    );
+    assert_eq!(
+        string_constant(calls[0].args[0].node.as_ref()),
+        Some("Metrics"),
+        "the text of a string constant is kept as written"
+    );
+}
+
+#[test]
+fn spike_function_call_arguments_named_cast_and_not_constant() {
+    use pg_query::NodeEnum;
+
+    let calls = target_list_function_calls(
+        "SELECT f(relation => 'audit.\"Metrics\"'::regclass, if_not_exists => TRUE), \
+                f(tbl), f('a' || 'b'), f($1), f(E'm'), f(12345);",
+    );
+
+    let Some(NodeEnum::NamedArgExpr(named)) = calls[0].args[0].node.as_ref() else {
+        panic!("not a NamedArgExpr");
+    };
+    assert_eq!(named.name, "relation");
+    let Some(NodeEnum::TypeCast(cast)) = named.arg.as_ref().unwrap().node.as_ref() else {
+        panic!("not a TypeCast");
+    };
+    assert_eq!(
+        string_constant(cast.arg.as_ref().unwrap().node.as_ref()),
+        Some("audit.\"Metrics\"")
+    );
+
+    assert!(matches!(
+        calls[1].args[0].node,
+        Some(NodeEnum::ColumnRef(_))
+    ));
+    assert!(matches!(calls[2].args[0].node, Some(NodeEnum::AExpr(_))));
+    assert!(matches!(calls[3].args[0].node, Some(NodeEnum::ParamRef(_))));
+    assert_eq!(string_constant(calls[4].args[0].node.as_ref()), Some("m"));
+    assert_eq!(string_constant(calls[5].args[0].node.as_ref()), None);
+}
+
+#[test]
+fn spike_function_in_from_is_a_range_function_holding_a_list_whose_first_item_is_the_func_call() {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::SelectStmt(select) = first_statement(
+        "SELECT * FROM create_hypertable('a', 'time'), ts.create_hypertable('b', 'time');",
+    ) else {
+        panic!("not a SelectStmt");
+    };
+
+    let called: Vec<Vec<&str>> = select
+        .from_clause
+        .iter()
+        .map(|item| {
+            let Some(NodeEnum::RangeFunction(range_function)) = item.node.as_ref() else {
+                panic!("not a RangeFunction");
+            };
+            assert_eq!(range_function.functions.len(), 1);
+            let Some(NodeEnum::List(function_and_columns)) =
+                range_function.functions[0].node.as_ref()
+            else {
+                panic!("not a List");
+            };
+            let Some(NodeEnum::FuncCall(call)) = function_and_columns.items[0].node.as_ref() else {
+                panic!("not a FuncCall");
+            };
+            name_parts(&call.funcname)
+        })
+        .collect();
+
+    assert_eq!(
+        called,
+        [vec!["create_hypertable"], vec!["ts", "create_hypertable"]]
+    );
+}
+
+#[test]
+fn spike_create_table_with_options_are_def_elems_with_a_namespace() {
+    use pg_query::NodeEnum;
+
+    let NodeEnum::CreateStmt(create) = first_statement(
+        "CREATE TABLE m (at timestamptz) WITH (tsdb.hypertable, TimescaleDB.hypertable = false, \
+         tsdb.hypertable = true, tsdb.hypertable = 'on', tsdb.hypertable = 1, fillfactor = 70);",
+    ) else {
+        panic!("not a CreateStmt");
+    };
+
+    let options: Vec<(&str, &str, Option<String>)> = create
+        .options
+        .iter()
+        .map(|option| {
+            let Some(NodeEnum::DefElem(option)) = option.node.as_ref() else {
+                panic!("not a DefElem");
+            };
+            let value = option.arg.as_ref().map(|value| match value.node.as_ref() {
+                Some(NodeEnum::String(text)) => format!("String {}", text.sval),
+                Some(NodeEnum::Integer(number)) => format!("Integer {}", number.ival),
+                other => panic!("neither String nor Integer: {other:?}"),
+            });
+            (option.defnamespace.as_str(), option.defname.as_str(), value)
+        })
+        .collect();
+
+    assert_eq!(
+        options,
+        [
+            ("tsdb", "hypertable", None),
+            (
+                "timescaledb",
+                "hypertable",
+                Some("String false".to_string())
+            ),
+            ("tsdb", "hypertable", Some("String true".to_string())),
+            ("tsdb", "hypertable", Some("String on".to_string())),
+            ("tsdb", "hypertable", Some("Integer 1".to_string())),
+            ("", "fillfactor", Some("Integer 70".to_string())),
+        ]
+    );
+}

@@ -412,6 +412,7 @@ mod tests {
                     if_not_exists: false,
                     partition_by: None,
                     partition_of: None,
+                    is_hypertable: false,
                 }),
                 span: SourceSpan::at(line, line),
             }
@@ -841,6 +842,7 @@ mod tests {
                 if_not_exists: false,
                 partition_by: None,
                 partition_of: None,
+                is_hypertable: false,
             };
 
             let statement = Located {

@@ -3708,6 +3708,7 @@ mod collision_suffixes;
 mod create_index_onto_taken_name;
 mod drop_index_of_constraint;
 mod generated_names;
+mod hypertables;
 mod implicit_index_names;
 mod inline_primary_key;
 mod name_index_upkeep;

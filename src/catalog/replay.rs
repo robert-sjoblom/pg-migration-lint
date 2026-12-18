@@ -237,6 +237,11 @@ fn apply_node_to_tables(catalog: &mut Catalog, node: &IrNode) -> Option<String> 
         IrNode::CreateOtherRelation { name } => {
             catalog.record_relation_without_state(name.relation())
         }
+        IrNode::CreateHypertable { tables } => {
+            for table in tables {
+                catalog.update_table(table.relation(), |table| table.is_hypertable = true);
+            }
+        }
         IrNode::TruncateTable(_)
         | IrNode::Cluster(_)
         | IrNode::VacuumFull(_)
@@ -294,6 +299,7 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
             columns: pb.columns.clone(),
         }),
         parent_table: parent_key.clone(),
+        is_hypertable: ct.is_hypertable,
     };
 
     // For PARTITION OF, inherit columns from the parent table if it exists.
