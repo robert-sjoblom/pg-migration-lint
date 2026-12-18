@@ -111,6 +111,15 @@ mod tests {
         "DROP TABLE users;",
         "CREATE TABLE users (id bigint PRIMARY KEY);",
     ])]
+    #[case::key_added_in_a_transaction_that_is_rolled_back(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "BEGIN; ALTER TABLE users ADD PRIMARY KEY (id); ROLLBACK;",
+    ])]
+    #[case::key_dropped_by_a_do_block_that_names_the_table(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "ALTER TABLE users ADD CONSTRAINT pk_users PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'alter table users drop constraint pk_users'; END $$;",
+    ])]
     fn unique_not_null_table_without_a_primary_key_at_the_end_of_its_file_is_reported(
         #[case] changesets: &[&str],
     ) {

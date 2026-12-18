@@ -393,20 +393,27 @@ impl<'a> LintContext<'a> {
     /// name by then does not count, and neither does one the table has lost
     /// again or had when it was dropped. False for the last unit of a file,
     /// and for a name `catalog_after` holds no table under.
+    ///
+    /// False as well when the catalog at the end of the file is no evidence
+    /// of the table's key: a later unit rolls something back, which replay
+    /// applies all the same (#371), or a later statement that replay skips
+    /// (a `DO` block, one that fails to parse) names the table.
     pub fn has_primary_key_at_end_of_file(&self, table: &RelationName) -> bool {
-        if !self.catalog_after.has_table(table) {
+        let rest_of_file = self.units_in_rest_of_file();
+        if !self.catalog_after.has_table(table)
+            || rest_of_file
+                .iter()
+                .any(|unit| replay::rolls_something_back(&unit.statements))
+        {
             return false;
         }
-        let name_at_end_of_file = self
-            .units_in_rest_of_file()
+        rest_of_file
             .iter()
             .flat_map(|unit| &unit.statements)
             .try_fold(table.clone(), |name, stmt| {
-                same_table_after(&stmt.node, name)
-            });
-        name_at_end_of_file
-            .zip(self.catalog_at_end_of_file())
-            .and_then(|(name, end_of_file)| end_of_file.get_table(&name))
+                same_table_after_a_statement_replay_applied(&stmt.node, name)
+            })
+            .and_then(|name| self.catalog_at_end_of_file()?.get_table(&name))
             .is_some_and(|table| table.has_primary_key)
     }
 
@@ -423,9 +430,33 @@ impl<'a> LintContext<'a> {
     }
 }
 
-// `None` once the table is gone: the table that has its name after a drop or
-// a `CREATE TABLE` is another table. A statement PostgreSQL would reject is
-// followed like any other.
+// Liquibase's `dropPrimaryKey` without a `constraintName` is a `DO` block that
+// looks the constraint up and drops it. Replay skips a `DO` block and a
+// statement that fails to parse, so one that names the table may have dropped
+// its key or the table itself.
+fn same_table_after_a_statement_replay_applied(
+    statement: &IrNode,
+    table: RelationName,
+) -> Option<RelationName> {
+    match statement {
+        IrNode::Unparseable { raw_sql, .. } if has_word(raw_sql, &table.name) => None,
+        _ => same_table_after(statement, table),
+    }
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let (text, word) = (text.to_lowercase(), word.to_lowercase());
+    text.match_indices(&word).any(|(start, found)| {
+        !text[..start].chars().next_back().is_some_and(is_word_char)
+            && !text[start + found.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word_char)
+    })
+}
+
+// A statement PostgreSQL would reject is followed like any other.
 pub(crate) fn same_table_after(statement: &IrNode, table: RelationName) -> Option<RelationName> {
     match statement {
         IrNode::RenameTable { name, new_name, .. } if *name.relation() == table => {

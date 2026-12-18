@@ -124,8 +124,9 @@ pub(crate) fn apply_statements_tracing(
 /// `ROLLBACK TO SAVEPOINT` and `ROLLBACK PREPARED` have no IR node of their
 /// own, so the first keyword of an ignored or unparseable statement decides.
 /// It errs towards true: a unit wrongly taken to roll back is only judged
-/// without [`TablesBeforeUnit`].
-fn rolls_something_back(statements: &[Located<IrNode>]) -> bool {
+/// without [`TablesBeforeUnit`], and PGM502 and PGM503 only stop counting a
+/// primary key that a later unit of its file adds.
+pub(crate) fn rolls_something_back(statements: &[Located<IrNode>]) -> bool {
     statements.iter().any(|located| match &located.node {
         IrNode::TransactionControl(control) => *control == TransactionControl::Rollback,
         IrNode::Ignored { raw_sql } | IrNode::Unparseable { raw_sql, .. } => {

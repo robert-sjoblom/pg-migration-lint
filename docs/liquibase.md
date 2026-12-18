@@ -340,7 +340,7 @@ This is what the bridge refuses:
   ```
 
 - **`output`** prints nothing.
-- **Preconditions** (`sqlCheck`, `customPrecondition` and the others) are read and never evaluated. Every changeset is linted, whatever its preconditions say.
+- **Preconditions** (`sqlCheck`, `customPrecondition` and the others) are read and never evaluated. Every changeset is linted, whatever its preconditions say. A changeset's `context` isn't applied either.
 - **`includeAll`** that names a class:
   - With a `resourceComparator` the files are read in Liquibase's standard order. The class isn't loaded, and the bridge prints `Warning: the bridge does not load the class '<class>' that an includeAll names as its resourceComparator; the files are read in Liquibase's standard order`.
   - With a `filter` (or `resourceFilter`) the run fails, because the bridge can't apply the filter: `[bridge] Error processing changelog: the bridge does not load the class '<class>' that an includeAll names as its filter; the bridge does not read a changelog that names one`.
