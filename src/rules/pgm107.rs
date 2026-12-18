@@ -5,7 +5,7 @@ use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::catalog::types::{ColumnState, TableState};
 use crate::parser::ir::{
     AlterTable, AlterTableAction, ColumnDef, CreateTable, DefaultExpr, GeneratedColumn, IrNode,
-    Located, TableConstraint,
+    Located, TableConstraint, TypeName,
 };
 use crate::rules::using_index::UsingIndex;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -69,7 +69,7 @@ fn statement_findings(
                      integer range on high-write tables.",
                     name,
                     table.display_name(),
-                    display_type(column.type_name),
+                    display_type(&column.type_name.name),
                 ),
                 ctx.file,
                 &stmt.span,
@@ -82,7 +82,7 @@ fn statement_findings(
 /// whether PostgreSQL fills it from a sequence.
 #[derive(Clone, Copy)]
 struct KeyColumn<'a> {
-    type_name: &'a str,
+    type_name: &'a TypeName,
     default_expr: Option<&'a DefaultExpr>,
     is_identity: bool,
 }
@@ -92,7 +92,7 @@ impl<'a> KeyColumn<'a> {
     /// column has the `nextval()` default the parser gives it.
     fn of_definition(column: &'a ColumnDef) -> Self {
         Self {
-            type_name: &column.type_name.name,
+            type_name: &column.type_name,
             default_expr: column.default_expr.as_ref(),
             is_identity: column.generated == Some(GeneratedColumn::Identity),
         }
@@ -101,7 +101,7 @@ impl<'a> KeyColumn<'a> {
     /// The column as the catalog holds it.
     fn of_state(column: &'a ColumnState) -> Self {
         Self {
-            type_name: &column.type_name.name,
+            type_name: &column.type_name,
             default_expr: column.default_expr.as_ref(),
             is_identity: column.is_identity,
         }
@@ -111,7 +111,8 @@ impl<'a> KeyColumn<'a> {
     /// or has a `nextval()` default. Its values come from a sequence, which
     /// only counts up, so the column runs out at the type's limit.
     fn is_exhaustible(&self) -> bool {
-        is_small_int_type(self.type_name)
+        !self.type_name.is_array
+            && is_small_int_type(&self.type_name.name)
             && (self.is_identity || self.default_expr.is_some_and(DefaultExpr::is_nextval))
     }
 }
@@ -230,7 +231,7 @@ fn key_column_after<'a>(
                 column_name,
                 new_type,
                 ..
-            } if column_name == name => column.type_name = &new_type.name,
+            } if column_name == name => column.type_name = new_type,
             AlterTableAction::SetDefault {
                 column_name,
                 default_expr,
@@ -347,6 +348,10 @@ mod tests {
     #[case::serial_column_outside_the_key(
         "CREATE TABLE orders (code integer PRIMARY KEY, position serial);"
     )]
+    #[case::integer_array_key_with_a_nextval_default(
+        "CREATE TABLE orders (id integer[] PRIMARY KEY DEFAULT nextval('orders_id_seq'));"
+    )]
+    #[case::serial_array_key("CREATE TABLE orders (id serial[] PRIMARY KEY);")]
     #[case::serial_column_without_a_key("CREATE TABLE orders (id serial);")]
     #[case::serial_column_with_a_unique_constraint("CREATE TABLE orders (id serial UNIQUE);")]
     #[case::integer_key_generated_from_an_expression(
@@ -414,6 +419,15 @@ mod tests {
         "CREATE TABLE orders (id serial, tenant_id integer NOT NULL);",
         "ALTER TABLE orders ALTER COLUMN id TYPE bigint;
          ALTER TABLE orders ADD PRIMARY KEY (id);"
+    )]
+    #[case::serial_column_changed_to_an_array_earlier_in_the_unit(
+        "CREATE TABLE orders (id serial, tenant_id integer NOT NULL);",
+        "ALTER TABLE orders ALTER COLUMN id TYPE integer[] USING ARRAY[id];
+         ALTER TABLE orders ADD PRIMARY KEY (id);"
+    )]
+    #[case::serial_column_changed_to_an_array_by_the_statement(
+        "CREATE TABLE orders (id serial, tenant_id integer NOT NULL);",
+        "ALTER TABLE orders ALTER COLUMN id TYPE integer[] USING ARRAY[id], ADD PRIMARY KEY (id);"
     )]
     #[case::unique_constraint_on_a_serial_column(
         "CREATE TABLE orders (id serial, tenant_id integer NOT NULL);",

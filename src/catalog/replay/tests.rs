@@ -279,6 +279,36 @@ fn test_column_type_change() {
 }
 
 #[test]
+fn array_column_types_are_kept_by_create_table_add_column_alter_type_and_partition_of() {
+    let catalog = replay_sql(&[
+        "CREATE TABLE events (id bigint, tags varchar(10)[], kind text) PARTITION BY RANGE (id);",
+        "ALTER TABLE events ADD COLUMN amounts numeric(10,2) ARRAY;",
+        "ALTER TABLE events ALTER COLUMN kind TYPE text[] USING ARRAY[kind];",
+        "ALTER TABLE events ALTER COLUMN tags TYPE text;",
+        "CREATE TABLE events_1 PARTITION OF events FOR VALUES FROM (1) TO (10);",
+    ]);
+
+    let type_of = |table: &str, column: &str| {
+        catalog
+            .table(table)
+            .get_column(column)
+            .map(|column| column.type_name.to_string())
+    };
+    assert_eq!(
+        type_of("events", "amounts").as_deref(),
+        Some("numeric(10,2)[]")
+    );
+    assert_eq!(type_of("events", "kind").as_deref(), Some("text[]"));
+    assert_eq!(type_of("events", "tags").as_deref(), Some("text"));
+    assert_eq!(
+        type_of("events_1", "amounts").as_deref(),
+        Some("numeric(10,2)[]")
+    );
+    assert_eq!(type_of("events_1", "kind").as_deref(), Some("text[]"));
+    assert_eq!(type_of("events_1", "tags").as_deref(), Some("text"));
+}
+
+#[test]
 fn test_drop_column_removes_indexes() {
     let mut catalog = Catalog::new();
 

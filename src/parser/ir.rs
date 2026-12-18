@@ -726,6 +726,12 @@ pub struct TypeName {
     /// Type modifiers. For varchar(100): `modifiers = [100]`.
     /// For numeric(10,2): `modifiers = [10, 2]`.
     pub modifiers: Vec<i64>,
+    /// True for an array type: `text[]`, `varchar(20)[]`, `int ARRAY`.
+    /// `name` and `modifiers` are then the element type's. PostgreSQL does
+    /// not keep the number of dimensions or their sizes
+    /// (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`), so neither
+    /// does this.
+    pub is_array: bool,
 }
 
 impl TypeName {
@@ -733,6 +739,7 @@ impl TypeName {
         Self {
             name: name.into().to_lowercase(),
             modifiers: vec![],
+            is_array: false,
         }
     }
 
@@ -740,7 +747,14 @@ impl TypeName {
         Self {
             name: name.into().to_lowercase(),
             modifiers,
+            is_array: false,
         }
+    }
+
+    /// The array type with this type as its element type.
+    pub fn array(mut self) -> Self {
+        self.is_array = true;
+        self
     }
 }
 
@@ -750,6 +764,9 @@ impl fmt::Display for TypeName {
         if !self.modifiers.is_empty() {
             let mods: Vec<String> = self.modifiers.iter().map(|m| m.to_string()).collect();
             write!(f, "({})", mods.join(","))?;
+        }
+        if self.is_array {
+            write!(f, "[]")?;
         }
         Ok(())
     }

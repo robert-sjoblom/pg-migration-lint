@@ -804,6 +804,9 @@ fn mark_not_enforced(constraint: &mut TableConstraint<QualifiedName>) {
 /// Rules match on these names: `timestamp`, `timestamptz`, `bpchar` (for
 /// `char` and `character`), `varchar` (for `character varying`), `float4`
 /// (for `real`), `float8` (for `double precision`), `money` and `json`.
+///
+/// For an array type the name and modifiers are the element type's and
+/// [`TypeName::is_array`] is set.
 fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bool) {
     let tn = match tn {
         Some(t) => t,
@@ -822,6 +825,20 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         .unwrap_or_else(|| UNKNOWN_TYPE.to_string())
         .to_lowercase();
 
+    let modifiers = extract_type_modifiers(&tn.typmods);
+
+    // `text[]`, `text[][]`, `text[3]` and `text ARRAY` all have bounds
+    // (`spike_array_type_bounds` in `tests/pg_query_spike.rs`).
+    if !tn.array_bounds.is_empty() {
+        // PostgreSQL rejects an array of a serial type, so the column gets
+        // no sequence
+        // (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`).
+        return (
+            TypeName::with_modifiers(canonical, modifiers).array(),
+            false,
+        );
+    }
+
     let serial_integer_type = match canonical.as_str() {
         "smallserial" | "serial2" => Some("int2"),
         "serial" | "serial4" => Some("int4"),
@@ -831,16 +848,7 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
     let is_serial = serial_integer_type.is_some();
     let mapped_name = serial_integer_type.map_or(canonical, str::to_string);
 
-    // Extract type modifiers from typmods[]
-    let modifiers = extract_type_modifiers(&tn.typmods);
-
-    let type_name = if modifiers.is_empty() {
-        TypeName::simple(mapped_name)
-    } else {
-        TypeName::with_modifiers(mapped_name, modifiers)
-    };
-
-    (type_name, is_serial)
+    (TypeName::with_modifiers(mapped_name, modifiers), is_serial)
 }
 
 /// Extract integer modifiers from `TypeName.typmods[]`.

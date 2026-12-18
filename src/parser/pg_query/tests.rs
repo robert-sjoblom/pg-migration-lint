@@ -782,6 +782,63 @@ fn serial_and_identity_columns_are_not_null(#[case] column_type: &str) {
     }
 }
 
+#[rstest]
+#[case::brackets("varchar(20)[]")]
+#[case::two_dimensions("varchar(20)[][]")]
+#[case::sized_dimension("varchar(20)[3]")]
+#[case::array_keyword("varchar(20) ARRAY")]
+#[case::sized_array_keyword("varchar(20) ARRAY[3]")]
+#[case::long_spelling("character varying(20)[]")]
+fn array_column_type_keeps_its_element_type_and_is_marked_as_an_array(#[case] written_type: &str) {
+    let columns = column_definitions(&format!(
+        "CREATE TABLE t (tags {written_type}, name varchar(20));
+         ALTER TABLE t ADD COLUMN tags {written_type};"
+    ));
+
+    let array_type = TypeName::with_modifiers("varchar", vec![20]).array();
+    assert_eq!(columns[0].type_name, array_type);
+    assert_eq!(columns[0].type_name.to_string(), "varchar(20)[]");
+    assert_eq!(
+        columns[1].type_name,
+        TypeName::with_modifiers("varchar", vec![20])
+    );
+    assert_eq!(columns[1].type_name.to_string(), "varchar(20)");
+    assert_eq!(columns[2].type_name, array_type);
+}
+
+#[test]
+fn alter_column_type_keeps_the_array_brackets_of_the_new_type() {
+    let IrNode::AlterTable(at) = parse_sql("ALTER TABLE t ALTER COLUMN tags TYPE text[];")
+        .remove(0)
+        .node
+    else {
+        panic!("Expected AlterTable");
+    };
+
+    assert!(
+        matches!(
+            &at.actions[..],
+            [AlterTableAction::AlterColumnType { new_type, .. }]
+                if *new_type == TypeName::simple("text").array()
+        ),
+        "{:?}",
+        at.actions
+    );
+}
+
+#[rstest]
+#[case::serial("serial[]")]
+#[case::bigserial("bigserial ARRAY")]
+#[case::serial4("serial4[]")]
+fn array_of_a_serial_type_is_not_a_serial_column(#[case] written_type: &str) {
+    let columns = column_definitions(&format!("CREATE TABLE t (ids {written_type});"));
+
+    assert!(columns[0].type_name.is_array, "{:?}", columns[0]);
+    assert!(!columns[0].is_serial, "{:?}", columns[0]);
+    assert!(columns[0].nullable, "{:?}", columns[0]);
+    assert_eq!(columns[0].default_expr, None);
+}
+
 fn column_definitions(sql: &str) -> Vec<ColumnDef> {
     parse_sql(sql)
         .into_iter()
@@ -2806,6 +2863,11 @@ fn using_of_alter_column_type(sql: &str) -> Option<String> {
     "TYPE text USING upper(code)::text",
     "upper(code)::text"
 )]
+#[case::cast_to_the_element_type_of_the_new_array_type(
+    "TYPE text[] USING code::text",
+    "code::text"
+)]
+#[case::cast_to_an_array_of_the_new_type("TYPE text USING code::text[]", "code::text[]")]
 fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[case] using: &str) {
     assert_eq!(
         using_of_alter_column_type(&format!("ALTER TABLE t ALTER COLUMN code {alter_column};"))
@@ -2824,6 +2886,10 @@ fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[
 #[case::the_column_cast_with_the_new_length("TYPE varchar(20) USING CAST(code AS varchar(20))")]
 #[case::the_column_cast_under_another_type_name(
     "TYPE varchar(20) USING code::character varying(20)"
+)]
+#[case::the_column_cast_to_the_new_array_type("TYPE text[] USING code::text[]")]
+#[case::the_column_cast_to_the_new_array_type_with_another_spelling(
+    "TYPE text[] USING CAST(code AS text ARRAY[3])"
 )]
 fn using_that_is_just_the_column_is_dropped(#[case] alter_column: &str) {
     assert_eq!(

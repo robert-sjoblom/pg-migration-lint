@@ -236,7 +236,22 @@ pub enum CastSafety {
 /// - `timestamp(P)` -> `timestamptz(Q)` with Q below 6
 ///
 /// Everything else: Unsafe.
+///
+/// The list above is for scalar types. When either type is an array, the
+/// change is safe only to the same array type, or to it without the
+/// element type's length or precision. `varchar(10)[]` to `varchar(20)[]`,
+/// `varchar(20)[]` to `text[]` and `timestamp[]` to `timestamptz[]` at UTC
+/// all rewrite the table
+/// (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`).
 pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
+    if old.is_array || new.is_array {
+        return if array_type_change_keeps_the_table(old, new) {
+            CastSafety::Safe
+        } else {
+            CastSafety::Unsafe
+        };
+    }
+
     let old_name = old.name.to_lowercase();
     let new_name = new.name.to_lowercase();
 
@@ -270,6 +285,27 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
     }
 
     CastSafety::Unsafe
+}
+
+/// PostgreSQL keeps the table when the array type stays the same, and when
+/// only the element type's length or precision is taken off, as in
+/// `numeric(12,2)[]` to `numeric[]`. `numeric(P)[]` and `numeric(P,0)[]` are
+/// one type written two ways.
+fn array_type_change_keeps_the_table(old: &TypeName, new: &TypeName) -> bool {
+    let same_element_type_name =
+        old.name == new.name || (is_numeric_type(&old.name) && is_numeric_type(&new.name));
+    let same_numeric_precision_and_scale = is_numeric_type(&old.name)
+        && !old.modifiers.is_empty()
+        && !new.modifiers.is_empty()
+        && normalize_numeric_modifiers(&old.modifiers)
+            == normalize_numeric_modifiers(&new.modifiers);
+
+    old.is_array
+        && new.is_array
+        && same_element_type_name
+        && (new.modifiers.is_empty()
+            || old.modifiers == new.modifiers
+            || same_numeric_precision_and_scale)
 }
 
 /// Check if a type name is a varchar variant.
@@ -497,6 +533,166 @@ mod tests {
             )),
             "got {}",
             findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::element_widening(
+        "tags varchar(10)[]",
+        "tags TYPE varchar(20)[]",
+        "varchar(10)[] \u{2192} varchar(20)[]"
+    )]
+    #[case::varchar_array_to_text_array(
+        "tags varchar(10)[]",
+        "tags TYPE text[]",
+        "varchar(10)[] \u{2192} text[]"
+    )]
+    #[case::array_keyword_syntax(
+        "tags varchar(10) ARRAY",
+        "tags TYPE varchar(20) ARRAY",
+        "varchar(10)[] \u{2192} varchar(20)[]"
+    )]
+    #[case::numeric_element_widening(
+        "tags numeric(10,2)[]",
+        "tags TYPE numeric(12,2)[]",
+        "numeric(10,2)[] \u{2192} numeric(12,2)[]"
+    )]
+    #[case::element_length_added(
+        "tags varchar[]",
+        "tags TYPE varchar(20)[]",
+        "varchar[] \u{2192} varchar(20)[]"
+    )]
+    #[case::element_narrowing(
+        "tags varchar(20)[]",
+        "tags TYPE varchar(10)[]",
+        "varchar(20)[] \u{2192} varchar(10)[]"
+    )]
+    #[case::numeric_element_scale_change(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,2)[]",
+        "numeric(10)[] \u{2192} numeric(10,2)[]"
+    )]
+    #[case::varbit_element_widening(
+        "tags varbit(8)[]",
+        "tags TYPE varbit(16)[]",
+        "varbit(8)[] \u{2192} varbit(16)[]"
+    )]
+    #[case::timestamp_array_to_timestamptz_array(
+        "tags timestamp[]",
+        "tags TYPE timestamptz[]",
+        "timestamp[] \u{2192} timestamptz[]"
+    )]
+    #[case::other_element_type("tags int[]", "tags TYPE bigint[]", "int4[] \u{2192} int8[]")]
+    #[case::array_to_its_element_type("tags text[]", "tags TYPE text", "text[] \u{2192} text")]
+    #[case::element_type_to_its_array("tags text", "tags TYPE text[]", "text \u{2192} text[]")]
+    #[case::numeric_array_to_scalar_of_the_same_precision(
+        "tags numeric(10)[]",
+        "tags TYPE numeric(10,0)",
+        "numeric(10)[] \u{2192} numeric(10,0)"
+    )]
+    #[case::using_that_casts_the_column_to_the_new_array_type(
+        "tags varchar(10)[]",
+        "tags TYPE text[] USING tags::text[]",
+        "varchar(10)[] \u{2192} text[]"
+    )]
+    fn array_type_change_is_critical_and_names_the_array_types(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+        #[case] types_in_message: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
+                 rewrites the entire table"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::scalar_to_array(
+        "tags varchar(10)",
+        "tags TYPE text[] USING ARRAY[tags::text]",
+        "varchar(10) \u{2192} text[]"
+    )]
+    #[case::array_to_scalar(
+        "tags varchar(10)[]",
+        "tags TYPE text USING tags[1]",
+        "varchar(10)[] \u{2192} text"
+    )]
+    #[case::cast_to_the_element_type_of_the_new_array_type(
+        "tags text[]",
+        "tags TYPE text[] USING tags::text",
+        "text[] \u{2192} text[]"
+    )]
+    fn array_type_change_with_a_using_expression_names_the_array_types(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+        #[case] types_in_message: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
+                 with a USING expression rewrites the entire table"
+            )),
+            "got {}",
+            findings[0].message
+        );
+    }
+
+    #[rstest]
+    #[case::bounded_element("tags varchar(20)[]", "tags TYPE varchar(20)[]")]
+    #[case::unbounded_element("tags text[]", "tags TYPE text[]")]
+    #[case::other_element_type("tags int[]", "tags TYPE integer[]")]
+    #[case::dimensions_are_not_part_of_the_type("tags text[]", "tags TYPE text[][]")]
+    #[case::sizes_are_not_part_of_the_type("tags text[3]", "tags TYPE text[]")]
+    #[case::array_keyword_syntax("tags text[]", "tags TYPE text ARRAY")]
+    #[case::numeric_scale_zero_written_out("tags numeric(10)[]", "tags TYPE numeric(10,0)[]")]
+    #[case::numeric_scale_zero_left_out("tags decimal(10,0)[]", "tags TYPE numeric(10)[]")]
+    #[case::using_that_is_just_the_column("tags text[]", "tags TYPE text[] USING tags::text[]")]
+    #[case::varchar_element_length_taken_off("tags varchar(20)[]", "tags TYPE varchar[]")]
+    #[case::numeric_element_precision_taken_off("tags numeric(12,2)[]", "tags TYPE numeric[]")]
+    #[case::decimal_element_precision_taken_off("tags decimal(12,2)[]", "tags TYPE numeric[]")]
+    #[case::varbit_element_length_taken_off("tags varbit(8)[]", "tags TYPE varbit[]")]
+    #[case::timestamp_element_precision_taken_off("tags timestamp(3)[]", "tags TYPE timestamp[]")]
+    fn array_type_change_that_keeps_the_table_is_not_reported(
+        #[case] existing_column: &str,
+        #[case] alter_column: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, {existing_column});"),
+            &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
+        );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[test]
+    fn the_second_of_two_identical_array_type_changes_in_a_file_is_not_reported() {
+        assert_eq!(
+            type_changes_reported_on_orders(
+                "ALTER TABLE orders ADD COLUMN tags varchar(10)[];
+                 ALTER TABLE orders ALTER COLUMN tags TYPE text[];
+                 ALTER TABLE orders ALTER COLUMN tags TYPE text[];"
+            ),
+            [type_change(
+                Severity::Critical,
+                "'tags': varchar(10)[] \u{2192} text[]"
+            )]
         );
     }
 

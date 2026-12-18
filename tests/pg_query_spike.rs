@@ -154,6 +154,50 @@ fn spike_serial_alias_spellings() {
     }
 }
 
+fn array_bounds_of_first_column(sql: &str) -> Vec<i32> {
+    let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
+    let stmt = result.protobuf.stmts[0]
+        .stmt
+        .as_ref()
+        .and_then(|stmt| stmt.node.as_ref())
+        .expect("statement");
+    let pg_query::NodeEnum::CreateStmt(create) = stmt else {
+        panic!("not a CREATE TABLE: {stmt:?}");
+    };
+    let Some(pg_query::NodeEnum::ColumnDef(column)) = create.table_elts[0].node.as_ref() else {
+        panic!("not a column");
+    };
+    column
+        .type_name
+        .as_ref()
+        .expect("type name")
+        .array_bounds
+        .iter()
+        .map(|bound| match bound.node.as_ref() {
+            Some(pg_query::NodeEnum::Integer(size)) => size.ival,
+            other => panic!("unexpected bound: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn spike_array_type_bounds() {
+    let bounds = |column_type: &str| {
+        array_bounds_of_first_column(&format!("CREATE TABLE t (col {column_type});"))
+    };
+
+    assert_eq!(bounds("text"), [] as [i32; 0]);
+    assert_eq!(bounds("varchar(20)"), [] as [i32; 0]);
+    assert_eq!(bounds("text[]"), [-1]);
+    assert_eq!(bounds("text[][]"), [-1, -1]);
+    assert_eq!(bounds("text[3]"), [3]);
+    assert_eq!(bounds("text ARRAY"), [-1]);
+    assert_eq!(bounds("text ARRAY[3]"), [3]);
+    assert_eq!(bounds("varchar(20)[]"), [-1]);
+    assert_eq!(bounds("serial4[]"), [-1]);
+    assert_eq!(bounds("pg_catalog.int4[]"), [-1]);
+}
+
 /// Extract constraint info from CREATE TABLE to compare inline vs table-level
 fn extract_create_info(sql: &str) -> String {
     let result = pg_query::parse(sql, pg_query::ParserOptions::DEFAULT).expect("parse failed");
