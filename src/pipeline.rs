@@ -6,10 +6,10 @@
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Catalog;
-use crate::catalog::replay;
+use crate::catalog::replay::{self, ReplayWarning};
 use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::parser::ir::IrNode;
@@ -57,6 +57,39 @@ pub struct LintPipeline {
     /// later units read it instead of replaying the rest of the file again,
     /// also when units of other changed files run between them.
     end_of_file_catalogs: HashMap<PathBuf, OnceCell<Catalog>>,
+    replay_warnings_not_yet_taken: Vec<ReplayWarningOfFile>,
+}
+
+/// A [`ReplayWarning`] with the file its unit was loaded from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReplayWarningOfFile {
+    source_file: PathBuf,
+    warning: ReplayWarning,
+}
+
+impl ReplayWarningOfFile {
+    /// The `source_file` of the unit the statement is in, as loaded.
+    pub(crate) fn source_file(&self) -> &Path {
+        &self.source_file
+    }
+
+    pub(crate) fn line(&self) -> usize {
+        self.warning.line()
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        self.warning.message()
+    }
+}
+
+fn with_the_file_of(
+    unit: &MigrationUnit,
+    warnings: Vec<ReplayWarning>,
+) -> impl Iterator<Item = ReplayWarningOfFile> + '_ {
+    warnings.into_iter().map(|warning| ReplayWarningOfFile {
+        source_file: unit.source_file.clone(),
+        warning,
+    })
 }
 
 impl LintPipeline {
@@ -68,6 +101,7 @@ impl LintPipeline {
             tables_created_in_change: HashSet::new(),
             units_after_last_of_file: HashMap::new(),
             end_of_file_catalogs: HashMap::new(),
+            replay_warnings_not_yet_taken: Vec::new(),
         }
     }
 
@@ -78,8 +112,18 @@ impl LintPipeline {
     /// unit created.
     pub fn replay(&mut self, unit: &MigrationUnit) {
         self.catalog_before_next_unit = None;
-        replay::apply(&mut self.catalog, unit);
+        let warnings = replay::apply(&mut self.catalog, unit);
+        self.replay_warnings_not_yet_taken
+            .extend(with_the_file_of(unit, warnings));
         self.debug_assert_names_of_a_small_catalog_match_its_tables();
+    }
+
+    /// The warnings of the units replayed since the last call, by
+    /// [`replay`](LintPipeline::replay) or [`lint`](LintPipeline::lint), in
+    /// the order of their statements. Each names the file of its own unit,
+    /// so it does not matter how many units ran between two calls.
+    pub(crate) fn take_replay_warnings(&mut self) -> Vec<ReplayWarningOfFile> {
+        std::mem::take(&mut self.replay_warnings_not_yet_taken)
     }
 
     /// What is wrong with the names the catalog keeps beside its tables, or
@@ -159,11 +203,13 @@ impl LintPipeline {
             .catalog_before_next_unit
             .take()
             .unwrap_or_else(|| self.catalog.clone());
-        let tables_before_unit = replay::apply_statements_tracing(
+        let (tables_before_unit, warnings) = replay::apply_statements_tracing(
             &mut self.catalog,
             unit,
             &self.tables_created_in_change,
         );
+        self.replay_warnings_not_yet_taken
+            .extend(with_the_file_of(unit, warnings));
         #[cfg(test)]
         tables_before_unit.assert_agrees_with_replay(&catalog_before, &unit.statements);
         self.tables_created_in_change
@@ -336,7 +382,7 @@ impl Default for LintPipeline {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
     use crate::catalog::builder::{CatalogAssertions, TEST_DEFAULT_SCHEMA, test_relation};
@@ -367,6 +413,59 @@ mod tests {
         let mut pipeline = LintPipeline::new();
         pipeline.replay(&unit("V001__create_users.sql", CREATE_USERS));
         pipeline
+    }
+
+    fn files_lines_and_messages(warnings: &[ReplayWarningOfFile]) -> Vec<(&str, usize, &str)> {
+        warnings
+            .iter()
+            .map(|warning| {
+                (
+                    warning.source_file().to_str().expect("UTF-8 path"),
+                    warning.line(),
+                    warning.message(),
+                )
+            })
+            .collect()
+    }
+
+    const USERS_AGAIN_ON_LINE_2: &str =
+        "SELECT 1;\nCREATE TABLE IF NOT EXISTS users (id bigint PRIMARY KEY);";
+    const USERS_SKIPPED: &str = "CREATE TABLE IF NOT EXISTS `users` skipped: table already \
+         exists in catalog. The migration chain may be inconsistent.";
+    const USERS_EMAIL_INDEX_SKIPPED: &str = "CREATE INDEX `idx_users_email` skipped: a relation \
+         of that name already exists in catalog. The migration chain may be inconsistent.";
+
+    #[test]
+    fn replay_warnings_taken_after_several_units_each_name_the_file_of_their_own_unit() {
+        let mut pipeline = pipeline_with_users_replayed();
+        pipeline.replay(&unit("V002__users_again.sql", USERS_AGAIN_ON_LINE_2));
+        pipeline.replay(&unit("V003__index_users_email.sql", INDEX_USERS_EMAIL));
+        pipeline.lint(
+            &unit("V004__index_users_email_again.sql", INDEX_USERS_EMAIL),
+            &[],
+            &[],
+        );
+
+        assert_eq!(
+            files_lines_and_messages(&pipeline.take_replay_warnings()),
+            [
+                ("V002__users_again.sql", 2, USERS_SKIPPED),
+                (
+                    "V004__index_users_email_again.sql",
+                    1,
+                    USERS_EMAIL_INDEX_SKIPPED
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_warnings_are_taken_once() {
+        let mut pipeline = pipeline_with_users_replayed();
+        pipeline.replay(&unit("V002__users_again.sql", USERS_AGAIN_ON_LINE_2));
+        pipeline.take_replay_warnings();
+
+        assert_eq!(pipeline.take_replay_warnings(), []);
     }
 
     #[test]

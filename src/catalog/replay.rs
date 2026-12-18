@@ -21,12 +21,35 @@ mod tables_before_unit;
 #[cfg(test)]
 mod tests;
 
+/// A statement of a unit that contradicts what the catalog holds, for the
+/// driver to report: replay does not know the path the reports name the
+/// unit's file by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplayWarning {
+    line: usize,
+    message: String,
+}
+
+impl ReplayWarning {
+    /// The first line of the statement, which is the line a finding on it
+    /// names.
+    pub(crate) fn line(&self) -> usize {
+        self.line
+    }
+
+    /// What the statement contradicts, without the place of the statement.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+}
+
 /// Apply a single migration unit to the catalog: its statements
 /// ([`apply_statements`]), then the end of its session
 /// ([`end_session`]). The catalog is then what the next unit runs against.
-pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit) {
-    apply_statements(catalog, unit);
+pub(crate) fn apply(catalog: &mut Catalog, unit: &MigrationUnit) -> Vec<ReplayWarning> {
+    let warnings = apply_statements(catalog, unit);
     end_session(catalog);
+    warnings
 }
 
 /// [`apply`] with its warnings dropped, for a second replay of a unit whose
@@ -45,13 +68,21 @@ pub(crate) fn apply_without_warnings(catalog: &mut Catalog, unit: &MigrationUnit
 /// Each statement in the unit is applied sequentially. Statements that
 /// reference tables not present in the catalog are silently skipped (the
 /// table may belong to a different schema or be managed outside the tracked
-/// migrations).
-pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) {
-    for located in &unit.statements {
-        if let Some(warning) = apply_node(catalog, &located.node) {
-            crate::stderr_line!("Warning: {warning}");
-        }
-    }
+/// migrations). A statement that contradicts the catalog gets a warning, in
+/// the order of the statements.
+pub(crate) fn apply_statements(catalog: &mut Catalog, unit: &MigrationUnit) -> Vec<ReplayWarning> {
+    unit.statements
+        .iter()
+        .filter_map(|located| apply_located(catalog, located))
+        .collect()
+}
+
+fn apply_located(catalog: &mut Catalog, located: &Located<IrNode>) -> Option<ReplayWarning> {
+    let message = apply_node(catalog, &located.node)?;
+    Some(ReplayWarning {
+        line: located.span.start_line,
+        message,
+    })
 }
 
 /// [`apply_statements`], which also says which table each name means before
@@ -67,7 +98,7 @@ pub(crate) fn apply_statements_tracing(
     catalog: &mut Catalog,
     unit: &MigrationUnit,
     created_in_change_before_unit: &HashSet<RelationName>,
-) -> TablesBeforeUnit {
+) -> (TablesBeforeUnit, Vec<ReplayWarning>) {
     let renames_a_table = unit
         .statements
         .iter()
@@ -76,19 +107,18 @@ pub(crate) fn apply_statements_tracing(
     // in a unit that rolls something back is no evidence of which table a
     // name means.
     if !renames_a_table || rolls_something_back(&unit.statements) {
-        apply_statements(catalog, unit);
-        return TablesBeforeUnit::unchanged();
+        let warnings = apply_statements(catalog, unit);
+        return (TablesBeforeUnit::unchanged(), warnings);
     }
     let mut journal = TableNameJournal::new(created_in_change_before_unit);
+    let mut warnings = Vec::new();
     for (index, located) in unit.statements.iter().enumerate() {
         let names = names_statement_can_change(catalog, &located.node);
         journal.note_state_before(&names);
-        if let Some(warning) = apply_node(catalog, &located.node) {
-            crate::stderr_line!("Warning: {warning}");
-        }
+        warnings.extend(apply_located(catalog, located));
         journal.record_state_after(catalog, index, &located.node, &names);
     }
-    journal.finish()
+    (journal.finish(), warnings)
 }
 
 /// `ROLLBACK TO SAVEPOINT` and `ROLLBACK PREPARED` have no IR node of their
@@ -234,7 +264,7 @@ fn apply_create_table(catalog: &mut Catalog, ct: &CreateTable) -> Option<String>
     if catalog.has_table(&table_key) {
         if ct.if_not_exists {
             return Some(format!(
-                "CREATE TABLE IF NOT EXISTS `{}` skipped — table already exists in catalog. \
+                "CREATE TABLE IF NOT EXISTS `{}` skipped: table already exists in catalog. \
                  The migration chain may be inconsistent.",
                 ct.name.display_name()
             ));

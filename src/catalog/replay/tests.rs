@@ -3720,6 +3720,7 @@ mod schema_scoped_indexes;
 mod tables_before_unit;
 mod temporary_tables;
 mod using_index_of_another_table;
+mod warning_location;
 
 #[rstest]
 #[case::identity_always("id integer GENERATED ALWAYS AS IDENTITY", true)]
