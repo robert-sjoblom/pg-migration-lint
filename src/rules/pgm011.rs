@@ -25,8 +25,8 @@ pub(super) fn check(
             for constraint in table.constraints_involving_column(name) {
                 if let ConstraintState::PrimaryKey { .. } = constraint {
                     let outcome = if has_primary_key_after(statements, ctx, at.name.relation()) {
-                        "This migration adds a new one later, so check that nothing needs the \
-                         key in between."
+                        "The table gets a new primary key later, so check that nothing needs \
+                         the key in between."
                     } else {
                         "The table will have no row identity. Add a new primary key or \
                          reconsider the column drop."
@@ -62,11 +62,7 @@ fn has_primary_key_after(
         IrNode::DropSchema(drop_schema) => drop_schema.schema_name == table.schema,
         _ => false,
     });
-    !dropped_or_renamed
-        && ctx
-            .catalog_after
-            .get_table(table)
-            .is_some_and(|after| after.has_primary_key)
+    !dropped_or_renamed && ctx.has_primary_key_at_end_of_file(table)
 }
 
 #[cfg(test)]
@@ -79,8 +75,9 @@ mod tests {
     use crate::parser::pg_query::parse_sql;
     use crate::rules::RuleId;
     use crate::rules::test_helpers::{
-        catalog_from_sql, lint_ctx, located, messages_for_change, normalized,
+        catalog_from_sql, lint_ctx, located, messages_for_change, messages_per_unit, normalized,
     };
+    use rstest::rstest;
     use std::path::PathBuf;
 
     #[test]
@@ -450,7 +447,7 @@ mod tests {
 
     fn new_key_later(column: &str, table: &str) -> String {
         format!(
-            "Dropping column '{column}' from table '{table}' silently removes the primary key. This migration adds a new one later, so check that nothing needs the key in between."
+            "Dropping column '{column}' from table '{table}' silently removes the primary key. The table gets a new primary key later, so check that nothing needs the key in between."
         )
     }
 
@@ -614,5 +611,206 @@ mod tests {
             "ALTER TABLE shop.item DROP COLUMN id; DROP SCHEMA shop CASCADE; CREATE SCHEMA shop; CREATE TABLE shop.item (id int PRIMARY KEY);",
         );
         assert_eq!(messages, [no_row_identity("id", "shop.item")]);
+    }
+
+    fn messages_per_unit_after(history: &str, units: &[(&str, &str)]) -> Vec<Vec<String>> {
+        let history_then_units: Vec<(&str, &str)> = std::iter::once(("history.sql", history))
+            .chain(units.iter().copied())
+            .collect();
+        messages_per_unit(RuleId::Pgm011, &history_then_units)
+            .into_iter()
+            .skip(1)
+            .collect()
+    }
+
+    fn messages_per_changeset_after(history: &str, changesets: &[&str]) -> Vec<Vec<String>> {
+        let in_one_changelog: Vec<(&str, &str)> = changesets
+            .iter()
+            .map(|sql| ("changelog.xml", *sql))
+            .collect();
+        messages_per_unit_after(history, &in_one_changelog)
+    }
+
+    fn message_of_the_first_changeset(history: &str, changesets: &[&str]) -> Vec<String> {
+        messages_per_changeset_after(history, changesets)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    const DROP_ITEM_ID: &str = "ALTER TABLE item DROP COLUMN id;";
+
+    #[rstest]
+    #[case::the_next_changeset(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD PRIMARY KEY (uid);",
+    ])]
+    #[case::two_changesets_further_on(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid NOT NULL;",
+        "ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);",
+    ])]
+    #[case::after_a_changeset_renamed_the_table(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item RENAME TO product;",
+        "ALTER TABLE product ADD COLUMN uid uuid NOT NULL;",
+        "ALTER TABLE product ADD PRIMARY KEY (uid);",
+    ])]
+    #[case::before_a_changeset_renames_the_table(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "ALTER TABLE item RENAME TO product;",
+    ])]
+    #[case::after_create_table_if_not_exists_of_the_same_table(&[
+        DROP_ITEM_ID,
+        "CREATE TABLE IF NOT EXISTS item (uid uuid);",
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::after_another_schema_is_dropped(&[
+        DROP_ITEM_ID,
+        "DROP SCHEMA audit CASCADE;",
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::after_a_do_block_that_names_another_table(&[
+        DROP_ITEM_ID,
+        "DO $$ BEGIN DELETE FROM audit.log; END $$;",
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    fn primary_key_added_by_a_later_changeset_of_the_same_file_gets_the_new_key_message(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset_after(
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE SCHEMA audit; CREATE TABLE audit.log (id int);",
+            changesets,
+        );
+
+        assert_eq!(messages[0], [new_key_later("id", "item")]);
+        assert!(messages[1..].iter().all(Vec::is_empty), "got {messages:?}");
+    }
+
+    #[rstest]
+    #[case::no_later_changeset_adds_a_key(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid NOT NULL;",
+    ])]
+    #[case::a_later_changeset_drops_the_table(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "DROP TABLE item;",
+    ])]
+    #[case::a_later_changeset_drops_the_table_and_creates_another_with_a_key(&[
+        DROP_ITEM_ID,
+        "DROP TABLE item;",
+        "CREATE TABLE item (uid uuid PRIMARY KEY);",
+    ])]
+    #[case::a_later_changeset_drops_the_schema_and_creates_the_table_again_with_a_key(&[
+        DROP_ITEM_ID,
+        "DROP SCHEMA public CASCADE;",
+        "CREATE SCHEMA public; CREATE TABLE item (uid uuid PRIMARY KEY);",
+    ])]
+    #[case::later_changesets_swap_the_table_for_another_with_a_key(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item RENAME TO item_old;",
+        "ALTER TABLE item_new RENAME TO item;",
+    ])]
+    #[case::a_later_changeset_adds_a_key_and_another_drops_it_again(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);",
+        "ALTER TABLE item DROP CONSTRAINT pk_item;",
+    ])]
+    #[case::the_changeset_adds_a_key_and_a_later_one_drops_it_again(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid NOT NULL; ALTER TABLE item ADD CONSTRAINT pk_item PRIMARY KEY (uid);",
+        "ALTER TABLE item DROP CONSTRAINT pk_item;",
+    ])]
+    #[case::a_later_changeset_creates_the_table_again_with_a_key(&[
+        DROP_ITEM_ID,
+        "CREATE TABLE item (uid uuid PRIMARY KEY);",
+    ])]
+    #[case::a_later_changeset_adds_a_key_and_rolls_it_back(&[
+        DROP_ITEM_ID,
+        "BEGIN; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY; ROLLBACK;",
+    ])]
+    #[case::a_later_changeset_adds_a_key_and_another_rolls_something_back(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "BEGIN; ALTER TABLE item_new ADD COLUMN note text; ROLLBACK;",
+    ])]
+    #[case::a_later_changeset_adds_a_key_and_a_do_block_names_the_table(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE item DROP CONSTRAINT item_pkey'; END $$;",
+    ])]
+    #[case::the_changeset_adds_a_key_and_a_later_do_block_names_the_table(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE item DROP CONSTRAINT item_pkey'; END $$;",
+    ])]
+    #[case::a_later_changeset_adds_a_key_and_a_statement_that_fails_to_parse_names_the_table(&[
+        DROP_ITEM_ID,
+        "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+        "ALTER TABLE item DROP CONSTRAINT ${key_name};",
+    ])]
+    fn primary_key_column_drop_keeps_the_no_row_identity_message_when(#[case] changesets: &[&str]) {
+        let message = message_of_the_first_changeset(
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_new (id int PRIMARY KEY);",
+            changesets,
+        );
+
+        assert_eq!(message, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn primary_key_added_in_a_later_file_keeps_the_no_row_identity_message() {
+        let messages = messages_per_unit_after(
+            ITEM_WITH_PK,
+            &[
+                ("changelog.xml", DROP_ITEM_ID),
+                (
+                    "later.xml",
+                    "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+                ),
+            ],
+        );
+
+        assert_eq!(messages, [vec![no_row_identity("id", "item")], Vec::new()]);
+    }
+
+    #[test]
+    fn primary_key_added_by_another_file_before_the_last_changeset_of_the_file_gets_the_new_key_message()
+     {
+        let messages = messages_per_unit_after(
+            ITEM_WITH_PK,
+            &[
+                ("changelog.xml", DROP_ITEM_ID),
+                (
+                    "included.xml",
+                    "ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+                ),
+                ("changelog.xml", "ALTER TABLE item ADD COLUMN note text;"),
+            ],
+        );
+
+        assert_eq!(messages[0], [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn each_changeset_that_drops_a_key_column_gets_the_new_key_message_when_the_file_ends_with_a_key()
+     {
+        let messages = messages_per_changeset_after(
+            ITEM_WITH_PK,
+            &[
+                "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+                "ALTER TABLE item DROP COLUMN uid;",
+                "ALTER TABLE item ADD COLUMN code int PRIMARY KEY;",
+            ],
+        );
+
+        assert_eq!(
+            messages,
+            [
+                vec![new_key_later("id", "item")],
+                vec![new_key_later("uid", "item")],
+                Vec::new()
+            ]
+        );
     }
 }

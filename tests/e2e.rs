@@ -7075,6 +7075,71 @@ fn a_table_whose_primary_key_is_added_by_the_next_changeset_of_its_changelog_fil
 
 #[cfg(unix)]
 #[test]
+fn a_dropped_primary_key_column_gets_the_new_key_message_when_the_next_changeset_of_its_changelog_file_adds_a_key()
+ {
+    let tmp = project_whose_bridge_prints(&[
+        bridge_changeset(
+            "create-orders",
+            "changelog.xml",
+            2,
+            "CREATE TABLE orders (id bigint PRIMARY KEY, placed_on date);\n\
+             CREATE TABLE invoices (id bigint PRIMARY KEY, sent_on date);",
+        ),
+        bridge_changeset(
+            "drop-orders-id",
+            "changelog.xml",
+            8,
+            "ALTER TABLE orders DROP COLUMN id;",
+        ),
+        bridge_changeset(
+            "key-orders",
+            "changelog.xml",
+            12,
+            "ALTER TABLE orders ADD COLUMN order_no bigint NOT NULL;\n\
+             ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (order_no);",
+        ),
+        bridge_changeset(
+            "drop-invoices-id",
+            "changelog.xml",
+            18,
+            "ALTER TABLE invoices DROP COLUMN id;",
+        ),
+    ]);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        tmp.path(),
+        &["--changed-files", "changelog.xml", "--fail-on", "none"],
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reported: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains(" PGM"))
+        .collect();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(reported.len(), 2, "stdout: {stdout}");
+    assert!(
+        reported.iter().all(|line| line.contains(" PGM011 ")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Dropping column 'id' from table 'orders' silently removes the primary key. The \
+             table gets a new primary key later, so check that nothing needs the key in between."
+        ),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Dropping column 'id' from table 'invoices' silently removes the primary key. The \
+             table will have no row identity."
+        ),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn every_changeset_of_a_changed_changelog_file_is_linted() {
     let tmp = project_whose_bridge_prints(&[
         bridge_changeset(
