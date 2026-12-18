@@ -386,7 +386,7 @@ jobs:
 
 What the extra lines do:
 
-- **`security-events: write`.** Required to upload SARIF to Code Scanning from a run that the `pull_request` event did not trigger. Without it such an upload fails with a 403 error. For `pull_request` runs see the paragraph below. Keep the line either way.
+- **`security-events: write`.** Lets `upload-sarif` send the report to Code Scanning. A pull request from a fork doesn't get this permission, see the paragraph below.
 
 - **`actions: read`.** `upload-sarif` needs it in a private repository.
 
