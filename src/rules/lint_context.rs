@@ -382,6 +382,41 @@ impl<'a> LintContext<'a> {
         )
     }
 
+    /// True when the table `catalog_after` holds as `table` has a primary key
+    /// once the unit's migration file is done
+    /// ([`catalog_at_end_of_file`](Self::catalog_at_end_of_file)): with
+    /// Liquibase a changeset creates the table and a later one of the same
+    /// changelog file adds the key (#970).
+    ///
+    /// The table is followed through the rest of the file
+    /// (`same_table_after`), so the key of another table that has taken its
+    /// name by then does not count, and neither does one the table has lost
+    /// again or had when it was dropped. False for the last unit of a file,
+    /// and for a name `catalog_after` holds no table under.
+    ///
+    /// False as well when the catalog at the end of the file is no evidence
+    /// of the table's key: a later unit rolls something back, which replay
+    /// applies all the same (#371), or a later statement that replay skips
+    /// (a `DO` block, one that fails to parse) names the table.
+    pub fn has_primary_key_at_end_of_file(&self, table: &RelationName) -> bool {
+        let rest_of_file = self.units_in_rest_of_file();
+        if !self.catalog_after.has_table(table)
+            || rest_of_file
+                .iter()
+                .any(|unit| replay::rolls_something_back(&unit.statements))
+        {
+            return false;
+        }
+        rest_of_file
+            .iter()
+            .flat_map(|unit| &unit.statements)
+            .try_fold(table.clone(), |name, stmt| {
+                same_table_after_unless_a_skipped_statement_names_it(&stmt.node, name)
+            })
+            .and_then(|name| self.catalog_at_end_of_file()?.get_table(&name))
+            .is_some_and(|table| table.has_primary_key)
+    }
+
     /// The transaction windows of `statements`, the statements of the unit
     /// this context lints, under the unit's `transaction_mode`. See
     /// [`TransactionWindows`] for how statements are windowed.
@@ -392,6 +427,53 @@ impl<'a> LintContext<'a> {
     /// one it was built from.
     pub fn transaction_windows(&self, statements: &[Located<IrNode>]) -> TransactionWindows {
         TransactionWindows::new(statements, self.transaction_mode)
+    }
+}
+
+// Liquibase's `dropPrimaryKey` without a `constraintName` is a `DO` block that
+// looks the constraint up and drops it. Replay skips a `DO` block and a
+// statement that fails to parse, so one that names the table may have dropped
+// its key or the table itself.
+fn same_table_after_unless_a_skipped_statement_names_it(
+    statement: &IrNode,
+    table: RelationName,
+) -> Option<RelationName> {
+    match statement {
+        IrNode::Unparseable { raw_sql, .. } if has_word(raw_sql, &table.name) => None,
+        _ => same_table_after(statement, table),
+    }
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let (text, word) = (text.to_lowercase(), word.to_lowercase());
+    text.match_indices(&word).any(|(start, found)| {
+        !text[..start].chars().next_back().is_some_and(is_word_char)
+            && !text[start + found.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word_char)
+    })
+}
+
+// A statement PostgreSQL would reject is followed like any other.
+pub(crate) fn same_table_after(statement: &IrNode, table: RelationName) -> Option<RelationName> {
+    match statement {
+        IrNode::RenameTable { name, new_name, .. } if *name.relation() == table => {
+            Some(table.in_same_schema(new_name.as_str()))
+        }
+        IrNode::DropTable(drop_table) if *drop_table.name.relation() == table => None,
+        IrNode::DropSchema(drop_schema)
+            if drop_schema.cascade && drop_schema.schema_name == table.schema =>
+        {
+            None
+        }
+        IrNode::CreateTable(create_table)
+            if !create_table.if_not_exists && *create_table.name.relation() == table =>
+        {
+            None
+        }
+        _ => Some(table),
     }
 }
 

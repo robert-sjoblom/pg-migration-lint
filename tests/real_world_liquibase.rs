@@ -31,7 +31,7 @@ mod bridge {
 
     use super::common;
 
-    const ONE_FILE_LINTED: &str = "pg-migration-lint: linted 1 of 25 migration file(s)";
+    const ONE_FILE_LINTED: &str = "pg-migration-lint: linted 1 of 26 migration file(s)";
 
     fn changelog_dir() -> PathBuf {
         common::fixture_repos().join("liquibase-real-world/changelog")
@@ -198,6 +198,10 @@ mod bridge {
     #[case::the_changesets_of_one_formatted_sql_file_are_each_reported_at_the_line_of_their_statement(
         "025-index-loans.sql",
         &[(RuleId::Pgm001, 4), (RuleId::Pgm001, 7)]
+    )]
+    #[case::a_table_whose_primary_key_is_added_by_the_next_changeset_of_the_same_file_is_not_reported(
+        "026-create-holds.xml",
+        &[]
     )]
     fn linting_only_the_file_reports(
         #[case] file_name: &str,

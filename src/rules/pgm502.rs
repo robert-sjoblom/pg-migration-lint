@@ -4,6 +4,7 @@ use crate::catalog::Catalog;
 use crate::input::MigrationUnit;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, CreateTable, IrNode, Located, TablePersistence};
+use crate::rules::lint_context::same_table_after;
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
 pub(super) const DESCRIPTION: &str = "Table without primary key";
@@ -40,6 +41,9 @@ pub(super) fn check(
         }
         // PGM503 reports a table whose key is a UNIQUE NOT NULL instead.
         if table_state.is_some_and(|table| table.has_primary_key || table.has_unique_not_null()) {
+            continue;
+        }
+        if ctx.has_primary_key_at_end_of_file(ct.name.relation()) {
             continue;
         }
         // A primary key on a hypertable has to include the partitioning
@@ -87,28 +91,15 @@ fn is_made_a_hypertable_by(units_in_rest_of_file: &[MigrationUnit], table: &Rela
         .iter()
         .flat_map(|unit| &unit.statements)
     {
-        match &stmt.node {
-            IrNode::CreateHypertable { tables }
-                if tables.iter().any(|named| *named.relation() == table) =>
-            {
-                return true;
-            }
-            IrNode::RenameTable { name, new_name, .. } if *name.relation() == table => {
-                table = table.in_same_schema(new_name.as_str());
-            }
-            IrNode::DropTable(drop_table) if *drop_table.name.relation() == table => return false,
-            IrNode::DropSchema(drop_schema)
-                if drop_schema.cascade && drop_schema.schema_name == table.schema =>
-            {
-                return false;
-            }
-            IrNode::CreateTable(create_table)
-                if !create_table.if_not_exists && *create_table.name.relation() == table =>
-            {
-                return false;
-            }
-            _ => {}
+        if let IrNode::CreateHypertable { tables } = &stmt.node
+            && tables.iter().any(|named| *named.relation() == table)
+        {
+            return true;
         }
+        let Some(same_table) = same_table_after(&stmt.node, table) else {
+            return false;
+        };
+        table = same_table;
     }
     false
 }
@@ -157,7 +148,6 @@ mod tests {
     use crate::rules::RuleId;
     use crate::rules::test_helpers::*;
     use rstest::rstest;
-    use std::path::PathBuf;
 
     #[rstest]
     #[case::index_of_another_table("customers_id_idx", &["Table 'orders' has no primary key."])]
@@ -570,30 +560,7 @@ mod tests {
     }
 
     fn messages_per_changeset(changesets: &[&str]) -> Vec<Vec<String>> {
-        let units: Vec<MigrationUnit> = changesets
-            .iter()
-            .enumerate()
-            .map(|(index, sql)| MigrationUnit {
-                id: format!("changelog.xml::{index}"),
-                statements: normalized(parse_sql(sql)),
-                source_file: PathBuf::from("changelog.xml"),
-                source_line_offset: 1,
-                changelog_file: None,
-                transaction_mode: TransactionMode::OneTransactionPerFile,
-            })
-            .collect();
-        let mut pipeline = LintPipeline::new();
-        units
-            .iter()
-            .enumerate()
-            .map(|(index, unit)| {
-                pipeline
-                    .lint(unit, &units[index + 1..], &[RuleId::Pgm502])
-                    .into_iter()
-                    .map(|finding| finding.message)
-                    .collect()
-            })
-            .collect()
+        crate::rules::test_helpers::messages_per_changeset(RuleId::Pgm502, changesets)
     }
 
     const NO_MESSAGES: Vec<String> = Vec::new();
@@ -629,9 +596,9 @@ mod tests {
         "DROP SCHEMA audit CASCADE;",
         "SELECT create_hypertable('metrics', 'at');",
     ])]
-    #[case::after_the_rename_of_another_table_in_its_schema(&[
+    #[case::after_the_rename_of_another_keyless_table_in_its_schema(&[
         KEYLESS_METRICS,
-        "CREATE TABLE events (id bigint PRIMARY KEY);",
+        "CREATE TABLE events (id bigint NOT NULL UNIQUE);",
         "ALTER TABLE events RENAME TO occurrences;",
         "SELECT create_hypertable('metrics', 'at');",
     ])]
@@ -736,6 +703,312 @@ mod tests {
         );
 
         assert_eq!(messages, Vec::<String>::new());
+    }
+
+    const KEYLESS_ORDERS: &str = "CREATE TABLE orders (id bigint NOT NULL, placed_at timestamptz);";
+
+    fn orders_has_no_primary_key() -> Vec<String> {
+        vec!["Table 'orders' has no primary key.".to_string()]
+    }
+
+    #[rstest]
+    #[case::the_next_changeset(&[KEYLESS_ORDERS, "ALTER TABLE orders ADD PRIMARY KEY (id);"])]
+    #[case::a_changeset_further_on(&[
+        KEYLESS_ORDERS,
+        "CREATE INDEX orders_placed_at_idx ON orders (placed_at);",
+        "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id);",
+    ])]
+    #[case::using_a_unique_index_the_changeset_creates(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ALTER COLUMN placed_at SET NOT NULL;",
+        "CREATE UNIQUE INDEX orders_id_idx ON orders (id, placed_at);
+         ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY USING INDEX orders_id_idx;",
+    ])]
+    #[case::after_the_table_was_renamed(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders RENAME TO purchases;",
+        "ALTER TABLE purchases ADD PRIMARY KEY (id);",
+    ])]
+    #[case::before_the_table_is_renamed(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);
+         ALTER TABLE orders RENAME TO purchases;",
+    ])]
+    #[case::after_create_table_if_not_exists_of_the_same_table(&[
+        KEYLESS_ORDERS,
+        "CREATE TABLE IF NOT EXISTS orders (id bigint NOT NULL);",
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+    ])]
+    #[case::dropped_and_added_again(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id);",
+        "ALTER TABLE orders DROP CONSTRAINT pk_orders;",
+        "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id, placed_at);",
+    ])]
+    #[case::do_block_that_names_no_table_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reporting') THEN
+             CREATE ROLE reporting; END IF; END $$;",
+    ])]
+    #[case::do_block_that_names_a_table_whose_name_starts_with_its_name_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE orders_archive DROP CONSTRAINT pk_orders_archive'; END $$;",
+    ])]
+    #[case::do_block_that_names_a_table_whose_name_ends_with_its_name_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'DROP TABLE IF EXISTS old_orders'; END $$;",
+    ])]
+    #[case::do_block_that_names_the_name_it_was_renamed_from_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders RENAME TO purchases;",
+        "ALTER TABLE purchases ADD PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'DROP TABLE IF EXISTS orders'; END $$;",
+    ])]
+    #[case::statement_on_another_table_that_fails_to_parse_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "ALTER TABLE customers DROP CONSTRAINT ${pk_name};",
+    ])]
+    #[case::alter_table_action_replay_does_not_model_follows(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "ALTER TABLE orders OWNER TO app; ALTER TABLE orders ENABLE ROW LEVEL SECURITY;",
+    ])]
+    fn keyless_table_given_a_primary_key_by_a_later_changeset_of_the_same_file_is_not_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(messages, vec![NO_MESSAGES; changesets.len()]);
+    }
+
+    #[rstest]
+    #[case::only_an_index(&[KEYLESS_ORDERS, "CREATE INDEX orders_id_idx ON orders (id);"])]
+    #[case::key_of_another_table(&[
+        KEYLESS_ORDERS,
+        "CREATE TABLE customers (id bigint NOT NULL);
+         ALTER TABLE customers ADD PRIMARY KEY (id);",
+    ])]
+    #[case::key_of_its_name_in_another_schema(&[
+        KEYLESS_ORDERS,
+        "CREATE TABLE audit.orders (id bigint PRIMARY KEY);",
+    ])]
+    #[case::key_dropped_again(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id);",
+        "ALTER TABLE orders DROP CONSTRAINT pk_orders;",
+    ])]
+    #[case::key_column_dropped_again(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "ALTER TABLE orders DROP COLUMN id;",
+    ])]
+    #[case::table_dropped_after_it_got_the_key(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "DROP TABLE orders;",
+    ])]
+    #[case::schema_dropped_after_it_got_the_key(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "DROP SCHEMA public CASCADE;",
+    ])]
+    #[case::key_added_under_the_name_the_table_was_renamed_from(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders RENAME TO purchases;",
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+    ])]
+    #[case::temporary_table_of_its_name_has_the_key(&[
+        KEYLESS_ORDERS,
+        "CREATE TEMPORARY TABLE orders (id bigint PRIMARY KEY);",
+    ])]
+    #[case::another_table_with_a_key_is_renamed(&[
+        KEYLESS_ORDERS,
+        "CREATE TABLE customers (id bigint PRIMARY KEY);",
+        "ALTER TABLE customers RENAME TO clients;",
+    ])]
+    #[case::key_added_in_a_transaction_that_is_rolled_back(&[
+        KEYLESS_ORDERS,
+        "BEGIN; ALTER TABLE orders ADD PRIMARY KEY (id); ROLLBACK;",
+    ])]
+    #[case::key_added_after_a_savepoint_that_is_rolled_back_to(&[
+        KEYLESS_ORDERS,
+        "BEGIN; SAVEPOINT before_key; ALTER TABLE orders ADD PRIMARY KEY (id);
+         ROLLBACK TO before_key; COMMIT;",
+    ])]
+    #[case::rollback_in_a_changeset_after_the_one_that_adds_the_key(&[
+        KEYLESS_ORDERS,
+        "BEGIN; ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "ROLLBACK;",
+    ])]
+    #[case::key_dropped_by_a_do_block_that_names_the_table(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'alter table public.orders drop constraint pk_orders'; END $$;",
+    ])]
+    #[case::do_block_that_names_the_table_in_another_case_before_the_key(&[
+        KEYLESS_ORDERS,
+        "DO $$ BEGIN PERFORM 1 FROM information_schema.tables WHERE table_name = 'ORDERS'; END $$;",
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+    ])]
+    #[case::key_dropped_by_a_statement_that_fails_to_parse(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders ADD PRIMARY KEY (id);",
+        "ALTER TABLE orders DROP CONSTRAINT ${pk_name};",
+    ])]
+    #[case::do_block_that_names_the_table_by_the_name_it_was_renamed_to(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders RENAME TO purchases;",
+        "ALTER TABLE purchases ADD CONSTRAINT pk_purchases PRIMARY KEY (id);",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE purchases DROP CONSTRAINT pk_purchases'; END $$;",
+    ])]
+    fn keyless_table_without_a_primary_key_at_the_end_of_its_file_is_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(messages.first(), Some(&orders_has_no_primary_key()));
+    }
+
+    #[rstest]
+    #[case::after_a_drop(&[
+        KEYLESS_ORDERS,
+        "DROP TABLE orders;",
+        "CREATE TABLE orders (id bigint PRIMARY KEY);",
+    ])]
+    #[case::in_place_of_it(&[KEYLESS_ORDERS, "CREATE TABLE orders (id bigint PRIMARY KEY);"])]
+    #[case::after_a_rename(&[
+        KEYLESS_ORDERS,
+        "ALTER TABLE orders RENAME TO orders_old;",
+        "CREATE TABLE orders (id bigint PRIMARY KEY);",
+    ])]
+    #[case::after_a_drop_and_keyed_in_a_changeset_of_its_own(&[
+        KEYLESS_ORDERS,
+        "DROP TABLE orders;",
+        "CREATE TABLE orders (id bigint NOT NULL);
+         ALTER TABLE orders ADD PRIMARY KEY (id);",
+    ])]
+    #[case::created_if_not_exists_after_a_drop(&[
+        KEYLESS_ORDERS,
+        "DROP TABLE orders; CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY);",
+    ])]
+    #[case::swapped_in_by_a_rename_after_a_drop(&[
+        KEYLESS_ORDERS,
+        "CREATE TABLE orders_new (id bigint PRIMARY KEY);",
+        "DROP TABLE orders; ALTER TABLE orders_new RENAME TO orders;",
+    ])]
+    fn keyless_table_is_reported_when_another_table_of_its_name_has_a_primary_key_at_the_end_of_the_file(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(changesets);
+
+        assert_eq!(
+            messages,
+            [
+                vec![orders_has_no_primary_key()],
+                vec![NO_MESSAGES; changesets.len() - 1]
+            ]
+            .concat()
+        );
+    }
+
+    #[rstest]
+    #[case::created_if_not_exists(
+        "DROP SCHEMA audit CASCADE; CREATE SCHEMA audit;
+         CREATE TABLE IF NOT EXISTS audit.orders (id bigint PRIMARY KEY);"
+    )]
+    #[case::created_if_not_exists_and_keyed_afterwards(
+        "DROP SCHEMA audit CASCADE; CREATE SCHEMA audit;
+         CREATE TABLE IF NOT EXISTS audit.orders (id bigint NOT NULL);
+         ALTER TABLE audit.orders ADD PRIMARY KEY (id);"
+    )]
+    fn keyless_table_is_reported_when_its_schema_is_dropped_and_another_table_of_its_name_gets_a_primary_key(
+        #[case] later_changeset: &str,
+    ) {
+        let messages = messages_per_changeset(&[
+            "CREATE TABLE audit.orders (id bigint NOT NULL);",
+            later_changeset,
+        ]);
+
+        assert_eq!(
+            messages.first(),
+            Some(&vec![
+                "Table 'audit.orders' has no primary key.".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn keyless_table_renamed_by_its_own_changeset_is_reported_when_a_later_one_gives_its_first_name_a_key()
+     {
+        let messages = messages_per_changeset(&[
+            "CREATE TABLE orders (id bigint NOT NULL);
+             ALTER TABLE orders RENAME TO purchases;",
+            "CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY);",
+        ]);
+
+        assert_eq!(messages, [orders_has_no_primary_key(), NO_MESSAGES]);
+    }
+
+    #[test]
+    fn keyless_table_is_reported_when_only_a_later_file_gives_it_a_primary_key() {
+        let messages = messages_per_unit(
+            RuleId::Pgm502,
+            &[
+                ("001-create-orders.xml", KEYLESS_ORDERS),
+                (
+                    "002-key-orders.xml",
+                    "ALTER TABLE orders ADD PRIMARY KEY (id);",
+                ),
+            ],
+        );
+
+        assert_eq!(messages, [orders_has_no_primary_key(), NO_MESSAGES]);
+    }
+
+    #[test]
+    fn primary_key_from_a_later_changeset_counts_when_a_changeset_of_another_file_runs_in_between()
+    {
+        let messages = messages_per_unit(
+            RuleId::Pgm502,
+            &[
+                ("orders.xml", KEYLESS_ORDERS),
+                (
+                    "customers.xml",
+                    "CREATE TABLE customers (id bigint PRIMARY KEY);",
+                ),
+                ("orders.xml", "ALTER TABLE orders ADD PRIMARY KEY (id);"),
+            ],
+        );
+
+        assert_eq!(messages, vec![NO_MESSAGES; 3]);
+    }
+
+    #[test]
+    fn primary_key_from_a_later_changeset_that_is_not_linted_itself_counts() {
+        let units = units_of(&[
+            ("changelog.xml", KEYLESS_ORDERS),
+            ("changelog.xml", "ALTER TABLE orders ADD PRIMARY KEY (id);"),
+        ]);
+        let mut pipeline = LintPipeline::new();
+
+        let findings = pipeline.lint(&units[0], &units[1..], &[RuleId::Pgm502]);
+
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn keyless_partitioned_table_given_a_primary_key_by_a_later_changeset_is_not_reported() {
+        let messages = messages_per_changeset(&[
+            "CREATE TABLE events (id bigint NOT NULL, at timestamptz NOT NULL)
+                 PARTITION BY RANGE (at);",
+            "ALTER TABLE events ADD PRIMARY KEY (id, at);",
+        ]);
+
+        assert_eq!(messages, [NO_MESSAGES, NO_MESSAGES]);
     }
 
     const KEYLESS_PARENT_MESSAGE: &str = "Partitioned table 'events' has no primary key. Its partitions are not reported separately.";

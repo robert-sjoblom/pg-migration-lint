@@ -30,5 +30,6 @@
     <include file="024-delete-closed-branch.xml"/>
     <include file="023-create-notices.xml"/>
     <include file="025-index-loans.sql"/>
+    <include file="026-create-holds.xml"/>
 
 </databaseChangeLog>
