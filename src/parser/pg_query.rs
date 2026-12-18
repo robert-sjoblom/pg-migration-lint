@@ -1003,8 +1003,8 @@ fn is_plain_conversion_of(
     }
 }
 
-/// A scalar cast is compared as it always was. For an array the written
-/// types count too, because PGM007 reports nothing for a change to the array
+/// For an array the written types count too, because PGM007 reports
+/// nothing for a change to the array
 /// type the column has: `TYPE label[] USING code::s2.label[]` computes a
 /// value when `label` is `public.label`.
 fn is_the_same_type(cast_type: &TypeName, new_type: &TypeName) -> bool {

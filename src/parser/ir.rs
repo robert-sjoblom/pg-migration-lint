@@ -820,11 +820,12 @@ impl WrittenType {
         }
     }
 
-    /// True when the two names are sure to be one type under one search
-    /// path: the same name written the same way, or a name written with and
-    /// without `pg_catalog`, which PostgreSQL searches first. A name with a
-    /// schema and the same name without one are not, because the search
-    /// path decides which type the second one is.
+    /// True when the two names are one type under the default search path:
+    /// the same name written the same way, or a name written with and
+    /// without `pg_catalog`, which PostgreSQL searches first unless the
+    /// search path lists it later. A name with a schema and the same name
+    /// without one are not, because the search path decides which type the
+    /// second one is.
     pub fn names_the_same_type_as(&self, other: &Self) -> bool {
         self.name_outside_pg_catalog() == other.name_outside_pg_catalog()
     }
