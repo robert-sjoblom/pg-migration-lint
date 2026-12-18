@@ -1,0 +1,46 @@
+# What cargo-about reads to write THIRD-PARTY-LICENSES.txt, the member of the
+# release archive with the licence texts of the crates in the binary
+# (scripts/release/write-crate-licences.sh). A crate under a licence that is
+# not accepted here fails the run, in CI and in the release build.
+#
+# `accepted` is the `allow` list of deny.toml, in the same order:
+# scripts/tests/test-release-scripts.sh fails when the two differ. For a crate
+# that offers a choice (`MIT OR Apache-2.0`) cargo-about takes the licence
+# that comes first here.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+]
+
+# The one target a release is built for. Crates that only another platform
+# needs are not in the binary.
+targets = ["x86_64-unknown-linux-musl"]
+
+# Build scripts, their dependencies and the test dependencies run on the
+# build machine and are not in the binary. Procedural macros stay listed:
+# cargo calls them normal dependencies, and the code they write is compiled
+# in.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Both crates ship one LICENSE file that holds every text they are under,
+# with the real copyright lines. Without these cargo-about finds no text for
+# some of the licences and prints a generic one with `<year> <owner>` in it.
+# The checksum is the SHA-256 of the crate's LICENSE. When an update changes
+# that file, cargo-about only warns, exits 0 and prints the generic texts
+# again. scripts/release/write-crate-licences.sh fails on that warning, until
+# the new text is read and the checksum here is updated.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"

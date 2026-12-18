@@ -111,10 +111,29 @@
 #      test names and no other, and one run of prepare-release.yml at a
 #      time, none cancelled.
 #  21. scripts/ci/install-cargo-deny.sh, which the cargo-deny action runs,
-#      names one version and one SHA-256, downloads over HTTPS from the
-#      GitHub release of that version with time limits, leaves no
-#      cargo-deny binary when the archive has another hash or the download
-#      fails, and downloads nothing into a directory that already has one.
+#      and scripts/ci/install-cargo-about.sh each name one version and one
+#      SHA-256, download over HTTPS from the GitHub release of that version
+#      with time limits, leave no binary when the archive has another hash
+#      or the download fails, and download nothing into a directory that
+#      already has one.
+#  22. the archive pack-release-files.sh writes holds the binary, the
+#      project's two licence files, byte for byte those of the directory it
+#      runs in, and the licences of the crates, has the same bytes whenever
+#      it is packed, and is not written without all of them;
+#      pack-release-files.sh writes no checksums when the archive it packed
+#      does not hold them or tar gives no type, mode and size for a member;
+#      verify-release-files.sh publishes no archive that holds anything
+#      else or has a member with another owner or group than 0, also when it
+#      has the committed hash, and reads a member's owner as numbers, so
+#      that a name with a space in it is not read as the size;
+#      write-crate-licences.sh has cargo-about write the licences of the
+#      crates from the tree it runs in, and fails without a file when
+#      cargo-about fails, prints anything on stderr (as it does, with
+#      exit code 0, for a licence file that no longer has the checksum in
+#      about.toml) or writes nothing; about.toml accepts the licences
+#      deny.toml allows and no other; prepare-release.yml writes the
+#      licences in the build job after the binary is uploaded, and ci.yml
+#      writes them with the same two scripts.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -279,14 +298,32 @@ output_value() {
   sed -n "s/^$1=//p" "$OUTPUT_FILE"
 }
 
+readonly PROJECT_MIT_LICENCE="the project's MIT licence"
+readonly PROJECT_APACHE_LICENCE="the project's Apache licence"
+readonly CRATE_LICENCES="the licences of the crates"
+
+write_project_licences() {
+  printf '%s\n' "$PROJECT_MIT_LICENCE" > "$1/LICENSE-MIT"
+  printf '%s\n' "$PROJECT_APACHE_LICENCE" > "$1/LICENSE-APACHE"
+  chmod 644 "$1/LICENSE-MIT" "$1/LICENSE-APACHE"
+}
+
+# pack-release-files.sh reads the project's licence files from the directory
+# it runs in, which is the sandbox unless RUN_DIR names another.
+write_licences_for_packing() {
+  write_project_licences "$SANDBOX"
+  printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/crate-licences.txt"
+}
+
 # Prints the path of a new git repository with one commit on main: a
 # Cargo.toml and a Cargo.lock whose package has the given version, a source
-# file and a changelog.
+# file, a changelog and the project's two licence files.
 new_repository() {
   local version="$1" repository
   repository="$(mktemp -d)"
   git init --quiet --initial-branch=main "$repository"
   mkdir "$repository/src"
+  write_project_licences "$repository"
   printf '[package]\nname = "pg-migration-lint"\nversion = "%s"\nedition = "2024"\n' "$version" > "$repository/Cargo.toml"
   printf '[[package]]\nname = "anyhow"\nversion = "1.0.0"\n\n[[package]]\nname = "pg-migration-lint"\nversion = "%s"\ndependencies = [\n "anyhow",\n]\n' "$version" > "$repository/Cargo.lock"
   echo "pub fn lint() {}" > "$repository/src/lib.rs"
@@ -703,12 +740,14 @@ new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
 chmod 644 "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+write_licences_for_packing
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit 0 "exits 0"
 assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar $archive_of_3_0_0 release-checksums.txt " \
   "the output directory holds the archive, named for the version, the JAR and the checksums file, and nothing else"
-assert_equal "$(tar -tzf "$SANDBOX/release-files/$archive_of_3_0_0")" "pg-migration-lint" \
-  "the archive holds the binary under its name, and nothing else"
+assert_equal "$(tar -tzf "$SANDBOX/release-files/$archive_of_3_0_0" | tr '\n' ' ')" \
+  "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt " \
+  "the archive holds the binary under its name, the project's two licence files and the licences of the crates, all at the top level, and nothing else"
 mkdir "$SANDBOX/extracted"
 tar -xzf "$SANDBOX/release-files/$archive_of_3_0_0" -C "$SANDBOX/extracted" || true
 if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg-migration-lint")" == "a built binary" ]]; then
@@ -716,6 +755,20 @@ if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg
 else
   fail "the binary in the archive is the built one, executable"
 fi
+for project_licence in LICENSE-APACHE LICENSE-MIT; do
+  if cmp -s "$SANDBOX/extracted/$project_licence" "$SANDBOX/$project_licence"; then
+    pass "$project_licence in the archive is, byte for byte, the one of the directory the script ran in"
+  else
+    fail "$project_licence in the archive is, byte for byte, the one of the directory the script ran in"
+  fi
+done
+assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICENCES" \
+  "THIRD-PARTY-LICENSES.txt in the archive is the given file with the licences of the crates"
+assert_equal "$(tar -tvzf "$SANDBOX/release-files/$archive_of_3_0_0" | awk '{print $1, $6}' | tr '\n' ' ')" \
+  "-rwxr-xr-x pg-migration-lint -rw-r--r-- LICENSE-APACHE -rw-r--r-- LICENSE-MIT -rw-r--r-- THIRD-PARTY-LICENSES.txt " \
+  "only the binary is executable, whatever modes the packed files had"
+assert_equal "$(TZ=UTC tar -tvzf "$SANDBOX/release-files/$archive_of_3_0_0" | awk '{print $2, $4, $5}' | sort -u)" "0/0 2000-01-01 00:00" \
+  "every member has the same owner and time, whoever packs and whenever"
 assert_equal "$(cat "$SANDBOX/release-files/liquibase-bridge.jar")" "a built jar" "the JAR is the built one"
 if read_release_checksums "$SANDBOX/release-files/release-checksums.txt"; then
   pass "the checksums file is one the reader accepts"
@@ -738,11 +791,84 @@ assert_equal "$packed_artifact" "$(release_files_artifact_name "$SANDBOX/release
 PACKED="$SANDBOX/release-files"
 
 echo
+echo "Scenario LA: pack-release-files.sh gives the same archive, byte for byte, when the same files are packed again later, with other times and modes"
+hash_of_first_archive="$(sha256_of_file "$PACKED/$archive_of_3_0_0")"
+first_checksums="$(cat "$PACKED/release-checksums.txt")"
+touch -d '2001-02-03 04:05:06Z' "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/LICENSE-MIT"
+chmod 600 "$SANDBOX/crate-licences.txt" "$SANDBOX/LICENSE-APACHE"
+chmod 700 "$SANDBOX/built-binary"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/packed-again"
+assert_exit 0 "exits 0"
+assert_equal "$(sha256_of_file "$SANDBOX/packed-again/$archive_of_3_0_0")" "$hash_of_first_archive" \
+  "the second archive has the SHA-256 of the first"
+assert_equal "$(cat "$SANDBOX/packed-again/release-checksums.txt")" "$first_checksums" \
+  "and the checksums file is the same"
+
+for unusable_licences in missing empty symlink; do
+  echo
+  echo "Scenario LB: pack-release-files.sh when the file with the licences of the crates is $unusable_licences"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_project_licences "$SANDBOX"
+  case "$unusable_licences" in
+    missing) ;;
+    empty) : > "$SANDBOX/crate-licences.txt" ;;
+    symlink)
+      printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/another-file"
+      ln -s "$SANDBOX/another-file" "$SANDBOX/crate-licences.txt"
+      ;;
+  esac
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "The licences of the crates, $SANDBOX/crate-licences.txt, are not a regular file with something in it." \
+    "says the licences of the crates are no file to pack"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done
+
+for missing_licence in LICENSE-APACHE LICENSE-MIT; do
+  echo
+  echo "Scenario LC: pack-release-files.sh in a directory without $missing_licence"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  mv "$SANDBOX/$missing_licence" "$SANDBOX/$missing_licence.gone"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "There is no $missing_licence in $SANDBOX" "names the licence file the directory lacks"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done
+
+while IFS='|' read -r tar_fault expected_reason; do
+  echo
+  echo "Scenario LI: pack-release-files.sh when the archive it packed is not one a release publishes (tar $tar_fault)"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  ln -sf "$script_dir/tar-stub.sh" "$SANDBOX/bin/tar"
+  TAR_STUB_REAL="$(command -v tar)" TAR_STUB_FAULT="$tar_fault" \
+    run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "::error::The packed archive is not one a release publishes: $expected_reason. No checksums were written for it." \
+    "says what is wrong with the archive"
+  assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "$archive_of_3_0_0 " "writes no checksums file and copies no JAR"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done <<'CASES'
+packs-no-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+lists-no-details|tar gives the type, mode and size of 0 of its 4 members
+CASES
+
+echo
 echo "Scenario KU: pack-release-files.sh names the archive for the version it is given"
 new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.1.2 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+write_licences_for_packing
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.1.2 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit 0 "exits 0"
 assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz release-checksums.txt " \
   "the archive of 3.1.2 carries 3.1.2 in its name"
@@ -757,7 +883,8 @@ for no_release_version in "3.0.0-rc.1" "03.0.0" "3.0" "v3.0.0"; do
   new_sandbox
   printf 'a built binary' > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" "$no_release_version" "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  write_licences_for_packing
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" "$no_release_version" "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "'$no_release_version' is not a plain X.Y.Z release version, so no archive is named for it." \
     "names the version and says no archive is named for it"
@@ -768,9 +895,10 @@ echo "Scenario EU: pack-release-files.sh into a directory that holds a file alre
 new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
+write_licences_for_packing
 mkdir "$SANDBOX/release-files"
 : > "$SANDBOX/release-files/leftover"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -779,7 +907,8 @@ echo "Scenario EV: pack-release-files.sh with an empty binary"
 new_sandbox
 : > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+write_licences_for_packing
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -789,12 +918,13 @@ for linked in binary jar; do
   new_sandbox
   printf 'a built binary' > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
   printf 'another file' > "$SANDBOX/another-file"
   case "$linked" in
     binary) ln -sf "$SANDBOX/another-file" "$SANDBOX/built-binary" ;;
     jar) ln -sf "$SANDBOX/another-file" "$SANDBOX/built.jar" ;;
   esac
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "is not a regular file" "says the file is no regular file"
   assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
@@ -805,7 +935,8 @@ echo "Scenario EV: pack-release-files.sh with a run id that is no number"
 new_sandbox
 printf 'a built binary' > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "4242; true" "$SANDBOX/release-files"
+write_licences_for_packing
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "4242; true" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -937,7 +1068,45 @@ assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
 # has main as the workflow's has it, as refs/remotes/origin/main, unless
 # TAGGED_WITHOUT_FETCHED_MAIN is set. TAGGED_MAIN_HISTORY names a function
 # that adds commits to main before the files are built.
-# Starts a fresh sandbox.
+# Packs the archive again, as pack-release-files.sh packs it but for the one
+# thing ARCHIVE_FAULT names, so that a test can commit the checksums of an
+# archive the script itself never makes.
+repack_with_fault() {
+  local archive="$1" members_dir members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt)
+  local owner=(--owner=0 --group=0 --numeric-owner)
+
+  members_dir="$(mktemp -d)"
+  tar -xzpf "$archive" -C "$members_dir"
+  case "$ARCHIVE_FAULT" in
+    extra-member)
+      printf 'not-the-real-git' > "$members_dir/git"
+      members+=(git)
+      ;;
+    without-a-project-licence) members=(pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt) ;;
+    without-the-crate-licences) members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT) ;;
+    another-licence-text) printf 'the MIT licence of another project\n' > "$members_dir/LICENSE-MIT" ;;
+    empty-crate-licences) : > "$members_dir/THIRD-PARTY-LICENSES.txt" ;;
+    binary-is-symlink) ln -sf LICENSE-MIT "$members_dir/pg-migration-lint" ;;
+    binary-not-executable) chmod 644 "$members_dir/pg-migration-lint" ;;
+    executable-licence) chmod 755 "$members_dir/LICENSE-APACHE" ;;
+    another-owner-with-a-space-in-the-name) owner=(--owner='build user:1000' --group='build group:1000') ;;
+    binary-last) members=(LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt pg-migration-lint) ;;
+    in-a-directory)
+      mkdir "$members_dir/pg-migration-lint-3.0.0"
+      mv "$members_dir"/LICENSE-* "$members_dir/THIRD-PARTY-LICENSES.txt" "$members_dir/pg-migration-lint" "$members_dir/pg-migration-lint-3.0.0/"
+      members=(pg-migration-lint-3.0.0)
+      ;;
+    *)
+      echo "repack_with_fault: unknown ARCHIVE_FAULT '$ARCHIVE_FAULT'" >&2
+      exit 1
+      ;;
+  esac
+  tar --format=ustar --sort=name --mtime='2000-01-01 00:00:00Z' "${owner[@]}" \
+    -cf - -C "$members_dir" "${members[@]}" | gzip -n > "$archive"
+}
+
+# Starts a fresh sandbox. With ARCHIVE_FAULT set, the release's files and
+# committed checksums are those of an archive with that fault.
 new_tagged_release() {
   local candidate_id release_head
   new_sandbox
@@ -951,8 +1120,15 @@ new_tagged_release() {
   candidate_id="$(tail -n 1 "$SANDBOX/stdout.log")"
   printf 'a built binary' > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/built.jar" 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$SANDBOX/packed"
+  write_licences_for_packing
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$SANDBOX/packed"
   ARTIFACT="$(output_value artifact_name)"
+  if [[ -n "${ARCHIVE_FAULT-}" ]]; then
+    repack_with_fault "$SANDBOX/packed/$archive_of_3_0_0"
+    print_release_checksums 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$(sha256_of_file "$SANDBOX/packed/$archive_of_3_0_0")" \
+      "$(sha256_of_file "$SANDBOX/packed/liquibase-bridge.jar")" > "$SANDBOX/packed/release-checksums.txt"
+    ARTIFACT="$(release_files_artifact_name "$SANDBOX/packed/release-checksums.txt")"
+  fi
   git -C "$TAGGED" checkout --quiet release
   cp "$SANDBOX/packed/release-checksums.txt" "$TAGGED/release-checksums.txt"
   git -C "$TAGGED" add release-checksums.txt
@@ -1192,6 +1368,8 @@ done
 assert_equal "$(cat "$FILES/$archive_of_3_0_0.sha256")" "$(grep 'tar.gz$' "$TAGGED/release-checksums.txt")" \
   "the .sha256 of the archive is the committed line"
 assert_equal "$(output_value archive_asset)" "$archive_of_3_0_0" "gives the upload step the name of the archive of the tag's version"
+assert_contains "$SANDBOX/stdout.log" "$archive_of_3_0_0: holds pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt, the licence files as in the commit of v3.0.0" \
+  "says that the archive holds the binary and the licence texts"
 assert_equal "$(cd "$FILES" && printf '%s ' *)" \
   "liquibase-bridge.jar liquibase-bridge.jar.sha256 $archive_of_3_0_0 $archive_of_3_0_0.sha256 release-checksums.txt " \
   "the directory holds the four files to upload and the checksums file, and nothing else"
@@ -1263,6 +1441,53 @@ mv "$FILES/liquibase-bridge.jar" "$FILES/liquibase-bridge.jar.gone"
 RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
 assert_exit nonzero "fails"
 assert_contains "$SANDBOX/stderr.log" "holds no liquibase-bridge.jar" "names the missing file"
+assert_says_nothing_was_published
+
+while IFS='|' read -r ARCHIVE_FAULT expected_reason; do
+  echo
+  echo "Scenario LD: verify-release-files.sh when the archive has the committed hash and is not what a release publishes ($ARCHIVE_FAULT)"
+  new_tagged_release
+  RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$archive_of_3_0_0 has the committed SHA-256, but it is not an archive a release publishes: $expected_reason." \
+    "says what is wrong with the archive"
+  assert_contains "$SANDBOX/stderr.log" "Trying again gives the same file, so v3.0.0 cannot get files any more" \
+    "says that trying again does not help"
+  assert_says_nothing_was_published
+done <<'CASES'
+extra-member|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt git', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+without-a-project-licence|its members are 'pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+without-the-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+binary-last|its members are 'LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+in-a-directory|its members are 'pg-migration-lint-3.0.0/ pg-migration-lint-3.0.0/LICENSE-APACHE pg-migration-lint-3.0.0/LICENSE-MIT pg-migration-lint-3.0.0/THIRD-PARTY-LICENSES.txt pg-migration-lint-3.0.0/pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+another-licence-text|its member LICENSE-MIT is not the repository's LICENSE-MIT
+empty-crate-licences|its member THIRD-PARTY-LICENSES.txt is empty
+binary-is-symlink|its member pg-migration-lint has the type and mode lrwxrwxrwx, not -rwxr-xr-x
+binary-not-executable|its member pg-migration-lint has the type and mode -rw-r--r--, not -rwxr-xr-x
+executable-licence|its member LICENSE-APACHE has the type and mode -rwxr-xr-x, not -rw-r--r--
+CASES
+unset ARCHIVE_FAULT
+
+echo
+echo "Scenario LJ: verify-release-files.sh when the members of the archive have another owner, whose name has a space"
+ARCHIVE_FAULT=another-owner-with-a-space-in-the-name
+new_tagged_release
+unset ARCHIVE_FAULT
+tar -tvzf "$FILES/$archive_of_3_0_0" > "$SANDBOX/archive-listing.txt"
+assert_contains "$SANDBOX/archive-listing.txt" "build user/build group" "the archive names an owner with a space"
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "$archive_of_3_0_0 has the committed SHA-256, but it is not an archive a release publishes: its member pg-migration-lint has the owner and group 1000/1000, not 0/0." \
+  "names the owner and group by their numbers, not by a name whose second word would be read as the size"
+assert_says_nothing_was_published
+
+echo
+echo "Scenario LE: verify-release-files.sh when the tagged commit has another LICENSE-MIT than the archive"
+new_tagged_release
+printf 'a licence changed after the files were built\n' > "$TAGGED/LICENSE-MIT"
+RUN_DIR="$TAGGED" run_release_script verify-release-files.sh "$FILES"
+assert_exit nonzero "fails"
+assert_contains "$SANDBOX/stderr.log" "its member LICENSE-MIT is not the repository's LICENSE-MIT" "names the licence file that differs"
 assert_says_nothing_was_published
 
 echo
@@ -1408,7 +1633,7 @@ release_head="$(git -C "$repository" rev-parse release)"
 RUN_DIR="$repository" run_release_script export-build-tree.sh "$release_head" "$SANDBOX/build"
 assert_exit 0 "exits 0"
 exported_source_id="$(tail -n 1 "$SANDBOX/stdout.log")"
-assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./src/later.rs ./src/lib.rs " \
+assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./LICENSE-APACHE ./LICENSE-MIT ./src/later.rs ./src/lib.rs " \
   "the build tree holds the tracked files of the merge, without release-checksums.txt and git's own"
 assert_contains "$SANDBOX/build/Cargo.toml" 'version = "3.0.0"' "the build tree has the release's version"
 assert_no_checksums_file_under "$SANDBOX" "$repository"
@@ -1432,7 +1657,7 @@ else
 fi
 RUN_DIR="$repository" run_release_script export-build-tree.sh "$(git -C "$repository" rev-parse release)" "$SANDBOX/build"
 assert_exit 0 "exits 0"
-assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./scripts/release/tool.sh ./src/lib.rs " \
+assert_equal "$(cd "$SANDBOX/build" && find . -type f | sort | tr '\n' ' ')" "./CHANGELOG.md ./Cargo.lock ./Cargo.toml ./LICENSE-APACHE ./LICENSE-MIT ./scripts/release/tool.sh ./src/lib.rs " \
   "the build tree holds every tracked file of the merge but release-checksums.txt, not only the scripts"
 assert_no_checksums_file_under "$SANDBOX" "$repository"
 run_release_script check-no-checksums-file.sh "$SANDBOX"
@@ -2772,77 +2997,82 @@ for advisory_command in "cargo audit" "cargo-audit" "cargo-deny" "osv-scanner" "
   assert_not_contains "$SANDBOX/workflow-lines" "$advisory_command" "no workflow file names $advisory_command"
 done
 
-echo
-echo "Scenario JV: install-cargo-deny.sh unpacks nothing from an archive with another SHA-256 or after a failed download, and refuses a directory that has a cargo-deny"
-new_sandbox
-install_cargo_deny="$repo_root/scripts/ci/install-cargo-deny.sh"
-pinned_cargo_deny_version="$(sed -n 's/^readonly CARGO_DENY_VERSION="\([0-9][0-9.]*\)"$/\1/p' "$install_cargo_deny")"
-if [[ -n "$pinned_cargo_deny_version" ]]; then
-  pass "the script names one cargo-deny version"
-else
-  fail "the script names one cargo-deny version"
-fi
-if grep -qE '^readonly CARGO_DENY_ARCHIVE_SHA256="[0-9a-f]{64}"$' "$install_cargo_deny"; then
-  pass "the script names the SHA-256 of the archive"
-else
-  fail "the script names the SHA-256 of the archive"
-fi
-assert_equal "$(grep -v '^#' "$install_cargo_deny" | grep -v '^$' | head -n 1)" "set -euo pipefail" \
-  "the script stops at the first command that fails, tar included"
-cargo_deny_release="cargo-deny-$pinned_cargo_deny_version-x86_64-unknown-linux-musl"
-mkdir -p "$SANDBOX/other-archive/$cargo_deny_release"
-echo "not the released binary" > "$SANDBOX/other-archive/$cargo_deny_release/cargo-deny"
-tar -czf "$SANDBOX/other-archive.tar.gz" -C "$SANDBOX/other-archive" "$cargo_deny_release"
-ln -sf "$script_dir/curl-stub.sh" "$SANDBOX/bin/curl"
+while IFS='|' read -r pinned_tool constant_prefix did_not_run; do
+  echo
+  echo "Scenario JV: install-$pinned_tool.sh unpacks nothing from an archive with another SHA-256 or after a failed download, and refuses a directory that has a $pinned_tool"
+  new_sandbox
+  install_script="$repo_root/scripts/ci/install-$pinned_tool.sh"
+  pinned_version="$(sed -n "s/^readonly ${constant_prefix}_VERSION=\"\\([0-9][0-9.]*\\)\"\$/\\1/p" "$install_script")"
+  if [[ -n "$pinned_version" ]]; then
+    pass "the script names one $pinned_tool version"
+  else
+    fail "the script names one $pinned_tool version"
+  fi
+  if grep -qE "^readonly ${constant_prefix}_ARCHIVE_SHA256=\"[0-9a-f]{64}\"\$" "$install_script"; then
+    pass "the script names the SHA-256 of the archive"
+  else
+    fail "the script names the SHA-256 of the archive"
+  fi
+  assert_equal "$(grep -v '^#' "$install_script" | grep -v '^$' | head -n 1)" "set -euo pipefail" \
+    "the script stops at the first command that fails, tar included"
+  tool_release="$pinned_tool-$pinned_version-x86_64-unknown-linux-musl"
+  mkdir -p "$SANDBOX/other-archive/$tool_release"
+  echo "not the released binary" > "$SANDBOX/other-archive/$tool_release/$pinned_tool"
+  tar -czf "$SANDBOX/other-archive.tar.gz" -C "$SANDBOX/other-archive" "$tool_release"
+  ln -sf "$script_dir/curl-stub.sh" "$SANDBOX/bin/curl"
 
-run_install_cargo_deny() {
-  RUN_EXIT=0
-  : > "$SANDBOX/curl.log"
-  PATH="$SANDBOX/bin:$PATH" CURL_STUB_LOG="$SANDBOX/curl.log" CURL_STUB_FILE="$1" \
-    "$install_cargo_deny" "$2" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log" || RUN_EXIT=$?
-}
+  run_install_script() {
+    RUN_EXIT=0
+    : > "$SANDBOX/curl.log"
+    PATH="$SANDBOX/bin:$PATH" CURL_STUB_LOG="$SANDBOX/curl.log" CURL_STUB_FILE="$1" \
+      "$install_script" "$2" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log" || RUN_EXIT=$?
+  }
 
-run_install_cargo_deny "$SANDBOX/other-archive.tar.gz" "$SANDBOX/other-hash"
-assert_exit 1 "fails on an archive with another SHA-256"
-assert_contains "$SANDBOX/stderr.log" "Nothing was unpacked and cargo deny did not run." "says that nothing was unpacked"
-if [[ -e "$SANDBOX/other-hash/cargo-deny" ]]; then
-  fail "leaves no cargo-deny binary"
-else
-  pass "leaves no cargo-deny binary"
-fi
-assert_contains "$SANDBOX/curl.log" \
-  "https://github.com/EmbarkStudios/cargo-deny/releases/download/$pinned_cargo_deny_version/$cargo_deny_release.tar.gz" \
-  "downloads the archive of the pinned version from the GitHub release"
-assert_contains "$SANDBOX/curl.log" "--proto =https" "downloads over HTTPS only"
-assert_contains "$SANDBOX/curl.log" "--fail" "takes an HTTP error for a failed download"
-if grep -qE -- '--connect-timeout [1-9][0-9]* ' "$SANDBOX/curl.log"; then
-  pass "limits the time to connect"
-else
-  fail "limits the time to connect"
-fi
-if grep -qE -- '--max-time [1-9][0-9]* ' "$SANDBOX/curl.log"; then
-  pass "limits the time of the download"
-else
-  fail "limits the time of the download"
-fi
+  run_install_script "$SANDBOX/other-archive.tar.gz" "$SANDBOX/other-hash"
+  assert_exit 1 "fails on an archive with another SHA-256"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was unpacked and $did_not_run" "says that nothing was unpacked"
+  if [[ -e "$SANDBOX/other-hash/$pinned_tool" ]]; then
+    fail "leaves no $pinned_tool binary"
+  else
+    pass "leaves no $pinned_tool binary"
+  fi
+  assert_contains "$SANDBOX/curl.log" \
+    "https://github.com/EmbarkStudios/$pinned_tool/releases/download/$pinned_version/$tool_release.tar.gz" \
+    "downloads the archive of the pinned version from the GitHub release"
+  assert_contains "$SANDBOX/curl.log" "--proto =https" "downloads over HTTPS only"
+  assert_contains "$SANDBOX/curl.log" "--fail" "takes an HTTP error for a failed download"
+  if grep -qE -- '--connect-timeout [1-9][0-9]* ' "$SANDBOX/curl.log"; then
+    pass "limits the time to connect"
+  else
+    fail "limits the time to connect"
+  fi
+  if grep -qE -- '--max-time [1-9][0-9]* ' "$SANDBOX/curl.log"; then
+    pass "limits the time of the download"
+  else
+    fail "limits the time of the download"
+  fi
 
-run_install_cargo_deny "" "$SANDBOX/failed-download"
-assert_exit 1 "fails when the download fails"
-assert_contains "$SANDBOX/stderr.log" "cargo deny did not run." "says that cargo deny did not run"
-if [[ -e "$SANDBOX/failed-download/cargo-deny" ]]; then
-  fail "leaves no cargo-deny binary after a failed download"
-else
-  pass "leaves no cargo-deny binary after a failed download"
-fi
+  run_install_script "" "$SANDBOX/failed-download"
+  assert_exit 1 "fails when the download fails"
+  assert_contains "$SANDBOX/stderr.log" "$did_not_run" "says that $pinned_tool did not run"
+  if [[ -e "$SANDBOX/failed-download/$pinned_tool" ]]; then
+    fail "leaves no $pinned_tool binary after a failed download"
+  else
+    pass "leaves no $pinned_tool binary after a failed download"
+  fi
 
-mkdir "$SANDBOX/has-a-binary"
-echo "left by an earlier run" > "$SANDBOX/has-a-binary/cargo-deny"
-run_install_cargo_deny "$SANDBOX/other-archive.tar.gz" "$SANDBOX/has-a-binary"
-assert_exit 1 "fails when the directory already has a cargo-deny"
-assert_contains "$SANDBOX/stderr.log" "::error::$SANDBOX/has-a-binary already has a cargo-deny" "says that the directory has one"
-assert_equal "$(cat "$SANDBOX/curl.log")" "" "downloads nothing then"
-assert_equal "$(ls "$SANDBOX/has-a-binary")" "cargo-deny" "leaves no archive there"
-assert_equal "$(cat "$SANDBOX/has-a-binary/cargo-deny")" "left by an earlier run" "leaves the file as it was"
+  mkdir "$SANDBOX/has-a-binary"
+  echo "left by an earlier run" > "$SANDBOX/has-a-binary/$pinned_tool"
+  run_install_script "$SANDBOX/other-archive.tar.gz" "$SANDBOX/has-a-binary"
+  assert_exit 1 "fails when the directory already has a $pinned_tool"
+  assert_contains "$SANDBOX/stderr.log" "::error::$SANDBOX/has-a-binary already has a $pinned_tool" "says that the directory has one"
+  assert_equal "$(cat "$SANDBOX/curl.log")" "" "downloads nothing then"
+  assert_equal "$(ls "$SANDBOX/has-a-binary")" "$pinned_tool" "leaves no archive there"
+  assert_equal "$(cat "$SANDBOX/has-a-binary/$pinned_tool")" "left by an earlier run" "leaves the file as it was"
+done <<'CASES'
+cargo-deny|CARGO_DENY|cargo deny did not run.
+cargo-about|CARGO_ABOUT|cargo-about did not run.
+CASES
 
 echo
 echo "Scenario JS: only record-checksums and confirm-checksums keep files, commit or set a success status in prepare-release.yml"
@@ -3084,6 +3314,189 @@ assert_equal "$(grep -l 'post_commit_status "\$RELEASE_STATUS_CONTEXT"' "$releas
   "and no other script does"
 assert_equal "$(grep -l 'post_commit_status "\$ADVISORY_RECORD_CONTEXT"' "$release_scripts"/*.sh | sed 's|.*/||')" "record-advisory-checks.sh" \
   "only record-advisory-checks.sh posts the record"
+
+echo
+echo "Scenario LF: about.toml accepts the licences deny.toml allows, in the same order"
+toml_string_list() {
+  sed -n "/^$1 = \\[\$/,/^\\]\$/p" "$2" | sed -n 's/^ *"\([^"]*\)",$/\1/p' | tr '\n' ' '
+}
+licences_deny_allows="$(toml_string_list allow "$repo_root/deny.toml")"
+if [[ -n "$licences_deny_allows" ]]; then
+  pass "deny.toml has an allow list in the form this test reads"
+else
+  fail "deny.toml has an allow list in the form this test reads: one quoted licence a line"
+fi
+assert_equal "$(toml_string_list accepted "$repo_root/about.toml")" "$licences_deny_allows" \
+  "the accepted list of about.toml is the allow list of deny.toml"
+assert_equal "$(grep -E '^(targets|ignore-build-dependencies|ignore-dev-dependencies) = ' "$repo_root/about.toml")" \
+  'targets = ["x86_64-unknown-linux-musl"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true' \
+  "about.toml lists the crates of the release target, without build and test dependencies"
+assert_equal "$(sed -n 's/^        run: cargo build \(.*\)$/\1/p' "$prepare_workflow")" "--release --locked --target x86_64-unknown-linux-musl" \
+  "which is the target, with the default features, that prepare-release.yml builds the binary for"
+
+echo
+echo "Scenario LG: write-crate-licences.sh has cargo-about write the file from the tree it runs in, and fails without a file when cargo-about fails, prints anything on stderr or writes nothing"
+run_write_crate_licences() {
+  RUN_EXIT=0
+  : > "$SANDBOX/cargo-about.log"
+  (
+    cd "$1"
+    CARGO_ABOUT_STUB_LOG="$SANDBOX/cargo-about.log" CARGO_ABOUT_STUB_MODE="$2" \
+      "$release_scripts/write-crate-licences.sh" "$script_dir/cargo-about-stub.sh" "$3" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log"
+  ) || RUN_EXIT=$?
+}
+assert_no_licences_file() {
+  if [[ -e "$SANDBOX/out/THIRD-PARTY-LICENSES.txt" || -L "$SANDBOX/out/THIRD-PARTY-LICENSES.txt" ]]; then
+    fail "$1"
+  else
+    pass "$1"
+  fi
+}
+new_source_tree() {
+  mkdir "$SANDBOX/tree"
+  : > "$SANDBOX/tree/Cargo.lock"
+  : > "$SANDBOX/tree/about.toml"
+  : > "$SANDBOX/tree/about.hbs"
+}
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" writes "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 0 "exits 0"
+assert_equal "$(sed 's/ --output-file [^ ]* / --output-file FILE /' "$SANDBOX/cargo-about.log")" \
+  "cargo-about generate --locked --fail --config about.toml --output-file FILE about.hbs" \
+  "runs cargo-about once: with the tree's about.toml and about.hbs, with Cargo.lock as it is, failing on a licence it cannot settle"
+assert_not_contains "$SANDBOX/cargo-about.log" "--output-file $SANDBOX/out/THIRD-PARTY-LICENSES.txt " \
+  "cargo-about does not write to the file itself, which is there only after the run was checked"
+assert_equal "$(cat "$SANDBOX/out/THIRD-PARTY-LICENSES.txt")" "the licences of the crates" "the file is what cargo-about wrote"
+assert_equal "$(cat "$SANDBOX/stderr.log")" "" "says nothing on stderr when cargo-about says nothing"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" warns-of-a-changed-licence-file "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about exits 0 and warns that a licence file has another checksum than about.toml gives"
+assert_contains "$SANDBOX/stderr.log" "failed to validate all files specified in clarification for crate aws-lc-sys 0.47.0: checksum mismatch" \
+  "passes cargo-about's warning on to stderr"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about printed messages on a run that should print none, so the licences of the crates were not written to $SANDBOX/out/THIRD-PARTY-LICENSES.txt." \
+  "says that no licences were written"
+assert_contains "$SANDBOX/stderr.log" "read the new file and update its checksum in about.toml" "says what to do about a changed licence file"
+assert_contains "$SANDBOX/stderr.log" "'The licences in the archive' in RELEASING.md" "points the maintainer at what to do about any other message"
+assert_no_licences_file "leaves no file, though cargo-about wrote one"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" warns-of-a-crate-not-in-the-graph "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about exits 0 and warns, without a level in brackets, that about.toml names a crate Cargo.lock does not have"
+assert_contains "$SANDBOX/stderr.log" "warning: config found for a crate not present in the graph" "passes cargo-about's warning on to stderr"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about printed messages on a run that should print none" "says that no licences were written"
+assert_no_licences_file "leaves no file, though cargo-about wrote one"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" warns-and-prints-many-lines "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about exits 0, warns and prints 5000 more lines"
+assert_equal "$(grep -c 'of what cargo-about goes on to print after its warning$' "$SANDBOX/stderr.log")" "5000" "passes every line on to stderr"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about printed messages on a run that should print none" "says that no licences were written"
+assert_no_licences_file "leaves no file, though cargo-about wrote one"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" writes-and-prints-a-line-that-is-no-warning "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about exits 0 and prints a line that does not call itself a warning"
+assert_contains "$SANDBOX/stderr.log" "Downloaded aws-lc-sys v0.47.0" "passes the line on to stderr"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about printed messages on a run that should print none" "says that no licences were written"
+assert_no_licences_file "leaves no file, though cargo-about wrote one"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" refuses "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about refuses a licence"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about did not write the licences of the crates in the binary." "says that no licences were written"
+assert_contains "$SANDBOX/stderr.log" "'The licences in the archive' in RELEASING.md" "points the maintainer at what to do"
+if grep -q '^## The licences in the archive$' "$repo_root/RELEASING.md"; then
+  pass "RELEASING.md has that section"
+else
+  fail "RELEASING.md has that section"
+fi
+assert_no_licences_file "leaves no file"
+
+new_sandbox
+new_source_tree
+run_write_crate_licences "$SANDBOX/tree" writes-nothing "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about writes an empty file"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about wrote no licence text" "says that the file is empty"
+assert_no_licences_file "leaves no file"
+
+new_sandbox
+new_source_tree
+mkdir "$SANDBOX/out"
+echo "left by an earlier run" > "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+run_write_crate_licences "$SANDBOX/tree" writes "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when the file exists already"
+assert_equal "$(cat "$SANDBOX/cargo-about.log")" "" "does not run cargo-about then"
+assert_equal "$(cat "$SANDBOX/out/THIRD-PARTY-LICENSES.txt")" "left by an earlier run" "leaves the file as it was"
+
+for missing_file in about.toml about.hbs Cargo.lock; do
+  new_sandbox
+  new_source_tree
+  mv "$SANDBOX/tree/$missing_file" "$SANDBOX/tree/$missing_file.gone"
+  run_write_crate_licences "$SANDBOX/tree" writes "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+  assert_exit 1 "fails in a directory without $missing_file"
+  assert_contains "$SANDBOX/stderr.log" "::error::There is no $missing_file in $SANDBOX/tree." "names $missing_file"
+  assert_equal "$(cat "$SANDBOX/cargo-about.log")" "" "does not run cargo-about then"
+done
+
+echo
+echo "Scenario LH: prepare-release.yml writes the licences of the crates in the build job, after the binary is uploaded, and packs them; ci.yml writes them the same way"
+new_sandbox
+job_of_workflow "$prepare_workflow" build > "$SANDBOX/build-job"
+assert_equal "$(grep -E '^      - name: ' "$SANDBOX/build-job" | sed -n '/Build release binary/,$p')" \
+  "      - name: Build release binary
+      - name: Upload release binary
+      - name: Download cargo-about and check its SHA-256
+      - name: Write the licences of the crates in the binary
+      - name: Upload the licences of the crates" \
+  "the build job downloads cargo-about only after it has uploaded the binary, and writes and uploads the licences last"
+assert_equal "$(step_that_runs "install-cargo-about.sh" "$SANDBOX/build-job")" \
+  "      - name: Download cargo-about and check its SHA-256
+        run: tools/scripts/ci/install-cargo-about.sh \"\$RUNNER_TEMP/cargo-about\"" \
+  "the build job installs cargo-about with main's script, which checks the archive's hash"
+assert_equal "$(step_that_runs "write-crate-licences.sh" "$SANDBOX/build-job")" \
+  "      - name: Write the licences of the crates in the binary
+        working-directory: build
+        run: ../tools/scripts/release/write-crate-licences.sh \"\$RUNNER_TEMP/cargo-about/cargo-about\" \"\$RUNNER_TEMP/crate-licences/THIRD-PARTY-LICENSES.txt\"" \
+  "the build job writes the licences in the build tree, with the cargo-about it installed"
+EXPECTED_STEP_CONDITIONS="$refusal_of_a_rerun" assert_no_step_is_softened "$SANDBOX/build-job" "build"
+assert_equal "$(step_that_runs "name: built-crate-licences" "$SANDBOX/build-job" | grep -v '^        uses: ')" \
+  "      - name: Upload the licences of the crates
+        with:
+          name: built-crate-licences
+          path: \${{ runner.temp }}/crate-licences/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 1" \
+  "the build job uploads the file it wrote, and fails without one"
+job_of_workflow "$prepare_workflow" record-checksums > "$SANDBOX/record-job"
+assert_equal "$(step_that_runs "name: built-crate-licences" "$SANDBOX/record-job" | grep -v '^        uses: ')" \
+  "      - name: Download the licences of the crates
+        with:
+          name: built-crate-licences
+          path: built/crate-licences" \
+  "record-checksums downloads that file"
+assert_equal "$(step_that_runs "pack-release-files.sh" "$SANDBOX/record-job" | sed -n '/^        run: |$/,$p')" \
+  "        run: |
+          scripts/release/pack-release-files.sh built/binary/pg-migration-lint \\
+            built/crate-licences/THIRD-PARTY-LICENSES.txt built/bridge/liquibase-bridge.jar \\
+            \"\$VERSION\" \"\$SOURCE_ID\" \"\$RUN_ID\" release-files" \
+  "record-checksums packs the binary, the licences of the crates and the JAR, in the checkout whose licence files go into the archive"
+job_of_workflow "$ci_workflow" crate-licences > "$SANDBOX/ci-job"
+assert_equal "$(grep -E '^        run: ' "$SANDBOX/ci-job")" \
+  "        run: scripts/ci/install-cargo-about.sh \"\$RUNNER_TEMP/cargo-about\"
+        run: scripts/release/write-crate-licences.sh \"\$RUNNER_TEMP/cargo-about/cargo-about\" \"\$RUNNER_TEMP/crate-licences/THIRD-PARTY-LICENSES.txt\"" \
+  "the crate-licences job of ci.yml runs the two scripts the release build runs, and nothing else"
+EXPECTED_STEP_CONDITIONS="" assert_no_step_is_softened "$SANDBOX/ci-job" "crate-licences of ci.yml"
+assert_equal "$(grep '^    if: ' "$SANDBOX/ci-job")" "    if: github.event_name != 'schedule'" \
+  "the job runs on every pull request and push to main"
 
 echo
 if [[ "$failures" -eq 0 ]]; then

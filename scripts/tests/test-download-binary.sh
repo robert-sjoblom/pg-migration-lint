@@ -73,6 +73,10 @@
 #      release from v3.0.0 on has an asset under the name by which the
 #      action code of 2.17.0 picks the release a commit SHA pin installs.
 #
+#  12. from the tarball of a release from v3.0.0 on, which also holds the
+#      project's licence files and the licences of the crates in the binary,
+#      only the binary is extracted into the directory on PATH.
+#
 # Needs `jq`: the gh stub runs the script's own `--jq` filters with it.
 # Needs `cargo`, for `cargo metadata` only: nothing is built.
 #
@@ -1556,6 +1560,31 @@ for failing_checksum in mismatch download-fails unlisted; do
 
   assert_failed_without_installing
 done
+
+echo
+echo "Scenario BF: the tarball of a release from v3.0.0 on holds the licence files next to the binary"
+run_scenario "v3.0.0" "match"
+
+assert_installed_exactly "v3.0.0"
+assert_installed_binary_is_the_downloaded_one
+archive_of_v3_0_0="$(published_archive_name_of_release v3.0.0)"
+members_of_tarball="$(tar -tzf "$INSTALL_DIR/$archive_of_v3_0_0" | tr '\n' ' ')"
+if [[ "$members_of_tarball" == "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt " ]]; then
+  pass "the downloaded tarball holds the binary, the project's two licence files and the licences of the crates"
+else
+  fail "the downloaded tarball holds the binary, the project's two licence files and the licences of the crates (got: $members_of_tarball)"
+fi
+files_beside_the_downloads="$(cd "$INSTALL_DIR" && find . -mindepth 1 ! -name "$archive_of_v3_0_0" ! -name "$archive_of_v3_0_0.sha256" | sort | tr '\n' ' ')"
+if [[ "$files_beside_the_downloads" == "./pg-migration-lint " ]]; then
+  pass "extracts the binary and no licence file into the directory on PATH"
+else
+  fail "extracts the binary and no licence file into the directory on PATH (found: $files_beside_the_downloads)"
+fi
+if [[ -x "$INSTALL_DIR/pg-migration-lint" ]]; then
+  pass "the installed binary is executable"
+else
+  fail "the installed binary is executable"
+fi
 
 for missing_tool in sort grep; do
   echo

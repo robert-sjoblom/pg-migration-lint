@@ -452,7 +452,7 @@ jobs:
           curl -fLO "$base/$archive"
           curl -fLO "$base/$archive.sha256"
           sha256sum -c "$archive.sha256"
-          tar xzf "$archive"
+          tar xzf "$archive" pg-migration-lint
           chmod +x pg-migration-lint
 
       - name: Run linter
@@ -485,6 +485,8 @@ jobs:
 - **`version=3.0.0`.** The URL names a version on purpose. The archive has no `latest` URL, so the job runs the same release until you change `version`. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists them. Releases before 3.0.0 call the archive `pg-migration-lint-x86_64-linux.tar.gz`.
 
 - **`curl -f`.** Makes the download fail on an HTTP error. Without it curl saves the error page. `sha256sum -c` then checks the archive against the checksum published with the release.
+
+- **`tar xzf "$archive" pg-migration-lint`.** Unpacks the binary only. The archive also holds `LICENSE-APACHE`, `LICENSE-MIT` and `THIRD-PARTY-LICENSES.txt`, and a `tar xzf` without the name would put them in your checkout, over files of the same name.
 
 - **`--format sarif`.** Writes the report to `build/reports/migration-lint/findings.sarif`. A 2.x binary writes it without the flag as well. From 3.0 on a run without the flag prints the findings in the job log as text and writes no file, so the upload step would fail. To get both from 3.0 on, leave the flag out and set `formats = ["sarif", "text"]` under `[output]` in the config file.
 

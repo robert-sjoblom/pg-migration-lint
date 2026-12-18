@@ -31,6 +31,15 @@ readonly SOURCE_FILES_PATHSPEC=":(top,exclude)${RELEASE_CHECKSUMS_FILE_NAME}"
 readonly REGULAR_FILE_MODE='100644'
 readonly COMMIT_SHA_REGEX='^[0-9a-f]{40}$'
 readonly BINARY_NAME='pg-migration-lint'
+# The archive's members, in the order they are packed. The Action extracts
+# the binary by this name (scripts/download-binary.sh), and the documented
+# install by hand does too, so the binary stays a top-level member.
+readonly PROJECT_LICENCE_FILES=('LICENSE-APACHE' 'LICENSE-MIT')
+readonly CRATE_LICENCES_NAME='THIRD-PARTY-LICENSES.txt'
+readonly ARCHIVE_MEMBERS=("$BINARY_NAME" "${PROJECT_LICENCE_FILES[@]}" "$CRATE_LICENCES_NAME")
+readonly BINARY_MEMBER_MODE='-rwxr-xr-x'
+readonly TEXT_MEMBER_MODE='-rw-r--r--'
+readonly MEMBER_OWNER_AND_GROUP='0/0'
 
 # What to do after a failure that trying again may cure, in a script that
 # both workflows run. A run of the workflow that prepares a release is never
@@ -300,4 +309,64 @@ state_of_release_files_artifact() {
   else
     echo missing
   fi
+}
+
+# Checks that the given archive is one a release publishes: its members are
+# exactly ARCHIVE_MEMBERS, in that order and each once, every one a regular
+# file that is not empty, the binary executable and the others not, all with
+# the owner and group 0 that pack-release-files.sh gives them, and each of
+# PROJECT_LICENCE_FILES byte for byte the file of that name in
+# LICENCE_DIR. Fails with the reason in ARCHIVE_MEMBERS_ERROR. Prints
+# nothing.
+#
+# main's scripts publish a tag again, also one made before a change here
+# (RELEASING.md), so a later change to the members has to keep accepting the
+# archive of every release already prepared.
+archive_holds_the_release_members() {
+  local archive="$1" licence_dir="$2" listing expected_listing mode owner_and_group size member member_number=0
+  local expected_mode licence
+  local LC_ALL=C
+
+  ARCHIVE_MEMBERS_ERROR=""
+  expected_listing="$(printf '%s\n' "${ARCHIVE_MEMBERS[@]}")"
+  if ! listing="$(tar -tzf "$archive" 2>/dev/null)"; then
+    ARCHIVE_MEMBERS_ERROR="tar cannot list its members"
+    return 1
+  fi
+  if [[ "$listing" != "$expected_listing" ]]; then
+    ARCHIVE_MEMBERS_ERROR="its members are '${listing//$'\n'/ }', not '${ARCHIVE_MEMBERS[*]}'"
+    return 1
+  fi
+  while read -r mode owner_and_group size _; do
+    member="${ARCHIVE_MEMBERS[member_number]}"
+    member_number=$((member_number + 1))
+    expected_mode="$TEXT_MEMBER_MODE"
+    [[ "$member" == "$BINARY_NAME" ]] && expected_mode="$BINARY_MEMBER_MODE"
+    if [[ "$mode" != "$expected_mode" ]]; then
+      ARCHIVE_MEMBERS_ERROR="its member ${member} has the type and mode ${mode}, not ${expected_mode}"
+      return 1
+    fi
+    if [[ "$owner_and_group" != "$MEMBER_OWNER_AND_GROUP" ]]; then
+      ARCHIVE_MEMBERS_ERROR="its member ${member} has the owner and group ${owner_and_group}, not ${MEMBER_OWNER_AND_GROUP}"
+      return 1
+    fi
+    if [[ ! "$size" =~ ^[1-9][0-9]*$ ]]; then
+      ARCHIVE_MEMBERS_ERROR="its member ${member} is empty"
+      return 1
+    fi
+  done < <(tar --numeric-owner -tvzf "$archive" 2>/dev/null)
+  if [[ "$member_number" -ne "${#ARCHIVE_MEMBERS[@]}" ]]; then
+    ARCHIVE_MEMBERS_ERROR="tar gives the type, mode and size of ${member_number} of its ${#ARCHIVE_MEMBERS[@]} members"
+    return 1
+  fi
+  for licence in "${PROJECT_LICENCE_FILES[@]}"; do
+    if [[ ! -f "$licence_dir/$licence" || -L "$licence_dir/$licence" ]]; then
+      ARCHIVE_MEMBERS_ERROR="there is no ${licence} to compare its member ${licence} with"
+      return 1
+    fi
+    if ! tar -xzOf "$archive" "$licence" 2>/dev/null | cmp -s - "$licence_dir/$licence"; then
+      ARCHIVE_MEMBERS_ERROR="its member ${licence} is not the repository's ${licence}"
+      return 1
+    fi
+  done
 }

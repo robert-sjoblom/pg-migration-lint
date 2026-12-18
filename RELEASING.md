@@ -48,6 +48,11 @@ of that old name, whatever its major version. So never upload a file named
 `pg-migration-lint-x86_64-linux.tar.gz` to a release from 3.0.0 on: those
 pins would install it and run a 3.x binary under 2.x Action code.
 
+The archive has four members, all at the top level: the binary
+`pg-migration-lint`, the project's `LICENSE-APACHE` and `LICENSE-MIT`, and
+`THIRD-PARTY-LICENSES.txt`. See
+[The licences in the archive](#the-licences-in-the-archive).
+
 After the merge nothing is built. The release job publishes the files that
 were built in the pull request, and only if they have the committed hashes.
 This does not rely on reproducible builds.
@@ -61,10 +66,12 @@ that those files are good. A release still trusts:
   repository itself.
 - The workflow files and the scripts in `scripts/release/` as they are on
   `main` when the build runs.
-- The build's inputs. One is pinned to a hash: the Maven image the JAR is
-  built in, which the workflow reads from the `build` stage of
+- The build's inputs. Two are pinned to a hash. One is the Maven image the
+  JAR is built in, which the workflow reads from the `build` stage of
   `bridge/Dockerfile` and refuses unless it is written with its digest; see
-  [Moving the Maven image](#moving-the-maven-image). The rest is not pinned
+  [Moving the Maven image](#moving-the-maven-image). The other is
+  cargo-about, which writes `THIRD-PARTY-LICENSES.txt` and is downloaded
+  only after the binary has left the build runner. The rest is not pinned
   to a hash: the stable Rust toolchain of the day, `musl-tools` from apt, and
   the crates and Maven dependencies (crates are held to `Cargo.lock` by
   `--locked`).
@@ -147,7 +154,8 @@ workflows or scripts reviewed and merged into `main`.
    head only in that version line. The build jobs make the merge again and
    check the same. It builds the binary and the JAR from it without a build
    cache, on runners that hold no `release-checksums.txt` when the build
-   starts, packs the archive,
+   starts, writes the licences of the crates in the binary from the same
+   tree, packs the archive,
    and keeps the files for 90 days as a workflow artifact of that run, named
    `release-files-vX.Y.Z-<hash of release-checksums.txt>`.
 
@@ -362,6 +370,74 @@ release" again.
 Both are plain commit statuses. Anyone with write access to the repository
 can set them by hand.
 
+## The licences in the archive
+
+The archive carries the licence texts that have to go along with the binary.
+
+| Member | What it is |
+|---|---|
+| `LICENSE-APACHE`, `LICENSE-MIT` | The project's own licence files, byte for byte the ones in the repository. |
+| `THIRD-PARTY-LICENSES.txt` | The licence text of every Rust crate compiled into the binary, and under each text the crates it covers. |
+
+Nobody writes `THIRD-PARTY-LICENSES.txt` by hand. The `build` job of
+"Prepare release" runs cargo-about on the tree it built the binary from, so
+the file lists the crates of that `Cargo.lock`. `about.toml` says which
+crates count: the ones the release target `x86_64-unknown-linux-musl` needs
+with the default features, without build scripts, their dependencies and
+test dependencies. `about.hbs` is the template. To see the file, run
+`scripts/release/write-crate-licences.sh` with a cargo-about 0.9.3 in the
+repository root.
+
+It covers the crates in `Cargo.lock` and nothing else. The C code that the
+`pg_query` crate brings along (libpg_query, with parts of PostgreSQL), the
+Rust standard library and musl libc are in the binary too and aren't in the
+file.
+
+Two crates ship no licence file, `pg_query` and `http-serde`. They get a
+generic MIT text with `<year> <copyright holders>` where the copyright line
+would be. `ryu` and `sync_wrapper` ship an Apache-2.0 file, but cargo-about
+doesn't use it and prints its own Apache-2.0 text for them. Their files name
+no copyright holder either.
+
+`aws-lc-sys` and `aws-lc-rs` each keep all their licence texts in one
+`LICENSE` file. `about.toml` points cargo-about at that file and holds its
+SHA-256. The `aws-lc-sys` `LICENSE` is printed four times, once under each of
+its licence headings (Apache-2.0, BSD-3-Clause, ISC, MIT). When a Dependabot
+bump of either crate changes its `LICENSE`, cargo-about warns and still exits
+0. `write-crate-licences.sh` fails when cargo-about prints anything, so the
+`Crate licences (release archive)` job fails until you've read the new text
+and updated the checksum in `about.toml`.
+
+Any other message from cargo-about fails the job too. A run that's right
+prints nothing. If it says a crate has no licence field, add a `clarify`
+section for that crate to `about.toml`, the way `aws-lc-sys` has one.
+
+`pack-release-files.sh` refuses to write checksums for an archive that
+doesn't hold exactly the four members, and the publish job checks the
+members again and compares the two licence files with the tagged commit's.
+
+### A crate with a licence that isn't accepted
+
+`accepted` in `about.toml` and `allow` in `deny.toml` are the same list. A
+test fails when they differ. A crate under any other licence fails two CI
+jobs on the pull request that brings it in: `Deny (licenses, advisories,
+duplicates)` and `Crate licences (release archive)`. If it gets to `main`
+anyway, the `deny` job and the `build` job of "Prepare release" fail, and
+nothing is committed.
+
+Read the licence first. If the binary may ship under it, add its SPDX id to
+both lists, in the pull request that fails. On a Dependabot pull request,
+push that commit to its branch, or merge the two-line change to `main` first
+and let Dependabot rebase. If the licence isn't acceptable, the crate can't
+come in.
+
+### Moving cargo-about
+
+`scripts/ci/install-cargo-about.sh` pins the cargo-about version and the
+SHA-256 of its archive. Change both constants in one pull request. The
+`Crate licences (release archive)` job then runs the new version. Dependabot
+doesn't propose new versions of it.
+
 ## Moving the Maven image
 
 The bridge JAR of a release is built in the image that the `build` stage of
@@ -575,6 +651,7 @@ message says which case it is:
 | the commit of the tag is not in the history of `main` | A tag typed by hand that is no release, or a tag that was moved. | No |
 | the workflow run is not a run of `prepare-release.yml` started by hand on `main` at a commit in the history of the tag with the same tree | `release-checksums.txt` was not written by "Prepare release" on `main`. Treat it as an incident. | No |
 | a file does not have the committed hash | The artifact is not what the workflow built. Run the job again once; if it repeats, treat it as an incident. | No |
+| the archive has the committed SHA-256, but it is not an archive a release publishes | The archive that was built does not hold exactly the binary, the two licence files of the tagged commit and `THIRD-PARTY-LICENSES.txt`. The message says what is wrong. `pack-release-files.sh` checks the same before it writes checksums, so this should not happen. | No |
 | could not ask for the run, could not read the release, or a download failed | A GitHub API error. | Yes: run the publish jobs again |
 
 In every "No" row where release-please made the tag, release `vX.Y.Z` is dead.
@@ -716,7 +793,10 @@ create and approve pull requests" switched on.
 8. Merge the release pull request. Check that the release has four assets
    whose hashes are the ones in `release-checksums.txt` at the tag, and that
    `vN` moved, or was created if the release is the first of its major
-   version.
+   version. Download the archive and check that `tar -tzf` lists
+   `pg-migration-lint`, `LICENSE-APACHE`, `LICENSE-MIT` and
+   `THIRD-PARTY-LICENSES.txt`, and that `THIRD-PARTY-LICENSES.txt` names the
+   crates of `Cargo.lock`.
 9. Start "Release Please" by hand on `main` with that tag. Check that it
    publishes the same four files again (they get new asset ids).
 10. Use the Action from the scratch repository at that commit SHA and look for

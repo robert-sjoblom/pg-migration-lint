@@ -69,9 +69,11 @@ curl -fLO "$base/$archive"
 # Optional: verify the download against the published checksum
 curl -fLO "$base/$archive.sha256"
 sha256sum -c "$archive.sha256"
-tar xzf "$archive"
+tar xzf "$archive" pg-migration-lint
 chmod +x pg-migration-lint
 ```
+
+The archive holds the binary and the [licence texts](#license). The `tar` line unpacks the binary only.
 
 The URL names a version on purpose. The archive has no `latest` URL, so you get a new release when you change `version`. The [releases page](https://github.com/robert-sjoblom/pg-migration-lint/releases) lists them.
 
@@ -285,3 +287,5 @@ at your option.
 Copyright 2026 pg-migration-lint contributors. `LICENSE-APACHE` is the Apache License 2.0 as the Apache Software Foundation publishes it, unchanged, so it names no copyright holder. This line and the one in `LICENSE-MIT` do.
 
 That's the licence of this project's own code. The `liquibase-bridge.jar` of a release also contains third-party libraries under their own licences. They are Liquibase 4.33.0 (the last Liquibase release under the Apache License 2.0), the libraries it needs, and Gson. All of them are under the Apache License 2.0 except `jaxb-api` (CDDL 1.1 or GPL 2 with the Classpath Exception). The JAR carries the licence texts and the notices. `META-INF/LICENSE` in it is the Apache License 2.0 followed by a list of every library with its licence. The other licence texts are under `META-INF/licenses/`. `META-INF/NOTICE` holds the libraries' notices. See [Bundled libraries](bridge/README.md#bundled-libraries).
+
+The binary archive of a release carries its licence texts too. `LICENSE-APACHE` and `LICENSE-MIT` are this project's. `THIRD-PARTY-LICENSES.txt` has the licence text of every Rust crate compiled into the binary. It's generated from `Cargo.lock` when the release is built. The GitHub Action puts only the binary on `PATH`.

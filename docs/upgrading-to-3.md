@@ -201,6 +201,6 @@ The binary archive has a new name, with the version in it. A download of `releas
 | 3.0.0 | `pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz` |
 | any later X.Y.Z | `pg-migration-lint-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` |
 
-The checksum file is the archive's name plus `.sha256`. The archive still holds one file, `pg-migration-lint`. Download it from `releases/download/v3.0.0/`. There's no `latest` URL for it any more, because the name changes with every release. [Run the binary without the Action](github-actions#alternative-run-the-binary-without-the-action) has the commands. `liquibase-bridge.jar` keeps its name.
+The checksum file is the archive's name plus `.sha256`. The binary is still `pg-migration-lint` at the top of the archive. The archive also holds three licence files now, `LICENSE-APACHE`, `LICENSE-MIT` and `THIRD-PARTY-LICENSES.txt`, so `tar xzf "$archive"` unpacks four files. `tar xzf "$archive" pg-migration-lint` unpacks the binary only. Download the archive from `releases/download/v3.0.0/`. There's no `latest` URL for it any more, because the name changes with every release. [Run the binary without the Action](github-actions#alternative-run-the-binary-without-the-action) has the commands. `liquibase-bridge.jar` keeps its name.
 
 The new name is what keeps a 2.x commit SHA pin on 2.x. The 2.17.0 action code picks the newest release that has the old file name, and no 3.x release has it.
