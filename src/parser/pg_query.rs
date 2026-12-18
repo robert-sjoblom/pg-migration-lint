@@ -12,7 +12,7 @@ use crate::parser::ir::{
     IndexColumn, IndexKeyOptions, InsertInto, IrNode, Located, ParseFailure, PartitionBy,
     PartitionStrategy, QualifiedName, Reindex, ReindexObjectKind, ReindexTarget, SourceSpan,
     TableConstraint, TablePersistence, TransactionControl, TriggerDisableScope, TruncateTable,
-    TypeName, UpdateTable, VacuumFull,
+    TypeName, UpdateTable, VacuumFull, WrittenModifier, WrittenType,
 };
 use pg_query::NodeEnum;
 
@@ -804,9 +804,6 @@ fn mark_not_enforced(constraint: &mut TableConstraint<QualifiedName>) {
 /// Rules match on these names: `timestamp`, `timestamptz`, `bpchar` (for
 /// `char` and `character`), `varchar` (for `character varying`), `float4`
 /// (for `real`), `float8` (for `double precision`), `money` and `json`.
-///
-/// For an array type the name and modifiers are the element type's and
-/// [`TypeName::is_array`] is set.
 fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bool) {
     let tn = match tn {
         Some(t) => t,
@@ -826,6 +823,7 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         .to_lowercase();
 
     let modifiers = extract_type_modifiers(&tn.typmods);
+    let written = written_type(tn);
 
     // `text[]`, `text[][]`, `text[3]` and `text ARRAY` all have bounds
     // (`spike_array_type_bounds` in `tests/pg_query_spike.rs`).
@@ -834,7 +832,9 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         // no sequence
         // (`verify/tests/rewrites/pgm007_array_type_rewrite.sql`).
         return (
-            TypeName::with_modifiers(canonical, modifiers).array(),
+            TypeName::with_modifiers(canonical, modifiers)
+                .array()
+                .written_as(written),
             false,
         );
     }
@@ -845,10 +845,59 @@ fn extract_type_name(tn: Option<&pg_query::protobuf::TypeName>) -> (TypeName, bo
         "bigserial" | "serial8" => Some("int8"),
         _ => None,
     };
-    let is_serial = serial_integer_type.is_some();
-    let mapped_name = serial_integer_type.map_or(canonical, str::to_string);
+    match serial_integer_type {
+        // `serial` is not a type. The column's type is the integer type, so
+        // that is also what it is written as.
+        Some(integer_type) => (TypeName::with_modifiers(integer_type, modifiers), true),
+        None => (
+            TypeName::with_modifiers(canonical, modifiers).written_as(written),
+            false,
+        ),
+    }
+}
 
-    (TypeName::with_modifiers(mapped_name, modifiers), is_serial)
+/// See `spike_written_type_names_and_modifiers` in `tests/pg_query_spike.rs`
+/// for the shapes.
+fn written_type(tn: &pg_query::protobuf::TypeName) -> WrittenType {
+    let qualified_name: Vec<String> = tn
+        .names
+        .iter()
+        .filter_map(|part| match part.node.as_ref() {
+            Some(NodeEnum::String(s)) => Some(s.sval.clone()),
+            _ => None,
+        })
+        .collect();
+    WrittenType::new(
+        qualified_name,
+        tn.typmods.iter().map(written_modifier).collect(),
+    )
+}
+
+fn written_modifier(typmod: &pg_query::protobuf::Node) -> WrittenModifier {
+    use pg_query::protobuf::a_const::Val;
+    match typmod.node.as_ref() {
+        Some(NodeEnum::Integer(integer)) => WrittenModifier::Constant(integer.ival.to_string()),
+        Some(NodeEnum::AConst(constant)) => match &constant.val {
+            Some(Val::Ival(integer)) => WrittenModifier::Constant(integer.ival.to_string()),
+            Some(Val::Fval(float)) => WrittenModifier::Constant(float.fval.clone()),
+            Some(Val::Boolval(boolean)) => WrittenModifier::Constant(boolean.boolval.to_string()),
+            Some(Val::Sval(string)) => WrittenModifier::Constant(format!("{:?}", string.sval)),
+            Some(Val::Bsval(bit_string)) => {
+                WrittenModifier::Constant(format!("bits {:?}", bit_string.bsval))
+            }
+            None => WrittenModifier::Expression,
+        },
+        Some(NodeEnum::ColumnRef(name)) => name
+            .fields
+            .iter()
+            .map(|field| match field.node.as_ref() {
+                Some(NodeEnum::String(s)) => Some(s.sval.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<String>>>()
+            .map_or(WrittenModifier::Expression, WrittenModifier::Name),
+        _ => WrittenModifier::Expression,
+    }
 }
 
 /// Extract integer modifiers from `TypeName.typmods[]`.
@@ -948,10 +997,23 @@ fn is_plain_conversion_of(
     match expr.node.as_ref() {
         Some(NodeEnum::TypeCast(cast)) => {
             cast.arg.as_deref().is_some_and(is_the_column)
-                && extract_type_name(cast.type_name.as_ref()).0 == *new_type
+                && is_the_same_type(&extract_type_name(cast.type_name.as_ref()).0, new_type)
         }
         _ => is_the_column(expr),
     }
+}
+
+/// A scalar cast is compared as it always was. For an array the written
+/// types count too, because PGM007 reports nothing for a change to the array
+/// type the column has: `TYPE label[] USING code::s2.label[]` computes a
+/// value when `label` is `public.label`.
+fn is_the_same_type(cast_type: &TypeName, new_type: &TypeName) -> bool {
+    cast_type == new_type
+        && (!new_type.is_array
+            || (cast_type.written.names_the_same_type_as(&new_type.written)
+                && cast_type
+                    .written
+                    .has_the_same_modifiers_as(&new_type.written)))
 }
 
 /// True when `expr` is `table.column`, or `schema.table.column` with the

@@ -290,10 +290,9 @@ pub fn is_safe_cast(old: &TypeName, new: &TypeName) -> CastSafety {
 /// PostgreSQL keeps the table when the array type stays the same, and when
 /// only the element type's length or precision is taken off, as in
 /// `numeric(12,2)[]` to `numeric[]`. `numeric(P)[]` and `numeric(P,0)[]` are
-/// one type written two ways.
+/// one type written two ways. Two written types that can be different
+/// types, such as `s2.label[]` and `label[]`, are not the same type here.
 fn array_type_change_keeps_the_table(old: &TypeName, new: &TypeName) -> bool {
-    let same_element_type_name =
-        old.name == new.name || (is_numeric_type(&old.name) && is_numeric_type(&new.name));
     let same_numeric_precision_and_scale = is_numeric_type(&old.name)
         && !old.modifiers.is_empty()
         && !new.modifiers.is_empty()
@@ -302,9 +301,9 @@ fn array_type_change_keeps_the_table(old: &TypeName, new: &TypeName) -> bool {
 
     old.is_array
         && new.is_array
-        && same_element_type_name
-        && (new.modifiers.is_empty()
-            || old.modifiers == new.modifiers
+        && old.written.names_the_same_type_as(&new.written)
+        && (new.written.has_no_modifiers()
+            || old.written.has_the_same_modifiers_as(&new.written)
             || same_numeric_precision_and_scale)
 }
 
@@ -670,6 +669,10 @@ mod tests {
     #[case::decimal_element_precision_taken_off("tags decimal(12,2)[]", "tags TYPE numeric[]")]
     #[case::varbit_element_length_taken_off("tags varbit(8)[]", "tags TYPE varbit[]")]
     #[case::timestamp_element_precision_taken_off("tags timestamp(3)[]", "tags TYPE timestamp[]")]
+    #[case::geometry_element_modifiers_taken_off(
+        "tags geometry(Point,4326)[]",
+        "tags TYPE geometry[]"
+    )]
     fn array_type_change_that_keeps_the_table_is_not_reported(
         #[case] existing_column: &str,
         #[case] alter_column: &str,
@@ -678,6 +681,79 @@ mod tests {
             &format!("CREATE TABLE orders (id bigint, {existing_column});"),
             &format!("ALTER TABLE orders ALTER COLUMN {alter_column};"),
         );
+        assert!(findings.is_empty(), "got {findings:?}");
+    }
+
+    #[rstest]
+    #[case::domain_in_another_schema("s2.label[]", "public.label[]")]
+    #[case::domain_in_another_schema_against_the_search_path("s2.label[]", "label[]")]
+    #[case::search_path_against_a_schema("label[]", "public.label[]")]
+    #[case::quoted_mixed_case_domain_to_the_built_in_type("\"Text\"[]", "text[]")]
+    #[case::built_in_type_to_a_quoted_mixed_case_domain("text[]", "\"Text\"[]")]
+    #[case::geometry_subtype("geometry(Point,4326)[]", "geometry(Polygon,4326)[]")]
+    #[case::geometry_subtype_without_srid("geometry(LineString)[]", "geometry(Polygon)[]")]
+    #[case::string_modifier("measure('m')[]", "measure('cm')[]")]
+    #[case::name_modifier_against_a_string_modifier("measure(m)[]", "measure('m')[]")]
+    #[case::modifier_added("geometry[]", "geometry(Point)[]")]
+    #[case::modifier_that_is_an_expression("measure(1 + 1)[]", "measure(1 + 1)[]")]
+    #[case::interval_precision_added_to_its_fields(
+        "interval day to second[]",
+        "interval day to second(0)[]"
+    )]
+    fn array_type_change_between_written_types_that_can_differ_is_critical(
+        #[case] existing_type: &str,
+        #[case] new_type: &str,
+    ) {
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, tags {existing_type});"),
+            &format!("ALTER TABLE orders ALTER COLUMN tags TYPE {new_type};"),
+        );
+
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].severity, Severity::Critical);
+    }
+
+    #[rstest]
+    #[case::int4("int4", "integer")]
+    #[case::int("int", "int4")]
+    #[case::int8("int8", "bigint")]
+    #[case::int2("int2", "smallint")]
+    #[case::bool("bool", "boolean")]
+    #[case::float8("float8", "double precision")]
+    #[case::float("float", "float8")]
+    #[case::float_53("float(53)", "double precision")]
+    #[case::float_24("float(24)", "real")]
+    #[case::float4("float4", "real")]
+    #[case::timestamp("timestamp without time zone", "timestamp")]
+    #[case::timestamptz("timestamp with time zone", "timestamptz")]
+    #[case::timetz("time with time zone", "timetz")]
+    #[case::nchar("nchar", "char")]
+    #[case::national_character_varying("national character varying", "varchar")]
+    #[case::decimal("decimal", "numeric")]
+    #[case::pg_catalog_written_out("pg_catalog.int4", "int")]
+    #[case::pg_catalog_written_out_for_a_name_the_grammar_leaves_alone("pg_catalog.text", "text")]
+    #[case::quoted_lower_case_name("\"text\"", "text")]
+    #[case::domain_with_its_schema("public.label", "public.label")]
+    #[case::domain_without_its_schema("label", "label")]
+    #[case::quoted_mixed_case_domain("\"Text\"", "\"Text\"")]
+    #[case::geometry_with_the_same_modifiers("geometry(Point,4326)", "geometry(Point,4326)")]
+    #[case::interval_with_the_same_fields("interval day to second", "interval day to second")]
+    fn array_type_change_between_two_spellings_of_one_type_is_not_reported(
+        #[case] one_spelling: &str,
+        #[case] other_spelling: &str,
+        #[values(false, true)] swapped: bool,
+    ) {
+        let (existing_type, new_type) = if swapped {
+            (other_spelling, one_spelling)
+        } else {
+            (one_spelling, other_spelling)
+        };
+
+        let findings = pgm007_findings(
+            &format!("CREATE TABLE orders (id bigint, tags {existing_type}[]);"),
+            &format!("ALTER TABLE orders ALTER COLUMN tags TYPE {new_type}[];"),
+        );
+
         assert!(findings.is_empty(), "got {findings:?}");
     }
 

@@ -113,7 +113,8 @@ And some findings go away:
 - [PGM024](rules#pgm024) doesn't report `DROP TABLE` of a table that an earlier file detached with `DETACH PARTITION ... FINALIZE`. 2.x still took it for a partition.
 - [PGM302](rules#pgm302) gives one finding per table and file (per changeset with Liquibase) for the `UPDATE` and `DELETE` statements that have a `WHERE`. 2.x gave one for the `UPDATE` statements and one for the `DELETE` statements.
 - PGM007 doesn't report the second of two identical changes to a `varchar(n)` or `numeric(p,s)` type in one file, like `TYPE numeric(11,2)` twice. 2.x reported both.
-- PGM007 doesn't report a change of an array column to the type it has, like `TYPE text[]` on a `text[]` column. 2.x reported it.
+- PGM007 doesn't report a change of an array column to the type it has, like `TYPE text[]` on a `text[]` column. 2.x reported it unless the element type was `varchar`, `numeric` or `varbit`.
+- PGM007 doesn't report a change that only takes the precision off an array column's element type, like `timestamptz(0)[]` to `timestamptz[]` or `interval(3)[]` to `interval[]`. 2.x reported both.
 - PGM007 prints an array type with its brackets, like `varchar(20)[]`. 2.x printed `varchar(20)`.
 - A rule id in lower case works. So `-- pgm-lint:suppress pgm201` suppresses the finding. 2.x printed a warning and suppressed nothing.
 - The removed rules in the next section.

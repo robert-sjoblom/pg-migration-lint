@@ -4,6 +4,8 @@
 -- @claim: A change to the same array type does not rewrite; the number of dimensions, their sizes and the ARRAY spelling are not part of the type
 -- @claim: Taking the length or precision off the element type does not rewrite: varchar(20)[] -> varchar[], numeric(12,2)[] -> numeric[], varbit(8)[] -> varbit[], timestamp(3)[] -> timestamp[]
 -- @claim: A change between a scalar and an array type needs USING and rewrites
+-- @claim: Two types with one bare name are different types: s2.label[] -> public.label[], s2.label[] -> label[], "Text"[] -> text[] and text[] -> "Text"[] rewrite; public.label[] -> label[] does not when public is first in the search path
+-- @claim: interval day to second[] -> interval day to second(0)[] rewrites; timestamptz(0)[] -> timestamptz[] and interval(3)[] -> interval[] do not
 -- @claim: An array of a serial type is rejected, an identity column cannot be an array, and a nextval() default does not fit an integer[] column
 -- @min_version: 14
 
@@ -140,6 +142,7 @@ SELECT rewrite_trap_reset();
 ALTER TABLE test_arr ALTER COLUMN note TYPE text[] USING ARRAY[note];
 SELECT assert_true(rewrite_trap_fired(), 'text->text[] USING ARRAY[note] DOES rewrite');
 
+SELECT rewrite_trap_reset();
 ALTER TABLE test_arr ALTER COLUMN labels TYPE text;
 SELECT assert_eq(
     (SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'test_arr'::regclass AND attname = 'labels'),
@@ -147,6 +150,63 @@ SELECT assert_eq(
     'text[]->text without USING is accepted'
 );
 SELECT assert_true(rewrite_trap_fired(), 'text[]->text without USING DOES rewrite');
+
+CREATE SCHEMA s2;
+CREATE DOMAIN s2.label AS varchar(3);
+CREATE DOMAIN public.label AS text;
+CREATE DOMAIN "Text" AS varchar(5);
+SELECT assert_eq(current_schemas(false)::text, '{public}', 'public is the only schema in the search path');
+
+CREATE TABLE test_arr_names(
+    id int,
+    other_schema s2.label[],
+    search_path_name s2.label[],
+    quoted "Text"[],
+    built_in text[],
+    spans interval day to second[],
+    stamps timestamptz(0)[],
+    spans_3 interval(3)[]
+);
+INSERT INTO test_arr_names VALUES (
+    1, ARRAY['a'], ARRAY['a'], ARRAY['a'], ARRAY['a'], ARRAY['1 day 00:00:01.5'::interval],
+    ARRAY['2024-01-15 12:00:00+00'::timestamptz], ARRAY['00:00:01.123'::interval]
+);
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN other_schema TYPE public.label[];
+SELECT assert_true(rewrite_trap_fired(), 's2.label[]->public.label[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN other_schema TYPE label[];
+SELECT assert_false(rewrite_trap_fired(), 'public.label[]->label[] does NOT rewrite when public is first in the search path');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN search_path_name TYPE label[];
+SELECT assert_true(rewrite_trap_fired(), 's2.label[]->label[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN quoted TYPE text[];
+SELECT assert_true(rewrite_trap_fired(), '"Text"[]->text[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN built_in TYPE "Text"[];
+SELECT assert_true(rewrite_trap_fired(), 'text[]->"Text"[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN quoted TYPE "text"[];
+SELECT assert_false(rewrite_trap_fired(), 'text[]->"text"[] does NOT rewrite: a quoted lower-case name is the same name');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN spans TYPE interval day to second(0)[];
+SELECT assert_true(rewrite_trap_fired(), 'interval day to second[]->interval day to second(0)[] DOES rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN stamps TYPE timestamptz[];
+SELECT assert_false(rewrite_trap_fired(), 'timestamptz(0)[]->timestamptz[] does NOT rewrite');
+
+SELECT rewrite_trap_reset();
+ALTER TABLE test_arr_names ALTER COLUMN spans_3 TYPE interval[];
+SELECT assert_false(rewrite_trap_fired(), 'interval(3)[]->interval[] does NOT rewrite');
 
 CREATE TABLE test_serial_arr(ids serial[]);
 SELECT assert_eq(
@@ -170,3 +230,8 @@ SELECT assert_eq(
 
 SELECT rewrite_trap_teardown();
 DROP TABLE test_arr;
+DROP TABLE test_arr_names;
+DROP DOMAIN "Text";
+DROP DOMAIN public.label;
+DROP DOMAIN s2.label;
+DROP SCHEMA s2;

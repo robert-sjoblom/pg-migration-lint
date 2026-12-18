@@ -826,6 +826,67 @@ fn alter_column_type_keeps_the_array_brackets_of_the_new_type() {
     );
 }
 
+fn written_type_of_the_first_column(written_type: &str) -> WrittenType {
+    column_definitions(&format!("CREATE TABLE t (c {written_type});"))
+        .remove(0)
+        .type_name
+        .written
+}
+
+fn constant(text: &str) -> WrittenModifier {
+    WrittenModifier::Constant(text.to_string())
+}
+
+fn name(parts: &[&str]) -> WrittenModifier {
+    WrittenModifier::Name(parts.iter().map(|part| part.to_string()).collect())
+}
+
+#[rstest]
+#[case::schema("s2.label[]", &["s2", "label"], &[])]
+#[case::no_schema("label", &["label"], &[])]
+#[case::quoted_case("\"Text\"[]", &["Text"], &[])]
+#[case::unquoted_case("TEXT[]", &["text"], &[])]
+#[case::name_the_grammar_qualifies("int[]", &["pg_catalog", "int4"], &[])]
+#[case::serial_is_written_as_its_integer_type("serial", &["int4"], &[])]
+#[case::integer_modifiers("numeric(10,2)[]", &["pg_catalog", "numeric"], &[constant("10"), constant("2")])]
+#[case::name_modifier(
+    "geometry(Point,4326)[]",
+    &["geometry"],
+    &[name(&["point"]), constant("4326")]
+)]
+#[case::quoted_name_modifier("geometry(\"Point\")", &["geometry"], &[name(&["Point"])])]
+#[case::string_modifier("measure('4326')", &["measure"], &[constant("\"4326\"")])]
+#[case::expression_modifier("measure(1 + 1)", &["measure"], &[WrittenModifier::Expression])]
+fn type_keeps_the_name_and_modifiers_the_sql_wrote(
+    #[case] written_type: &str,
+    #[case] qualified_name: &[&str],
+    #[case] modifiers: &[WrittenModifier],
+) {
+    assert_eq!(
+        written_type_of_the_first_column(written_type),
+        WrittenType::new(
+            qualified_name.iter().map(|part| part.to_string()).collect(),
+            modifiers.to_vec()
+        )
+    );
+}
+
+#[rstest]
+#[case::geometry("geometry(Point,4326)[]", "geometry", &[4326])]
+#[case::schema_and_quoted_case("s2.\"Label\"(3)", "label", &[3])]
+fn written_type_leaves_the_name_and_integer_modifiers_as_they_were(
+    #[case] written_type: &str,
+    #[case] name: &str,
+    #[case] modifiers: &[i64],
+) {
+    let type_name = column_definitions(&format!("CREATE TABLE t (c {written_type});"))
+        .remove(0)
+        .type_name;
+
+    assert_eq!(type_name.name, name);
+    assert_eq!(type_name.modifiers, modifiers);
+}
+
 #[rstest]
 #[case::serial("serial[]")]
 #[case::bigserial("bigserial ARRAY")]
@@ -2868,6 +2929,14 @@ fn using_of_alter_column_type(sql: &str) -> Option<String> {
     "code::text"
 )]
 #[case::cast_to_an_array_of_the_new_type("TYPE text USING code::text[]", "code::text[]")]
+#[case::cast_to_an_array_type_of_the_same_name_in_another_schema(
+    "TYPE label[] USING code::s2.label[]",
+    "code::s2.label[]"
+)]
+#[case::cast_to_an_array_type_with_another_name_modifier(
+    "TYPE geometry(Point)[] USING code::geometry(Polygon)[]",
+    "code::geometry(polygon)[]"
+)]
 fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[case] using: &str) {
     assert_eq!(
         using_of_alter_column_type(&format!("ALTER TABLE t ALTER COLUMN code {alter_column};"))
@@ -2888,6 +2957,12 @@ fn using_expression_that_computes_a_value_is_kept(#[case] alter_column: &str, #[
     "TYPE varchar(20) USING code::character varying(20)"
 )]
 #[case::the_column_cast_to_the_new_array_type("TYPE text[] USING code::text[]")]
+#[case::the_column_cast_to_the_new_array_type_spelled_with_pg_catalog(
+    "TYPE int[] USING code::pg_catalog.int4[]"
+)]
+#[case::the_column_cast_to_a_scalar_type_of_the_same_name_in_another_schema(
+    "TYPE label USING code::s2.label"
+)]
 #[case::the_column_cast_to_the_new_array_type_with_another_spelling(
     "TYPE text[] USING CAST(code AS text ARRAY[3])"
 )]
