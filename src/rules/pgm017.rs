@@ -2,7 +2,9 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
-use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TableConstraint};
+use crate::parser::ir::{
+    AlterTable, AlterTableAction, ConstraintOrigin, IrNode, Located, TableConstraint,
+};
 use crate::rules::listing::listed_columns;
 use crate::rules::using_index::{UsingIndex, has_using_index};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -54,7 +56,7 @@ fn statement_findings(
                     using_index,
                     ..
                 },
-            ..
+            origin,
         } = action
         else {
             continue;
@@ -72,13 +74,7 @@ fn statement_findings(
                     idx_name,
                     UsingIndex::in_catalog(state_before_statement, at.name.relation(), idx_name),
                 ),
-                None => Some(format!(
-                    "ADD UNIQUE on existing table '{table}' without USING INDEX \
-                     on column(s) [{columns}]. Create a unique index CONCURRENTLY \
-                     first, then use ADD CONSTRAINT ... UNIQUE USING INDEX.",
-                    table = at.name.display_name(),
-                    columns = listed_columns(columns),
-                )),
+                None => Some(index_build_message(at, columns, *origin)),
             }
         };
         if let Some(message) = message {
@@ -89,6 +85,26 @@ fn statement_findings(
         }
     }
     findings
+}
+
+fn index_build_message(at: &AlterTable, columns: &[String], origin: ConstraintOrigin) -> String {
+    let table = at.name.display_name();
+    let columns = listed_columns(columns);
+    match origin {
+        // The column does not exist before the statement, so no index can be
+        // built on it first: the column has to be added on its own.
+        ConstraintOrigin::AddColumn => format!(
+            "ADD COLUMN ... UNIQUE on existing table '{table}' builds a unique index \
+             on column(s) [{columns}] while the table is locked. Add the column without \
+             UNIQUE, create a unique index CONCURRENTLY, then use ADD CONSTRAINT ... \
+             UNIQUE USING INDEX."
+        ),
+        ConstraintOrigin::AddConstraint => format!(
+            "ADD UNIQUE on existing table '{table}' without USING INDEX \
+             on column(s) [{columns}]. Create a unique index CONCURRENTLY \
+             first, then use ADD CONSTRAINT ... UNIQUE USING INDEX."
+        ),
+    }
 }
 
 /// The message for `ADD UNIQUE` on the partitioned table `at` alters, where
@@ -763,6 +779,84 @@ mod tests {
 
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert!(findings.is_empty());
+    }
+
+    const INLINE_UNIQUE_ON_ORDERS: &str = "ADD COLUMN ... UNIQUE on existing table 'orders' builds a unique index \
+         on column(s) [external_ref] while the table is locked. Add the column without UNIQUE, \
+         create a unique index CONCURRENTLY, then use ADD CONSTRAINT ... UNIQUE USING INDEX.";
+
+    fn messages_on_orders(change: &str) -> Vec<String> {
+        crate::rules::test_helpers::messages_for_change(RuleId::Pgm017, ORDERS, change)
+    }
+
+    #[rstest]
+    #[case::column_only("ALTER TABLE orders ADD COLUMN external_ref varchar UNIQUE;")]
+    #[case::column_with_a_default(
+        "ALTER TABLE orders ADD COLUMN external_ref varchar DEFAULT 'none' UNIQUE;"
+    )]
+    #[case::column_keyword_left_out("ALTER TABLE orders ADD external_ref varchar UNIQUE;")]
+    fn unique_written_inline_in_add_column_is_reported_as_that_statement(#[case] change: &str) {
+        assert_eq!(messages_on_orders(change), [INLINE_UNIQUE_ON_ORDERS]);
+    }
+
+    #[test]
+    fn unique_written_inline_in_add_column_is_reported_on_the_statement_at_the_rules_severity() {
+        let findings = crate::rules::test_helpers::findings_for_change(
+            RuleId::Pgm017,
+            ORDERS,
+            "ALTER TABLE orders ADD COLUMN note text;\n\
+             ALTER TABLE orders\n    ADD COLUMN external_ref varchar UNIQUE;",
+        );
+        let reported: Vec<(usize, usize, Severity)> = findings
+            .iter()
+            .map(|finding| (finding.start_line, finding.end_line, finding.severity))
+            .collect();
+        assert_eq!(reported, [(2, 3, Severity::Critical)], "got {findings:?}");
+    }
+
+    #[test]
+    fn unique_written_inline_in_add_column_on_a_table_created_in_the_same_change_is_not_reported() {
+        let messages = messages_on_orders(
+            "CREATE TABLE invoices (id bigint NOT NULL);
+             ALTER TABLE invoices ADD COLUMN external_ref varchar UNIQUE;",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn inline_unique_and_add_constraint_unique_in_one_alter_table_each_get_their_own_message() {
+        let messages = messages_on_orders(
+            "ALTER TABLE orders
+                 ADD COLUMN external_ref varchar UNIQUE,
+                 ADD CONSTRAINT orders_email_key UNIQUE (email);",
+        );
+        assert_eq!(
+            messages,
+            [
+                INLINE_UNIQUE_ON_ORDERS,
+                "ADD UNIQUE on existing table 'orders' without USING INDEX on column(s) [email]. \
+                 Create a unique index CONCURRENTLY first, then use ADD CONSTRAINT ... UNIQUE \
+                 USING INDEX."
+            ]
+        );
+    }
+
+    #[test]
+    fn unique_written_inline_in_add_column_on_a_table_the_history_never_creates_gets_the_unseen_table_note()
+     {
+        let messages = messages_on_orders(
+            "ALTER TABLE audit.shipments ADD COLUMN external_ref varchar UNIQUE;",
+        );
+        assert_eq!(
+            messages,
+            [
+                "ADD COLUMN ... UNIQUE on existing table 'audit.shipments' builds a unique index \
+                 on column(s) [external_ref] while the table is locked. Add the column without \
+                 UNIQUE, create a unique index CONCURRENTLY, then use ADD CONSTRAINT ... UNIQUE \
+                 USING INDEX. The linter has not seen 'audit.shipments' created in the migration \
+                 history: it assumes the table exists and knows nothing else about it."
+            ]
+        );
     }
 
     #[test]

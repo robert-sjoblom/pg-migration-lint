@@ -712,6 +712,8 @@ ALTER TABLE orders VALIDATE CONSTRAINT orders_status_check;
 
 Commit the `ADD CONSTRAINT` before `VALIDATE CONSTRAINT` runs, which is why it has a migration of its own above, as in [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013). `NOT VALID` skips the scan but not the lock. PostgreSQL's documentation gives `ADD CONSTRAINT ... CHECK` an ACCESS EXCLUSIVE lock either way, and a transaction holds its locks until it ends. So when both statements run in one transaction, such as the one a migration tool runs a migration in by default, the validation scan runs with reads and writes blocked. A runner that commits each statement on its own, such as golang-migrate with `x-multi-statement=true`, isn't affected. This rule doesn't report the two statements in one transaction.
 
+A `CHECK` written inline in `ADD COLUMN` is reported too. A column constraint can't be `NOT VALID`, so add the column without the `CHECK`, then use the fix above.
+
 A constraint added `NOT ENFORCED` (PG 18) is read as `NOT VALID`, since PG never validates it. The rule doesn't report it.
 
 See also [PGM013](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm013), [PGM014](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm014).
@@ -806,6 +808,8 @@ The parent's index becomes valid when the last partition is attached. `ALTER TAB
 Detects `ALTER TABLE ... ADD CONSTRAINT ... UNIQUE` on an existing table without `USING INDEX`. Without `USING INDEX`, PostgreSQL builds a new unique index under ACCESS EXCLUSIVE lock. `NOT VALID` does **not** apply to UNIQUE constraints.
 
 The rule doesn't look for a unique index that already covers the same columns. Without `USING INDEX` PG builds a new index whether one exists or not.
+
+A `UNIQUE` written inline in `ADD COLUMN` builds the same index and is reported too. Add the column without `UNIQUE`, then use the fix below.
 
 **Example** (bad):
 ```sql

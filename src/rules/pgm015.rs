@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm015.md")]
 
-use crate::parser::ir::{AlterTableAction, IrNode, Located, TableConstraint};
+use crate::parser::ir::{AlterTableAction, ConstraintOrigin, IrNode, Located, TableConstraint};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
 pub(super) const DESCRIPTION: &str = "ADD CHECK on existing table without NOT VALID";
@@ -24,21 +24,29 @@ pub(super) fn check(
                     TableConstraint::Check {
                         not_valid: false, ..
                     },
-                ..
+                origin,
             } = action
             {
-                vec![rule.make_finding(
-                    format!(
+                let table = at.name.display_name();
+                let message = match origin {
+                    // A column constraint cannot be written NOT VALID, so the
+                    // CHECK has to leave the ADD COLUMN.
+                    ConstraintOrigin::AddColumn => format!(
+                        "ADD COLUMN ... CHECK on existing table '{table}' will scan the \
+                         entire table while holding an ACCESS EXCLUSIVE lock, blocking \
+                         concurrent reads and writes. Add the column without the CHECK, \
+                         use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a \
+                         separate migration."
+                    ),
+                    ConstraintOrigin::AddConstraint => format!(
                         "Adding CHECK constraint on existing table '{table}' without \
                          NOT VALID will scan the entire table while holding an \
                          ACCESS EXCLUSIVE lock, blocking concurrent reads and \
                          writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE \
-                         CONSTRAINT in a separate migration.",
-                        table = at.name.display_name(),
+                         CONSTRAINT in a separate migration."
                     ),
-                    ctx.file,
-                    &stmt.span,
-                )]
+                };
+                vec![rule.make_finding(message, ctx.file, &stmt.span)]
             } else {
                 vec![]
             }
@@ -78,6 +86,89 @@ mod tests {
         lint_ctx!(ctx, &before, &after, "migrations/002.sql");
 
         assert_eq!(RuleId::Pgm015.check(&stmts, &ctx).len(), expected);
+    }
+
+    const ORDERS: &str = "CREATE TABLE orders (id bigint NOT NULL, total numeric);";
+
+    const INLINE_CHECK_ON_ORDERS: &str = "ADD COLUMN ... CHECK on existing table 'orders' will scan the entire table \
+         while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Add the \
+         column without the CHECK, use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT \
+         in a separate migration.";
+
+    fn messages_on_orders(change: &str) -> Vec<String> {
+        crate::rules::test_helpers::messages_for_change(RuleId::Pgm015, ORDERS, change)
+    }
+
+    #[rstest]
+    #[case::column_only("ALTER TABLE orders ADD COLUMN status text CHECK (status <> '');")]
+    #[case::column_with_a_default(
+        "ALTER TABLE orders ADD COLUMN status text DEFAULT 'new' CHECK (status <> '');"
+    )]
+    #[case::column_keyword_left_out("ALTER TABLE orders ADD status text CHECK (status <> '');")]
+    fn check_written_inline_in_add_column_is_reported_as_that_statement(#[case] change: &str) {
+        assert_eq!(messages_on_orders(change), [INLINE_CHECK_ON_ORDERS]);
+    }
+
+    #[test]
+    fn check_written_inline_in_add_column_is_reported_on_the_statement_at_the_rules_severity() {
+        let findings = crate::rules::test_helpers::findings_for_change(
+            RuleId::Pgm015,
+            ORDERS,
+            "ALTER TABLE orders ADD COLUMN note text;\n\
+             ALTER TABLE orders\n    ADD COLUMN status text CHECK (status <> '');",
+        );
+        let reported: Vec<(usize, usize, Severity)> = findings
+            .iter()
+            .map(|finding| (finding.start_line, finding.end_line, finding.severity))
+            .collect();
+        assert_eq!(reported, [(2, 3, Severity::Critical)], "got {findings:?}");
+    }
+
+    #[test]
+    fn check_written_inline_in_add_column_on_a_table_created_in_the_same_change_is_not_reported() {
+        let messages = messages_on_orders(
+            "CREATE TABLE invoices (id bigint NOT NULL);
+             ALTER TABLE invoices ADD COLUMN status text CHECK (status <> '');",
+        );
+        assert!(messages.is_empty(), "got {messages:?}");
+    }
+
+    #[test]
+    fn inline_check_and_add_constraint_check_in_one_alter_table_each_get_their_own_message() {
+        let messages = messages_on_orders(
+            "ALTER TABLE orders
+                 ADD COLUMN status text CHECK (status <> ''),
+                 ADD CONSTRAINT orders_total_check CHECK (total >= 0);",
+        );
+        assert_eq!(
+            messages,
+            [
+                INLINE_CHECK_ON_ORDERS,
+                "Adding CHECK constraint on existing table 'orders' without NOT VALID will scan \
+                 the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent \
+                 reads and writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in \
+                 a separate migration."
+            ]
+        );
+    }
+
+    #[test]
+    fn check_written_inline_in_add_column_on_a_table_the_history_never_creates_gets_the_unseen_table_note()
+     {
+        let messages = messages_on_orders(
+            "ALTER TABLE audit.shipments ADD COLUMN status text CHECK (status <> '');",
+        );
+        assert_eq!(
+            messages,
+            [
+                "ADD COLUMN ... CHECK on existing table 'audit.shipments' will scan the entire \
+                 table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and \
+                 writes. Add the column without the CHECK, use ADD CONSTRAINT ... NOT VALID, \
+                 then VALIDATE CONSTRAINT in a separate migration. The linter has not seen \
+                 'audit.shipments' created in the migration history: it assumes the table \
+                 exists and knows nothing else about it."
+            ]
+        );
     }
 
     #[test]
