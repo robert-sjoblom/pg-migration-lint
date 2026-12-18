@@ -173,6 +173,7 @@ The bridge is the only thing that reads changelogs now. The linter doesn't start
 - Every line the bridge prints on stderr starts with `[bridge] ` in the linter's output. The skip warning also has new text. 2.x printed `Warning: Skipped changeset '...'`. 3.0 prints `[bridge] Warning: Skipped change '...' of changeset '...'`. A script that looks for the old line finds nothing. See [What the bridge prints](liquibase#what-the-bridge-prints).
 - Liquibase's INFO log lines aren't shown any more, like the `Reading resource: ...` line for every file of an `includeAll`. 2.x showed them. Liquibase's warnings and errors are still shown. When a changelog fails to parse, the bridge prints `Last file read before the failure: <file>` before its error. See [What the bridge prints](liquibase#what-the-bridge-prints).
 - [PGM501](rules#pgm501) counts an index that a later changeset of the same changelog file creates. 2.x reported a foreign key whose index came in the next changeset, and a dropped index that the next changeset replaced.
+- [PGM502](rules#pgm502) and [PGM503](rules#pgm503) count a primary key that a later changeset of the same changelog file adds. 2.x reported a table whose `createTable` and `addPrimaryKey` were in two changesets.
 - A changelog that sets `logicalFilePath` is linted under the file it's written in. In 2.x a pull request that only changed those files linted nothing and passed. In 3.0 it's linted and can fail. Code Scanning closes the old alerts and opens new ones.
 
 ## 6. The GitHub Action

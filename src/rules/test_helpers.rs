@@ -254,6 +254,52 @@ pub fn messages_for_change(rule: RuleId, history: &str, change: &str) -> Vec<Str
         .collect()
 }
 
+/// The messages of `rule` for each of `changesets`, in order: each is the SQL
+/// of one unit of the changelog `changelog.xml`, and all are linted.
+pub fn messages_per_changeset(rule: RuleId, changesets: &[&str]) -> Vec<Vec<String>> {
+    let in_one_changelog: Vec<(&str, &str)> = changesets
+        .iter()
+        .map(|sql| ("changelog.xml", *sql))
+        .collect();
+    messages_per_unit(rule, &in_one_changelog)
+}
+
+/// The messages of `rule` for each of `units`, in order: each is the source
+/// file and the SQL of one unit, and all are linted with the units after
+/// them as the rest of the history.
+pub fn messages_per_unit(rule: RuleId, units: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let units = units_of(units);
+    let mut pipeline = LintPipeline::new();
+    units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| {
+            pipeline
+                .lint(unit, &units[index + 1..], &[rule])
+                .into_iter()
+                .map(|finding| finding.message)
+                .collect()
+        })
+        .collect()
+}
+
+/// One unit for each source file and SQL of `units`, parsed and resolved
+/// with `public` as the default schema.
+pub fn units_of(units: &[(&str, &str)]) -> Vec<MigrationUnit> {
+    units
+        .iter()
+        .enumerate()
+        .map(|(index, (source_file, sql))| MigrationUnit {
+            id: format!("{source_file}::{index}"),
+            statements: normalized(crate::parser::pg_query::parse_sql(sql)),
+            source_file: PathBuf::from(source_file),
+            source_line_offset: 1,
+            changelog_file: None,
+            transaction_mode: TransactionMode::OneTransactionPerFile,
+        })
+        .collect()
+}
+
 /// The fenced blocks of a rule doc as `(text above, language, body)`.
 pub fn fenced_blocks(rule_doc: &str) -> Vec<(&str, &str, &str)> {
     let mut parts = rule_doc.split("```");

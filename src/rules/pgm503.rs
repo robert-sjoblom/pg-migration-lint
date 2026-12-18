@@ -33,7 +33,7 @@ pub(super) fn check(
 
             let has_pk = table_state.map(|t| t.has_primary_key).unwrap_or(false);
 
-            if !has_pk {
+            if !has_pk && !ctx.has_primary_key_at_end_of_file(table_key) {
                 let has_unique_not_null = table_state
                     .map(|t| t.has_unique_not_null())
                     .unwrap_or(false);
@@ -67,6 +67,73 @@ mod tests {
     use crate::rules::RuleId;
     use crate::rules::test_helpers::*;
     use rstest::rstest;
+
+    const USERS_WITH_UNIQUE_EMAIL: &str =
+        "CREATE TABLE users (id bigint NOT NULL, email text NOT NULL UNIQUE);";
+
+    fn users_uses_unique_not_null() -> Vec<String> {
+        vec![
+            "Table 'users' uses UNIQUE NOT NULL instead of PRIMARY KEY. Functionally equivalent \
+             but PRIMARY KEY is conventional and more explicit."
+                .to_string(),
+        ]
+    }
+
+    #[rstest]
+    #[case::the_next_changeset(&[USERS_WITH_UNIQUE_EMAIL, "ALTER TABLE users ADD PRIMARY KEY (id);"])]
+    #[case::after_the_table_was_renamed(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "ALTER TABLE users RENAME TO members;",
+        "ALTER TABLE members ADD CONSTRAINT pk_members PRIMARY KEY (id);",
+    ])]
+    fn unique_not_null_table_given_a_primary_key_by_a_later_changeset_of_the_same_file_is_not_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(RuleId::Pgm503, changesets);
+
+        assert_eq!(messages, vec![Vec::<String>::new(); changesets.len()]);
+    }
+
+    #[rstest]
+    #[case::only_an_index(&[USERS_WITH_UNIQUE_EMAIL, "CREATE INDEX users_id_idx ON users (id);"])]
+    #[case::key_dropped_again(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "ALTER TABLE users ADD CONSTRAINT pk_users PRIMARY KEY (id);",
+        "ALTER TABLE users DROP CONSTRAINT pk_users;",
+    ])]
+    #[case::table_dropped_after_it_got_the_key(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "ALTER TABLE users ADD PRIMARY KEY (id);",
+        "DROP TABLE users;",
+    ])]
+    #[case::another_table_of_its_name_has_the_key(&[
+        USERS_WITH_UNIQUE_EMAIL,
+        "DROP TABLE users;",
+        "CREATE TABLE users (id bigint PRIMARY KEY);",
+    ])]
+    fn unique_not_null_table_without_a_primary_key_at_the_end_of_its_file_is_reported(
+        #[case] changesets: &[&str],
+    ) {
+        let messages = messages_per_changeset(RuleId::Pgm503, changesets);
+
+        assert_eq!(messages.first(), Some(&users_uses_unique_not_null()));
+    }
+
+    #[test]
+    fn unique_not_null_table_is_reported_when_only_a_later_file_gives_it_a_primary_key() {
+        let messages = messages_per_unit(
+            RuleId::Pgm503,
+            &[
+                ("001-create-users.xml", USERS_WITH_UNIQUE_EMAIL),
+                (
+                    "002-key-users.xml",
+                    "ALTER TABLE users ADD PRIMARY KEY (id);",
+                ),
+            ],
+        );
+
+        assert_eq!(messages, [users_uses_unique_not_null(), vec![]]);
+    }
 
     #[rstest]
     #[case::table_level_not_null(

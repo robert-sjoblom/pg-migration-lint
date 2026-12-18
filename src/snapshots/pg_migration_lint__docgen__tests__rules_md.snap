@@ -1565,6 +1565,8 @@ CREATE TABLE events (
 );
 ```
 
+A primary key that a later statement in the same file adds counts, as in `ALTER TABLE events ADD PRIMARY KEY (id);`. With Liquibase the key can come in a later changeset of the same changelog file, like a `createTable` followed by an `addPrimaryKey`. The table is followed through a rename in a later changeset. A table that a later changeset drops is still reported, also when the changeset creates a new table of the same name with a key. When the key comes in a later file, the table is reported in the file that creates it.
+
 A partition isn't reported. It gets its primary key from its partitioned parent, so a parent without one is reported once, when it's created, and that finding covers its partitions. This holds for a table created with `PARTITION OF` and for one attached with `ATTACH PARTITION` in the file that creates it. A table that the same file detaches again is an ordinary table and is reported, unless it was created with `PARTITION OF` under a parent that has a primary key or that the migration history never creates. Such a table keeps its copy of the parent's key.
 
 **Example** (bad, partitioned table: one finding, on `events`):
@@ -1609,6 +1611,8 @@ CREATE TABLE users (
 ```
 
 A partition isn't reported when its partitioned parent has a primary key once the file is processed. The partition gets that key from its parent. This holds for a table created with `PARTITION OF` and for one that the file creates, attaches with `ATTACH PARTITION` and leaves attached. A table created with `PARTITION OF` isn't reported either when no table has its parent's name once the file is processed. The parent is then one that no migration creates, or one that the file renames or drops afterwards. The linter can't then see whether the parent has a key. A partition whose parent has no primary key of its own is reported like any other table, even when that parent is itself a partition of a table with a key. So is a table that the file creates and then attaches to a parent that no migration creates, as the linter doesn't record that attach.
+
+A table that gets a primary key later in the same file isn't reported. With Liquibase the key can come in a later changeset of the same changelog file. [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502) says which later key counts.
 
 Temporary tables are excluded. When PGM503 fires, [PGM502](https://robert-sjoblom.github.io/pg-migration-lint/rules#pgm502) doesn't fire for the same table.
 

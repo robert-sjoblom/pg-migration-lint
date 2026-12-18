@@ -7032,6 +7032,49 @@ fn older_bridge_jar_is_given_no_changelog_and_nothing_it_would_print_is_shown(
 
 #[cfg(unix)]
 #[test]
+fn a_table_whose_primary_key_is_added_by_the_next_changeset_of_its_changelog_file_is_not_reported()
+{
+    let tmp = project_whose_bridge_prints(&[
+        bridge_changeset(
+            "create-orders",
+            "changelog.xml",
+            2,
+            "CREATE TABLE orders (id bigint NOT NULL, placed_on date);",
+        ),
+        bridge_changeset(
+            "key-orders",
+            "changelog.xml",
+            8,
+            "ALTER TABLE orders ADD CONSTRAINT pk_orders PRIMARY KEY (id);",
+        ),
+        bridge_changeset(
+            "create-invoices",
+            "changelog.xml",
+            12,
+            "CREATE TABLE invoices (id bigint NOT NULL, sent_on date);",
+        ),
+    ]);
+
+    let output = lint_from_the_project_directory_without_a_config_argument(
+        tmp.path(),
+        &["--changed-files", "changelog.xml", "--fail-on", "none"],
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reported: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains(" PGM"))
+        .collect();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(reported.len(), 1, "stdout: {stdout}");
+    assert!(
+        reported[0].contains(" PGM502 ") && stdout.contains("Table 'invoices' has no primary key"),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn every_changeset_of_a_changed_changelog_file_is_linted() {
     let tmp = project_whose_bridge_prints(&[
         bridge_changeset(

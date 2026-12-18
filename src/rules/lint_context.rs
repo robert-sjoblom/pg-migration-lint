@@ -382,6 +382,34 @@ impl<'a> LintContext<'a> {
         )
     }
 
+    /// True when the table `catalog_after` holds as `table` has a primary key
+    /// once the unit's migration file is done
+    /// ([`catalog_at_end_of_file`](Self::catalog_at_end_of_file)): with
+    /// Liquibase a changeset creates the table and a later one of the same
+    /// changelog file adds the key (#970).
+    ///
+    /// The table is followed through the rest of the file
+    /// (`same_table_after`), so the key of another table that has taken its
+    /// name by then does not count, and neither does one the table has lost
+    /// again or had when it was dropped. False for the last unit of a file,
+    /// and for a name `catalog_after` holds no table under.
+    pub fn has_primary_key_at_end_of_file(&self, table: &RelationName) -> bool {
+        if !self.catalog_after.has_table(table) {
+            return false;
+        }
+        let name_at_end_of_file = self
+            .units_in_rest_of_file()
+            .iter()
+            .flat_map(|unit| &unit.statements)
+            .try_fold(table.clone(), |name, stmt| {
+                same_table_after(&stmt.node, name)
+            });
+        name_at_end_of_file
+            .zip(self.catalog_at_end_of_file())
+            .and_then(|(name, end_of_file)| end_of_file.get_table(&name))
+            .is_some_and(|table| table.has_primary_key)
+    }
+
     /// The transaction windows of `statements`, the statements of the unit
     /// this context lints, under the unit's `transaction_mode`. See
     /// [`TransactionWindows`] for how statements are windowed.
@@ -392,6 +420,29 @@ impl<'a> LintContext<'a> {
     /// one it was built from.
     pub fn transaction_windows(&self, statements: &[Located<IrNode>]) -> TransactionWindows {
         TransactionWindows::new(statements, self.transaction_mode)
+    }
+}
+
+// `None` once the table is gone: the table that has its name after a drop or
+// a `CREATE TABLE` is another table. A statement PostgreSQL would reject is
+// followed like any other.
+pub(crate) fn same_table_after(statement: &IrNode, table: RelationName) -> Option<RelationName> {
+    match statement {
+        IrNode::RenameTable { name, new_name, .. } if *name.relation() == table => {
+            Some(table.in_same_schema(new_name.as_str()))
+        }
+        IrNode::DropTable(drop_table) if *drop_table.name.relation() == table => None,
+        IrNode::DropSchema(drop_schema)
+            if drop_schema.cascade && drop_schema.schema_name == table.schema =>
+        {
+            None
+        }
+        IrNode::CreateTable(create_table)
+            if !create_table.if_not_exists && *create_table.name.relation() == table =>
+        {
+            None
+        }
+        _ => Some(table),
     }
 }
 
