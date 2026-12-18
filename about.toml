@@ -1,7 +1,8 @@
-# What cargo-about reads to write THIRD-PARTY-LICENSES.txt, the member of the
-# release archive with the licence texts of the crates in the binary
-# (scripts/release/write-crate-licences.sh). A crate under a licence that is
-# not accepted here fails the run, in CI and in the release build.
+# What cargo-about reads to write the first part of THIRD-PARTY-LICENSES.txt,
+# the member of the release archive with the licence texts of the crates in
+# the binary (scripts/release/write-crate-licences.sh). A crate under a
+# licence that is not accepted here fails the run, in CI and in the release
+# build.
 #
 # `accepted` is the `allow` list of deny.toml, in the same order:
 # scripts/tests/test-release-scripts.sh fails when the two differ. For a crate
@@ -44,3 +45,21 @@ license = "ISC AND (Apache-2.0 OR ISC)"
 [[aws-lc-rs.clarify.files]]
 path = "LICENSE"
 checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+
+# The pg_query crate ships no licence file, so cargo-about printed a generic
+# MIT text for it, with `<year> <copyright holders>`. Its LICENSE is in its
+# repository. A `git` clarification has cargo-about download that file, from
+# the commit the crate was published from (.cargo_vcs_info.json in the
+# crate), and use it when it has this SHA-256. When the download fails or
+# the file has another hash, cargo-about warns and exits 0, and
+# write-crate-licences.sh fails on the warning, without writing a file. A
+# clarification of cargo-about 0.9.3 takes its text from a file of the crate
+# (`files`) or of the crate's repository (`git`), and from nowhere else, so
+# a copy kept in this repository cannot stand in for the download. This
+# covers the crate's Rust code. The C code it brings along has its texts in
+# linked-in-licences/.
+[pg_query.clarify]
+license = "MIT"
+[[pg_query.clarify.git]]
+path = "LICENSE"
+checksum = "39fac7e7daa7cf3173d96f9e8a167f980b93b90386b83c342de70db3bc7bbb68"

@@ -41,9 +41,11 @@
 #                              the members the published releases of its
 #                              version have: the binary alone below v3.0.0
 #                              and, from v3.0.0 on, the binary, then
-#                              LICENSE-APACHE, LICENSE-MIT and
-#                              THIRD-PARTY-LICENSES.txt, all at the top
-#                              level), `unlisted` or `download-fails`, as
+#                              LICENSE-APACHE, LICENSE-MIT,
+#                              THIRD-PARTY-LICENSES.txt and
+#                              THIRD-PARTY-LICENSES-RUST-STD.html, all at
+#                              the top level), `unlisted` or
+#                              `download-fails`, as
 #                              above,
 #                              `extra-members` (the binary plus a file named
 #                              `git` and one in a `share` directory),
@@ -279,7 +281,7 @@ case "${1:-} ${2:-}" in
         ;;
     esac
     if [[ "$tarball_mode" == ok ]] && is_from_v3_on "$tag"; then
-      for licence_member in LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt; do
+      for licence_member in LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html; do
         printf 'fake-%s-contents' "$licence_member" > "$workdir/$licence_member"
         members+=("$licence_member")
       done

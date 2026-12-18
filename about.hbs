@@ -1,12 +1,14 @@
 Licences of the Rust crates in the pg-migration-lint binary
 ===========================================================
 
-cargo-about wrote this file from Cargo.lock when the binary was built. It
+cargo-about wrote this part from Cargo.lock when the binary was built. It
 holds the licence text of every crate compiled into the binary, and under
 each text the crates it covers. pg-migration-lint's own licence is in
-LICENSE-MIT and LICENSE-APACHE, next to this file. This file does not cover
-libpg_query and the PostgreSQL code in it, the Rust standard library or musl
-libc.
+LICENSE-MIT and LICENSE-APACHE, next to this file. The licences of
+libpg_query and the PostgreSQL code in it, of musl libc and of the Rust
+standard library are at the end of this file, after the crates. The
+copyright notices of the Rust standard library are in
+THIRD-PARTY-LICENSES-RUST-STD.html, next to this file.
 {{#each licenses}}
 {{!-- A text is left out only when no other crate is under it. Handlebars
 cannot ask that of a list, so the last crate asks it: cargo-about sorts the

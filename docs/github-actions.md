@@ -486,7 +486,7 @@ jobs:
 
 - **`curl -f`.** Makes the download fail on an HTTP error. Without it curl saves the error page. `sha256sum -c` then checks the archive against the checksum published with the release.
 
-- **`tar xzf "$archive" pg-migration-lint`.** Unpacks the binary only. The archive also holds `LICENSE-APACHE`, `LICENSE-MIT` and `THIRD-PARTY-LICENSES.txt`, and a `tar xzf` without the name would put them in your checkout, over files of the same name.
+- **`tar xzf "$archive" pg-migration-lint`.** Unpacks the binary only. The archive also holds `LICENSE-APACHE`, `LICENSE-MIT`, `THIRD-PARTY-LICENSES.txt` and `THIRD-PARTY-LICENSES-RUST-STD.html`, and a `tar xzf` without the name would put them in your checkout, over files of the same name.
 
 - **`--format sarif`.** Writes the report to `build/reports/migration-lint/findings.sarif`. A 2.x binary writes it without the flag as well. From 3.0 on a run without the flag prints the findings in the job log as text and writes no file, so the upload step would fail. To get both from 3.0 on, leave the flag out and set `formats = ["sarif", "text"]` under `[output]` in the config file.
 

@@ -202,7 +202,7 @@
 # or a binary that this run did not verify. A member of that name that is
 # not a regular file, such as a symbolic link or a directory, is an error
 # and is removed again. From v3.0.0 on the archive also holds the project's
-# licence files and the licences of the crates in the binary
+# licence files and the licences of the crates and the other code in the binary
 # (scripts/release/pack-release-files.sh). They are not extracted: a runner
 # needs the binary, and the downloaded archive, which stays in the install
 # directory, still carries them.

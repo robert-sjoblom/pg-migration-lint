@@ -118,7 +118,8 @@
 #      already has one.
 #  22. the archive pack-release-files.sh writes holds the binary, the
 #      project's two licence files, byte for byte those of the directory it
-#      runs in, and the licences of the crates, has the same bytes whenever
+#      runs in, the licences of the crates and the notices of the Rust
+#      standard library, has the same bytes whenever
 #      it is packed, and is not written without all of them;
 #      pack-release-files.sh writes no checksums when the archive it packed
 #      does not hold them or tar gives no type, mode and size for a member;
@@ -134,9 +135,28 @@
 #      deny.toml allows and no other; prepare-release.yml writes the
 #      licences in the build job after the binary is uploaded, and ci.yml
 #      writes them with the same two scripts.
+#  23. pack-release-files.sh appends to the licences of the crates, in
+#      THIRD-PARTY-LICENSES.txt, every text the INDEX of linked-in-licences/
+#      lists (what is linked into the binary besides the crates), under its
+#      heading and byte for byte, and packs nothing, naming the text, when
+#      one is missing, empty, a symbolic link or not the text its SHA-256 in
+#      the INDEX is of, when the directory holds a file the INDEX does not
+#      list, or when the INDEX is missing or has a line that is no entry;
+#      the repository's own linked-in-licences/ passes, and its headings
+#      name the version of the pg_query crate that Cargo.lock has.
+#  24. collect-toolchain-licences.sh copies the licence texts of the Rust
+#      standard library from the toolchain `rustc` is (a stand-in directory
+#      here), with the version of that rustc and of the musl libc in its
+#      libc.a, and collects nothing, naming the file, when a text is
+#      missing or empty or the musl version cannot be read;
+#      pack-release-files.sh packs those texts byte for byte, the page as a
+#      member of its own and the licence texts under their headings with
+#      the toolchain's version, and packs nothing when one is missing or
+#      empty, when the binary does not name that rustc, or when the musl
+#      version is not the one the checked-in COPYRIGHT is for.
 #
-# Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
-# only: nothing is built).
+# Needs `git`, `jq`, `tar`, `sha256sum`, `ar`, `strings` and `cargo` (for
+# `cargo metadata` only: nothing is built).
 #
 # Run manually: bash scripts/tests/test-release-scripts.sh
 # CI runs it too (the download-script job in .github/workflows/ci.yml).
@@ -148,7 +168,7 @@ repo_root="$(cd "$script_dir/../.." && pwd)"
 release_scripts="$repo_root/scripts/release"
 gh_stub="$script_dir/gh-release-stub.sh"
 
-for required_tool in git jq tar sha256sum cargo; do
+for required_tool in git jq tar sha256sum ar strings cargo; do
   if ! command -v "$required_tool" >/dev/null; then
     echo "test-release-scripts.sh needs ${required_tool}. Install it and run the test again." >&2
     exit 1
@@ -308,11 +328,100 @@ write_project_licences() {
   chmod 644 "$1/LICENSE-MIT" "$1/LICENSE-APACHE"
 }
 
-# pack-release-files.sh reads the project's licence files from the directory
-# it runs in, which is the sandbox unless RUN_DIR names another.
+readonly PARSER_LICENCE="the licence of the parser"
+readonly PARSER_HEADING="The parser 1.2 (BSD-3-Clause): LICENSE"
+readonly C_LIBRARY_NOTICES="the notices of the C library, without a newline at the end"
+readonly C_LIBRARY_HEADING="The C library 3.4 (MIT): COPYRIGHT"
+
+readonly MUSL_NOTICES="the notices of musl libc"
+readonly MUSL_OF_TOOLCHAIN="1.2.5"
+readonly MUSL_HEADING="musl libc $MUSL_OF_TOOLCHAIN, which the standard library brings (MIT): COPYRIGHT"
+
+readonly RELEASE_TARGET="x86_64-unknown-linux-musl"
+readonly TOOLCHAIN_RUSTC_LINE="rustc 1.95.2 (0123abcde 2026-03-04)"
+readonly TOOLCHAIN_RUSTC_VERSION="$TOOLCHAIN_RUSTC_LINE
+binary: rustc
+commit-hash: 0123abcde0123abcde0123abcde0123abcde0123a
+commit-date: 2026-03-04
+host: x86_64-unknown-linux-gnu
+release: 1.95.2
+LLVM version: 21.1.0"
+readonly BUILT_BINARY="a built binary, which says: rustc version 1.95.2 (0123abcde 2026-03-04)"
+readonly STD_NOTICES='<!DOCTYPE html>
+<h1>Copyright notices for The Rust Standard Library</h1>
+<h2 id="in-tree-files">In-tree files</h2>
+    <p><b>License:</b> Apache-2.0 OR MIT</p>
+    <p><b>License:</b> Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)</p>
+<h2 id="out-of-tree-dependencies">Out-of-tree dependencies</h2>
+    <p><b>License:</b> Zlib</p>
+    <pre>the licence text of a crate the standard library is built from</pre>'
+readonly STD_LICENCE_IDS_OF_PAGE="Apache-2.0 LLVM-exception MIT"
+
+# Writes libc.a of the release target into the stand-in toolchain $1, with
+# the lines $2 in its member version.lo, where musl has its version, among
+# what else `strings` finds there, and a version in another member.
+write_libc_archive() {
+  local libc_dir="$1/lib/rustlib/$RELEASE_TARGET/lib/self-contained" members_dir
+
+  members_dir="$(mktemp -d)"
+  mkdir -p "$libc_dir"
+  printf 'GCC: (GNU) 9.4.0\n%s\n../src_musl/src/internal/version.c\n' "$2" > "$members_dir/version.lo"
+  printf '7.8.9\n' > "$members_dir/printf.lo"
+  (cd "$members_dir" && ar rc "$libc_dir/libc.a" printf.lo version.lo)
+}
+
+# Builds in $1 a directory that stands in for the toolchain of a release
+# build: the files collect-toolchain-licences.sh reads, where rustup puts
+# them, and the text of a licence the page does not name.
+write_toolchain_sysroot() {
+  local id
+
+  mkdir -p "$1/share/doc/rust/licenses"
+  printf '%s\n' "$STD_NOTICES" > "$1/share/doc/rust/COPYRIGHT-library.html"
+  for id in $STD_LICENCE_IDS_OF_PAGE GPL-3.0-or-later; do
+    printf 'the text of %s, as the toolchain ships it\n' "$id" > "$1/share/doc/rust/licenses/$id.txt"
+  done
+  write_libc_archive "$1" "${2-$MUSL_OF_TOOLCHAIN}"
+}
+
+# Runs collect-toolchain-licences.sh with rustc-stub.sh as `rustc`, which
+# says the toolchain is the directory $1. The texts go to $2 (default:
+# $SANDBOX/toolchain-licences).
+collect_toolchain_licences() {
+  ln -sf "$script_dir/rustc-stub.sh" "$SANDBOX/bin/rustc"
+  RUSTC_STUB_SYSROOT="$1" RUSTC_STUB_VERSION="${SCENARIO_RUSTC_VERSION-$TOOLCHAIN_RUSTC_VERSION}" \
+    run_release_script collect-toolchain-licences.sh "$RELEASE_TARGET" "${2-$SANDBOX/toolchain-licences}"
+}
+
+linked_in_index_entry() {
+  printf '%s  %s  %s\n' "$(sha256_of_file "$1/linked-in-licences/$2")" "$2" "$3"
+}
+
+# Writes into the given directory a linked-in-licences/ with three texts,
+# the one of musl libc among them, and the INDEX that lists them.
+write_linked_in_licences() {
+  mkdir -p "$1/linked-in-licences"
+  printf '%s\n' "$PARSER_LICENCE" > "$1/linked-in-licences/parser-LICENSE"
+  printf '%s' "$C_LIBRARY_NOTICES" > "$1/linked-in-licences/c-library-COPYRIGHT"
+  printf '%s\n' "$MUSL_NOTICES" > "$1/linked-in-licences/musl-COPYRIGHT"
+  {
+    printf '# The texts of what is linked in.\n\n'
+    linked_in_index_entry "$1" parser-LICENSE "$PARSER_HEADING"
+    linked_in_index_entry "$1" c-library-COPYRIGHT "$C_LIBRARY_HEADING"
+    linked_in_index_entry "$1" musl-COPYRIGHT "$MUSL_HEADING"
+  } > "$1/linked-in-licences/INDEX"
+}
+
+# pack-release-files.sh reads the project's licence files, and the texts of
+# what is linked into the binary besides the crates, from the directory it
+# runs in, which is the sandbox unless RUN_DIR names another. The texts of
+# the toolchain are collected from the stand-in $SANDBOX/sysroot.
 write_licences_for_packing() {
   write_project_licences "$SANDBOX"
+  write_linked_in_licences "$SANDBOX"
   printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/crate-licences.txt"
+  write_toolchain_sysroot "$SANDBOX/sysroot"
+  collect_toolchain_licences "$SANDBOX/sysroot"
 }
 
 # Prints the path of a new git repository with one commit on main: a
@@ -737,20 +846,20 @@ readonly archive_of_3_0_0="pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar
 
 echo "Scenario ET: pack-release-files.sh"
 new_sandbox
-printf 'a built binary' > "$SANDBOX/built-binary"
+printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
 chmod 644 "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 write_licences_for_packing
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit 0 "exits 0"
 assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar $archive_of_3_0_0 release-checksums.txt " \
   "the output directory holds the archive, named for the version, the JAR and the checksums file, and nothing else"
 assert_equal "$(tar -tzf "$SANDBOX/release-files/$archive_of_3_0_0" | tr '\n' ' ')" \
-  "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt " \
-  "the archive holds the binary under its name, the project's two licence files and the licences of the crates, all at the top level, and nothing else"
+  "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html " \
+  "the archive holds the binary under its name, the project's two licence files, the licences of the crates and the notices of the Rust standard library, all at the top level, and nothing else"
 mkdir "$SANDBOX/extracted"
 tar -xzf "$SANDBOX/release-files/$archive_of_3_0_0" -C "$SANDBOX/extracted" || true
-if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg-migration-lint")" == "a built binary" ]]; then
+if [[ -x "$SANDBOX/extracted/pg-migration-lint" && "$(cat "$SANDBOX/extracted/pg-migration-lint")" == "$BUILT_BINARY" ]]; then
   pass "the binary in the archive is the built one, executable"
 else
   fail "the binary in the archive is the built one, executable"
@@ -762,10 +871,77 @@ for project_licence in LICENSE-APACHE LICENSE-MIT; do
     fail "$project_licence in the archive is, byte for byte, the one of the directory the script ran in"
   fi
 done
-assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICENCES" \
-  "THIRD-PARTY-LICENSES.txt in the archive is the given file with the licences of the crates"
+rule="--------------------------------------------------------------------------------"
+assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICENCES
+
+Licences of what else is linked into the pg-migration-lint binary
+=================================================================
+
+The binary also holds libpg_query, the C library in the pg_query crate, with
+the PostgreSQL sources and the other code that library brings along, musl
+libc and the Rust standard library. Their licence texts and notices follow.
+Each is a copy of the file its source ships.
+
+$rule
+$PARSER_HEADING
+$rule
+
+$PARSER_LICENCE
+
+$rule
+$C_LIBRARY_HEADING
+$rule
+
+$C_LIBRARY_NOTICES
+
+$rule
+$MUSL_HEADING
+$rule
+
+$MUSL_NOTICES
+
+$rule
+The Rust standard library 1.95.2 (MIT or Apache-2.0), of the toolchain that compiled the binary
+$rule
+
+$TOOLCHAIN_RUSTC_VERSION
+
+The copyright notices of the standard library and of the crates it is built
+from are in THIRD-PARTY-LICENSES-RUST-STD.html, next to this file. That file
+is share/doc/rust/COPYRIGHT-library.html of this toolchain. Its SHA-256:
+
+  $(sha256_of_file "$SANDBOX/sysroot/share/doc/rust/COPYRIGHT-library.html")
+
+The licences that page names for the standard library's own files follow.
+Each is the file of that name in share/doc/rust/licenses/ of this toolchain.
+The libc.a this toolchain links into the binary is musl libc $MUSL_OF_TOOLCHAIN, whose
+COPYRIGHT is above.
+
+$rule
+The Rust standard library 1.95.2: licenses/Apache-2.0.txt
+$rule
+
+the text of Apache-2.0, as the toolchain ships it
+
+$rule
+The Rust standard library 1.95.2: licenses/LLVM-exception.txt
+$rule
+
+the text of LLVM-exception, as the toolchain ships it
+
+$rule
+The Rust standard library 1.95.2: licenses/MIT.txt
+$rule
+
+the text of MIT, as the toolchain ships it" \
+  "THIRD-PARTY-LICENSES.txt in the archive is the given file with the licences of the crates, then every text of linked-in-licences/ under its heading, in the order of the INDEX, then the version of the toolchain that compiled the binary and the licence texts its page names for the standard library's own files, and no other text of the toolchain"
+if cmp -s "$SANDBOX/extracted/THIRD-PARTY-LICENSES-RUST-STD.html" "$SANDBOX/sysroot/share/doc/rust/COPYRIGHT-library.html"; then
+  pass "THIRD-PARTY-LICENSES-RUST-STD.html in the archive is, byte for byte, COPYRIGHT-library.html of the toolchain"
+else
+  fail "THIRD-PARTY-LICENSES-RUST-STD.html in the archive is, byte for byte, COPYRIGHT-library.html of the toolchain"
+fi
 assert_equal "$(tar -tvzf "$SANDBOX/release-files/$archive_of_3_0_0" | awk '{print $1, $6}' | tr '\n' ' ')" \
-  "-rwxr-xr-x pg-migration-lint -rw-r--r-- LICENSE-APACHE -rw-r--r-- LICENSE-MIT -rw-r--r-- THIRD-PARTY-LICENSES.txt " \
+  "-rwxr-xr-x pg-migration-lint -rw-r--r-- LICENSE-APACHE -rw-r--r-- LICENSE-MIT -rw-r--r-- THIRD-PARTY-LICENSES.txt -rw-r--r-- THIRD-PARTY-LICENSES-RUST-STD.html " \
   "only the binary is executable, whatever modes the packed files had"
 assert_equal "$(TZ=UTC tar -tvzf "$SANDBOX/release-files/$archive_of_3_0_0" | awk '{print $2, $4, $5}' | sort -u)" "0/0 2000-01-01 00:00" \
   "every member has the same owner and time, whoever packs and whenever"
@@ -797,7 +973,7 @@ first_checksums="$(cat "$PACKED/release-checksums.txt")"
 touch -d '2001-02-03 04:05:06Z' "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/LICENSE-MIT"
 chmod 600 "$SANDBOX/crate-licences.txt" "$SANDBOX/LICENSE-APACHE"
 chmod 700 "$SANDBOX/built-binary"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/packed-again"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/packed-again"
 assert_exit 0 "exits 0"
 assert_equal "$(sha256_of_file "$SANDBOX/packed-again/$archive_of_3_0_0")" "$hash_of_first_archive" \
   "the second archive has the SHA-256 of the first"
@@ -808,7 +984,7 @@ for unusable_licences in missing empty symlink; do
   echo
   echo "Scenario LB: pack-release-files.sh when the file with the licences of the crates is $unusable_licences"
   new_sandbox
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_project_licences "$SANDBOX"
   case "$unusable_licences" in
@@ -819,7 +995,7 @@ for unusable_licences in missing empty symlink; do
       ln -s "$SANDBOX/another-file" "$SANDBOX/crate-licences.txt"
       ;;
   esac
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "The licences of the crates, $SANDBOX/crate-licences.txt, are not a regular file with something in it." \
     "says the licences of the crates are no file to pack"
@@ -831,44 +1007,275 @@ for missing_licence in LICENSE-APACHE LICENSE-MIT; do
   echo
   echo "Scenario LC: pack-release-files.sh in a directory without $missing_licence"
   new_sandbox
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_licences_for_packing
   mv "$SANDBOX/$missing_licence" "$SANDBOX/$missing_licence.gone"
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "There is no $missing_licence in $SANDBOX" "names the licence file the directory lacks"
   assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
   assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 done
 
+while IFS='|' read -r linked_in_fault expected_reason; do
+  echo
+  echo "Scenario LK: pack-release-files.sh when linked-in-licences/ $linked_in_fault"
+  new_sandbox
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  linked_in="$SANDBOX/linked-in-licences"
+  case "$linked_in_fault" in
+    "lacks a text") mv "$linked_in/c-library-COPYRIGHT" "$SANDBOX/c-library-COPYRIGHT.gone" ;;
+    "has an empty text") : > "$linked_in/parser-LICENSE" ;;
+    "has a text that is a symbolic link")
+      mv "$linked_in/parser-LICENSE" "$SANDBOX/parser-LICENSE"
+      ln -s "$SANDBOX/parser-LICENSE" "$linked_in/parser-LICENSE"
+      ;;
+    "has a text that was edited") echo "one more line" >> "$linked_in/parser-LICENSE" ;;
+    "has a text that was cut short") printf 'the notices' > "$linked_in/c-library-COPYRIGHT" ;;
+    "has a file the index does not list") echo "another licence" > "$linked_in/allocator-LICENSE" ;;
+    "has a hidden file the index does not list") echo "another licence" > "$linked_in/.allocator-LICENSE" ;;
+    "has no index") mv "$linked_in/INDEX" "$SANDBOX/INDEX.gone" ;;
+    "is missing") mv "$linked_in" "$SANDBOX/linked-in-licences.gone" ;;
+    "has an index that lists no text") printf '# The texts of what is linked in.\n' > "$linked_in/INDEX" ;;
+    "has an index that lists a text twice") linked_in_index_entry "$SANDBOX" parser-LICENSE "$PARSER_HEADING" >> "$linked_in/INDEX" ;;
+    "has an index entry without a heading") printf '%s  parser-LICENSE\n' "$(sha256_of_file "$linked_in/parser-LICENSE")" >> "$linked_in/INDEX" ;;
+    "has an index entry for a file outside it")
+      printf '%s  ../LICENSE-MIT  %s\n' "$(sha256_of_file "$SANDBOX/LICENSE-MIT")" "The project's own licence" >> "$linked_in/INDEX"
+      ;;
+    "has an index entry for the index")
+      printf '%s  INDEX  %s\n' "$(printf 'x' | sha256sum | cut -d' ' -f1)" "The index" >> "$linked_in/INDEX"
+      ;;
+  esac
+  edited_hash="$(sha256_of_file "$linked_in/parser-LICENSE" 2>/dev/null || true)"
+  expected_reason="${expected_reason//EDITED_HASH/$edited_hash}"
+  expected_reason="${expected_reason//PARSER_HASH/$(printf '%s\n' "$PARSER_LICENCE" | sha256sum | cut -d' ' -f1)}"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "::error::The licence texts of what is linked into the binary besides the crates are not all in $SANDBOX/linked-in-licences: $expected_reason" \
+    "names what is wrong with the texts"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was packed. See 'The licences in the archive' in RELEASING.md." "says nothing was packed and where to read on"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done <<'CASES'
+lacks a text|the text linked-in-licences/c-library-COPYRIGHT (The C library 3.4 (MIT): COPYRIGHT) is missing, empty or not a regular file.
+has an empty text|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) is missing, empty or not a regular file.
+has a text that is a symbolic link|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) is missing, empty or not a regular file.
+has a text that was edited|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) has the SHA-256 EDITED_HASH, but line 3 of linked-in-licences/INDEX records PARSER_HASH: the text is not the one that was copied from its source.
+has a text that was cut short|the text linked-in-licences/c-library-COPYRIGHT (The C library 3.4 (MIT): COPYRIGHT) has the SHA-256 
+has a file the index does not list|linked-in-licences holds allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has a hidden file the index does not list|linked-in-licences holds .allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has no index|there is no linked-in-licences/INDEX, the list of the texts.
+is missing|there is no linked-in-licences/INDEX, the list of the texts.
+has an index that lists no text|linked-in-licences/INDEX lists no text.
+has an index that lists a text twice|linked-in-licences/INDEX lists parser-LICENSE twice (line 6).
+has an index entry without a heading|line 6 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for a file outside it|line 6 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for the index|line 6 of linked-in-licences/INDEX lists the index itself.
+CASES
+
+echo
+echo "Scenario LL: pack-release-files.sh packs the texts of the repository's own linked-in-licences/"
+new_sandbox
+printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/crate-licences.txt"
+musl_of_the_repository="$(sed -n 's/^[0-9a-f]\{64\}  musl-COPYRIGHT  musl libc \([0-9.]*\),.*$/\1/p' "$repo_root/linked-in-licences/INDEX")"
+write_toolchain_sysroot "$SANDBOX/sysroot" "$musl_of_the_repository"
+collect_toolchain_licences "$SANDBOX/sysroot"
+RUN_DIR="$repo_root" run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0: every text the repository's INDEX lists is there, with the SHA-256 it records, the directory holds no other file, and the heading of musl-COPYRIGHT names a musl version ($musl_of_the_repository)"
+tar -xzOf "$SANDBOX/release-files/$archive_of_3_0_0" THIRD-PARTY-LICENSES.txt > "$SANDBOX/packed-licences" || true
+texts_of_the_repository="$(sed -n 's/^[0-9a-f]\{64\}  \([^ ]*\)  .*$/\1/p' "$repo_root/linked-in-licences/INDEX" | tr '\n' ' ')"
+assert_equal "$texts_of_the_repository" \
+  "libpg_query-LICENSE postgresql-COPYRIGHT upb-LICENSE utf8_range-LICENSE xxhash-notice musl-COPYRIGHT " \
+  "the INDEX lists the texts of libpg_query and the code in it and of musl libc, and none of the Rust standard library, which come from the toolchain"
+for text_of_the_repository in $texts_of_the_repository; do
+  heading="$(sed -n "s/^[0-9a-f]\\{64\\}  $text_of_the_repository  //p" "$repo_root/linked-in-licences/INDEX")"
+  heading_line="$(grep -n -x -F -- "$heading" "$SANDBOX/packed-licences" | head -n 1 | cut -d: -f1)"
+  tail -n "+$((${heading_line:-0} + 3))" "$SANDBOX/packed-licences" > "$SANDBOX/packed-from-the-text-on"
+  if [[ -n "$heading_line" ]] && cmp -s -n "$(wc -c < "$repo_root/linked-in-licences/$text_of_the_repository")" \
+    "$SANDBOX/packed-from-the-text-on" "$repo_root/linked-in-licences/$text_of_the_repository"; then
+    pass "$text_of_the_repository is in THIRD-PARTY-LICENSES.txt of the archive, byte for byte, under its heading"
+  else
+    fail "$text_of_the_repository is in THIRD-PARTY-LICENSES.txt of the archive, byte for byte, under its heading"
+  fi
+done
+pg_query_version="$(awk '$0 == "name = \"pg_query\"" { getline; gsub(/^version = "|"$/, ""); print }' "$repo_root/Cargo.lock")"
+assert_equal "$(grep -c -E '^[0-9a-f]{64}  (libpg_query|postgresql|upb|utf8_range|xxhash)-' "$repo_root/linked-in-licences/INDEX")" \
+  "$(grep -c -E "^[0-9a-f]{64}  (libpg_query|postgresql|upb|utf8_range|xxhash)-.* in the pg_query crate ${pg_query_version//./\\.} " "$repo_root/linked-in-licences/INDEX")" \
+  "every heading of the pg_query crate's code names the version of the crate in Cargo.lock ($pg_query_version), so a new version fails here until its texts are read"
+
+echo
+echo "Scenario LM: collect-toolchain-licences.sh copies the standard library's texts from the toolchain rustc is"
+new_sandbox
+write_toolchain_sysroot "$SANDBOX/sysroot"
+collect_toolchain_licences "$SANDBOX/sysroot" "$SANDBOX/collected"
+assert_exit 0 "exits 0"
+assert_equal "$(cd "$SANDBOX/collected" && find . -type f | sort | tr '\n' ' ')" \
+  "./COPYRIGHT-library.html ./licenses/Apache-2.0.txt ./licenses/LLVM-exception.txt ./licenses/MIT.txt ./musl-version.txt ./rustc-version.txt " \
+  "the directory holds the page, the text of every licence the page names for the standard library's own files, and the two versions; no text of a licence the page names only for a crate (Zlib) or not at all (GPL-3.0-or-later)"
+for copied in COPYRIGHT-library.html licenses/Apache-2.0.txt licenses/LLVM-exception.txt licenses/MIT.txt; do
+  if cmp -s "$SANDBOX/collected/$copied" "$SANDBOX/sysroot/share/doc/rust/$copied"; then
+    pass "$copied is, byte for byte, share/doc/rust/$copied of the toolchain"
+  else
+    fail "$copied is, byte for byte, share/doc/rust/$copied of the toolchain"
+  fi
+done
+assert_equal "$(cat "$SANDBOX/collected/rustc-version.txt")" "$TOOLCHAIN_RUSTC_VERSION" "rustc-version.txt is what rustc --version --verbose printed"
+assert_equal "$(cat "$SANDBOX/collected/musl-version.txt")" "$MUSL_OF_TOOLCHAIN" \
+  "musl-version.txt is the version in version.lo of the target's self-contained libc.a, not a version another member holds"
+assert_contains "$SANDBOX/stdout.log" "Collected from $TOOLCHAIN_RUSTC_LINE in $SANDBOX/sysroot: COPYRIGHT-library.html, the licence texts $STD_LICENCE_IDS_OF_PAGE, and the version of its musl libc for $RELEASE_TARGET, $MUSL_OF_TOOLCHAIN." \
+  "says which toolchain the texts are of"
+
+while IFS='|' read -r toolchain_fault expected_message; do
+  echo
+  echo "Scenario LN: collect-toolchain-licences.sh when the toolchain $toolchain_fault"
+  new_sandbox
+  write_toolchain_sysroot "$SANDBOX/sysroot"
+  doc_dir="$SANDBOX/sysroot/share/doc/rust"
+  libc_dir="$SANDBOX/sysroot/lib/rustlib/$RELEASE_TARGET/lib/self-contained"
+  rustc_fault=""
+  case "$toolchain_fault" in
+    "has no COPYRIGHT-library.html") mv "$doc_dir/COPYRIGHT-library.html" "$SANDBOX/page.gone" ;;
+    "has an empty COPYRIGHT-library.html") : > "$doc_dir/COPYRIGHT-library.html" ;;
+    "lacks the text of Apache-2.0") mv "$doc_dir/licenses/Apache-2.0.txt" "$SANDBOX/text.gone" ;;
+    "lacks the text of LLVM-exception") mv "$doc_dir/licenses/LLVM-exception.txt" "$SANDBOX/text.gone" ;;
+    "lacks the text of MIT") mv "$doc_dir/licenses/MIT.txt" "$SANDBOX/text.gone" ;;
+    "has an empty text of MIT") : > "$doc_dir/licenses/MIT.txt" ;;
+    "has a page that does not say where the crates begin") printf '<p><b>License:</b> MIT</p>\n' > "$doc_dir/COPYRIGHT-library.html" ;;
+    "has a page that names no licence for the standard library's own files") printf '<h2 id="out-of-tree-dependencies">Out-of-tree dependencies</h2>\n' > "$doc_dir/COPYRIGHT-library.html" ;;
+    "has no libc.a for the target") mv "$libc_dir/libc.a" "$SANDBOX/libc.gone" ;;
+    "has a libc.a without version.lo")
+      mv "$libc_dir/libc.a" "$SANDBOX/libc.gone"
+      printf '1.2.5\n' > "$SANDBOX/printf.lo"
+      (cd "$SANDBOX" && ar rc "$libc_dir/libc.a" printf.lo)
+      ;;
+    "has a libc.a whose version.lo holds no version") write_libc_archive "$SANDBOX/sysroot" "1.2.5-git-10-gabcdef" ;;
+    "has a libc.a whose version.lo holds two versions") write_libc_archive "$SANDBOX/sysroot" $'1.2.5\n1.2.6' ;;
+    "does not give its version") rustc_fault=no-version ;;
+    "does not say where it is") rustc_fault=no-sysroot ;;
+  esac
+  RUSTC_STUB_FAULT="$rustc_fault" collect_toolchain_licences "$SANDBOX/sysroot" "$SANDBOX/collected"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "::error::${expected_message//SYSROOT/$SANDBOX/sysroot}" "names what the toolchain lacks"
+  assert_equal "$(ls -A "$SANDBOX/collected" 2>/dev/null)" "" "collects nothing"
+done <<'CASES'
+has no COPYRIGHT-library.html|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/COPYRIGHT-library.html, or it is empty or not a regular file.
+has an empty COPYRIGHT-library.html|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/COPYRIGHT-library.html, or it is empty or not a regular file.
+lacks the text of Apache-2.0|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/licenses/Apache-2.0.txt, or it is empty or not a regular file.
+lacks the text of LLVM-exception|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/licenses/LLVM-exception.txt, or it is empty or not a regular file.
+lacks the text of MIT|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/licenses/MIT.txt, or it is empty or not a regular file.
+has an empty text of MIT|The toolchain rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT has no SYSROOT/share/doc/rust/licenses/MIT.txt, or it is empty or not a regular file.
+has a page that does not say where the crates begin|Which licence texts the standard library of rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT needs is not known: SYSROOT/share/doc/rust/COPYRIGHT-library.html has no line with id="out-of-tree-dependencies"
+has a page that names no licence for the standard library's own files|Which licence texts the standard library of rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT needs is not known: SYSROOT/share/doc/rust/COPYRIGHT-library.html names no licence for the standard library's own files.
+has no libc.a for the target|The version of the musl libc that rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT links into a binary for x86_64-unknown-linux-musl cannot be determined: SYSROOT/lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a is missing, empty or not a regular file.
+has a libc.a without version.lo|The version of the musl libc that rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT links into a binary for x86_64-unknown-linux-musl cannot be determined: the member version.lo of SYSROOT/lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a, in which musl keeps its version, cannot be read with ar and strings or does not hold exactly one X.Y.Z version (found: '').
+has a libc.a whose version.lo holds no version|The version of the musl libc that rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT links into a binary for x86_64-unknown-linux-musl cannot be determined: the member version.lo of SYSROOT/lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a, in which musl keeps its version, cannot be read with ar and strings or does not hold exactly one X.Y.Z version (found: '').
+has a libc.a whose version.lo holds two versions|The version of the musl libc that rustc 1.95.2 (0123abcde 2026-03-04) in SYSROOT links into a binary for x86_64-unknown-linux-musl cannot be determined: the member version.lo of SYSROOT/lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a, in which musl keeps its version, cannot be read with ar and strings or does not hold exactly one X.Y.Z version (found: '1.2.5 1.2.6').
+does not give its version|'rustc --version --verbose' failed, so the toolchain that built the binary is not known and its licence texts were not collected.
+does not say where it is|'rustc --print sysroot' failed, so the toolchain that built the binary was not found and its licence texts were not collected.
+CASES
+
+while IFS='|' read -r handover_fault expected_message; do
+  echo
+  echo "Scenario LO: pack-release-files.sh when $handover_fault"
+  new_sandbox
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  texts="$SANDBOX/toolchain-licences"
+  case "$handover_fault" in
+    "the toolchain's texts lack COPYRIGHT-library.html") mv "$texts/COPYRIGHT-library.html" "$SANDBOX/text.gone" ;;
+    "the toolchain's COPYRIGHT-library.html is empty") : > "$texts/COPYRIGHT-library.html" ;;
+    "the toolchain's COPYRIGHT-library.html is a symbolic link")
+      mv "$texts/COPYRIGHT-library.html" "$SANDBOX/page-elsewhere"
+      ln -s "$SANDBOX/page-elsewhere" "$texts/COPYRIGHT-library.html"
+      ;;
+    "the toolchain's texts lack licenses/Apache-2.0.txt") mv "$texts/licenses/Apache-2.0.txt" "$SANDBOX/text.gone" ;;
+    "the toolchain's texts lack licenses/LLVM-exception.txt") mv "$texts/licenses/LLVM-exception.txt" "$SANDBOX/text.gone" ;;
+    "the toolchain's texts lack licenses/MIT.txt") mv "$texts/licenses/MIT.txt" "$SANDBOX/text.gone" ;;
+    "the toolchain's licenses/MIT.txt is empty") : > "$texts/licenses/MIT.txt" ;;
+    "the toolchain's texts lack rustc-version.txt") mv "$texts/rustc-version.txt" "$SANDBOX/text.gone" ;;
+    "the toolchain's rustc-version.txt is empty") : > "$texts/rustc-version.txt" ;;
+    "the toolchain's rustc-version.txt is not that of a stable rustc") printf 'rustc 1.96.0-beta.3 (0123abcde 2026-03-04)\n' > "$texts/rustc-version.txt" ;;
+    "the directory with the toolchain's texts is missing") mv "$texts" "$SANDBOX/texts.gone" ;;
+    "the musl version was not handed over") mv "$texts/musl-version.txt" "$SANDBOX/text.gone" ;;
+    "the musl version that was handed over is no version") printf 'unknown\n' > "$texts/musl-version.txt" ;;
+    "the toolchain links another musl than the checked-in COPYRIGHT is for")
+      mv "$texts" "$SANDBOX/texts-of-1.2.5"
+      write_libc_archive "$SANDBOX/sysroot" "1.2.6"
+      collect_toolchain_licences "$SANDBOX/sysroot"
+      ;;
+    "the INDEX does not say which musl version its COPYRIGHT is for")
+      sed -i 's/  musl libc [0-9.]*, /  musl libc, /' "$SANDBOX/linked-in-licences/INDEX"
+      ;;
+    "the INDEX lists no COPYRIGHT of musl")
+      mv "$SANDBOX/linked-in-licences/musl-COPYRIGHT" "$SANDBOX/text.gone"
+      sed -i '/  musl-COPYRIGHT  /d' "$SANDBOX/linked-in-licences/INDEX"
+      ;;
+    "the binary was compiled by another rustc than the texts are of") printf 'a built binary, which says: rustc version 1.95.1 (fedcba987 2026-02-01)' > "$SANDBOX/built-binary" ;;
+    "the binary names two compilers") printf '%s\nrustc version 1.95.1 (fedcba987 2026-02-01)\n' "$BUILT_BINARY" > "$SANDBOX/built-binary" ;;
+    "the binary names no rustc") printf 'a built binary' > "$SANDBOX/built-binary" ;;
+  esac
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "::error::${expected_message//SANDBOX/$SANDBOX}" "names what is wrong"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was packed." "says nothing was packed"
+  assert_contains "$SANDBOX/stderr.log" "in RELEASING.md." "says where to read on"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done <<'CASES'
+the toolchain's texts lack COPYRIGHT-library.html|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/COPYRIGHT-library.html is missing, empty or not a regular file.
+the toolchain's COPYRIGHT-library.html is empty|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/COPYRIGHT-library.html is missing, empty or not a regular file.
+the toolchain's COPYRIGHT-library.html is a symbolic link|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/COPYRIGHT-library.html is missing, empty or not a regular file.
+the toolchain's texts lack licenses/Apache-2.0.txt|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/licenses/Apache-2.0.txt, the text of a licence that COPYRIGHT-library.html names for the standard library's own files, is missing, empty or not a regular file.
+the toolchain's texts lack licenses/LLVM-exception.txt|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/licenses/LLVM-exception.txt, the text of a licence that COPYRIGHT-library.html names for the standard library's own files, is missing, empty or not a regular file.
+the toolchain's texts lack licenses/MIT.txt|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/licenses/MIT.txt, the text of a licence that COPYRIGHT-library.html names for the standard library's own files, is missing, empty or not a regular file.
+the toolchain's licenses/MIT.txt is empty|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/licenses/MIT.txt, the text of a licence that COPYRIGHT-library.html names for the standard library's own files, is missing, empty or not a regular file.
+the toolchain's texts lack rustc-version.txt|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/rustc-version.txt is missing, empty or not a regular file.
+the toolchain's rustc-version.txt is empty|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/rustc-version.txt is missing, empty or not a regular file.
+the toolchain's rustc-version.txt is not that of a stable rustc|The licence texts of the Rust toolchain that built the binary are not all there: the first line of SANDBOX/toolchain-licences/rustc-version.txt, 'rustc 1.96.0-beta.3 (0123abcde 2026-03-04)', is not the 'rustc X.Y.Z (HASH DATE)' of a stable toolchain, so it does not say which Rust the texts belong to.
+the directory with the toolchain's texts is missing|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/rustc-version.txt is missing, empty or not a regular file.
+the musl version was not handed over|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/musl-version.txt is missing, empty or not a regular file.
+the musl version that was handed over is no version|The licence texts of the Rust toolchain that built the binary are not all there: SANDBOX/toolchain-licences/musl-version.txt does not hold one line with the X.Y.Z version of the musl libc that was linked, so the musl version is not known.
+the toolchain links another musl than the checked-in COPYRIGHT is for|The binary is linked with musl libc 1.2.6, the one rustc 1.95.2 (0123abcde 2026-03-04) brings, but linked-in-licences/musl-COPYRIGHT is the COPYRIGHT of musl libc 1.2.5. Nothing was packed. Replace the text with the COPYRIGHT of musl 1.2.6 and update its line in linked-in-licences/INDEX: see 'musl libc' in RELEASING.md.
+the INDEX does not say which musl version its COPYRIGHT is for|The musl version that SANDBOX/linked-in-licences/musl-COPYRIGHT is for is not known: the heading of musl-COPYRIGHT in linked-in-licences/INDEX does not start with 'musl libc X.Y.Z,', the version the text is for.
+the INDEX lists no COPYRIGHT of musl|The musl version that SANDBOX/linked-in-licences/musl-COPYRIGHT is for is not known: linked-in-licences/INDEX lists no musl-COPYRIGHT.
+the binary was compiled by another rustc than the texts are of|The licence texts in SANDBOX/toolchain-licences are those of rustc 1.95.2 (0123abcde 2026-03-04), but the built binary SANDBOX/built-binary does not say that this toolchain, and no other, compiled it (it names: 'rustc version 1.95.1 (fedcba987 2026-02-01)').
+the binary names two compilers|The licence texts in SANDBOX/toolchain-licences are those of rustc 1.95.2 (0123abcde 2026-03-04), but the built binary SANDBOX/built-binary does not say that this toolchain, and no other, compiled it (it names: 'rustc version 1.95.1 (fedcba987 2026-02-01), rustc version 1.95.2 (0123abcde 2026-03-04)').
+the binary names no rustc|The licence texts in SANDBOX/toolchain-licences are those of rustc 1.95.2 (0123abcde 2026-03-04), but the built binary SANDBOX/built-binary does not say that this toolchain, and no other, compiled it (it names: '').
+CASES
+
 while IFS='|' read -r tar_fault expected_reason; do
   echo
   echo "Scenario LI: pack-release-files.sh when the archive it packed is not one a release publishes (tar $tar_fault)"
   new_sandbox
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_licences_for_packing
   ln -sf "$script_dir/tar-stub.sh" "$SANDBOX/bin/tar"
   TAR_STUB_REAL="$(command -v tar)" TAR_STUB_FAULT="$tar_fault" \
-    run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+    run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "::error::The packed archive is not one a release publishes: $expected_reason. No checksums were written for it." \
     "says what is wrong with the archive"
   assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "$archive_of_3_0_0 " "writes no checksums file and copies no JAR"
   assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 done <<'CASES'
-packs-no-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
-lists-no-details|tar gives the type, mode and size of 0 of its 4 members
+packs-no-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES-RUST-STD.html', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+lists-no-details|tar gives the type, mode and size of 0 of its 5 members
 CASES
 
 echo
 echo "Scenario KU: pack-release-files.sh names the archive for the version it is given"
 new_sandbox
-printf 'a built binary' > "$SANDBOX/built-binary"
+printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 write_licences_for_packing
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.1.2 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.1.2 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit 0 "exits 0"
 assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar pg-migration-lint-3.1.2-x86_64-unknown-linux-musl.tar.gz release-checksums.txt " \
   "the archive of 3.1.2 carries 3.1.2 in its name"
@@ -881,10 +1288,10 @@ echo
 for no_release_version in "3.0.0-rc.1" "03.0.0" "3.0" "v3.0.0"; do
   echo "Scenario KV: pack-release-files.sh with the version $no_release_version, which is no plain X.Y.Z"
   new_sandbox
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_licences_for_packing
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" "$no_release_version" "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" "$no_release_version" "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "'$no_release_version' is not a plain X.Y.Z release version, so no archive is named for it." \
     "names the version and says no archive is named for it"
@@ -893,12 +1300,12 @@ for no_release_version in "3.0.0-rc.1" "03.0.0" "3.0" "v3.0.0"; do
 done
 echo "Scenario EU: pack-release-files.sh into a directory that holds a file already"
 new_sandbox
-printf 'a built binary' > "$SANDBOX/built-binary"
+printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 write_licences_for_packing
 mkdir "$SANDBOX/release-files"
 : > "$SANDBOX/release-files/leftover"
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -908,7 +1315,7 @@ new_sandbox
 : > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 write_licences_for_packing
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -916,7 +1323,7 @@ for linked in binary jar; do
   echo
   echo "Scenario EV: pack-release-files.sh when the built $linked is a symbolic link to a regular file"
   new_sandbox
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_licences_for_packing
   printf 'another file' > "$SANDBOX/another-file"
@@ -924,7 +1331,7 @@ for linked in binary jar; do
     binary) ln -sf "$SANDBOX/another-file" "$SANDBOX/built-binary" ;;
     jar) ln -sf "$SANDBOX/another-file" "$SANDBOX/built.jar" ;;
   esac
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
   assert_exit nonzero "fails"
   assert_contains "$SANDBOX/stderr.log" "is not a regular file" "says the file is no regular file"
   assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
@@ -933,10 +1340,10 @@ done
 echo
 echo "Scenario EV: pack-release-files.sh with a run id that is no number"
 new_sandbox
-printf 'a built binary' > "$SANDBOX/built-binary"
+printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
 printf 'a built jar' > "$SANDBOX/built.jar"
 write_licences_for_packing
-run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "4242; true" "$SANDBOX/release-files"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "4242; true" "$SANDBOX/release-files"
 assert_exit nonzero "fails"
 assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 
@@ -1072,7 +1479,7 @@ assert_equal "$(cat "$GH_LOG")" "" "makes no gh call"
 # thing ARCHIVE_FAULT names, so that a test can commit the checksums of an
 # archive the script itself never makes.
 repack_with_fault() {
-  local archive="$1" members_dir members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt)
+  local archive="$1" members_dir members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html)
   local owner=(--owner=0 --group=0 --numeric-owner)
 
   members_dir="$(mktemp -d)"
@@ -1082,18 +1489,20 @@ repack_with_fault() {
       printf 'not-the-real-git' > "$members_dir/git"
       members+=(git)
       ;;
-    without-a-project-licence) members=(pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt) ;;
-    without-the-crate-licences) members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT) ;;
+    without-a-project-licence) members=(pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html) ;;
+    without-the-crate-licences) members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES-RUST-STD.html) ;;
+    without-the-std-notices) members=(pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt) ;;
+    empty-std-notices) : > "$members_dir/THIRD-PARTY-LICENSES-RUST-STD.html" ;;
     another-licence-text) printf 'the MIT licence of another project\n' > "$members_dir/LICENSE-MIT" ;;
     empty-crate-licences) : > "$members_dir/THIRD-PARTY-LICENSES.txt" ;;
     binary-is-symlink) ln -sf LICENSE-MIT "$members_dir/pg-migration-lint" ;;
     binary-not-executable) chmod 644 "$members_dir/pg-migration-lint" ;;
     executable-licence) chmod 755 "$members_dir/LICENSE-APACHE" ;;
     another-owner-with-a-space-in-the-name) owner=(--owner='build user:1000' --group='build group:1000') ;;
-    binary-last) members=(LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt pg-migration-lint) ;;
+    binary-last) members=(LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html pg-migration-lint) ;;
     in-a-directory)
       mkdir "$members_dir/pg-migration-lint-3.0.0"
-      mv "$members_dir"/LICENSE-* "$members_dir/THIRD-PARTY-LICENSES.txt" "$members_dir/pg-migration-lint" "$members_dir/pg-migration-lint-3.0.0/"
+      mv "$members_dir"/LICENSE-* "$members_dir"/THIRD-PARTY-LICENSES* "$members_dir/pg-migration-lint" "$members_dir/pg-migration-lint-3.0.0/"
       members=(pg-migration-lint-3.0.0)
       ;;
     *)
@@ -1118,10 +1527,10 @@ new_tagged_release() {
   BUILD_RUN_COMMIT="$(git -C "$TAGGED" rev-parse main)"
   RUN_DIR="$TAGGED" run_release_script merge-release-pr.sh "$release_head" "$SANDBOX/candidate"
   candidate_id="$(tail -n 1 "$SANDBOX/stdout.log")"
-  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf '%s' "$BUILT_BINARY" > "$SANDBOX/built-binary"
   printf 'a built jar' > "$SANDBOX/built.jar"
   write_licences_for_packing
-  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$SANDBOX/packed"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/toolchain-licences" "$SANDBOX/built.jar" 3.0.0 "$candidate_id" "$BUILD_RUN_ID" "$SANDBOX/packed"
   ARTIFACT="$(output_value artifact_name)"
   if [[ -n "${ARCHIVE_FAULT-}" ]]; then
     repack_with_fault "$SANDBOX/packed/$archive_of_3_0_0"
@@ -1368,7 +1777,7 @@ done
 assert_equal "$(cat "$FILES/$archive_of_3_0_0.sha256")" "$(grep 'tar.gz$' "$TAGGED/release-checksums.txt")" \
   "the .sha256 of the archive is the committed line"
 assert_equal "$(output_value archive_asset)" "$archive_of_3_0_0" "gives the upload step the name of the archive of the tag's version"
-assert_contains "$SANDBOX/stdout.log" "$archive_of_3_0_0: holds pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt, the licence files as in the commit of v3.0.0" \
+assert_contains "$SANDBOX/stdout.log" "$archive_of_3_0_0: holds pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html, the licence files as in the commit of v3.0.0" \
   "says that the archive holds the binary and the licence texts"
 assert_equal "$(cd "$FILES" && printf '%s ' *)" \
   "liquibase-bridge.jar liquibase-bridge.jar.sha256 $archive_of_3_0_0 $archive_of_3_0_0.sha256 release-checksums.txt " \
@@ -1455,13 +1864,15 @@ while IFS='|' read -r ARCHIVE_FAULT expected_reason; do
     "says that trying again does not help"
   assert_says_nothing_was_published
 done <<'CASES'
-extra-member|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt git', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
-without-a-project-licence|its members are 'pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
-without-the-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
-binary-last|its members are 'LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
-in-a-directory|its members are 'pg-migration-lint-3.0.0/ pg-migration-lint-3.0.0/LICENSE-APACHE pg-migration-lint-3.0.0/LICENSE-MIT pg-migration-lint-3.0.0/THIRD-PARTY-LICENSES.txt pg-migration-lint-3.0.0/pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt'
+extra-member|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html git', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+without-a-project-licence|its members are 'pg-migration-lint LICENSE-APACHE THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+without-the-crate-licences|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES-RUST-STD.html', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+without-the-std-notices|its members are 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+binary-last|its members are 'LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
+in-a-directory|its members are 'pg-migration-lint-3.0.0/ pg-migration-lint-3.0.0/LICENSE-APACHE pg-migration-lint-3.0.0/LICENSE-MIT pg-migration-lint-3.0.0/THIRD-PARTY-LICENSES-RUST-STD.html pg-migration-lint-3.0.0/THIRD-PARTY-LICENSES.txt pg-migration-lint-3.0.0/pg-migration-lint', not 'pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html'
 another-licence-text|its member LICENSE-MIT is not the repository's LICENSE-MIT
 empty-crate-licences|its member THIRD-PARTY-LICENSES.txt is empty
+empty-std-notices|its member THIRD-PARTY-LICENSES-RUST-STD.html is empty
 binary-is-symlink|its member pg-migration-lint has the type and mode lrwxrwxrwx, not -rwxr-xr-x
 binary-not-executable|its member pg-migration-lint has the type and mode -rw-r--r--, not -rwxr-xr-x
 executable-licence|its member LICENSE-APACHE has the type and mode -rwxr-xr-x, not -rw-r--r--
@@ -3448,16 +3859,33 @@ for missing_file in about.toml about.hbs Cargo.lock; do
 done
 
 echo
-echo "Scenario LH: prepare-release.yml writes the licences of the crates in the build job, after the binary is uploaded, and packs them; ci.yml writes them the same way"
+echo "Scenario LH: prepare-release.yml collects the toolchain's licence texts and writes the licences of the crates in the build job, after the binary is uploaded, and packs them; ci.yml writes the crates' the same way"
 new_sandbox
 job_of_workflow "$prepare_workflow" build > "$SANDBOX/build-job"
 assert_equal "$(grep -E '^      - name: ' "$SANDBOX/build-job" | sed -n '/Build release binary/,$p')" \
   "      - name: Build release binary
       - name: Upload release binary
+      - name: Collect the licence texts of the toolchain that built the binary
+      - name: Upload the licence texts of the toolchain
       - name: Download cargo-about and check its SHA-256
       - name: Write the licences of the crates in the binary
       - name: Upload the licences of the crates" \
-  "the build job downloads cargo-about only after it has uploaded the binary, and writes and uploads the licences last"
+  "the build job collects the toolchain's texts right after the build, with no step in between that could install another toolchain, downloads cargo-about only after it has uploaded the binary and those texts, and writes and uploads the licences of the crates last"
+assert_equal "$(step_that_runs "collect-toolchain-licences.sh" "$SANDBOX/build-job")" \
+  "      - name: Collect the licence texts of the toolchain that built the binary
+        working-directory: build
+        run: ../tools/scripts/release/collect-toolchain-licences.sh x86_64-unknown-linux-musl \"\$RUNNER_TEMP/toolchain-licences\"" \
+  "the build job collects them in the build tree, where cargo ran rustc, for the target it built for"
+assert_contains "$SANDBOX/build-job" "        run: cargo build --release --locked --target x86_64-unknown-linux-musl" \
+  "which is the target of the build step"
+assert_equal "$(step_that_runs "name: built-toolchain-licences" "$SANDBOX/build-job" | grep -v '^        uses: ')" \
+  "      - name: Upload the licence texts of the toolchain
+        with:
+          name: built-toolchain-licences
+          path: \${{ runner.temp }}/toolchain-licences/
+          if-no-files-found: error
+          retention-days: 1" \
+  "the build job uploads the directory it collected, and fails without one"
 assert_equal "$(step_that_runs "install-cargo-about.sh" "$SANDBOX/build-job")" \
   "      - name: Download cargo-about and check its SHA-256
         run: tools/scripts/ci/install-cargo-about.sh \"\$RUNNER_TEMP/cargo-about\"" \
@@ -3483,12 +3911,19 @@ assert_equal "$(step_that_runs "name: built-crate-licences" "$SANDBOX/record-job
           name: built-crate-licences
           path: built/crate-licences" \
   "record-checksums downloads that file"
+assert_equal "$(step_that_runs "name: built-toolchain-licences" "$SANDBOX/record-job" | grep -v '^        uses: ')" \
+  "      - name: Download the licence texts of the toolchain
+        with:
+          name: built-toolchain-licences
+          path: built/toolchain-licences" \
+  "record-checksums downloads the toolchain's texts"
 assert_equal "$(step_that_runs "pack-release-files.sh" "$SANDBOX/record-job" | sed -n '/^        run: |$/,$p')" \
   "        run: |
           scripts/release/pack-release-files.sh built/binary/pg-migration-lint \\
-            built/crate-licences/THIRD-PARTY-LICENSES.txt built/bridge/liquibase-bridge.jar \\
+            built/crate-licences/THIRD-PARTY-LICENSES.txt built/toolchain-licences \\
+            built/bridge/liquibase-bridge.jar \\
             \"\$VERSION\" \"\$SOURCE_ID\" \"\$RUN_ID\" release-files" \
-  "record-checksums packs the binary, the licences of the crates and the JAR, in the checkout whose licence files go into the archive"
+  "record-checksums packs the binary, the licences of the crates, the toolchain's texts and the JAR, in the checkout whose licence files go into the archive"
 job_of_workflow "$ci_workflow" crate-licences > "$SANDBOX/ci-job"
 assert_equal "$(grep -E '^        run: ' "$SANDBOX/ci-job")" \
   "        run: scripts/ci/install-cargo-about.sh \"\$RUNNER_TEMP/cargo-about\"

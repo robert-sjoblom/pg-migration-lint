@@ -48,9 +48,9 @@ of that old name, whatever its major version. So never upload a file named
 `pg-migration-lint-x86_64-linux.tar.gz` to a release from 3.0.0 on: those
 pins would install it and run a 3.x binary under 2.x Action code.
 
-The archive has four members, all at the top level: the binary
-`pg-migration-lint`, the project's `LICENSE-APACHE` and `LICENSE-MIT`, and
-`THIRD-PARTY-LICENSES.txt`. See
+The archive has five members, all at the top level: the binary
+`pg-migration-lint`, the project's `LICENSE-APACHE` and `LICENSE-MIT`,
+`THIRD-PARTY-LICENSES.txt` and `THIRD-PARTY-LICENSES-RUST-STD.html`. See
 [The licences in the archive](#the-licences-in-the-archive).
 
 After the merge nothing is built. The release job publishes the files that
@@ -155,7 +155,8 @@ workflows or scripts reviewed and merged into `main`.
    check the same. It builds the binary and the JAR from it without a build
    cache, on runners that hold no `release-checksums.txt` when the build
    starts, writes the licences of the crates in the binary from the same
-   tree, packs the archive,
+   tree, copies the licence texts of the Rust standard library from the
+   toolchain it built with, packs the archive,
    and keeps the files for 90 days as a workflow artifact of that run, named
    `release-files-vX.Y.Z-<hash of release-checksums.txt>`.
 
@@ -377,25 +378,27 @@ The archive carries the licence texts that have to go along with the binary.
 | Member | What it is |
 |---|---|
 | `LICENSE-APACHE`, `LICENSE-MIT` | The project's own licence files, byte for byte the ones in the repository. |
-| `THIRD-PARTY-LICENSES.txt` | The licence text of every Rust crate compiled into the binary, and under each text the crates it covers. |
+| `THIRD-PARTY-LICENSES.txt` | The licence text of every Rust crate compiled into the binary, and under each text the crates it covers. After the crates, the licence texts of what else is linked in: libpg_query with the PostgreSQL code in it, musl libc and the Rust standard library. |
+| `THIRD-PARTY-LICENSES-RUST-STD.html` | The copyright notices of the Rust standard library and of the crates it is built from. It's `COPYRIGHT-library.html` of the Rust toolchain that compiled the binary, unchanged. |
 
-Nobody writes `THIRD-PARTY-LICENSES.txt` by hand. The `build` job of
-"Prepare release" runs cargo-about on the tree it built the binary from, so
-the file lists the crates of that `Cargo.lock`. `about.toml` says which
-crates count: the ones the release target `x86_64-unknown-linux-musl` needs
-with the default features, without build scripts, their dependencies and
-test dependencies. `about.hbs` is the template. To see the file, run
+Nobody writes `THIRD-PARTY-LICENSES.txt` by hand. It has three parts. The
+`build` job of "Prepare release" writes the first: it runs cargo-about on
+the tree it built the binary from, so that part lists the crates of that
+`Cargo.lock`. `pack-release-files.sh` appends the second from
+`linked-in-licences/`; see
+[What is linked in besides the crates](#what-is-linked-in-besides-the-crates).
+The third is the Rust standard library's, from the toolchain of the `build`
+job; see [The Rust standard library](#the-rust-standard-library).
+
+For the first part, `about.toml` says which crates count: the ones the
+release target `x86_64-unknown-linux-musl` needs with the default features,
+without build scripts, their dependencies and test dependencies. `about.hbs`
+is the template. To see that part, run
 `scripts/release/write-crate-licences.sh` with a cargo-about 0.9.3 in the
 repository root.
 
-It covers the crates in `Cargo.lock` and nothing else. The C code that the
-`pg_query` crate brings along (libpg_query, with parts of PostgreSQL), the
-Rust standard library and musl libc are in the binary too and aren't in the
-file.
-
-Two crates ship no licence file, `pg_query` and `http-serde`. They get a
-generic MIT text with `<year> <copyright holders>` where the copyright line
-would be. `ryu` and `sync_wrapper` ship an Apache-2.0 file, but cargo-about
+`http-serde` ships no licence file. It gets a generic MIT text with
+`<year> <copyright holders>` where the copyright line would be. `ryu` and `sync_wrapper` ship an Apache-2.0 file, but cargo-about
 doesn't use it and prints its own Apache-2.0 text for them. Their files name
 no copyright holder either.
 
@@ -408,13 +411,141 @@ bump of either crate changes its `LICENSE`, cargo-about warns and still exits
 `Crate licences (release archive)` job fails until you've read the new text
 and updated the checksum in `about.toml`.
 
+`pg_query` ships no licence file either. Its `LICENSE` is in its repository,
+and `about.toml` has a `git` clarification for it: cargo-about downloads the
+file from GitHub, from the commit the crate was published from, and uses it
+when it has the SHA-256 in `about.toml`. When the download fails,
+cargo-about warns and exits 0, `write-crate-licences.sh` fails without
+writing a file, and the job fails. In CI, run the job again. In "Prepare
+release", start a new run. cargo-about 0.9.3 can take a clarification's
+text only from the crate or from its repository, so the download can't be
+replaced by a file in this repository. When a new `pg_query` version has another `LICENSE`,
+the job fails until you've read it and updated the checksum.
+
 Any other message from cargo-about fails the job too. A run that's right
 prints nothing. If it says a crate has no licence field, add a `clarify`
 section for that crate to `about.toml`, the way `aws-lc-sys` has one.
 
 `pack-release-files.sh` refuses to write checksums for an archive that
-doesn't hold exactly the four members, and the publish job checks the
+doesn't hold exactly the five members, and the publish job checks the
 members again and compares the two licence files with the tagged commit's.
+
+### What is linked in besides the crates
+
+The binary is linked statically. Besides the crates it holds C code from the
+`pg_query` crate, musl libc and the Rust standard library. The texts of the
+C code are files in `linked-in-licences/`. `INDEX` in that directory lists
+them, each with its SHA-256 and the heading it gets in the archive.
+`pack-release-files.sh` appends them to `THIRD-PARTY-LICENSES.txt` in that
+order. The texts of the standard library are not checked in; see
+[The Rust standard library](#the-rust-standard-library).
+
+Every file is a byte for byte copy of what its source ships. Don't type or
+edit one.
+
+| File | What it is | Where it comes from |
+|---|---|---|
+| `libpg_query-LICENSE` | libpg_query, the C library in the `pg_query` crate | `LICENSE` of `pganalyze/libpg_query` on GitHub, at the commit the `libpg_query` submodule of `pganalyze/pg_query.rs` points to |
+| `postgresql-COPYRIGHT` | The PG sources in libpg_query | `COPYRIGHT` of `postgres/postgres` on GitHub, at the tag of the PG version libpg_query has (`PG_VERSION` in `libpg_query/pg_query.h` of the crate; `REL_18_6` for 18.6) |
+| `upb-LICENSE` | upb, the Protobuf runtime in libpg_query | `vendor/upb/LICENSE` of `pganalyze/libpg_query`, same commit |
+| `utf8_range-LICENSE` | utf8_range, part of that upb | `vendor/upb/third_party/utf8_range/LICENSE` of `pganalyze/libpg_query`, same commit |
+| `xxhash-notice` | xxHash, in libpg_query | The comment at the top of `libpg_query/vendor/xxhash/xxhash.h` in the crate, its first 34 lines. libpg_query has no separate licence file for xxHash. |
+| `musl-COPYRIGHT` | musl libc | `COPYRIGHT` in `musl-VERSION.tar.gz` from `musl.libc.org/releases/`; see [musl libc](#musl-libc) |
+
+The commit of `pganalyze/pg_query.rs` that a crate version was published
+from is in `.cargo_vcs_info.json` in the crate.
+
+A pack fails, before anything is packed, when a text the `INDEX` lists is
+missing, empty or doesn't have the SHA-256 in the `INDEX`, and when the
+directory holds a file the `INDEX` doesn't list. `test-release-scripts.sh`
+runs the same check on every pull request.
+
+That check doesn't know what the binary is built from. A new `pg_query`
+version needs a person: `test-release-scripts.sh` fails until the headings
+in the `INDEX` name the version in `Cargo.lock`. Fetch the five files for
+the new version again, replace the ones that changed, and update their
+SHA-256 and the versions in the headings.
+
+### The Rust standard library
+
+The release is built with the stable Rust toolchain of the day, so its
+licence texts are not checked in. They come from the toolchain that compiles
+the binary. Right after the build, the `build` job runs
+`scripts/release/collect-toolchain-licences.sh`, which copies these files
+from the toolchain (`rustc --print sysroot`):
+
+| File in the toolchain | What it is |
+|---|---|
+| `share/doc/rust/COPYRIGHT-library.html` | The copyright notices of the standard library and of the crates it is built from, with the licence texts of those crates. About 1.5 MB. |
+| `share/doc/rust/licenses/ID.txt` | The text of each licence the page names for the standard library's own files. For Rust 1.100 that's `Apache-2.0`, `MIT`, `BSD-2-Clause`, `LLVM-exception` and `Unicode-3.0`. The script reads the list from the page. |
+
+rustup's `rustc` component ships both, and every rustup profile installs
+that component, so the workflow installs nothing extra for them. The
+`COPYRIGHT`, `LICENSE-MIT` and `LICENSE-APACHE` at the top of Rust's
+download archives are not installed by rustup. The page says what
+`COPYRIGHT` says, for the standard library.
+
+The script also writes down `rustc --version --verbose` and the musl version
+(see [musl libc](#musl-libc)). The files go to the `record-checksums` job as
+the artifact `built-toolchain-licences`, next to `built-binary`.
+
+`pack-release-files.sh` puts the page into the archive as
+`THIRD-PARTY-LICENSES-RUST-STD.html`. It's a separate member because it's
+HTML: a browser shows it as Rust wrote it, and inside a text file it would
+be 1.5 MB of markup. The licence texts go to the end of
+`THIRD-PARTY-LICENSES.txt`, under a heading with the output of
+`rustc --version --verbose` and the SHA-256 of the page.
+
+The pack fails, and packs nothing:
+
+- when one of those files is missing or empty. The message names the file.
+  There's no fallback. If a future Rust no longer ships a file, find out
+  which rustup component has it and add that component to
+  `Install Rust stable` in `prepare-release.yml`, or change the script if
+  Rust moved the text.
+- when the binary doesn't name the toolchain the texts came from. rustc
+  writes `rustc version X.Y.Z (HASH DATE)` into every binary it compiles
+  (the `.comment` section), and the script looks for exactly the version the
+  `build` job wrote down. So the archive never holds the texts of another
+  Rust than the binary's. This also fails if the release profile ever strips
+  that section from the binary.
+- when the page isn't laid out as the script expects, so that it can't tell
+  which licences the page names. Read the new page and change
+  `std_licence_ids_are_read` in `scripts/release/common.sh`.
+
+A new Rust version needs nothing from a person as long as the pack passes.
+
+### musl libc
+
+The binary is linked statically with musl libc. It's the `libc.a` that Rust
+ships in the `rust-std` component of the target
+(`lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a`), not the
+one of `musl-tools` from apt. `musl-tools` gives the build `musl-gcc` and
+the musl headers, which the `cc` crate compiles libpg_query with. A
+rehearsal release was checked: `vfprintf`, `getaddrinfo`, `realpath` and
+the `malloc` in its binary are, instruction for instruction, the ones in
+Rust's `libc.a`.
+
+The toolchain ships no licence file for musl, so `musl-COPYRIGHT` is checked
+in. Its heading in the `INDEX` starts with `musl libc X.Y.Z,`, the version
+the text is for.
+
+`collect-toolchain-licences.sh` reads the version of the toolchain's
+`libc.a` in the `build` job. musl keeps it as a string in the member
+`version.lo`, and the script reads it with `ar` and `strings`. The pack
+fails when that version isn't the one in the heading, and when the version
+can't be read. The message says which version the toolchain links and which
+one the text is for.
+
+When it fails because Rust moved to a new musl:
+
+1. Download `musl-X.Y.Z.tar.gz` for the version in the message from
+   `musl.libc.org/releases/` and check its signature or hash.
+2. Copy its `COPYRIGHT` over `linked-in-licences/musl-COPYRIGHT`.
+3. In `linked-in-licences/INDEX`, put the new SHA-256 and the new version in
+   the line of `musl-COPYRIGHT`.
+4. Merge that as a `chore:` pull request, then start "Prepare release"
+   again.
 
 ### A crate with a licence that isn't accepted
 
@@ -651,7 +782,7 @@ message says which case it is:
 | the commit of the tag is not in the history of `main` | A tag typed by hand that is no release, or a tag that was moved. | No |
 | the workflow run is not a run of `prepare-release.yml` started by hand on `main` at a commit in the history of the tag with the same tree | `release-checksums.txt` was not written by "Prepare release" on `main`. Treat it as an incident. | No |
 | a file does not have the committed hash | The artifact is not what the workflow built. Run the job again once; if it repeats, treat it as an incident. | No |
-| the archive has the committed SHA-256, but it is not an archive a release publishes | The archive that was built does not hold exactly the binary, the two licence files of the tagged commit and `THIRD-PARTY-LICENSES.txt`. The message says what is wrong. `pack-release-files.sh` checks the same before it writes checksums, so this should not happen. | No |
+| the archive has the committed SHA-256, but it is not an archive a release publishes | The archive that was built does not hold exactly the binary, the two licence files of the tagged commit, `THIRD-PARTY-LICENSES.txt` and `THIRD-PARTY-LICENSES-RUST-STD.html`. The message says what is wrong. `pack-release-files.sh` checks the same before it writes checksums, so this should not happen. | No |
 | could not ask for the run, could not read the release, or a download failed | A GitHub API error. | Yes: run the publish jobs again |
 
 In every "No" row where release-please made the tag, release `vX.Y.Z` is dead.
@@ -794,9 +925,11 @@ create and approve pull requests" switched on.
    whose hashes are the ones in `release-checksums.txt` at the tag, and that
    `vN` moved, or was created if the release is the first of its major
    version. Download the archive and check that `tar -tzf` lists
-   `pg-migration-lint`, `LICENSE-APACHE`, `LICENSE-MIT` and
-   `THIRD-PARTY-LICENSES.txt`, and that `THIRD-PARTY-LICENSES.txt` names the
-   crates of `Cargo.lock`.
+   `pg-migration-lint`, `LICENSE-APACHE`, `LICENSE-MIT`,
+   `THIRD-PARTY-LICENSES.txt` and `THIRD-PARTY-LICENSES-RUST-STD.html`, that
+   `THIRD-PARTY-LICENSES.txt` names the crates of `Cargo.lock`, and that its
+   Rust standard library heading has the `rustc` version the build log
+   shows.
 9. Start "Release Please" by hand on `main` with that tag. Check that it
    publishes the same four files again (they get new asset ids).
 10. Use the Action from the scratch repository at that commit SHA and look for
@@ -819,7 +952,8 @@ is merged:
    The failure comes when the build jobs are done, one binary build (four to
    six minutes) after `Deny` failed. Check that `Commit the checksums of the release files` is
    skipped, that the release branch has no new commit, and that the run has
-   no `release-files-...` artifact. The build jobs leave `built-binary` and
+   no `release-files-...` artifact. The build jobs leave `built-binary`,
+   `built-toolchain-licences`, `built-crate-licences` and
    `built-bridge-jar`. Merge a `chore:` pull request that puts `"MIT"`
    back. If the release pull request held current
    checksums before this step, the tree is now the one they were built

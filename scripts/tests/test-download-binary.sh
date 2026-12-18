@@ -1569,10 +1569,10 @@ assert_installed_exactly "v3.0.0"
 assert_installed_binary_is_the_downloaded_one
 archive_of_v3_0_0="$(published_archive_name_of_release v3.0.0)"
 members_of_tarball="$(tar -tzf "$INSTALL_DIR/$archive_of_v3_0_0" | tr '\n' ' ')"
-if [[ "$members_of_tarball" == "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt " ]]; then
-  pass "the downloaded tarball holds the binary, the project's two licence files and the licences of the crates"
+if [[ "$members_of_tarball" == "pg-migration-lint LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-RUST-STD.html " ]]; then
+  pass "the downloaded tarball holds the binary, the project's two licence files, the licences of the crates and the notices of the Rust standard library"
 else
-  fail "the downloaded tarball holds the binary, the project's two licence files and the licences of the crates (got: $members_of_tarball)"
+  fail "the downloaded tarball holds the binary, the project's two licence files, the licences of the crates and the notices of the Rust standard library (got: $members_of_tarball)"
 fi
 files_beside_the_downloads="$(cd "$INSTALL_DIR" && find . -mindepth 1 ! -name "$archive_of_v3_0_0" ! -name "$archive_of_v3_0_0.sha256" | sort | tr '\n' ' ')"
 if [[ "$files_beside_the_downloads" == "./pg-migration-lint " ]]; then
