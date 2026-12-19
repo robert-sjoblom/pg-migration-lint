@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(messages, [no_row_identity("id", "item")]);
     }
 
-    const ITEM_WITH_PK_AND_UID: &str = "CREATE TABLE item (id int PRIMARY KEY, uid uuid NOT NULL);";
+    const ITEM_WITH_PK_AND_UID_AND_TAG: &str = "CREATE TABLE item (id int PRIMARY KEY, uid uuid NOT NULL); CREATE TABLE tag (id int PRIMARY KEY);";
 
     #[rstest]
     #[case::the_first_statement_drops_a_table_of_the_name_it_is_renamed_to(
@@ -651,11 +651,25 @@ mod tests {
     #[case::the_second_statement_drops_a_table_of_the_name_it_is_renamed_to(
         "CREATE TABLE note (body text); DROP TABLE IF EXISTS product; ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product ADD PRIMARY KEY (uid);"
     )]
+    #[case::another_table_is_altered_and_a_table_of_the_name_it_is_renamed_to_is_dropped(
+        "ALTER TABLE tag ADD COLUMN z int; DROP TABLE IF EXISTS product; ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product ADD PRIMARY KEY (uid);"
+    )]
     fn table_keyed_after_the_drop_gets_the_new_key_message_when_before_the_drop(
         #[case] change: &str,
     ) {
-        let messages = messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_UID, change);
+        let messages = messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_UID_AND_TAG, change);
         assert_eq!(messages, [new_key_later("id", "product")]);
+    }
+
+    #[test]
+    fn table_keyed_under_its_own_name_gets_the_new_key_message_when_its_rejected_rename_follows_the_rename_of_another_table()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK_AND_UID_AND_TAG,
+            "ALTER TABLE item DROP COLUMN id; CREATE TABLE note (body text); ALTER TABLE tag RENAME TO label2; ALTER TABLE item RENAME TO note; ALTER TABLE item ADD PRIMARY KEY (uid);",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
     }
 
     #[test]
@@ -684,7 +698,7 @@ mod tests {
     fn each_of_two_tables_is_followed_through_its_own_rename_when_the_rename_of_one_is_rejected() {
         let messages = messages_for_change(
             RuleId::Pgm011,
-            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE tag (id int PRIMARY KEY, name text); CREATE TABLE label (id int PRIMARY KEY);",
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE tag (id int PRIMARY KEY, name text); CREATE TABLE label (id int);",
             "ALTER TABLE item DROP COLUMN id; ALTER TABLE tag DROP COLUMN id; ALTER TABLE tag RENAME TO label; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY; ALTER TABLE tag ADD COLUMN uid uuid PRIMARY KEY;",
         );
         assert_eq!(
