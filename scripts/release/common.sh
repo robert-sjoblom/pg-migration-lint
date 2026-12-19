@@ -385,26 +385,57 @@ archive_holds_the_release_members() {
 # empty or start with `#`, which are skipped.
 #
 # Fails, with the reason in LINKED_IN_LICENCES_ERROR, when LICENCES_DIR is a
-# symbolic link, there is no index, a line of it ends in a carriage return
-# or is not such an entry, a heading ends in white space, it lists no text,
-# one twice or itself, a text is missing, empty, no regular file, does not
-# have the SHA-256 of its entry or holds a NUL byte, or the directory holds
-# a file the index does not list. So a text that is dropped, cut short or
-# edited fails the pack: a release is never packed without the texts the
-# index names. Prints nothing.
+# symbolic link, with or without a slash at its end, there is no index, the
+# index holds a NUL byte, a line of it ends in a carriage return or is not
+# such an entry, a heading ends in white space, it lists no text, one twice
+# or itself, a text is missing, empty, no regular file, does not have the
+# SHA-256 of its entry or holds a NUL byte, a text cannot be read or
+# written to OUT_FILE in full, or the directory holds a file the index does
+# not list. So a text that is dropped, cut short or edited fails the pack: a
+# release is never packed without the texts the index names. Prints nothing.
+#
+# The check runs in a subshell, so the caller's shell options, GLOBIGNORE,
+# LC_ALL and IFS decide nothing in it and are the same afterwards.
 linked_in_licences_are_written() {
-  local licences_dir="$1" out_file="$2" index entry line_number=0 recorded_hash file heading text actual_hash
-  local listed_files=() listed_file path_in_dir file_in_dir is_listed
-  local LC_ALL=C
+  LINKED_IN_LICENCES_ERROR="$(fault_of_linked_in_licences "$@")"
+}
 
-  LINKED_IN_LICENCES_ERROR=""
+# Fails with the reason on stdout. set -e is off in a function that is called
+# on the left of `||`, as this one is, so every command in it that can fail
+# is checked where it stands.
+fault_of_linked_in_licences() (
+  licences_dir="$1"
+  out_file="$2"
+  line_number=0
+  listed_files=()
+
+  set +f -o pipefail
+  shopt -u failglob nullglob dotglob nocaseglob nocasematch
+  unset GLOBIGNORE
+  LC_ALL=C
+  IFS=$' \t\n'
+
+  # `[[ -L dir/ ]]` follows the link and is false.
+  while [[ "$licences_dir" == ?*/ ]]; do
+    licences_dir="${licences_dir%/}"
+  done
   if [[ -L "$licences_dir" ]]; then
-    LINKED_IN_LICENCES_ERROR="${licences_dir} is a symbolic link"
+    printf '%s' "${licences_dir} is a symbolic link"
     return 1
   fi
   index="$licences_dir/$LINKED_IN_LICENCES_INDEX"
   if [[ ! -f "$index" || -L "$index" ]]; then
-    LINKED_IN_LICENCES_ERROR="there is no ${index}, the list of the texts"
+    printf '%s' "there is no ${index}, the list of the texts"
+    return 1
+  fi
+  # `read` drops a NUL byte without a word, so a line with one would be
+  # read as another line than the file has.
+  if ! nul_bytes="$(count_of_nul_bytes "$index")"; then
+    printf '%s' "${index} cannot be read"
+    return 1
+  fi
+  if [[ "$nul_bytes" -ne 0 ]]; then
+    printf '%s' "${index} holds a NUL byte"
     return 1
   fi
   if ! cat > "$out_file" <<'HEADING'
@@ -419,70 +450,76 @@ each a copy of the file its source ships, and the notice at the top of xxHash's
 xxhash.h. The notices of the Rust standard library are not in this file.
 HEADING
   then
-    LINKED_IN_LICENCES_ERROR="${out_file} cannot be written"
+    printf '%s' "${out_file} cannot be written"
     return 1
   fi
   while IFS= read -r entry || [[ -n "$entry" ]]; do
     line_number=$((line_number + 1))
     if [[ "$entry" == *$'\r' ]]; then
-      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} ends in a carriage return. The index has Unix line endings"
+      printf '%s' "line ${line_number} of ${index} ends in a carriage return. The index has Unix line endings"
       return 1
     fi
     if [[ -z "$entry" || "$entry" == '#'* ]]; then
       continue
     fi
     if [[ ! "$entry" =~ $LINKED_IN_LICENCES_ENTRY_REGEX ]]; then
-      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} is not 'SHA-256  FILE  HEADING', with two spaces between the parts"
+      printf '%s' "line ${line_number} of ${index} is not 'SHA-256  FILE  HEADING', with two spaces between the parts"
       return 1
     fi
     recorded_hash="${BASH_REMATCH[1]}"
     file="${BASH_REMATCH[2]}"
     heading="${BASH_REMATCH[3]}"
     if [[ "$heading" == *[[:space:]] ]]; then
-      LINKED_IN_LICENCES_ERROR="the heading in line ${line_number} of ${index} ends in white space"
+      printf '%s' "the heading in line ${line_number} of ${index} ends in white space"
       return 1
     fi
     for listed_file in "${listed_files[@]}"; do
       if [[ "$listed_file" == "$file" ]]; then
-        LINKED_IN_LICENCES_ERROR="${index} lists ${file} twice (line ${line_number})"
+        printf '%s' "${index} lists ${file} twice (line ${line_number})"
         return 1
       fi
     done
     if [[ "$file" == "$LINKED_IN_LICENCES_INDEX" ]]; then
-      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} lists the index itself"
+      printf '%s' "line ${line_number} of ${index} lists the index itself"
       return 1
     fi
     listed_files+=("$file")
     text="$licences_dir/$file"
     if [[ ! -f "$text" || -L "$text" || ! -s "$text" ]]; then
-      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) is missing, empty or not a regular file"
+      printf '%s' "the text ${text} (${heading}) is missing, empty or not a regular file"
       return 1
     fi
     if ! actual_hash="$(sha256_of_file "$text")"; then
-      LINKED_IN_LICENCES_ERROR="the SHA-256 of the text ${text} cannot be computed"
+      printf '%s' "the SHA-256 of the text ${text} cannot be computed"
       return 1
     fi
     if [[ "$actual_hash" != "$recorded_hash" ]]; then
-      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) has the SHA-256 ${actual_hash}, but line ${line_number} of ${index} records ${recorded_hash}: the text is not the one that was copied from its source"
+      printf '%s' "the text ${text} (${heading}) has the SHA-256 ${actual_hash}, but line ${line_number} of ${index} records ${recorded_hash}: the text is not the one that was copied from its source"
       return 1
     fi
-    if [[ "$(tr -d '\000' < "$text" | wc -c)" != "$(wc -c < "$text")" ]]; then
-      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) holds a NUL byte"
+    if ! nul_bytes="$(count_of_nul_bytes "$text")"; then
+      printf '%s' "the text ${text} cannot be read"
       return 1
     fi
-    if ! {
-      printf '\n%s\n%s\n%s\n\n' "$LICENCE_SECTION_RULE" "$heading" "$LICENCE_SECTION_RULE"
-      cat -- "$text"
-      if [[ -n "$(tail -c 1 -- "$text")" ]]; then
-        printf '\n'
-      fi
-    } >> "$out_file"; then
-      LINKED_IN_LICENCES_ERROR="the text ${text} cannot be written to ${out_file}"
+    if [[ "$nul_bytes" -ne 0 ]]; then
+      printf '%s' "the text ${text} (${heading}) holds a NUL byte"
+      return 1
+    fi
+    # With no NUL byte in the text, the substitution is empty only when the
+    # last byte is a newline.
+    if ! last_byte="$(tail -c 1 -- "$text")"; then
+      printf '%s' "the text ${text} cannot be read"
+      return 1
+    fi
+    if ! printf '\n%s\n%s\n%s\n\n' "$LICENCE_SECTION_RULE" "$heading" "$LICENCE_SECTION_RULE" >> "$out_file" \
+      || ! cat -- "$text" >> "$out_file" \
+      || { [[ -n "$last_byte" ]] && ! printf '\n' >> "$out_file"; }; then
+      printf '%s' "the text ${text} cannot be written to ${out_file}"
       return 1
     fi
   done < "$index"
   if [[ "${#listed_files[@]}" -eq 0 ]]; then
-    LINKED_IN_LICENCES_ERROR="${index} lists no text"
+    printf '%s' "${index} lists no text"
     return 1
   fi
   # A glob gives each name whole. A listing read line by line gives a name
@@ -493,7 +530,7 @@ HEADING
     fi
     file_in_dir="${path_in_dir#"$licences_dir"/}"
     if [[ "$file_in_dir" == *[!A-Za-z0-9._-]* ]]; then
-      LINKED_IN_LICENCES_ERROR="${licences_dir} holds a file named ${file_in_dir@Q}, which is no name ${index} can list"
+      printf '%s' "${licences_dir} holds a file named ${file_in_dir@Q}, which is no name ${index} can list"
       return 1
     fi
     is_listed=false
@@ -503,8 +540,13 @@ HEADING
       fi
     done
     if [[ "$is_listed" == false ]]; then
-      LINKED_IN_LICENCES_ERROR="${licences_dir} holds ${file_in_dir}, which ${index} does not list"
+      printf '%s' "${licences_dir} holds ${file_in_dir}, which ${index} does not list"
       return 1
     fi
   done
+)
+
+# Needs pipefail, which makes a file that cannot be read a failure.
+count_of_nul_bytes() {
+  tr -cd '\000' < "$1" | wc -c
 }

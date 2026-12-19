@@ -32,9 +32,19 @@
 # cargo-about downloads the licence file from the crate's repository; when
 # it cannot, it warns, and the run fails here. Nothing is compiled.
 #
-# Needs `cargo` on PATH.
+# cargo-about has no time limit of its own for those downloads, so it is
+# stopped after CARGO_ABOUT_TIME_LIMIT_SECONDS, 300 unless the environment
+# sets it (the tests do), and the run fails here.
+#
+# Needs `cargo` and `timeout` on PATH.
 
 set -euo pipefail
+
+readonly CARGO_ABOUT_TIME_LIMIT_SECONDS="${CARGO_ABOUT_TIME_LIMIT_SECONDS:-300}"
+# What `timeout` exits with when it stopped the program, and when it had to
+# kill a program that did not stop.
+readonly TIMEOUT_EXIT_STOPPED=124
+readonly TIMEOUT_EXIT_KILLED=137
 
 usage="usage: write-crate-licences.sh CARGO_ABOUT OUT_FILE"
 cargo_about="${1:?$usage}"
@@ -57,9 +67,14 @@ unchecked_file="$scratch_dir/licences"
 messages_file="$scratch_dir/cargo-about-messages"
 
 cargo_about_exit=0
-"$cargo_about" generate --locked --fail --config about.toml --output-file "$unchecked_file" about.hbs 2> "$messages_file" \
+timeout --kill-after=10 "$CARGO_ABOUT_TIME_LIMIT_SECONDS" \
+  "$cargo_about" generate --locked --fail --config about.toml --output-file "$unchecked_file" about.hbs 2> "$messages_file" \
   || cargo_about_exit=$?
 cat "$messages_file" >&2
+if [[ "$cargo_about_exit" -eq "$TIMEOUT_EXIT_STOPPED" || "$cargo_about_exit" -eq "$TIMEOUT_EXIT_KILLED" ]]; then
+  echo "::error::cargo-about did not finish within ${CARGO_ABOUT_TIME_LIMIT_SECONDS} seconds and was stopped, so the licences of the crates were not written to ${out_file}. The download of the pg_query licence file may have stalled: run it again." >&2
+  exit 1
+fi
 if [[ "$cargo_about_exit" -ne 0 ]]; then
   echo "::error::cargo-about did not write the licences of the crates in the binary. If it names a licence that is not accepted, a crate in Cargo.lock has a licence that deny.toml and about.toml do not list: see 'The licences in the archive' in RELEASING.md." >&2
   exit 1

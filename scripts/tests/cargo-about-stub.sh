@@ -9,6 +9,7 @@
 #                          lines to.
 #   CARGO_ABOUT_STUB_MODE  what it does. Every mode but `refuses` exits 0.
 #     writes                           FILE gets one line of text.
+#     stalls                           The same, after 5 seconds.
 #     writes-nothing                   FILE is made, empty.
 #     refuses                          No FILE, and the exit code cargo-about
 #                                      has for a licence that is not
@@ -44,6 +45,10 @@ done
 
 case "$CARGO_ABOUT_STUB_MODE" in
   writes) echo "the licences of the crates" > "$output_file" ;;
+  stalls)
+    sleep 5
+    echo "the licences of the crates" > "$output_file"
+    ;;
   writes-and-prints-a-line-that-is-no-warning)
     echo "  Downloaded aws-lc-sys v0.47.0" >&2
     echo "the licences of the crates" > "$output_file"

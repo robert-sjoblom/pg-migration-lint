@@ -413,8 +413,9 @@ and `about.toml` has a `git` clarification for it: cargo-about downloads the
 file from GitHub, from the commit the crate was published from, and uses it
 when it has the SHA-256 in `about.toml`. When the download fails,
 cargo-about warns and exits 0, `write-crate-licences.sh` fails without
-writing a file, and the job fails. In CI, run the job again. In "Prepare
-release", start a new run.
+writing a file, and the job fails. `write-crate-licences.sh` also stops
+cargo-about after 300 seconds, so a download that hangs fails the job too.
+In CI, run the job again. In "Prepare release", start a new run.
 
 That helps with a network error. If the repository has moved or is gone,
 every run fails the same way. cargo-about builds the address from the
@@ -589,6 +590,9 @@ listed in the `additionalPlugins` of the enforcer rule.
 
    Make sure nothing is about to be merged into `main`, and that no "Release
    Please" run is in progress.
+
+   If a new stable Rust came out since the last release, check which musl it
+   bundles before you go on. [musl libc](#musl-libc) has the command.
 2. **Start "Prepare release"**: Actions, "Prepare release", "Run workflow",
    branch `main`. It takes as long as a release build, several minutes.
 3. **Wait for the green status.** The newest commit of the pull request must
