@@ -660,6 +660,12 @@ listed in the `additionalPlugins` of the enforcer rule.
     request also changes, so GitHub cannot merge the pull request either. The
     next push that changes the release notes makes release-please rewrite its
     branch on top of `main`.
+  - `Build Liquibase bridge JAR` failed in the step `Build fat JAR with Maven
+    (via Docker)` with `429 Too Many Requests` or `toomanyrequests`: Docker
+    Hub's rate limit stopped the pull of the Maven image. Nothing was
+    committed. Start "Prepare release" again, don't re-run the failed job.
+    Wait a while if it fails the same way. #880 is about pulling the image
+    from somewhere else.
   - A build error is fixed by a pull request to `main` like any other; then
     start "Prepare release" again.
   - `Bridge advisories`, `Security audit` or `Deny` failed: see
