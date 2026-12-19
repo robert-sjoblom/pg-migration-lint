@@ -392,10 +392,12 @@ archive_holds_the_release_members() {
 # SHA-256 of its entry or holds a NUL byte, a text cannot be read or
 # written to OUT_FILE in full, or the directory holds a file the index does
 # not list. So a text that is dropped, cut short or edited fails the pack: a
-# release is never packed without the texts the index names. Prints nothing.
+# release is never packed without the texts the index names. Prints nothing
+# of its own: what the tools it runs write to stderr comes through.
 #
-# The check runs in a subshell, so the caller's shell options, GLOBIGNORE,
-# LC_ALL and IFS decide nothing in it and are the same afterwards.
+# The check runs in a subshell that resets the glob and match options,
+# GLOBIGNORE, LC_ALL and IFS, so that no glob, case or locale setting of the
+# caller hides a file the index does not list, and the caller keeps its own.
 linked_in_licences_are_written() {
   LINKED_IN_LICENCES_ERROR="$(fault_of_linked_in_licences "$@")"
 }

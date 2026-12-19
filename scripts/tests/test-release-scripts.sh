@@ -3821,8 +3821,8 @@ new_source_tree
 CARGO_ABOUT_TIME_LIMIT_SECONDS=1 run_write_crate_licences "$SANDBOX/tree" stalls "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
 assert_exit 1 "fails when cargo-about runs longer than CARGO_ABOUT_TIME_LIMIT_SECONDS"
 assert_contains "$SANDBOX/cargo-about.log" "cargo-about generate " "cargo-about was started"
-assert_contains "$SANDBOX/stderr.log" "::error::cargo-about did not finish within 1 seconds and was stopped, so the licences of the crates were not written to $SANDBOX/out/THIRD-PARTY-LICENSES.txt. The download of the pg_query licence file may have stalled: run it again." \
-  "says that cargo-about was stopped, that the download may have stalled and to run it again"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about was stopped after the 1 second limit or was killed, so the licences of the crates were not written to $SANDBOX/out/THIRD-PARTY-LICENSES.txt. If it ran the full 1 seconds, a stalled download of the pg_query licence file is the likely cause. Run it again." \
+  "says that cargo-about was stopped or killed, that a stalled download is the likely cause and to run it again"
 assert_no_licences_file "leaves no file"
 assert_equal "$(grep -c '^readonly CARGO_ABOUT_TIME_LIMIT_SECONDS="${CARGO_ABOUT_TIME_LIMIT_SECONDS:-300}"$' "$release_scripts/write-crate-licences.sh")" "1" \
   "without the variable the limit is 300 seconds"

@@ -42,7 +42,8 @@ set -euo pipefail
 
 readonly CARGO_ABOUT_TIME_LIMIT_SECONDS="${CARGO_ABOUT_TIME_LIMIT_SECONDS:-300}"
 # What `timeout` exits with when it stopped the program, and when it had to
-# kill a program that did not stop.
+# kill a program that did not stop. It exits with the second one too when
+# something else killed the program, such as the kernel when memory ran out.
 readonly TIMEOUT_EXIT_STOPPED=124
 readonly TIMEOUT_EXIT_KILLED=137
 
@@ -72,7 +73,7 @@ timeout --kill-after=10 "$CARGO_ABOUT_TIME_LIMIT_SECONDS" \
   || cargo_about_exit=$?
 cat "$messages_file" >&2
 if [[ "$cargo_about_exit" -eq "$TIMEOUT_EXIT_STOPPED" || "$cargo_about_exit" -eq "$TIMEOUT_EXIT_KILLED" ]]; then
-  echo "::error::cargo-about did not finish within ${CARGO_ABOUT_TIME_LIMIT_SECONDS} seconds and was stopped, so the licences of the crates were not written to ${out_file}. The download of the pg_query licence file may have stalled: run it again." >&2
+  echo "::error::cargo-about was stopped after the ${CARGO_ABOUT_TIME_LIMIT_SECONDS} second limit or was killed, so the licences of the crates were not written to ${out_file}. If it ran the full ${CARGO_ABOUT_TIME_LIMIT_SECONDS} seconds, a stalled download of the pg_query licence file is the likely cause. Run it again." >&2
   exit 1
 fi
 if [[ "$cargo_about_exit" -ne 0 ]]; then
