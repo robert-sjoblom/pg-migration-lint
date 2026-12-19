@@ -369,7 +369,7 @@ jobs:
       - name: Check the crates with cargo deny
         uses: ./.github/actions/cargo-deny
 
-  # Writes the file a release puts into its archive as
+  # Writes the crates' part of the file a release puts into its archive as
   # THIRD-PARTY-LICENSES.txt, with the scripts and the cargo-about version
   # the release build uses, and throws it away. A pull request that brings in
   # a crate under a licence about.toml does not accept fails here, not when

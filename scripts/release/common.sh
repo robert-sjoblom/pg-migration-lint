@@ -36,6 +36,13 @@ readonly BINARY_NAME='pg-migration-lint'
 # install by hand does too, so the binary stays a top-level member.
 readonly PROJECT_LICENCE_FILES=('LICENSE-APACHE' 'LICENSE-MIT')
 readonly CRATE_LICENCES_NAME='THIRD-PARTY-LICENSES.txt'
+# The directory of the repository with the licence texts of the C code that
+# is linked into the binary, and the file in it that lists them.
+# pack-release-files.sh appends the texts to the CRATE_LICENCES_NAME member.
+readonly LINKED_IN_LICENCES_DIR='linked-in-licences'
+readonly LINKED_IN_LICENCES_INDEX='INDEX'
+readonly LINKED_IN_LICENCES_ENTRY_REGEX='^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)  ([^[:space:]].*)$'
+readonly LICENCE_SECTION_RULE='--------------------------------------------------------------------------------'
 readonly ARCHIVE_MEMBERS=("$BINARY_NAME" "${PROJECT_LICENCE_FILES[@]}" "$CRATE_LICENCES_NAME")
 readonly BINARY_MEMBER_MODE='-rwxr-xr-x'
 readonly TEXT_MEMBER_MODE='-rw-r--r--'
@@ -369,4 +376,179 @@ archive_holds_the_release_members() {
       return 1
     fi
   done
+}
+
+# Writes to OUT_FILE, which it replaces, the licence texts of the C code
+# that is linked into the binary: every text the index of LICENCES_DIR
+# lists, in that order, each under the heading the index gives it. The index
+# has one line for each text, `SHA-256  FILE  HEADING`, and lines that are
+# empty or start with `#`, which are skipped.
+#
+# Fails, with the reason in LINKED_IN_LICENCES_ERROR, when LICENCES_DIR is a
+# symbolic link, with or without a slash at its end, there is no index, the
+# index holds a NUL byte, a line of it ends in a carriage return or is not
+# such an entry, a heading ends in white space, it lists no text, one twice
+# or itself, a text is missing, empty, no regular file, does not have the
+# SHA-256 of its entry or holds a NUL byte, a text cannot be read or
+# written to OUT_FILE in full, or the directory holds a file the index does
+# not list. So a text that is dropped, cut short or edited fails the pack: a
+# release is never packed without the texts the index names. Prints nothing
+# of its own: what the tools it runs write to stderr comes through.
+#
+# The check runs in a subshell that resets the glob and match options,
+# GLOBIGNORE, LC_ALL and IFS, so that no glob, case or locale setting of the
+# caller hides a file the index does not list, and the caller keeps its own.
+linked_in_licences_are_written() {
+  LINKED_IN_LICENCES_ERROR="$(fault_of_linked_in_licences "$@")"
+}
+
+# Fails with the reason on stdout. set -e is off in a function that is called
+# on the left of `||`, as this one is, so every command in it that can fail
+# is checked where it stands.
+fault_of_linked_in_licences() (
+  licences_dir="$1"
+  out_file="$2"
+  line_number=0
+  listed_files=()
+
+  set +f -o pipefail
+  shopt -u failglob nullglob dotglob nocaseglob nocasematch
+  unset GLOBIGNORE
+  LC_ALL=C
+  IFS=$' \t\n'
+
+  # `[[ -L dir/ ]]` follows the link and is false.
+  while [[ "$licences_dir" == ?*/ ]]; do
+    licences_dir="${licences_dir%/}"
+  done
+  if [[ -L "$licences_dir" ]]; then
+    printf '%s' "${licences_dir} is a symbolic link"
+    return 1
+  fi
+  index="$licences_dir/$LINKED_IN_LICENCES_INDEX"
+  if [[ ! -f "$index" || -L "$index" ]]; then
+    printf '%s' "there is no ${index}, the list of the texts"
+    return 1
+  fi
+  # `read` drops a NUL byte without a word, so a line with one would be
+  # read as another line than the file has.
+  if ! nul_bytes="$(count_of_nul_bytes "$index")"; then
+    printf '%s' "${index} cannot be read"
+    return 1
+  fi
+  if [[ "$nul_bytes" -ne 0 ]]; then
+    printf '%s' "${index} holds a NUL byte"
+    return 1
+  fi
+  if ! cat > "$out_file" <<'HEADING'
+
+Licences of the C code linked into the pg-migration-lint binary
+===============================================================
+
+The binary also holds C code: libpg_query, the C library in the pg_query crate,
+with the PostgreSQL, upb, utf8_range and xxHash code in it, and musl libc. The
+licence files of libpg_query, PostgreSQL, upb, utf8_range and musl libc follow,
+each a copy of the file its source ships, and the notice at the top of xxHash's
+xxhash.h. The notices of the Rust standard library are not in this file.
+HEADING
+  then
+    printf '%s' "${out_file} cannot be written"
+    return 1
+  fi
+  while IFS= read -r entry || [[ -n "$entry" ]]; do
+    line_number=$((line_number + 1))
+    if [[ "$entry" == *$'\r' ]]; then
+      printf '%s' "line ${line_number} of ${index} ends in a carriage return. The index has Unix line endings"
+      return 1
+    fi
+    if [[ -z "$entry" || "$entry" == '#'* ]]; then
+      continue
+    fi
+    if [[ ! "$entry" =~ $LINKED_IN_LICENCES_ENTRY_REGEX ]]; then
+      printf '%s' "line ${line_number} of ${index} is not 'SHA-256  FILE  HEADING', with two spaces between the parts"
+      return 1
+    fi
+    recorded_hash="${BASH_REMATCH[1]}"
+    file="${BASH_REMATCH[2]}"
+    heading="${BASH_REMATCH[3]}"
+    if [[ "$heading" == *[[:space:]] ]]; then
+      printf '%s' "the heading in line ${line_number} of ${index} ends in white space"
+      return 1
+    fi
+    for listed_file in "${listed_files[@]}"; do
+      if [[ "$listed_file" == "$file" ]]; then
+        printf '%s' "${index} lists ${file} twice (line ${line_number})"
+        return 1
+      fi
+    done
+    if [[ "$file" == "$LINKED_IN_LICENCES_INDEX" ]]; then
+      printf '%s' "line ${line_number} of ${index} lists the index itself"
+      return 1
+    fi
+    listed_files+=("$file")
+    text="$licences_dir/$file"
+    if [[ ! -f "$text" || -L "$text" || ! -s "$text" ]]; then
+      printf '%s' "the text ${text} (${heading}) is missing, empty or not a regular file"
+      return 1
+    fi
+    if ! actual_hash="$(sha256_of_file "$text")"; then
+      printf '%s' "the SHA-256 of the text ${text} cannot be computed"
+      return 1
+    fi
+    if [[ "$actual_hash" != "$recorded_hash" ]]; then
+      printf '%s' "the text ${text} (${heading}) has the SHA-256 ${actual_hash}, but line ${line_number} of ${index} records ${recorded_hash}: the text is not the one that was copied from its source"
+      return 1
+    fi
+    if ! nul_bytes="$(count_of_nul_bytes "$text")"; then
+      printf '%s' "the text ${text} cannot be read"
+      return 1
+    fi
+    if [[ "$nul_bytes" -ne 0 ]]; then
+      printf '%s' "the text ${text} (${heading}) holds a NUL byte"
+      return 1
+    fi
+    # With no NUL byte in the text, the substitution is empty only when the
+    # last byte is a newline.
+    if ! last_byte="$(tail -c 1 -- "$text")"; then
+      printf '%s' "the text ${text} cannot be read"
+      return 1
+    fi
+    if ! printf '\n%s\n%s\n%s\n\n' "$LICENCE_SECTION_RULE" "$heading" "$LICENCE_SECTION_RULE" >> "$out_file" \
+      || ! cat -- "$text" >> "$out_file" \
+      || { [[ -n "$last_byte" ]] && ! printf '\n' >> "$out_file"; }; then
+      printf '%s' "the text ${text} cannot be written to ${out_file}"
+      return 1
+    fi
+  done < "$index"
+  if [[ "${#listed_files[@]}" -eq 0 ]]; then
+    printf '%s' "${index} lists no text"
+    return 1
+  fi
+  # A glob gives each name whole. A listing read line by line gives a name
+  # with a newline in it as two.
+  for path_in_dir in "$licences_dir"/* "$licences_dir"/.[!.]* "$licences_dir"/..?*; do
+    if [[ ! -e "$path_in_dir" && ! -L "$path_in_dir" ]]; then
+      continue
+    fi
+    file_in_dir="${path_in_dir#"$licences_dir"/}"
+    if [[ "$file_in_dir" == *[!A-Za-z0-9._-]* ]]; then
+      printf '%s' "${licences_dir} holds a file named ${file_in_dir@Q}, which is no name ${index} can list"
+      return 1
+    fi
+    is_listed=false
+    for listed_file in "$LINKED_IN_LICENCES_INDEX" "${listed_files[@]}"; do
+      if [[ "$listed_file" == "$file_in_dir" ]]; then
+        is_listed=true
+      fi
+    done
+    if [[ "$is_listed" == false ]]; then
+      printf '%s' "${licences_dir} holds ${file_in_dir}, which ${index} does not list"
+      return 1
+    fi
+  done
+)
+
+# Needs pipefail, which makes a file that cannot be read a failure.
+count_of_nul_bytes() {
+  tr -cd '\000' < "$1" | wc -c
 }

@@ -130,10 +130,31 @@
 #      crates from the tree it runs in, and fails without a file when
 #      cargo-about fails, prints anything on stderr (as it does, with
 #      exit code 0, for a licence file that no longer has the checksum in
-#      about.toml) or writes nothing; about.toml accepts the licences
+#      about.toml), writes nothing or runs longer than
+#      CARGO_ABOUT_TIME_LIMIT_SECONDS; about.toml accepts the licences
 #      deny.toml allows and no other; prepare-release.yml writes the
 #      licences in the build job after the binary is uploaded, and ci.yml
 #      writes them with the same two scripts.
+#  23. pack-release-files.sh appends to the licences of the crates, in
+#      THIRD-PARTY-LICENSES.txt, every text the INDEX of linked-in-licences/
+#      lists (the C code that is linked into the binary), under its
+#      heading and byte for byte, and packs nothing, naming the text, when
+#      one is missing, empty, a symbolic link or not the text its SHA-256 in
+#      the INDEX is of, when the directory holds a file the INDEX does not
+#      list or whose name the INDEX cannot list, when a text holds a NUL
+#      byte, when the directory or the INDEX is a symbolic link, or when the
+#      INDEX is missing, holds a NUL byte, has a line that is no entry (its
+#      parts not separated by exactly two spaces, a file name that starts
+#      with `.` or `-`, a `#` after the start of the line), a line that ends
+#      in a carriage return or a heading that ends in white space, or when a
+#      text cannot be read or copied in full; an INDEX without a newline at
+#      its end still gives every text, and a heading is packed as written,
+#      backslashes and `#` included; the directory given with a slash at its
+#      end is checked the same way; GLOBIGNORE and the shell options noglob,
+#      failglob and nocasematch of the caller hide no file, and the caller's
+#      shell options, GLOBIGNORE, LC_ALL and IFS are left as they were;
+#      the repository's own linked-in-licences/ passes, and its headings
+#      name the version of the pg_query crate that Cargo.lock has.
 #
 # Needs `git`, `jq`, `tar`, `sha256sum` and `cargo` (for `cargo metadata`
 # only: nothing is built).
@@ -308,10 +329,34 @@ write_project_licences() {
   chmod 644 "$1/LICENSE-MIT" "$1/LICENSE-APACHE"
 }
 
-# pack-release-files.sh reads the project's licence files from the directory
-# it runs in, which is the sandbox unless RUN_DIR names another.
+readonly PARSER_LICENCE="the licence of the parser"
+readonly PARSER_HEADING="The parser 1.2 (BSD-3-Clause): LICENSE"
+readonly C_LIBRARY_NOTICES="the notices of the C library, without a newline at the end"
+readonly C_LIBRARY_HEADING="The C library 3.4 (MIT): COPYRIGHT"
+
+linked_in_index_entry() {
+  printf '%s  %s  %s\n' "$(sha256_of_file "$1/linked-in-licences/$2")" "$2" "$3"
+}
+
+# Writes into the given directory a linked-in-licences/ with two texts and
+# the INDEX that lists them.
+write_linked_in_licences() {
+  mkdir -p "$1/linked-in-licences"
+  printf '%s\n' "$PARSER_LICENCE" > "$1/linked-in-licences/parser-LICENSE"
+  printf '%s' "$C_LIBRARY_NOTICES" > "$1/linked-in-licences/c-library-COPYRIGHT"
+  {
+    printf '# The texts of what is linked in.\n\n'
+    linked_in_index_entry "$1" parser-LICENSE "$PARSER_HEADING"
+    linked_in_index_entry "$1" c-library-COPYRIGHT "$C_LIBRARY_HEADING"
+  } > "$1/linked-in-licences/INDEX"
+}
+
+# pack-release-files.sh reads the project's licence files, and the texts of
+# the C code that is linked into the binary, from the directory it
+# runs in, which is the sandbox unless RUN_DIR names another.
 write_licences_for_packing() {
   write_project_licences "$SANDBOX"
+  write_linked_in_licences "$SANDBOX"
   printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/crate-licences.txt"
 }
 
@@ -762,8 +807,32 @@ for project_licence in LICENSE-APACHE LICENSE-MIT; do
     fail "$project_licence in the archive is, byte for byte, the one of the directory the script ran in"
   fi
 done
-assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICENCES" \
-  "THIRD-PARTY-LICENSES.txt in the archive is the given file with the licences of the crates"
+rule="--------------------------------------------------------------------------------"
+assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICENCES
+
+Licences of the C code linked into the pg-migration-lint binary
+===============================================================
+
+The binary also holds C code: libpg_query, the C library in the pg_query crate,
+with the PostgreSQL, upb, utf8_range and xxHash code in it, and musl libc. The
+licence files of libpg_query, PostgreSQL, upb, utf8_range and musl libc follow,
+each a copy of the file its source ships, and the notice at the top of xxHash's
+xxhash.h. The notices of the Rust standard library are not in this file.
+
+$rule
+$PARSER_HEADING
+$rule
+
+$PARSER_LICENCE
+
+$rule
+$C_LIBRARY_HEADING
+$rule
+
+$C_LIBRARY_NOTICES" \
+  "THIRD-PARTY-LICENSES.txt in the archive is the given file with the licences of the crates, then every text of linked-in-licences/ under its heading, in the order of the INDEX"
+assert_equal "$(tail -c 1 "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt" | od -An -c | tr -d ' ')" '\n' \
+  "a text without a newline at its end gets one"
 assert_equal "$(tar -tvzf "$SANDBOX/release-files/$archive_of_3_0_0" | awk '{print $1, $6}' | tr '\n' ' ')" \
   "-rwxr-xr-x pg-migration-lint -rw-r--r-- LICENSE-APACHE -rw-r--r-- LICENSE-MIT -rw-r--r-- THIRD-PARTY-LICENSES.txt " \
   "only the binary is executable, whatever modes the packed files had"
@@ -841,6 +910,332 @@ for missing_licence in LICENSE-APACHE LICENSE-MIT; do
   assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
   assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
 done
+
+while IFS='|' read -r linked_in_fault expected_reason; do
+  echo
+  echo "Scenario LK: pack-release-files.sh when linked-in-licences/ $linked_in_fault"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  linked_in="$SANDBOX/linked-in-licences"
+  case "$linked_in_fault" in
+    "lacks a text") mv "$linked_in/c-library-COPYRIGHT" "$SANDBOX/c-library-COPYRIGHT.gone" ;;
+    "has an empty text") : > "$linked_in/parser-LICENSE" ;;
+    "has a text that is a symbolic link")
+      mv "$linked_in/parser-LICENSE" "$SANDBOX/parser-LICENSE"
+      ln -s "$SANDBOX/parser-LICENSE" "$linked_in/parser-LICENSE"
+      ;;
+    "has a text that was edited") echo "one more line" >> "$linked_in/parser-LICENSE" ;;
+    "has a text that was cut short") printf 'the notices' > "$linked_in/c-library-COPYRIGHT" ;;
+    "has a file the index does not list") echo "another licence" > "$linked_in/allocator-LICENSE" ;;
+    "has a hidden file the index does not list") echo "another licence" > "$linked_in/.allocator-LICENSE" ;;
+    "has no index") mv "$linked_in/INDEX" "$SANDBOX/INDEX.gone" ;;
+    "is missing") mv "$linked_in" "$SANDBOX/linked-in-licences.gone" ;;
+    "has an index that lists no text") printf '# The texts of what is linked in.\n' > "$linked_in/INDEX" ;;
+    "has an index that lists a text twice") linked_in_index_entry "$SANDBOX" parser-LICENSE "$PARSER_HEADING" >> "$linked_in/INDEX" ;;
+    "has an index entry without a heading") printf '%s  parser-LICENSE\n' "$(sha256_of_file "$linked_in/parser-LICENSE")" >> "$linked_in/INDEX" ;;
+    "has an index entry for a file outside it")
+      printf '%s  ../LICENSE-MIT  %s\n' "$(sha256_of_file "$SANDBOX/LICENSE-MIT")" "The project's own licence" >> "$linked_in/INDEX"
+      ;;
+    "has an index entry for the index")
+      printf '%s  INDEX  %s\n' "$(printf 'x' | sha256sum | cut -d' ' -f1)" "The index" >> "$linked_in/INDEX"
+      ;;
+    "has an index that is a symbolic link")
+      mv "$linked_in/INDEX" "$SANDBOX/INDEX"
+      ln -s "$SANDBOX/INDEX" "$linked_in/INDEX"
+      ;;
+    "has an index with DOS line endings") sed -i 's/$/\r/' "$linked_in/INDEX" ;;
+    "has an index whose last entry ends in a carriage return") sed -i '$s/$/\r/' "$linked_in/INDEX" ;;
+    "has an index entry whose heading ends in a space") sed -i '$s/$/ /' "$linked_in/INDEX" ;;
+    "has an index entry whose heading ends in a tab") sed -i '$s/$/\t/' "$linked_in/INDEX" ;;
+    "is a symbolic link")
+      mv "$linked_in" "$SANDBOX/the-texts"
+      ln -s "$SANDBOX/the-texts" "$linked_in"
+      ;;
+    "has a file named as two listed texts with a newline between them")
+      echo "another licence" > "$linked_in/parser-LICENSE"$'\n'"c-library-COPYRIGHT"
+      ;;
+    "has a text with a NUL byte")
+      printf 'the licence\0 of the parser\n' > "$linked_in/parser-LICENSE"
+      {
+        linked_in_index_entry "$SANDBOX" parser-LICENSE "$PARSER_HEADING"
+        linked_in_index_entry "$SANDBOX" c-library-COPYRIGHT "$C_LIBRARY_HEADING"
+      } > "$linked_in/INDEX"
+      ;;
+    "has an index with a NUL byte") printf '# A comment with a NUL\0 byte.\n' >> "$linked_in/INDEX" ;;
+    "has a file the index does not list, whose name starts with two dots") echo "another licence" > "$linked_in/..allocator-LICENSE" ;;
+    "has a symbolic link to nothing that the index does not list") ln -s "$SANDBOX/no-such-file" "$linked_in/allocator-LICENSE" ;;
+    "has an index entry with one space after the SHA-256") sed -i '$s/^\([0-9a-f]\{64\}\)  /\1 /' "$linked_in/INDEX" ;;
+    "has an index entry with three spaces after the SHA-256") sed -i '$s/^\([0-9a-f]\{64\}\)  /\1   /' "$linked_in/INDEX" ;;
+    "has an index entry with one space before the heading") sed -i '$s/  The C library/ The C library/' "$linked_in/INDEX" ;;
+    "has an index entry whose heading starts with a space") sed -i '$s/  The C library/   The C library/' "$linked_in/INDEX" ;;
+    "has an index entry for a file whose name starts with a dot")
+      echo "another licence" > "$linked_in/.allocator-LICENSE"
+      linked_in_index_entry "$SANDBOX" .allocator-LICENSE "The allocator 5.6 (MIT): LICENSE" >> "$linked_in/INDEX"
+      ;;
+    "has an index entry for a file whose name starts with a hyphen")
+      echo "another licence" > "$linked_in/-allocator-LICENSE"
+      linked_in_index_entry "$SANDBOX" -allocator-LICENSE "The allocator 5.6 (MIT): LICENSE" >> "$linked_in/INDEX"
+      ;;
+    "has an index with a # after the start of a line") printf ' # A comment that does not start the line.\n' >> "$linked_in/INDEX" ;;
+  esac
+  edited_hash="$(sha256_of_file "$linked_in/parser-LICENSE" 2>/dev/null || true)"
+  expected_reason="${expected_reason//EDITED_HASH/$edited_hash}"
+  expected_reason="${expected_reason//PARSER_HASH/$(printf '%s\n' "$PARSER_LICENCE" | sha256sum | cut -d' ' -f1)}"
+  run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "::error::The licence texts of the C code that is linked into the binary are not all in $SANDBOX/linked-in-licences: $expected_reason" \
+    "names what is wrong with the texts"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was packed. See 'The licences in the archive' in RELEASING.md." "says nothing was packed and where to read on"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done <<'CASES'
+lacks a text|the text linked-in-licences/c-library-COPYRIGHT (The C library 3.4 (MIT): COPYRIGHT) is missing, empty or not a regular file.
+has an empty text|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) is missing, empty or not a regular file.
+has a text that is a symbolic link|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) is missing, empty or not a regular file.
+has a text that was edited|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) has the SHA-256 EDITED_HASH, but line 3 of linked-in-licences/INDEX records PARSER_HASH: the text is not the one that was copied from its source.
+has a text that was cut short|the text linked-in-licences/c-library-COPYRIGHT (The C library 3.4 (MIT): COPYRIGHT) has the SHA-256 
+has a file the index does not list|linked-in-licences holds allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has a hidden file the index does not list|linked-in-licences holds .allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has no index|there is no linked-in-licences/INDEX, the list of the texts.
+is missing|there is no linked-in-licences/INDEX, the list of the texts.
+has an index that lists no text|linked-in-licences/INDEX lists no text.
+has an index that lists a text twice|linked-in-licences/INDEX lists parser-LICENSE twice (line 5).
+has an index entry without a heading|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for a file outside it|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for the index|line 5 of linked-in-licences/INDEX lists the index itself.
+has an index that is a symbolic link|there is no linked-in-licences/INDEX, the list of the texts.
+has an index with DOS line endings|line 1 of linked-in-licences/INDEX ends in a carriage return. The index has Unix line endings.
+has an index whose last entry ends in a carriage return|line 4 of linked-in-licences/INDEX ends in a carriage return. The index has Unix line endings.
+has an index entry whose heading ends in a space|the heading in line 4 of linked-in-licences/INDEX ends in white space.
+has an index entry whose heading ends in a tab|the heading in line 4 of linked-in-licences/INDEX ends in white space.
+is a symbolic link|linked-in-licences is a symbolic link.
+has a file named as two listed texts with a newline between them|linked-in-licences holds a file named $'parser-LICENSE\nc-library-COPYRIGHT', which is no name linked-in-licences/INDEX can list.
+has a text with a NUL byte|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) holds a NUL byte.
+has an index with a NUL byte|linked-in-licences/INDEX holds a NUL byte.
+has a file the index does not list, whose name starts with two dots|linked-in-licences holds ..allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has a symbolic link to nothing that the index does not list|linked-in-licences holds allocator-LICENSE, which linked-in-licences/INDEX does not list.
+has an index entry with one space after the SHA-256|line 4 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry with three spaces after the SHA-256|line 4 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry with one space before the heading|line 4 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry whose heading starts with a space|line 4 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for a file whose name starts with a dot|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index entry for a file whose name starts with a hyphen|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+has an index with a # after the start of a line|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
+CASES
+
+echo
+echo "Scenario LM: pack-release-files.sh when the INDEX of linked-in-licences/ has no newline at its end"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+write_licences_for_packing
+index_without_final_newline="$(cat "$SANDBOX/linked-in-licences/INDEX")"
+printf '%s' "$index_without_final_newline" > "$SANDBOX/linked-in-licences/INDEX"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0"
+tar -xzOf "$SANDBOX/release-files/$archive_of_3_0_0" THIRD-PARTY-LICENSES.txt > "$SANDBOX/packed-licences" || true
+assert_contains "$SANDBOX/packed-licences" "$PARSER_HEADING" "the archive has the text of the first entry"
+assert_contains "$SANDBOX/packed-licences" "$C_LIBRARY_HEADING" "and the text of the last entry, the line without a newline"
+
+echo
+echo "Scenario LN: pack-release-files.sh packs a heading as the INDEX has it, backslashes and # included"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+write_licences_for_packing
+heading_with_a_backslash_and_a_hash='The parser #1.2, from C:\new\parser (BSD-3-Clause): LICENSE'
+{
+  linked_in_index_entry "$SANDBOX" parser-LICENSE "$heading_with_a_backslash_and_a_hash"
+  linked_in_index_entry "$SANDBOX" c-library-COPYRIGHT "$C_LIBRARY_HEADING"
+} > "$SANDBOX/linked-in-licences/INDEX"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0: a line with a # after its start is an entry"
+tar -xzOf "$SANDBOX/release-files/$archive_of_3_0_0" THIRD-PARTY-LICENSES.txt > "$SANDBOX/packed-licences" || true
+assert_equal "$(grep -c -x -F -- "$heading_with_a_backslash_and_a_hash" "$SANDBOX/packed-licences")" "1" \
+  "the archive has the heading byte for byte"
+
+for failing_program in cat tail; do
+  echo
+  echo "Scenario LO: pack-release-files.sh when $failing_program fails part-way through a text of linked-in-licences/"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  ln -sf "$script_dir/failing-read-stub.sh" "$SANDBOX/bin/$failing_program"
+  FAILING_READ_STUB_REAL="$(command -v "$failing_program")" FAILING_READ_STUB_FILE="linked-in-licences/c-library-COPYRIGHT" \
+    run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+  assert_exit nonzero "fails"
+  assert_contains "$SANDBOX/stderr.log" "$failing_program: linked-in-licences/c-library-COPYRIGHT: Input/output error" "the stand-in was the $failing_program that read the text"
+  case "$failing_program" in
+    cat) expected_reason="the text linked-in-licences/c-library-COPYRIGHT cannot be written to " ;;
+    tail) expected_reason="the text linked-in-licences/c-library-COPYRIGHT cannot be read. " ;;
+  esac
+  assert_contains "$SANDBOX/stderr.log" "::error::The licence texts of the C code that is linked into the binary are not all in $SANDBOX/linked-in-licences: $expected_reason" \
+    "names the text"
+  assert_contains "$SANDBOX/stderr.log" "Nothing was packed. See 'The licences in the archive' in RELEASING.md." "says nothing was packed and where to read on"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "leaves no archive and no checksums file"
+  assert_equal "$(cat "$OUTPUT_FILE")" "" "names no artifact"
+done
+
+# Runs pack-release-files.sh in the sandbox with the given NAME=VALUE pairs
+# in its environment. SHELLOPTS and BASHOPTS are read-only in this shell, so
+# they cannot be given as assignments in front of run_release_script.
+pack_with_inherited() {
+  set +e
+  (
+    cd "$SANDBOX"
+    env "$@" GITHUB_OUTPUT="$OUTPUT_FILE" \
+      "$release_scripts/pack-release-files.sh" "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" \
+      3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log"
+  )
+  RUN_EXIT=$?
+  set -e
+}
+
+while IFS='|' read -r inherited_state unlisted_file; do
+  echo
+  echo "Scenario LP: pack-release-files.sh started with $inherited_state in its environment"
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  pack_with_inherited "$inherited_state"
+  assert_exit 0 "packs the texts the INDEX lists"
+  assert_equal "$(cd "$SANDBOX/release-files" && printf '%s ' *)" "liquibase-bridge.jar $archive_of_3_0_0 release-checksums.txt " \
+    "the output directory holds the three files"
+
+  new_sandbox
+  printf 'a built binary' > "$SANDBOX/built-binary"
+  printf 'a built jar' > "$SANDBOX/built.jar"
+  write_licences_for_packing
+  echo "another licence" > "$SANDBOX/linked-in-licences/$unlisted_file"
+  pack_with_inherited "$inherited_state"
+  assert_exit nonzero "fails when the directory holds $unlisted_file, which the INDEX does not list"
+  assert_contains "$SANDBOX/stderr.log" "linked-in-licences holds $unlisted_file, which linked-in-licences/INDEX does not list. Nothing was packed." \
+    "names the file"
+  assert_equal "$(ls -A "$SANDBOX/release-files" 2>/dev/null)" "" "packs nothing"
+done <<'CASES'
+SHELLOPTS=noglob|allocator-LICENSE
+BASHOPTS=failglob|allocator-LICENSE
+BASHOPTS=nocasematch|index
+CASES
+
+echo
+echo "Scenario LQ: linked_in_licences_are_written leaves the caller's shell options, GLOBIGNORE, LC_ALL and IFS as they were"
+new_sandbox
+write_linked_in_licences "$SANDBOX"
+caller_exit=0
+(
+  cd "$SANDBOX"
+  # shellcheck disable=SC2016
+  bash -c '
+    source "$1"
+    shopt -s failglob nocasematch
+    set -f
+    GLOBIGNORE="*"
+    LC_ALL=POSIX
+    IFS=":"
+    shell_state() {
+      shopt -p
+      set +o
+      declare -p GLOBIGNORE LC_ALL IFS
+    }
+    shell_state > state-before
+    linked_in_licences_are_written linked-in-licences written-texts || echo "refused: $LINKED_IN_LICENCES_ERROR"
+    shell_state > state-after
+  ' bash "$release_scripts/common.sh" > "$SANDBOX/stdout.log" 2> "$SANDBOX/stderr.log"
+) || caller_exit=$?
+assert_equal "$caller_exit" "0" "the calling shell runs to its end"
+assert_equal "$(cat "$SANDBOX/stdout.log" "$SANDBOX/stderr.log")" "" "the texts are accepted, and nothing is printed"
+assert_contains "$SANDBOX/written-texts" "$C_LIBRARY_NOTICES" "the texts are written"
+assert_contains "$SANDBOX/state-before" "shopt -s failglob" "the caller had failglob set"
+assert_contains "$SANDBOX/state-before" "set -o noglob" "and noglob"
+assert_contains "$SANDBOX/state-before" 'declare -- GLOBIGNORE="*"' "and a GLOBIGNORE"
+if [[ -s "$SANDBOX/state-before" ]] && cmp -s "$SANDBOX/state-before" "$SANDBOX/state-after"; then
+  pass "shopt, set -o, GLOBIGNORE, LC_ALL and IFS are the same after the call"
+else
+  fail "shopt, set -o, GLOBIGNORE, LC_ALL and IFS are the same after the call"
+  diff "$SANDBOX/state-before" "$SANDBOX/state-after" | sed 's/^/    /' || true
+fi
+
+# Prints what linked_in_licences_are_written says of the directory, given
+# as the caller would write it, in the sandbox. The second argument, when
+# given, is what the calling shell runs before the call.
+verdict_on_linked_in_licences() {
+  (
+    cd "$SANDBOX"
+    # shellcheck disable=SC2016
+    bash -c '
+      source "$1"
+      eval "$3"
+      if linked_in_licences_are_written "$2" written-texts; then
+        echo "accepted"
+      else
+        echo "refused: $LINKED_IN_LICENCES_ERROR"
+      fi
+    ' bash "$release_scripts/common.sh" "$1" "${2:-}" 2>&1
+  ) || true
+}
+
+while IFS='|' read -r state_of_the_caller unlisted_file; do
+  echo
+  echo "Scenario LS: linked_in_licences_are_written called in a shell after $state_of_the_caller"
+  new_sandbox
+  write_linked_in_licences "$SANDBOX"
+  assert_equal "$(verdict_on_linked_in_licences linked-in-licences "$state_of_the_caller")" "accepted" "the texts the INDEX lists are accepted"
+  echo "another licence" > "$SANDBOX/linked-in-licences/$unlisted_file"
+  assert_equal "$(verdict_on_linked_in_licences linked-in-licences "$state_of_the_caller")" \
+    "refused: linked-in-licences holds $unlisted_file, which linked-in-licences/INDEX does not list" \
+    "a file the INDEX does not list, $unlisted_file, is refused"
+done <<'CASES'
+GLOBIGNORE='*'|allocator-LICENSE
+set -f|allocator-LICENSE
+shopt -s failglob|allocator-LICENSE
+shopt -s nocasematch|index
+CASES
+
+echo
+echo "Scenario LR: linked_in_licences_are_written when the directory is given with a slash at its end"
+new_sandbox
+write_linked_in_licences "$SANDBOX"
+assert_equal "$(verdict_on_linked_in_licences linked-in-licences/)" "accepted" "a directory is accepted"
+mv "$SANDBOX/linked-in-licences" "$SANDBOX/the-texts"
+ln -s "$SANDBOX/the-texts" "$SANDBOX/linked-in-licences"
+assert_equal "$(verdict_on_linked_in_licences linked-in-licences/)" "refused: linked-in-licences is a symbolic link" \
+  "a symbolic link to a directory is refused"
+assert_equal "$(verdict_on_linked_in_licences linked-in-licences//)" "refused: linked-in-licences is a symbolic link" \
+  "also with two slashes"
+
+echo
+echo "Scenario LL: pack-release-files.sh packs the texts of the repository's own linked-in-licences/"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+printf '%s\n' "$CRATE_LICENCES" > "$SANDBOX/crate-licences.txt"
+RUN_DIR="$repo_root" run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0: every text the repository's INDEX lists is there, with the SHA-256 it records, and the directory holds no other file"
+tar -xzOf "$SANDBOX/release-files/$archive_of_3_0_0" THIRD-PARTY-LICENSES.txt > "$SANDBOX/packed-licences" || true
+texts_of_the_repository="$(sed -n 's/^[0-9a-f]\{64\}  \([^ ]*\)  .*$/\1/p' "$repo_root/linked-in-licences/INDEX" | tr '\n' ' ')"
+assert_equal "$texts_of_the_repository" \
+  "libpg_query-LICENSE postgresql-COPYRIGHT upb-LICENSE utf8_range-LICENSE xxhash-notice musl-COPYRIGHT " \
+  "the INDEX lists the texts of libpg_query and the code in it and of musl libc, and no other"
+for text_of_the_repository in $texts_of_the_repository; do
+  heading="$(sed -n "s/^[0-9a-f]\\{64\\}  $text_of_the_repository  //p" "$repo_root/linked-in-licences/INDEX")"
+  heading_line="$(grep -n -x -F -- "$heading" "$SANDBOX/packed-licences" | head -n 1 | cut -d: -f1)"
+  tail -n "+$((${heading_line:-0} + 3))" "$SANDBOX/packed-licences" > "$SANDBOX/packed-from-the-text-on"
+  if [[ -n "$heading_line" ]] && cmp -s -n "$(wc -c < "$repo_root/linked-in-licences/$text_of_the_repository")" \
+    "$SANDBOX/packed-from-the-text-on" "$repo_root/linked-in-licences/$text_of_the_repository"; then
+    pass "$text_of_the_repository is in THIRD-PARTY-LICENSES.txt of the archive, byte for byte, under its heading"
+  else
+    fail "$text_of_the_repository is in THIRD-PARTY-LICENSES.txt of the archive, byte for byte, under its heading"
+  fi
+done
+pg_query_version="$(awk '$0 == "name = \"pg_query\"" { getline; gsub(/^version = "|"$/, ""); print }' "$repo_root/Cargo.lock")"
+assert_equal "$(grep -c -E '^[0-9a-f]{64}  (libpg_query|postgresql|upb|utf8_range|xxhash)-' "$repo_root/linked-in-licences/INDEX")" \
+  "$(grep -c -E "^[0-9a-f]{64}  (libpg_query|postgresql|upb|utf8_range|xxhash)-.* in the pg_query crate ${pg_query_version//./\\.} " "$repo_root/linked-in-licences/INDEX")" \
+  "every heading of the pg_query crate's code names the version of the crate in Cargo.lock ($pg_query_version), so a new version fails here until its texts are read"
 
 while IFS='|' read -r tar_fault expected_reason; do
   echo
@@ -3420,6 +3815,17 @@ else
   fail "RELEASING.md has that section"
 fi
 assert_no_licences_file "leaves no file"
+
+new_sandbox
+new_source_tree
+CARGO_ABOUT_TIME_LIMIT_SECONDS=1 run_write_crate_licences "$SANDBOX/tree" stalls "$SANDBOX/out/THIRD-PARTY-LICENSES.txt"
+assert_exit 1 "fails when cargo-about runs longer than CARGO_ABOUT_TIME_LIMIT_SECONDS"
+assert_contains "$SANDBOX/cargo-about.log" "cargo-about generate " "cargo-about was started"
+assert_contains "$SANDBOX/stderr.log" "::error::cargo-about was stopped after the 1 second limit or was killed, so the licences of the crates were not written to $SANDBOX/out/THIRD-PARTY-LICENSES.txt. If it ran the full 1 seconds, a stalled download of the pg_query licence file is the likely cause. Run it again." \
+  "says that cargo-about was stopped or killed, that a stalled download is the likely cause and to run it again"
+assert_no_licences_file "leaves no file"
+assert_equal "$(grep -c '^readonly CARGO_ABOUT_TIME_LIMIT_SECONDS="${CARGO_ABOUT_TIME_LIMIT_SECONDS:-300}"$' "$release_scripts/write-crate-licences.sh")" "1" \
+  "without the variable the limit is 300 seconds"
 
 new_sandbox
 new_source_tree
