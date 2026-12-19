@@ -414,11 +414,20 @@ file from GitHub, from the commit the crate was published from, and uses it
 when it has the SHA-256 in `about.toml`. When the download fails,
 cargo-about warns and exits 0, `write-crate-licences.sh` fails without
 writing a file, and the job fails. In CI, run the job again. In "Prepare
-release", start a new run. cargo-about 0.9.3 can take a clarification's
-text only from the crate or from its repository, so the download can't be
-replaced by a file in this repository. When a new `pg_query` version has
-another `LICENSE`, the job fails until you've read it and updated the
-checksum.
+release", start a new run.
+
+That helps with a network error. If the repository has moved or is gone,
+every run fails the same way. cargo-about builds the address from the
+crate's `repository` field and the commit in its `.cargo_vcs_info.json`, so
+`about.toml` can't name another address. Change the `pg_query`
+clarification in `about.toml` in a normal pull request, for example by
+moving to a `pg_query` version published from the new repository, with the
+checksum of its `LICENSE`. No release can be prepared until that's merged.
+
+cargo-about 0.9.3 can take a clarification's text only from the crate or
+from its repository, so the download can't be replaced by a file in this
+repository. When a new `pg_query` version has another `LICENSE`, the job
+fails until you've read it and updated the checksum.
 
 Any other message from cargo-about fails the job too. A run that's right
 prints nothing. If it says a crate has no licence field, add a `clarify`
@@ -437,11 +446,14 @@ that directory lists them, each with its SHA-256 and the heading it gets in
 the archive. `pack-release-files.sh` appends them to
 `THIRD-PARTY-LICENSES.txt` in that order.
 
-The notices of the Rust standard library are not in the archive. That's
-follow-up work: #977.
+The notices of the Rust standard library are not in the archive. Some PG
+source files carry a notice of their own, `src_port_snprintf.c` for one.
+Those aren't in the archive either, only PG's `COPYRIGHT` is. #977 tracks
+both.
 
-Every file is a byte for byte copy of what its source ships. Don't type or
-edit one.
+Five of the files are byte for byte copies of a file their source ships.
+`xxhash-notice` is the first 34 lines of `xxhash.h`, byte for byte. Don't
+type or edit one.
 
 | File | What it is | Version | Where it comes from |
 |---|---|---|---|

@@ -140,7 +140,11 @@
 #      heading and byte for byte, and packs nothing, naming the text, when
 #      one is missing, empty, a symbolic link or not the text its SHA-256 in
 #      the INDEX is of, when the directory holds a file the INDEX does not
-#      list, or when the INDEX is missing or has a line that is no entry;
+#      list or whose name the INDEX cannot list, when a text holds a NUL
+#      byte, when the directory or the INDEX is a symbolic link, or when the
+#      INDEX is missing, has a line that is no entry, a line that ends in a
+#      carriage return or a heading that ends in white space; an INDEX
+#      without a newline at its end still gives every text;
 #      the repository's own linked-in-licences/ passes, and its headings
 #      name the version of the pg_query crate that Cargo.lock has.
 #
@@ -801,10 +805,11 @@ assert_equal "$(cat "$SANDBOX/extracted/THIRD-PARTY-LICENSES.txt")" "$CRATE_LICE
 Licences of the C code linked into the pg-migration-lint binary
 ===============================================================
 
-The binary also holds libpg_query, the C library in the pg_query crate, with
-the PostgreSQL sources and the other code that library brings along, and musl
-libc. Their licence texts and notices follow. Each is a copy of the file its
-source ships. The notices of the Rust standard library are not in this file.
+The binary also holds C code: libpg_query, the C library in the pg_query crate,
+with the PostgreSQL, upb, utf8_range and xxHash code in it, and musl libc. The
+licence files of libpg_query, PostgreSQL, upb, utf8_range and musl libc follow,
+each a copy of the file its source ships, and the notice at the top of xxHash's
+xxhash.h. The notices of the Rust standard library are not in this file.
 
 $rule
 $PARSER_HEADING
@@ -928,6 +933,28 @@ while IFS='|' read -r linked_in_fault expected_reason; do
     "has an index entry for the index")
       printf '%s  INDEX  %s\n' "$(printf 'x' | sha256sum | cut -d' ' -f1)" "The index" >> "$linked_in/INDEX"
       ;;
+    "has an index that is a symbolic link")
+      mv "$linked_in/INDEX" "$SANDBOX/INDEX"
+      ln -s "$SANDBOX/INDEX" "$linked_in/INDEX"
+      ;;
+    "has an index with DOS line endings") sed -i 's/$/\r/' "$linked_in/INDEX" ;;
+    "has an index whose last entry ends in a carriage return") sed -i '$s/$/\r/' "$linked_in/INDEX" ;;
+    "has an index entry whose heading ends in a space") sed -i '$s/$/ /' "$linked_in/INDEX" ;;
+    "has an index entry whose heading ends in a tab") sed -i '$s/$/\t/' "$linked_in/INDEX" ;;
+    "is a symbolic link")
+      mv "$linked_in" "$SANDBOX/the-texts"
+      ln -s "$SANDBOX/the-texts" "$linked_in"
+      ;;
+    "has a file named as two listed texts with a newline between them")
+      echo "another licence" > "$linked_in/parser-LICENSE"$'\n'"c-library-COPYRIGHT"
+      ;;
+    "has a text with a NUL byte")
+      printf 'the licence\0 of the parser\n' > "$linked_in/parser-LICENSE"
+      {
+        linked_in_index_entry "$SANDBOX" parser-LICENSE "$PARSER_HEADING"
+        linked_in_index_entry "$SANDBOX" c-library-COPYRIGHT "$C_LIBRARY_HEADING"
+      } > "$linked_in/INDEX"
+      ;;
   esac
   edited_hash="$(sha256_of_file "$linked_in/parser-LICENSE" 2>/dev/null || true)"
   expected_reason="${expected_reason//EDITED_HASH/$edited_hash}"
@@ -954,7 +981,29 @@ has an index that lists a text twice|linked-in-licences/INDEX lists parser-LICEN
 has an index entry without a heading|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
 has an index entry for a file outside it|line 5 of linked-in-licences/INDEX is not 'SHA-256  FILE  HEADING', with two spaces between the parts.
 has an index entry for the index|line 5 of linked-in-licences/INDEX lists the index itself.
+has an index that is a symbolic link|there is no linked-in-licences/INDEX, the list of the texts.
+has an index with DOS line endings|line 1 of linked-in-licences/INDEX ends in a carriage return. The index has Unix line endings.
+has an index whose last entry ends in a carriage return|line 4 of linked-in-licences/INDEX ends in a carriage return. The index has Unix line endings.
+has an index entry whose heading ends in a space|the heading in line 4 of linked-in-licences/INDEX ends in white space.
+has an index entry whose heading ends in a tab|the heading in line 4 of linked-in-licences/INDEX ends in white space.
+is a symbolic link|linked-in-licences is a symbolic link.
+has a file named as two listed texts with a newline between them|linked-in-licences holds a file named $'parser-LICENSE\nc-library-COPYRIGHT', which is no name linked-in-licences/INDEX can list.
+has a text with a NUL byte|the text linked-in-licences/parser-LICENSE (The parser 1.2 (BSD-3-Clause): LICENSE) holds a NUL byte.
 CASES
+
+echo
+echo "Scenario LM: pack-release-files.sh when the INDEX of linked-in-licences/ has no newline at its end"
+new_sandbox
+printf 'a built binary' > "$SANDBOX/built-binary"
+printf 'a built jar' > "$SANDBOX/built.jar"
+write_licences_for_packing
+index_without_final_newline="$(cat "$SANDBOX/linked-in-licences/INDEX")"
+printf '%s' "$index_without_final_newline" > "$SANDBOX/linked-in-licences/INDEX"
+run_release_script pack-release-files.sh "$SANDBOX/built-binary" "$SANDBOX/crate-licences.txt" "$SANDBOX/built.jar" 3.0.0 "$a_source_id" "$BUILD_RUN_ID" "$SANDBOX/release-files"
+assert_exit 0 "exits 0"
+tar -xzOf "$SANDBOX/release-files/$archive_of_3_0_0" THIRD-PARTY-LICENSES.txt > "$SANDBOX/packed-licences" || true
+assert_contains "$SANDBOX/packed-licences" "$PARSER_HEADING" "the archive has the text of the first entry"
+assert_contains "$SANDBOX/packed-licences" "$C_LIBRARY_HEADING" "and the text of the last entry, the line without a newline"
 
 echo
 echo "Scenario LL: pack-release-files.sh packs the texts of the repository's own linked-in-licences/"

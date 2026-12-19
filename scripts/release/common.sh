@@ -384,18 +384,24 @@ archive_holds_the_release_members() {
 # has one line for each text, `SHA-256  FILE  HEADING`, and lines that are
 # empty or start with `#`, which are skipped.
 #
-# Fails, with the reason in LINKED_IN_LICENCES_ERROR, when there is no
-# index, a line of it is not such an entry, it lists no text, one twice or
-# itself, a text is missing, empty, no regular file or does not have the
-# SHA-256 of its entry, or the directory holds a file the index does not
-# list. So a text that is dropped, cut short or edited fails the pack: a
-# release is never packed without the texts the index names. Prints nothing.
+# Fails, with the reason in LINKED_IN_LICENCES_ERROR, when LICENCES_DIR is a
+# symbolic link, there is no index, a line of it ends in a carriage return
+# or is not such an entry, a heading ends in white space, it lists no text,
+# one twice or itself, a text is missing, empty, no regular file, does not
+# have the SHA-256 of its entry or holds a NUL byte, or the directory holds
+# a file the index does not list. So a text that is dropped, cut short or
+# edited fails the pack: a release is never packed without the texts the
+# index names. Prints nothing.
 linked_in_licences_are_written() {
   local licences_dir="$1" out_file="$2" index entry line_number=0 recorded_hash file heading text actual_hash
-  local listed_files=() listed_file file_in_dir is_listed
+  local listed_files=() listed_file path_in_dir file_in_dir is_listed
   local LC_ALL=C
 
   LINKED_IN_LICENCES_ERROR=""
+  if [[ -L "$licences_dir" ]]; then
+    LINKED_IN_LICENCES_ERROR="${licences_dir} is a symbolic link"
+    return 1
+  fi
   index="$licences_dir/$LINKED_IN_LICENCES_INDEX"
   if [[ ! -f "$index" || -L "$index" ]]; then
     LINKED_IN_LICENCES_ERROR="there is no ${index}, the list of the texts"
@@ -406,10 +412,11 @@ linked_in_licences_are_written() {
 Licences of the C code linked into the pg-migration-lint binary
 ===============================================================
 
-The binary also holds libpg_query, the C library in the pg_query crate, with
-the PostgreSQL sources and the other code that library brings along, and musl
-libc. Their licence texts and notices follow. Each is a copy of the file its
-source ships. The notices of the Rust standard library are not in this file.
+The binary also holds C code: libpg_query, the C library in the pg_query crate,
+with the PostgreSQL, upb, utf8_range and xxHash code in it, and musl libc. The
+licence files of libpg_query, PostgreSQL, upb, utf8_range and musl libc follow,
+each a copy of the file its source ships, and the notice at the top of xxHash's
+xxhash.h. The notices of the Rust standard library are not in this file.
 HEADING
   then
     LINKED_IN_LICENCES_ERROR="${out_file} cannot be written"
@@ -417,6 +424,10 @@ HEADING
   fi
   while IFS= read -r entry || [[ -n "$entry" ]]; do
     line_number=$((line_number + 1))
+    if [[ "$entry" == *$'\r' ]]; then
+      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} ends in a carriage return. The index has Unix line endings"
+      return 1
+    fi
     if [[ -z "$entry" || "$entry" == '#'* ]]; then
       continue
     fi
@@ -427,6 +438,10 @@ HEADING
     recorded_hash="${BASH_REMATCH[1]}"
     file="${BASH_REMATCH[2]}"
     heading="${BASH_REMATCH[3]}"
+    if [[ "$heading" == *[[:space:]] ]]; then
+      LINKED_IN_LICENCES_ERROR="the heading in line ${line_number} of ${index} ends in white space"
+      return 1
+    fi
     for listed_file in "${listed_files[@]}"; do
       if [[ "$listed_file" == "$file" ]]; then
         LINKED_IN_LICENCES_ERROR="${index} lists ${file} twice (line ${line_number})"
@@ -451,6 +466,10 @@ HEADING
       LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) has the SHA-256 ${actual_hash}, but line ${line_number} of ${index} records ${recorded_hash}: the text is not the one that was copied from its source"
       return 1
     fi
+    if [[ "$(tr -d '\000' < "$text" | wc -c)" != "$(wc -c < "$text")" ]]; then
+      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) holds a NUL byte"
+      return 1
+    fi
     if ! {
       printf '\n%s\n%s\n%s\n\n' "$LICENCE_SECTION_RULE" "$heading" "$LICENCE_SECTION_RULE"
       cat -- "$text"
@@ -466,7 +485,17 @@ HEADING
     LINKED_IN_LICENCES_ERROR="${index} lists no text"
     return 1
   fi
-  while IFS= read -r file_in_dir; do
+  # A glob gives each name whole. A listing read line by line gives a name
+  # with a newline in it as two.
+  for path_in_dir in "$licences_dir"/* "$licences_dir"/.[!.]* "$licences_dir"/..?*; do
+    if [[ ! -e "$path_in_dir" && ! -L "$path_in_dir" ]]; then
+      continue
+    fi
+    file_in_dir="${path_in_dir#"$licences_dir"/}"
+    if [[ "$file_in_dir" == *[!A-Za-z0-9._-]* ]]; then
+      LINKED_IN_LICENCES_ERROR="${licences_dir} holds a file named ${file_in_dir@Q}, which is no name ${index} can list"
+      return 1
+    fi
     is_listed=false
     for listed_file in "$LINKED_IN_LICENCES_INDEX" "${listed_files[@]}"; do
       if [[ "$listed_file" == "$file_in_dir" ]]; then
@@ -477,5 +506,5 @@ HEADING
       LINKED_IN_LICENCES_ERROR="${licences_dir} holds ${file_in_dir}, which ${index} does not list"
       return 1
     fi
-  done < <(ls -A -- "$licences_dir")
+  done
 }

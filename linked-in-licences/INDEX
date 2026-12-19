@@ -13,10 +13,12 @@
 #
 #   SHA-256 of the file  file name  heading of its section in the archive
 #
-# Every file is a copy, byte for byte, of the file its source ships. Nobody
-# types or edits one. To replace a text, copy the new file over the old one
-# and put its SHA-256 here. RELEASING.md, "The licences in the archive",
-# says where each file comes from and when to fetch it again.
+# Every file but xxhash-notice is a copy, byte for byte, of a file its
+# source ships. xxhash-notice is the first 34 lines of xxhash.h, byte for
+# byte: xxHash has no licence file in libpg_query. Nobody types or edits
+# one. To replace a text, copy the new file over the old one, or cut the 34
+# lines again, and put its SHA-256 here. RELEASING.md, "The licences in the
+# archive", says where each file comes from and when to fetch it again.
 #
 # scripts/tests/test-release-scripts.sh fails when a heading of the pg_query
 # crate's code names another version of the crate than Cargo.lock has.
