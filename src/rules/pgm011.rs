@@ -1,8 +1,11 @@
 #![doc = include_str!("docs/pgm011.md")]
 
+use crate::catalog::Catalog;
+use crate::catalog::replay::for_each_with_state_before;
 use crate::catalog::types::ConstraintState;
 use crate::names::RelationName;
 use crate::parser::ir::{IrNode, Located};
+use crate::rules::lint_context::same_table_after;
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
 
 pub(super) const DESCRIPTION: &str = "DROP COLUMN silently removes primary key";
@@ -24,13 +27,14 @@ pub(super) fn check(
 
             for constraint in table.constraints_involving_column(name) {
                 if let ConstraintState::PrimaryKey { .. } = constraint {
-                    let outcome = if has_primary_key_after(statements, ctx, at.name.relation()) {
-                        "The table gets a new primary key later, so check that nothing needs \
+                    let outcome =
+                        if has_primary_key_after(statements, ctx, stmt, at.name.relation()) {
+                            "The table gets a new primary key later, so check that nothing needs \
                          the key in between."
-                    } else {
-                        "The table will have no row identity. Add a new primary key or \
+                        } else {
+                            "The table will have no row identity. Add a new primary key or \
                          reconsider the column drop."
-                    };
+                        };
                     findings.push(rule.make_finding(
                         format!(
                             "Dropping column '{col}' from table '{table}' \
@@ -52,27 +56,60 @@ pub(super) fn check(
 fn has_primary_key_after(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
+    column_drop: &Located<IrNode>,
     table: &RelationName,
 ) -> bool {
-    // The table of that name after the migration is another table when the migration
-    // drops or renames this one, wherever in the migration that is.
-    let dropped_or_renamed = statements.iter().any(|stmt| match &stmt.node {
-        IrNode::DropTable(drop_table) => drop_table.name.relation() == table,
-        IrNode::RenameTable { name, .. } => name.relation() == table,
-        IrNode::DropSchema(drop_schema) => drop_schema.schema_name == table.schema,
-        _ => false,
-    });
+    let Some(table) = name_after_migration(statements, ctx.catalog_before, column_drop, table)
+    else {
+        return false;
+    };
     let keyed_by_this_migration = ctx
         .catalog_after
-        .get_table(table)
+        .get_table(&table)
         .is_some_and(|after| after.has_primary_key);
-    !dropped_or_renamed && (keyed_by_this_migration || ctx.has_primary_key_at_end_of_file(table))
+    keyed_by_this_migration || ctx.has_primary_key_at_end_of_file(&table)
+}
+
+fn name_after_migration(
+    statements: &[Located<IrNode>],
+    catalog_before: &Catalog,
+    column_drop: &Located<IrNode>,
+    table: &RelationName,
+) -> Option<RelationName> {
+    let column_drop_index = statements
+        .iter()
+        .position(|stmt| std::ptr::eq(stmt, column_drop))?;
+    let mut table = Some(table.clone());
+    for_each_with_state_before(catalog_before, statements, |state_before, index, stmt| {
+        if index > column_drop_index {
+            table = table
+                .take()
+                .and_then(|table| same_table_after_replay_of(state_before, &stmt.node, table));
+        }
+    });
+    table
+}
+
+fn same_table_after_replay_of(
+    state_before: &Catalog,
+    statement: &IrNode,
+    table: RelationName,
+) -> Option<RelationName> {
+    match statement {
+        // PostgreSQL rejects a rename to a taken name, and replay changes nothing.
+        IrNode::RenameTable { name, new_name, .. }
+            if *name.relation() == table
+                && state_before.table_rename_clash(&table, new_name).is_some() =>
+        {
+            Some(table)
+        }
+        _ => same_table_after(statement, table),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Catalog;
     use crate::catalog::builder::CatalogBuilder;
     use crate::input::TransactionMode;
     use crate::parser::ir::*;
@@ -536,14 +573,100 @@ mod tests {
         );
     }
 
+    const ITEM_WITH_PK_AND_ITEM_NEW_WITH_PK: &str = "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE item_new (id int PRIMARY KEY);";
+
+    #[rstest]
+    #[case::renamed_and_then_keyed(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;"
+    )]
+    #[case::keyed_and_then_renamed(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id int; ALTER TABLE item ADD PRIMARY KEY (id); ALTER TABLE item RENAME TO product;"
+    )]
+    #[case::renamed_twice_in_a_row_and_then_keyed(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product RENAME TO article; ALTER TABLE article ADD COLUMN uid uuid PRIMARY KEY;"
+    )]
+    #[case::keyed_between_two_renames(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY; ALTER TABLE product RENAME TO article;"
+    )]
+    #[case::renamed_away_and_back_and_then_keyed(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product RENAME TO item; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;"
+    )]
+    #[case::keyed_under_its_own_name_after_a_rename_to_a_taken_name(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO item_new; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;"
+    )]
+    fn table_renamed_after_the_drop_and_keyed_under_its_last_name_gets_the_new_key_message(
+        #[case] change: &str,
+    ) {
+        let messages =
+            messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_ITEM_NEW_WITH_PK, change);
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[rstest]
+    #[case::no_key_is_added("ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product;")]
+    #[case::it_is_keyed_and_then_dropped_under_its_new_name(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY; DROP TABLE product;"
+    )]
+    #[case::a_new_table_with_a_key_is_created_under_its_old_name(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; CREATE TABLE item (uid uuid PRIMARY KEY);"
+    )]
+    #[case::a_new_table_with_a_key_is_created_under_a_name_it_had_in_between(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product RENAME TO article; CREATE TABLE product (uid uuid PRIMARY KEY);"
+    )]
+    #[case::the_new_name_is_taken_by_a_table_with_a_key(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO item_new;"
+    )]
+    #[case::the_key_it_got_under_its_new_name_is_dropped_again(
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid NOT NULL; ALTER TABLE product ADD CONSTRAINT pk_product PRIMARY KEY (uid); ALTER TABLE product DROP CONSTRAINT pk_product;"
+    )]
+    fn table_renamed_after_the_drop_keeps_the_no_row_identity_message_when(#[case] change: &str) {
+        let messages =
+            messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_ITEM_NEW_WITH_PK, change);
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
     #[test]
-    fn table_renamed_after_the_new_primary_key_keeps_the_no_row_identity_message() {
+    fn table_renamed_before_the_drop_and_back_after_it_and_then_keyed_gets_the_new_key_message() {
         let messages = messages_for_change(
             RuleId::Pgm011,
             ITEM_WITH_PK,
-            "ALTER TABLE item DROP COLUMN id; ALTER TABLE item ADD COLUMN id int; ALTER TABLE item ADD PRIMARY KEY (id); ALTER TABLE item RENAME TO product;",
+            "ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product RENAME TO item; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
         );
-        assert_eq!(messages, [no_row_identity("id", "item")]);
+        assert_eq!(messages, [new_key_later("id", "product")]);
+    }
+
+    const SHOP_ITEM_WITH_PK: &str =
+        "CREATE SCHEMA shop; CREATE TABLE shop.item (id int PRIMARY KEY, name text);";
+
+    #[test]
+    fn table_in_another_schema_renamed_after_the_drop_and_then_keyed_gets_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            SHOP_ITEM_WITH_PK,
+            "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item RENAME TO product; ALTER TABLE shop.product ADD COLUMN uid uuid PRIMARY KEY;",
+        );
+        assert_eq!(messages, [new_key_later("id", "shop.item")]);
+    }
+
+    #[test]
+    fn table_renamed_and_keyed_after_the_drop_keeps_the_no_row_identity_message_when_its_schema_is_dropped()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            SHOP_ITEM_WITH_PK,
+            "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item RENAME TO product; ALTER TABLE shop.product ADD COLUMN uid uuid PRIMARY KEY; DROP SCHEMA shop CASCADE;",
+        );
+        assert_eq!(messages, [no_row_identity("id", "shop.item")]);
+    }
+
+    #[test]
+    fn drop_schema_without_cascade_after_the_new_primary_key_keeps_the_new_key_message() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            SHOP_ITEM_WITH_PK,
+            "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item ADD COLUMN uid uuid PRIMARY KEY; DROP SCHEMA shop;",
+        );
+        assert_eq!(messages, [new_key_later("id", "shop.item")]);
     }
 
     #[test]
@@ -792,15 +915,99 @@ mod tests {
         assert_eq!(message, [new_key_later("id", "item")]);
     }
 
+    const DROP_ITEM_ID_AND_RENAME_TO_PRODUCT: &str =
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product;";
+    const ADD_A_KEY_TO_PRODUCT: &str = "ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;";
+
     #[rstest]
     #[case::the_next_changeset_keys_the_new_name(&[
-        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product;",
-        "ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;",
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
     ])]
     #[case::the_changeset_itself_keys_the_new_name(&[
         "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;",
     ])]
-    fn table_renamed_by_the_changeset_that_drops_the_column_keeps_the_no_row_identity_message(
+    #[case::the_changeset_itself_keys_the_new_name_and_a_later_one_drops_the_table(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY;",
+        "DROP TABLE product;",
+    ])]
+    #[case::the_changeset_renames_it_twice_and_the_next_keys_the_last_name(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO product; ALTER TABLE product RENAME TO article;",
+        "ALTER TABLE article ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::a_later_changeset_renames_it_again_and_another_keys_the_last_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "ALTER TABLE product RENAME TO article;",
+        "ALTER TABLE article ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::a_later_changeset_renames_it_back_and_keys_it(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "ALTER TABLE product RENAME TO item; ALTER TABLE item ADD COLUMN uid uuid PRIMARY KEY;",
+    ])]
+    #[case::a_later_statement_that_fails_to_parse_names_only_its_old_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "ALTER TABLE item ADD COLUMN ${column_name} text;",
+    ])]
+    #[case::a_later_do_block_names_only_its_old_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "DO $$ BEGIN UPDATE item SET name = upper(name); END $$;",
+    ])]
+    #[case::a_later_statement_that_fails_to_parse_names_only_a_name_it_no_longer_has_by_then(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "ALTER TABLE product RENAME TO article;",
+        "ALTER TABLE article ADD COLUMN uid uuid PRIMARY KEY;",
+        "ALTER TABLE product ADD COLUMN ${column_name} text;",
+    ])]
+    fn table_renamed_by_the_changeset_that_drops_the_column_and_keyed_under_its_last_name_gets_the_new_key_message(
+        #[case] changesets: &[&str],
+    ) {
+        let message = message_of_the_first_changeset(ITEM_WITH_PK, changesets);
+
+        assert_eq!(message, [new_key_later("id", "item")]);
+    }
+
+    #[rstest]
+    #[case::no_later_changeset_adds_a_key(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "ALTER TABLE product ADD COLUMN uid uuid NOT NULL;",
+    ])]
+    #[case::a_later_changeset_creates_a_table_with_a_key_under_its_old_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "CREATE TABLE item (uid uuid PRIMARY KEY);",
+    ])]
+    #[case::a_later_changeset_keys_it_and_another_drops_it_under_its_new_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "DROP TABLE product;",
+    ])]
+    #[case::a_later_changeset_drops_it_and_creates_a_table_with_a_key_under_its_new_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "DROP TABLE product;",
+        "CREATE TABLE product (uid uuid PRIMARY KEY);",
+    ])]
+    #[case::a_later_changeset_keys_it_and_a_statement_that_fails_to_parse_names_its_new_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "ALTER TABLE product DROP CONSTRAINT ${key_name};",
+    ])]
+    #[case::a_later_changeset_keys_it_and_a_do_block_names_its_new_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE product DROP CONSTRAINT product_pkey'; END $$;",
+    ])]
+    #[case::a_later_changeset_renames_and_keys_it_and_a_statement_that_fails_to_parse_names_its_last_name(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        "ALTER TABLE product RENAME TO article; ALTER TABLE article ADD COLUMN uid uuid PRIMARY KEY;",
+        "ALTER TABLE article DROP CONSTRAINT ${key_name};",
+    ])]
+    #[case::a_later_changeset_keys_it_and_another_rolls_something_back(&[
+        DROP_ITEM_ID_AND_RENAME_TO_PRODUCT,
+        ADD_A_KEY_TO_PRODUCT,
+        "BEGIN; ALTER TABLE product ADD COLUMN note text; ROLLBACK;",
+    ])]
+    fn table_renamed_by_the_changeset_that_drops_the_column_keeps_the_no_row_identity_message_when(
         #[case] changesets: &[&str],
     ) {
         let message = message_of_the_first_changeset(ITEM_WITH_PK, changesets);
