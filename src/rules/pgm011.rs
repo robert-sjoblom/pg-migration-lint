@@ -1,9 +1,12 @@
 #![doc = include_str!("docs/pgm011.md")]
 
+use std::cell::OnceCell;
+use std::collections::HashSet;
+
 use crate::catalog::Catalog;
 use crate::catalog::replay::for_each_with_state_before;
 use crate::catalog::types::ConstraintState;
-use crate::names::RelationName;
+use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::lint_context::same_table_after;
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
@@ -19,6 +22,7 @@ pub(super) fn check(
     statements: &[Located<IrNode>],
     ctx: &LintContext<'_>,
 ) -> Vec<Finding> {
+    let rejected_table_renames = OnceCell::new();
     drop_column_check::check_drop_column_constraints(
         statements,
         ctx,
@@ -27,14 +31,20 @@ pub(super) fn check(
 
             for constraint in table.constraints_involving_column(name) {
                 if let ConstraintState::PrimaryKey { .. } = constraint {
-                    let outcome =
-                        if has_primary_key_after(statements, ctx, stmt, at.name.relation()) {
-                            "The table gets a new primary key later, so check that nothing needs \
+                    let rejected_table_renames = rejected_table_renames.get_or_init(|| {
+                        indices_of_rejected_table_renames(ctx.catalog_before, statements)
+                    });
+                    let table_after_migration =
+                        name_after_migration(statements, rejected_table_renames, stmt, &at.name);
+                    let outcome = if table_after_migration
+                        .is_some_and(|table| has_primary_key_after(ctx, &table))
+                    {
+                        "The table gets a new primary key later, so check that nothing needs \
                          the key in between."
-                        } else {
-                            "The table will have no row identity. Add a new primary key or \
+                    } else {
+                        "The table will have no row identity. Add a new primary key or \
                          reconsider the column drop."
-                        };
+                    };
                     findings.push(rule.make_finding(
                         format!(
                             "Dropping column '{col}' from table '{table}' \
@@ -53,58 +63,65 @@ pub(super) fn check(
     )
 }
 
-fn has_primary_key_after(
-    statements: &[Located<IrNode>],
-    ctx: &LintContext<'_>,
-    column_drop: &Located<IrNode>,
-    table: &RelationName,
-) -> bool {
-    let Some(table) = name_after_migration(statements, ctx.catalog_before, column_drop, table)
-    else {
-        return false;
-    };
+fn has_primary_key_after(ctx: &LintContext<'_>, table_after_migration: &RelationName) -> bool {
     let keyed_by_this_migration = ctx
         .catalog_after
-        .get_table(&table)
+        .get_table(table_after_migration)
         .is_some_and(|after| after.has_primary_key);
-    keyed_by_this_migration || ctx.has_primary_key_at_end_of_file(&table)
+    keyed_by_this_migration || ctx.has_primary_key_at_end_of_file(table_after_migration)
+}
+
+// PostgreSQL rejects a rename to a name that is taken when the rename runs, and
+// replay changes nothing. Only that needs the schema at each statement, so a
+// migration that renames no table is not replayed, and one that does is
+// replayed once for all its column drops, up to its last rename.
+fn indices_of_rejected_table_renames(
+    catalog_before: &Catalog,
+    statements: &[Located<IrNode>],
+) -> HashSet<usize> {
+    let mut rejected = HashSet::new();
+    let last_table_rename = statements
+        .iter()
+        .rposition(|stmt| matches!(stmt.node, IrNode::RenameTable { .. }));
+    let up_to_last_table_rename = last_table_rename
+        .and_then(|last| statements.get(..=last))
+        .unwrap_or_default();
+    for_each_with_state_before(
+        catalog_before,
+        up_to_last_table_rename,
+        |state_before, index, stmt| {
+            if let IrNode::RenameTable { name, new_name, .. } = &stmt.node
+                && state_before
+                    .table_rename_clash(name.relation(), new_name)
+                    .is_some()
+            {
+                rejected.insert(index);
+            }
+        },
+    );
+    rejected
 }
 
 fn name_after_migration(
     statements: &[Located<IrNode>],
-    catalog_before: &Catalog,
+    rejected_table_renames: &HashSet<usize>,
     column_drop: &Located<IrNode>,
-    table: &RelationName,
+    table: &ResolvedName,
 ) -> Option<RelationName> {
     let column_drop_index = statements
         .iter()
         .position(|stmt| std::ptr::eq(stmt, column_drop))?;
-    let mut table = Some(table.clone());
-    for_each_with_state_before(catalog_before, statements, |state_before, index, stmt| {
-        if index > column_drop_index {
-            table = table
-                .take()
-                .and_then(|table| same_table_after_replay_of(state_before, &stmt.node, table));
-        }
-    });
-    table
-}
-
-fn same_table_after_replay_of(
-    state_before: &Catalog,
-    statement: &IrNode,
-    table: RelationName,
-) -> Option<RelationName> {
-    match statement {
-        // PostgreSQL rejects a rename to a taken name, and replay changes nothing.
-        IrNode::RenameTable { name, new_name, .. }
-            if *name.relation() == table
-                && state_before.table_rename_clash(&table, new_name).is_some() =>
-        {
-            Some(table)
-        }
-        _ => same_table_after(statement, table),
-    }
+    statements
+        .iter()
+        .enumerate()
+        .skip(column_drop_index + 1)
+        .try_fold(table.relation().clone(), |table, (index, stmt)| {
+            if rejected_table_renames.contains(&index) {
+                Some(table)
+            } else {
+                same_table_after(&stmt.node, table)
+            }
+        })
 }
 
 #[cfg(test)]
@@ -623,6 +640,107 @@ mod tests {
         let messages =
             messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_ITEM_NEW_WITH_PK, change);
         assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    const ITEM_WITH_PK_AND_UID: &str = "CREATE TABLE item (id int PRIMARY KEY, uid uuid NOT NULL);";
+
+    #[rstest]
+    #[case::the_first_statement_drops_a_table_of_the_name_it_is_renamed_to(
+        "DROP TABLE IF EXISTS product; ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product ADD PRIMARY KEY (uid);"
+    )]
+    #[case::the_second_statement_drops_a_table_of_the_name_it_is_renamed_to(
+        "CREATE TABLE note (body text); DROP TABLE IF EXISTS product; ALTER TABLE item RENAME TO product; ALTER TABLE product DROP COLUMN id; ALTER TABLE product ADD PRIMARY KEY (uid);"
+    )]
+    fn table_keyed_after_the_drop_gets_the_new_key_message_when_before_the_drop(
+        #[case] change: &str,
+    ) {
+        let messages = messages_for_change(RuleId::Pgm011, ITEM_WITH_PK_AND_UID, change);
+        assert_eq!(messages, [new_key_later("id", "product")]);
+    }
+
+    #[test]
+    fn table_renamed_after_the_drop_to_a_name_freed_earlier_in_the_migration_and_keyed_there_gets_the_new_key_message()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, uid uuid NOT NULL); CREATE TABLE item_new (id int PRIMARY KEY);",
+            "ALTER TABLE item DROP COLUMN id; DROP TABLE item_new; ALTER TABLE item RENAME TO item_new; ALTER TABLE item_new ADD PRIMARY KEY (uid);",
+        );
+        assert_eq!(messages, [new_key_later("id", "item")]);
+    }
+
+    #[test]
+    fn table_renamed_after_the_drop_to_a_name_taken_earlier_in_the_migration_keeps_the_no_row_identity_message()
+     {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            ITEM_WITH_PK,
+            "ALTER TABLE item DROP COLUMN id; CREATE TABLE product (uid uuid PRIMARY KEY); ALTER TABLE item RENAME TO product;",
+        );
+        assert_eq!(messages, [no_row_identity("id", "item")]);
+    }
+
+    #[test]
+    fn each_of_two_tables_is_followed_through_its_own_rename_when_the_rename_of_one_is_rejected() {
+        let messages = messages_for_change(
+            RuleId::Pgm011,
+            "CREATE TABLE item (id int PRIMARY KEY, name text); CREATE TABLE tag (id int PRIMARY KEY, name text); CREATE TABLE label (id int PRIMARY KEY);",
+            "ALTER TABLE item DROP COLUMN id; ALTER TABLE tag DROP COLUMN id; ALTER TABLE tag RENAME TO label; ALTER TABLE item RENAME TO product; ALTER TABLE product ADD COLUMN uid uuid PRIMARY KEY; ALTER TABLE tag ADD COLUMN uid uuid PRIMARY KEY;",
+        );
+        assert_eq!(
+            messages,
+            [new_key_later("id", "item"), new_key_later("id", "tag")]
+        );
+    }
+
+    const SHOP_ITEM_AND_ITEM_NEW_WITH_PK: &str = "CREATE SCHEMA shop; CREATE TABLE shop.item (id int PRIMARY KEY, name text); CREATE TABLE shop.item_new (id int PRIMARY KEY);";
+
+    #[rstest]
+    #[case::it_is_dropped_and_create_table_if_not_exists_makes_a_new_one_with_a_key(
+        "ALTER TABLE shop.item DROP COLUMN id; DROP TABLE shop.item; CREATE TABLE IF NOT EXISTS shop.item (uid uuid PRIMARY KEY);"
+    )]
+    #[case::it_is_dropped_and_a_table_with_a_key_is_renamed_to_its_name(
+        "ALTER TABLE shop.item DROP COLUMN id; DROP TABLE shop.item; ALTER TABLE shop.item_new RENAME TO item;"
+    )]
+    #[case::it_is_dropped_under_its_new_name_and_create_table_if_not_exists_makes_a_new_one_with_a_key(
+        "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item RENAME TO product; DROP TABLE shop.product; CREATE TABLE IF NOT EXISTS shop.product (uid uuid PRIMARY KEY);"
+    )]
+    #[case::its_schema_is_dropped_and_create_table_if_not_exists_makes_a_new_one_with_a_key(
+        "ALTER TABLE shop.item DROP COLUMN id; DROP SCHEMA shop CASCADE; CREATE SCHEMA shop; CREATE TABLE IF NOT EXISTS shop.item (uid uuid PRIMARY KEY);"
+    )]
+    #[case::its_schema_is_dropped_after_its_rename_and_create_table_if_not_exists_makes_a_new_one_with_a_key(
+        "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item RENAME TO product; DROP SCHEMA shop CASCADE; CREATE SCHEMA shop; CREATE TABLE IF NOT EXISTS shop.product (uid uuid PRIMARY KEY);"
+    )]
+    fn table_replaced_after_the_drop_by_another_with_a_key_keeps_the_no_row_identity_message_when(
+        #[case] change: &str,
+    ) {
+        let messages = messages_for_change(RuleId::Pgm011, SHOP_ITEM_AND_ITEM_NEW_WITH_PK, change);
+        assert_eq!(messages, [no_row_identity("id", "shop.item")]);
+    }
+
+    #[rstest]
+    #[case::the_table_is_moved_to_another_schema_and_keyed_there(
+        "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item SET SCHEMA public; ALTER TABLE public.item ADD COLUMN uid uuid PRIMARY KEY;",
+        no_row_identity("id", "shop.item")
+    )]
+    #[case::the_new_key_is_rolled_back(
+        "ALTER TABLE shop.item DROP COLUMN id; BEGIN; ALTER TABLE shop.item ADD COLUMN uid uuid PRIMARY KEY; ROLLBACK;",
+        new_key_later("id", "shop.item")
+    )]
+    #[case::the_new_key_is_rolled_back_to_a_savepoint(
+        "BEGIN; ALTER TABLE shop.item DROP COLUMN id; SAVEPOINT before_key; ALTER TABLE shop.item ADD COLUMN uid uuid PRIMARY KEY; ROLLBACK TO before_key; COMMIT;",
+        new_key_later("id", "shop.item")
+    )]
+    #[case::a_do_block_drops_the_new_key(
+        "ALTER TABLE shop.item DROP COLUMN id; ALTER TABLE shop.item ADD COLUMN uid uuid PRIMARY KEY; DO $$ BEGIN EXECUTE 'ALTER TABLE shop.item DROP CONSTRAINT item_pkey'; END $$;",
+        new_key_later("id", "shop.item")
+    )]
+    fn known_limit_of_following_the_table_in_one_migration(
+        #[case] change: &str,
+        #[case] message: String,
+    ) {
+        let messages = messages_for_change(RuleId::Pgm011, SHOP_ITEM_AND_ITEM_NEW_WITH_PK, change);
+        assert_eq!(messages, [message]);
     }
 
     #[test]
