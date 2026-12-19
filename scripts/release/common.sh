@@ -36,6 +36,13 @@ readonly BINARY_NAME='pg-migration-lint'
 # install by hand does too, so the binary stays a top-level member.
 readonly PROJECT_LICENCE_FILES=('LICENSE-APACHE' 'LICENSE-MIT')
 readonly CRATE_LICENCES_NAME='THIRD-PARTY-LICENSES.txt'
+# The directory of the repository with the licence texts of the C code that
+# is linked into the binary, and the file in it that lists them.
+# pack-release-files.sh appends the texts to the CRATE_LICENCES_NAME member.
+readonly LINKED_IN_LICENCES_DIR='linked-in-licences'
+readonly LINKED_IN_LICENCES_INDEX='INDEX'
+readonly LINKED_IN_LICENCES_ENTRY_REGEX='^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)  ([^[:space:]].*)$'
+readonly LICENCE_SECTION_RULE='--------------------------------------------------------------------------------'
 readonly ARCHIVE_MEMBERS=("$BINARY_NAME" "${PROJECT_LICENCE_FILES[@]}" "$CRATE_LICENCES_NAME")
 readonly BINARY_MEMBER_MODE='-rwxr-xr-x'
 readonly TEXT_MEMBER_MODE='-rw-r--r--'
@@ -369,4 +376,106 @@ archive_holds_the_release_members() {
       return 1
     fi
   done
+}
+
+# Writes to OUT_FILE, which it replaces, the licence texts of the C code
+# that is linked into the binary: every text the index of LICENCES_DIR
+# lists, in that order, each under the heading the index gives it. The index
+# has one line for each text, `SHA-256  FILE  HEADING`, and lines that are
+# empty or start with `#`, which are skipped.
+#
+# Fails, with the reason in LINKED_IN_LICENCES_ERROR, when there is no
+# index, a line of it is not such an entry, it lists no text, one twice or
+# itself, a text is missing, empty, no regular file or does not have the
+# SHA-256 of its entry, or the directory holds a file the index does not
+# list. So a text that is dropped, cut short or edited fails the pack: a
+# release is never packed without the texts the index names. Prints nothing.
+linked_in_licences_are_written() {
+  local licences_dir="$1" out_file="$2" index entry line_number=0 recorded_hash file heading text actual_hash
+  local listed_files=() listed_file file_in_dir is_listed
+  local LC_ALL=C
+
+  LINKED_IN_LICENCES_ERROR=""
+  index="$licences_dir/$LINKED_IN_LICENCES_INDEX"
+  if [[ ! -f "$index" || -L "$index" ]]; then
+    LINKED_IN_LICENCES_ERROR="there is no ${index}, the list of the texts"
+    return 1
+  fi
+  if ! cat > "$out_file" <<'HEADING'
+
+Licences of the C code linked into the pg-migration-lint binary
+===============================================================
+
+The binary also holds libpg_query, the C library in the pg_query crate, with
+the PostgreSQL sources and the other code that library brings along, and musl
+libc. Their licence texts and notices follow. Each is a copy of the file its
+source ships. The notices of the Rust standard library are not in this file.
+HEADING
+  then
+    LINKED_IN_LICENCES_ERROR="${out_file} cannot be written"
+    return 1
+  fi
+  while IFS= read -r entry || [[ -n "$entry" ]]; do
+    line_number=$((line_number + 1))
+    if [[ -z "$entry" || "$entry" == '#'* ]]; then
+      continue
+    fi
+    if [[ ! "$entry" =~ $LINKED_IN_LICENCES_ENTRY_REGEX ]]; then
+      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} is not 'SHA-256  FILE  HEADING', with two spaces between the parts"
+      return 1
+    fi
+    recorded_hash="${BASH_REMATCH[1]}"
+    file="${BASH_REMATCH[2]}"
+    heading="${BASH_REMATCH[3]}"
+    for listed_file in "${listed_files[@]}"; do
+      if [[ "$listed_file" == "$file" ]]; then
+        LINKED_IN_LICENCES_ERROR="${index} lists ${file} twice (line ${line_number})"
+        return 1
+      fi
+    done
+    if [[ "$file" == "$LINKED_IN_LICENCES_INDEX" ]]; then
+      LINKED_IN_LICENCES_ERROR="line ${line_number} of ${index} lists the index itself"
+      return 1
+    fi
+    listed_files+=("$file")
+    text="$licences_dir/$file"
+    if [[ ! -f "$text" || -L "$text" || ! -s "$text" ]]; then
+      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) is missing, empty or not a regular file"
+      return 1
+    fi
+    if ! actual_hash="$(sha256_of_file "$text")"; then
+      LINKED_IN_LICENCES_ERROR="the SHA-256 of the text ${text} cannot be computed"
+      return 1
+    fi
+    if [[ "$actual_hash" != "$recorded_hash" ]]; then
+      LINKED_IN_LICENCES_ERROR="the text ${text} (${heading}) has the SHA-256 ${actual_hash}, but line ${line_number} of ${index} records ${recorded_hash}: the text is not the one that was copied from its source"
+      return 1
+    fi
+    if ! {
+      printf '\n%s\n%s\n%s\n\n' "$LICENCE_SECTION_RULE" "$heading" "$LICENCE_SECTION_RULE"
+      cat -- "$text"
+      if [[ -n "$(tail -c 1 -- "$text")" ]]; then
+        printf '\n'
+      fi
+    } >> "$out_file"; then
+      LINKED_IN_LICENCES_ERROR="the text ${text} cannot be written to ${out_file}"
+      return 1
+    fi
+  done < "$index"
+  if [[ "${#listed_files[@]}" -eq 0 ]]; then
+    LINKED_IN_LICENCES_ERROR="${index} lists no text"
+    return 1
+  fi
+  while IFS= read -r file_in_dir; do
+    is_listed=false
+    for listed_file in "$LINKED_IN_LICENCES_INDEX" "${listed_files[@]}"; do
+      if [[ "$listed_file" == "$file_in_dir" ]]; then
+        is_listed=true
+      fi
+    done
+    if [[ "$is_listed" == false ]]; then
+      LINKED_IN_LICENCES_ERROR="${licences_dir} holds ${file_in_dir}, which ${index} does not list"
+      return 1
+    fi
+  done < <(ls -A -- "$licences_dir")
 }

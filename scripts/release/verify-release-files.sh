@@ -12,8 +12,9 @@
 #
 # It then checks that the archive holds what a release publishes
 # (archive_holds_the_release_members): the binary, the project's two licence
-# files, each byte for byte the file of the tagged commit, and the licences
-# of the crates in the binary.
+# files, each byte for byte the file of the tagged commit, and
+# THIRD-PARTY-LICENSES.txt, the licences of the crates in the binary and of
+# the C code that is linked into it.
 #
 # Fails, and the workflow then publishes nothing and leaves the major version
 # tag where it is, when a file is missing or does not have the committed

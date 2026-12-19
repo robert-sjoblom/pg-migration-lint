@@ -6,14 +6,18 @@
 # crates in it (write-crate-licences.sh) and a built bridge JAR. Run in a
 # checkout of the commit the release is prepared at: the project's own
 # licence files are the LICENSE-APACHE and LICENSE-MIT of the current
-# directory. OUT_DIR, which must not exist or be empty, then holds exactly:
+# directory, and the licence texts of the C code that is linked into the
+# binary (libpg_query with the PostgreSQL sources in it, musl libc) are the
+# ones its linked-in-licences/INDEX lists. OUT_DIR, which must not exist or
+# be empty, then holds exactly:
 #
 #   pg-migration-lint-VERSION-x86_64-unknown-linux-musl.tar.gz
 #                          the archive, under the name
 #                          archive_asset_of_version gives for VERSION. Its
 #                          members, all at the top level: the binary as
 #                          pg-migration-lint, the two licence files, and
-#                          CRATE_LICENCES as THIRD-PARTY-LICENSES.txt
+#                          THIRD-PARTY-LICENSES.txt, which is CRATE_LICENCES
+#                          followed by the texts of linked-in-licences/
 #   liquibase-bridge.jar   the JAR, unchanged
 #   release-checksums.txt  VERSION, SOURCE_ID, RUN_ID (the workflow run this
 #                          is a step of, which keeps OUT_DIR as an artifact)
@@ -27,6 +31,9 @@
 # packed again. The archive is still packed so that the same members give the
 # same bytes (one time, owner and order for every member, no time in the gzip
 # header), so that a build of the same sources can be compared with it.
+#
+# Fails, and packs nothing, when a text of linked-in-licences/ is missing,
+# empty or not the one its INDEX records (linked_in_licences_are_written).
 #
 # Fails, before release-checksums.txt is written, unless the packed archive
 # holds exactly those members (archive_holds_the_release_members).
@@ -58,6 +65,9 @@ for licence in "${PROJECT_LICENCE_FILES[@]}"; do
   [[ -f "$licence" && ! -L "$licence" && -s "$licence" ]] \
     || fail "There is no ${licence} in ${PWD}, or it is not a regular file with something in it. Run pack-release-files.sh in a checkout of the repository."
 done
+linked_in_licences="$(mktemp)"
+linked_in_licences_are_written "$LINKED_IN_LICENCES_DIR" "$linked_in_licences" \
+  || fail "The licence texts of the C code that is linked into the binary are not all in ${PWD}/${LINKED_IN_LICENCES_DIR}: ${LINKED_IN_LICENCES_ERROR}. Nothing was packed. See 'The licences in the archive' in RELEASING.md."
 mkdir -p "$out_dir"
 [[ -z "$(ls -A "$out_dir")" ]] || fail "${out_dir} is not empty."
 archive_asset="$(archive_asset_of_version "$version")" \
@@ -66,7 +76,7 @@ archive_asset="$(archive_asset_of_version "$version")" \
 staging_dir="$(mktemp -d)"
 cp "$binary" "$staging_dir/$BINARY_NAME"
 chmod 755 "$staging_dir/$BINARY_NAME"
-cp "$crate_licences" "$staging_dir/$CRATE_LICENCES_NAME"
+cat "$crate_licences" "$linked_in_licences" > "$staging_dir/$CRATE_LICENCES_NAME"
 cp "${PROJECT_LICENCE_FILES[@]}" "$staging_dir/"
 (cd "$staging_dir" && chmod 644 "$CRATE_LICENCES_NAME" "${PROJECT_LICENCE_FILES[@]}")
 tar --format=ustar --mtime="$MEMBER_TIME" --owner=0 --group=0 --numeric-owner \

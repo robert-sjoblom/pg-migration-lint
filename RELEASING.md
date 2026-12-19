@@ -377,27 +377,27 @@ The archive carries the licence texts that have to go along with the binary.
 | Member | What it is |
 |---|---|
 | `LICENSE-APACHE`, `LICENSE-MIT` | The project's own licence files, byte for byte the ones in the repository. |
-| `THIRD-PARTY-LICENSES.txt` | The licence text of every Rust crate compiled into the binary, and under each text the crates it covers. |
+| `THIRD-PARTY-LICENSES.txt` | The licence text of every Rust crate compiled into the binary, and under each text the crates it covers. After the crates, the licence texts of the C code linked in: libpg_query with the PG code in it, and musl libc. |
 
-Nobody writes `THIRD-PARTY-LICENSES.txt` by hand. The `build` job of
-"Prepare release" runs cargo-about on the tree it built the binary from, so
-the file lists the crates of that `Cargo.lock`. `about.toml` says which
-crates count: the ones the release target `x86_64-unknown-linux-musl` needs
-with the default features, without build scripts, their dependencies and
-test dependencies. `about.hbs` is the template. To see the file, run
+Nobody writes `THIRD-PARTY-LICENSES.txt` by hand. It has two parts. The
+`build` job of "Prepare release" writes the first: it runs cargo-about on
+the tree it built the binary from, so that part lists the crates of that
+`Cargo.lock`. `pack-release-files.sh` appends the second from
+`linked-in-licences/`; see
+[What is linked in besides the crates](#what-is-linked-in-besides-the-crates).
+
+For the first part, `about.toml` says which crates count: the ones the
+release target `x86_64-unknown-linux-musl` needs with the default features,
+without build scripts, their dependencies and test dependencies. `about.hbs`
+is the template. To see that part, run
 `scripts/release/write-crate-licences.sh` with a cargo-about 0.9.3 in the
 repository root.
 
-It covers the crates in `Cargo.lock` and nothing else. The C code that the
-`pg_query` crate brings along (libpg_query, with parts of PostgreSQL), the
-Rust standard library and musl libc are in the binary too and aren't in the
-file.
-
-Two crates ship no licence file, `pg_query` and `http-serde`. They get a
-generic MIT text with `<year> <copyright holders>` where the copyright line
-would be. `ryu` and `sync_wrapper` ship an Apache-2.0 file, but cargo-about
-doesn't use it and prints its own Apache-2.0 text for them. Their files name
-no copyright holder either.
+`http-serde` ships no licence file. It gets a generic MIT text with
+`<year> <copyright holders>` where the copyright line would be. `ryu` and
+`sync_wrapper` ship an Apache-2.0 file, but cargo-about doesn't use it and
+prints its own Apache-2.0 text for them. Their files name no copyright
+holder either.
 
 `aws-lc-sys` and `aws-lc-rs` each keep all their licence texts in one
 `LICENSE` file. `about.toml` points cargo-about at that file and holds its
@@ -408,6 +408,18 @@ bump of either crate changes its `LICENSE`, cargo-about warns and still exits
 `Crate licences (release archive)` job fails until you've read the new text
 and updated the checksum in `about.toml`.
 
+`pg_query` ships no licence file either. Its `LICENSE` is in its repository,
+and `about.toml` has a `git` clarification for it: cargo-about downloads the
+file from GitHub, from the commit the crate was published from, and uses it
+when it has the SHA-256 in `about.toml`. When the download fails,
+cargo-about warns and exits 0, `write-crate-licences.sh` fails without
+writing a file, and the job fails. In CI, run the job again. In "Prepare
+release", start a new run. cargo-about 0.9.3 can take a clarification's
+text only from the crate or from its repository, so the download can't be
+replaced by a file in this repository. When a new `pg_query` version has
+another `LICENSE`, the job fails until you've read it and updated the
+checksum.
+
 Any other message from cargo-about fails the job too. A run that's right
 prints nothing. If it says a crate has no licence field, add a `clarify`
 section for that crate to `about.toml`, the way `aws-lc-sys` has one.
@@ -415,6 +427,72 @@ section for that crate to `about.toml`, the way `aws-lc-sys` has one.
 `pack-release-files.sh` refuses to write checksums for an archive that
 doesn't hold exactly the four members, and the publish job checks the
 members again and compares the two licence files with the tagged commit's.
+
+### What is linked in besides the crates
+
+The binary is linked statically. Besides the crates it holds C code from the
+`pg_query` crate, musl libc and the Rust standard library. The licence texts
+of the C code and of musl are files in `linked-in-licences/`. `INDEX` in
+that directory lists them, each with its SHA-256 and the heading it gets in
+the archive. `pack-release-files.sh` appends them to
+`THIRD-PARTY-LICENSES.txt` in that order.
+
+The notices of the Rust standard library are not in the archive. That's
+follow-up work: #977.
+
+Every file is a byte for byte copy of what its source ships. Don't type or
+edit one.
+
+| File | What it is | Version | Where it comes from |
+|---|---|---|---|
+| `libpg_query-LICENSE` | libpg_query, the C library in the `pg_query` crate | the one in `pg_query` 18.1.0 | `LICENSE` of `pganalyze/libpg_query` on GitHub, at the commit the `libpg_query` submodule of `pganalyze/pg_query.rs` points to |
+| `postgresql-COPYRIGHT` | The PG sources in libpg_query | PG 18.6 | `COPYRIGHT` of `postgres/postgres` on GitHub, at the tag of the PG version libpg_query has (`PG_VERSION` in `libpg_query/pg_query.h` of the crate; `REL_18_6` for 18.6) |
+| `upb-LICENSE` | upb, the Protobuf runtime in libpg_query | the one in `pg_query` 18.1.0 | `vendor/upb/LICENSE` of `pganalyze/libpg_query`, same commit |
+| `utf8_range-LICENSE` | utf8_range, part of that upb | the one in `pg_query` 18.1.0 | `vendor/upb/third_party/utf8_range/LICENSE` of `pganalyze/libpg_query`, same commit |
+| `xxhash-notice` | xxHash, in libpg_query | 0.8.0 | The comment at the top of `libpg_query/vendor/xxhash/xxhash.h` in the crate, its first 34 lines. libpg_query has no separate licence file for xxHash. |
+| `musl-COPYRIGHT` | musl libc | 1.2.5 | `COPYRIGHT` in `musl-1.2.5.tar.gz` from `musl.libc.org/releases/`; see [musl libc](#musl-libc) |
+
+The commit of `pganalyze/pg_query.rs` that a crate version was published
+from is in `.cargo_vcs_info.json` in the crate.
+
+A pack fails, before anything is packed, when a text the `INDEX` lists is
+missing, empty or doesn't have the SHA-256 in the `INDEX`, and when the
+directory holds a file the `INDEX` doesn't list. `test-release-scripts.sh`
+runs the same check on every pull request.
+
+That check doesn't know what the binary is built from. A new `pg_query`
+version needs a person: `test-release-scripts.sh` fails until the headings
+in the `INDEX` name the version in `Cargo.lock`. Fetch the five files for
+the new version again, replace the ones that changed, and update their
+SHA-256 and the versions in the headings and in the table above.
+
+### musl libc
+
+The binary is linked statically with musl libc. It's the `libc.a` that Rust
+ships in the `rust-std` component of the target
+(`lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a`), not the
+one of `musl-tools` from apt. `musl-tools` gives the build `musl-gcc` and
+the musl headers, which the `cc` crate compiles libpg_query with.
+
+`musl-COPYRIGHT` is the `COPYRIGHT` of musl 1.2.5. That's the version Rust's
+`x86_64-unknown-linux-musl` target bundles as of Rust 1.100. The release is
+built with the stable Rust of the day, and nothing checks at release time
+that it still bundles 1.2.5.
+
+To check by hand, with the stable toolchain and its musl target installed:
+
+```bash
+ar p "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a" version.lo | strings
+```
+
+One of the lines it prints is the musl version. If it isn't 1.2.5:
+
+1. Download `musl-X.Y.Z.tar.gz` for that version from
+   `musl.libc.org/releases/` and check its signature or hash.
+2. Copy its `COPYRIGHT` over `linked-in-licences/musl-COPYRIGHT`.
+3. In `linked-in-licences/INDEX`, put the new SHA-256 and the new version in
+   the line of `musl-COPYRIGHT`. Update the version here too.
+4. Merge that as a `chore:` pull request before you start "Prepare release".
 
 ### A crate with a licence that isn't accepted
 

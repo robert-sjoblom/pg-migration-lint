@@ -523,10 +523,12 @@ jobs:
           name: built-bridge-jar
           path: built/bridge
 
-      # The project's own licence files are the ones of this checkout, main's
-      # commit, which a merge of the release pull request leaves as they are.
-      # Before a release is published they are compared with the tagged
-      # commit's (verify-release-files.sh).
+      # The project's own licence files, and the texts of linked-in-licences/
+      # that are appended to the licences of the crates, are the ones of this
+      # checkout, main's commit, which a merge of the release pull request
+      # leaves as they are.
+      # Before a release is published the project's own licence files are
+      # compared with the tagged commit's (verify-release-files.sh).
       - name: Pack the release files and compute their checksums
         id: pack
         env:
