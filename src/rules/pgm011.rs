@@ -808,6 +808,23 @@ mod tests {
         assert_eq!(message, [no_row_identity("id", "item")]);
     }
 
+    #[rstest]
+    #[case::renamed_away_and_created_again(&[
+        "ALTER TABLE item DROP COLUMN id; ALTER TABLE item RENAME TO item_old; CREATE TABLE item (uid uuid NOT NULL);",
+        "ALTER TABLE item ADD PRIMARY KEY (uid);",
+    ])]
+    #[case::dropped_and_created_again(&[
+        "ALTER TABLE item DROP COLUMN id; DROP TABLE item; CREATE TABLE item (uid uuid NOT NULL);",
+        "ALTER TABLE item ADD PRIMARY KEY (uid);",
+    ])]
+    fn table_replaced_by_the_changeset_that_drops_the_column_and_keyed_by_the_next_keeps_the_no_row_identity_message(
+        #[case] changesets: &[&str],
+    ) {
+        let message = message_of_the_first_changeset(ITEM_WITH_PK, changesets);
+
+        assert_eq!(message, [no_row_identity("id", "item")]);
+    }
+
     #[test]
     fn primary_key_added_in_a_later_file_keeps_the_no_row_identity_message() {
         let messages = messages_per_unit_after(
