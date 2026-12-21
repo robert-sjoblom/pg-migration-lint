@@ -37,6 +37,10 @@ fn message(raw_sql: &str, failure: &ParseFailure) -> String {
              is linted, and the migrations after it are linted as if it changed nothing. \
              {WHERE_THE_CAUSES_ARE_LISTED}"
         ),
+        (ParseFailureExtent::FileRejectedByItsTool, _) => format!(
+            "{error}. None of its statements is linted, and the migrations after it are \
+             linted as if it changed nothing."
+        ),
         (ParseFailureExtent::Statement, Some(placeholder)) => format!(
             "Statement holds the unresolved placeholder '{placeholder}' and fails to parse: \
              {error}. The linter reads the text before the placeholder is replaced, so it \
@@ -110,6 +114,36 @@ mod tests {
         insta::assert_yaml_snapshot!(findings_for(
             "CREATE TABLE notes (id bigint PRIMARY KEY);\nCOMMENT ON TABLE notes IS 'unterminated;\nDROP TABLE notes;\n"
         ));
+    }
+
+    #[test]
+    fn a_file_its_tool_rejects_is_reported_with_the_tools_reason_and_no_word_of_a_parser() {
+        use crate::parser::ir::{IrNode, Located, ParseFailure, SourceSpan};
+        let before = Catalog::new();
+        let after = Catalog::new();
+        lint_ctx!(ctx, &before, &after, "migrations/002.sql");
+        let rejected = Located {
+            node: IrNode::Unparseable {
+                raw_sql: "SELECT 1;".to_string(),
+                parse_error: Some(ParseFailure::of_a_file_its_tool_rejects(
+                    "goose fails on this file: no '-- +goose Up' line".to_string(),
+                )),
+            },
+            span: SourceSpan::at(1, 1),
+        };
+
+        let findings = RuleId::Pgm902.check(&[rejected], &ctx);
+
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.message.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "goose fails on this file: no '-- +goose Up' line. None of its statements is \
+                 linted, and the migrations after it are linted as if it changed nothing."
+            ]
+        );
     }
 
     fn messages_for(change: &str) -> Vec<String> {

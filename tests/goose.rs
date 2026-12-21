@@ -337,9 +337,13 @@ fn a_changed_file_goose_rejects_is_a_parse_failure_at_the_line_goose_fails_on() 
     assert_eq!(reported, [("PGM902", 4)]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("goose rejects the file, a second '-- +goose Up'"),
+        stdout.contains(
+            "  goose fails on this file: a second '-- +goose Up'. None of its statements is \
+             linted, and the migrations after it are linted as if it changed nothing.\n"
+        ),
         "{stdout}"
     );
+    assert!(!stdout.contains("parser"), "{stdout}");
 }
 
 #[test]
@@ -365,9 +369,9 @@ fn an_unchanged_file_goose_rejects_is_a_warning_that_names_the_file_and_the_line
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "Warning: 'db/migrations/00000007_add_invoices.sql' line 1: migration cannot be \
-             split into statements (goose rejects the file, text other than comments before \
-             '-- +goose Up')."
+            "Warning: 'db/migrations/00000007_add_invoices.sql' line 1: goose fails on this \
+             file: text other than comments before '-- +goose Up'. None of it is replayed, so \
+             later migrations are linted as if it changed nothing."
         ),
         "{stderr}"
     );
@@ -403,6 +407,175 @@ fn a_suppression_comment_in_a_goose_file_suppresses_the_finding(#[case] migratio
 
     assert_eq!(common::text_findings(&output), []);
     assert_eq!(output.status.code(), Some(0));
+}
+
+fn stdout_of_a_run_with_one_new_changed_migration(name: &str, migration: &str) -> String {
+    let project = copy_of_the_fixture_as_a_project(GOOSE_CONFIG);
+    std::fs::write(project.path().join("db/migrations").join(name), migration)
+        .expect("write migration");
+
+    let output = common::run_lint_in(
+        project.path(),
+        &["--changed-files", &format!("db/migrations/{name}")],
+    );
+
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn concurrently_in_a_goose_transaction_is_told_to_add_the_no_transaction_line() {
+    let stdout = stdout_of_a_run_with_one_new_changed_migration(
+        "20240301080000_index_orders_total.sql",
+        "-- +goose Up\nCREATE INDEX CONCURRENTLY idx_orders_total ON orders (total_cents);\n",
+    );
+
+    assert_eq!(
+        stdout,
+        "CRITICAL PGM003 db/migrations/20240301080000_index_orders_total.sql:2\n  \
+         CONCURRENTLY cannot run inside a transaction. goose runs this file in one. Add \
+         -- +goose NO TRANSACTION to the file, and goose runs each statement on its own.\n"
+    );
+}
+
+#[test]
+fn the_line_goose_drops_after_an_empty_statement_block_is_not_linted_or_replayed() {
+    let project = copy_of_the_fixture_as_a_project(GOOSE_CONFIG);
+    let migrations = project.path().join("db/migrations");
+    std::fs::write(
+        migrations.join("20240301080000_drop_orders.sql"),
+        "-- +goose Up\n-- +goose StatementBegin\n-- +goose StatementEnd\nDROP TABLE orders;\n",
+    )
+    .expect("write migration");
+    std::fs::write(
+        migrations.join("20240302080000_index_orders_total.sql"),
+        "-- +goose Up\nCREATE INDEX idx_orders_total ON orders (total_cents);\n",
+    )
+    .expect("write migration");
+
+    let output = common::run_lint_in(
+        project.path(),
+        &[
+            "--changed-files",
+            "db/migrations/20240301080000_drop_orders.sql,db/migrations/20240302080000_index_orders_total.sql",
+        ],
+    );
+
+    let reported: Vec<(String, String, usize)> = common::text_findings(&output)
+        .into_iter()
+        .map(|finding| (finding.rule, finding.file, finding.line))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            "PGM001".to_string(),
+            "db/migrations/20240302080000_index_orders_total.sql".to_string(),
+            2
+        )]
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("existing table 'orders'"), "{stdout}");
+    assert!(!stdout.contains("has not seen"), "{stdout}");
+}
+
+#[test]
+fn a_statement_whose_first_line_goose_drops_is_linted_as_what_goose_sends() {
+    let stdout = stdout_of_a_run_with_one_new_changed_migration(
+        "20240301080000_add_users_x.sql",
+        "-- +goose Up\n-- +goose StatementBegin\n-- +goose StatementEnd\nALTER TABLE users\n  ADD COLUMN x int;\n",
+    );
+
+    assert!(
+        stdout.starts_with(
+            "CRITICAL PGM902 db/migrations/20240301080000_add_users_x.sql:5\n  Statement fails \
+             to parse: syntax error at or near \"ADD\"."
+        ),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("PGM").count(), 2, "{stdout}");
+}
+
+#[test]
+fn an_sql_file_without_a_version_in_the_directory_is_warned_about_on_every_run() {
+    let project = copy_of_the_fixture_as_a_project(GOOSE_CONFIG);
+    std::fs::write(
+        project.path().join("db/migrations/schema.sql"),
+        "CREATE TABLE dumped (id int);\n",
+    )
+    .expect("write file");
+
+    let output = common::run_lint_in(
+        project.path(),
+        &[
+            "--changed-files",
+            &format!("db/migrations/{CONCURRENT_INDEX_WITH_NO_TRANSACTION}"),
+        ],
+    );
+
+    assert_eq!(common::text_findings(&output), []);
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "Warning: 'db/migrations/schema.sql' is not read: its name does not start with a \
+             version number of 1 or more and an underscore, so it is no goose migration. The \
+             goose CLI fails while its migration directory holds such a .sql file, and runs no \
+             migration.\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_fixture_has_no_file_that_is_warned_about_as_not_read() {
+    let project = copy_of_the_fixture_as_a_project(GOOSE_CONFIG);
+
+    let output = common::run_lint_in(project.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("is not read"), "{stderr}");
+}
+
+#[test]
+fn a_path_that_is_a_file_without_a_goose_version_fails_the_run() {
+    let project = copy_of_the_fixture_as_a_project(
+        "[migrations]\npaths = [\"db/schema.sql\"]\nstrategy = \"goose\"\n",
+    );
+    std::fs::write(
+        project.path().join("db/schema.sql"),
+        "-- +goose Up\nCREATE TABLE dumped (id int);\n",
+    )
+    .expect("write file");
+
+    let output = common::run_lint_in(project.path(), &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("db/schema.sql, which is not a goose SQL migration. goose reads a file")
+            && stderr.contains("migrations.paths names "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_go_and_an_sql_migration_with_one_version_fail_the_run_with_both_names() {
+    let project = copy_of_the_fixture_as_a_project(GOOSE_CONFIG);
+    std::fs::write(
+        project.path().join("db/migrations/6_add_invoices.sql"),
+        "-- +goose Up\nCREATE TABLE invoices (id bigint PRIMARY KEY);\n",
+    )
+    .expect("write migration");
+
+    let output = common::run_lint_in(project.path(), &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("00006_backfill_orders_status.go")
+            && stderr.contains("6_add_invoices.sql")
+            && stderr.contains("both have version 6"),
+        "{stderr}"
+    );
 }
 
 #[test]

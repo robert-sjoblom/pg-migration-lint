@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm003.md")]
 
+use crate::input::TransactionOptOut;
 use crate::parser::ir::{
     AlterTableAction, DetachPartitionMode, IrNode, Located, TransactionControl,
 };
@@ -25,9 +26,9 @@ pub(super) fn check(
         .enumerate()
         .filter(|(_, stmt)| runs_concurrently(&stmt.node))
         .filter_map(|(index, stmt)| {
-            let message = windows
-                .window_of(index)
-                .and_then(|window| transaction_block_message(window, statements))?;
+            let message = windows.window_of(index).and_then(|window| {
+                transaction_block_message(window, statements, ctx.transaction_opt_out)
+            })?;
             Some(rule.make_finding(message, ctx.file, &stmt.span))
         })
         .collect()
@@ -56,12 +57,21 @@ fn runs_concurrently(node: &IrNode) -> bool {
 fn transaction_block_message(
     window: &TransactionWindow,
     statements: &[Located<IrNode>],
+    opt_out: TransactionOptOut,
 ) -> Option<String> {
     match window.kind() {
         TransactionWindowKind::Autocommit => None,
-        TransactionWindowKind::ToolTransaction => Some(tool_transaction_message(
-            end_of_the_previous_tool_transaction(window, statements),
-        )),
+        TransactionWindowKind::ToolTransaction => {
+            let previous_end = end_of_the_previous_tool_transaction(window, statements);
+            Some(match opt_out {
+                TransactionOptOut::FileAnnotation { tool, annotation } => {
+                    annotated_file_message(tool, annotation, previous_end)
+                }
+                TransactionOptOut::ChangesetAttribute | TransactionOptOut::ConfigSetting => {
+                    tool_transaction_message(previous_end)
+                }
+            })
+        }
         TransactionWindowKind::ImplicitTransaction => Some(implicit_transaction_message()),
         TransactionWindowKind::BeginBlock => window
             .statements_in(statements)
@@ -87,6 +97,28 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> String 
              after it in a new one. Move this statement to a migration of its own that \
              runs outside a transaction (runInTransaction=\"false\" in Liquibase; \
              for plain SQL see --explain PGM003)."
+        ),
+    }
+}
+
+/// After a `COMMIT` in the file the message does not say which transaction
+/// the statement runs in: a tool that sends each statement through one
+/// transaction handle, as goose does, opens no new transaction there.
+fn annotated_file_message(
+    tool: &str,
+    annotation: &str,
+    previous_end: Option<ToolTransactionEnd>,
+) -> String {
+    match previous_end {
+        None => format!(
+            "CONCURRENTLY cannot run inside a transaction. {tool} runs this file in one. Add \
+             {annotation} to the file, and {tool} runs each statement on its own."
+        ),
+        Some(ToolTransactionEnd { keyword, line }) => format!(
+            "This CONCURRENTLY statement follows the {keyword} on line {line}, which ends the \
+             transaction {tool} runs this file in. Do not end that transaction in the file. \
+             Take the {keyword} out and add {annotation} to the file, and {tool} runs each \
+             statement on its own, outside a transaction."
         ),
     }
 }
@@ -161,6 +193,84 @@ mod tests {
 
     fn finding_lines(findings: &[Finding]) -> Vec<usize> {
         findings.iter().map(|finding| finding.start_line).collect()
+    }
+
+    const GOOSE_FILE: TransactionOptOut = TransactionOptOut::FileAnnotation {
+        tool: "goose",
+        annotation: "-- +goose NO TRANSACTION",
+    };
+
+    fn messages_in_a_tool_transaction(change: &str, opt_out: TransactionOptOut) -> Vec<String> {
+        let before = catalog_from_sql(ORDERS);
+        let after = catalog_from_sql(ORDERS);
+        let file = std::path::PathBuf::from("migrations/002.sql");
+        let created = std::collections::HashSet::new();
+        let mut ctx = crate::rules::test_helpers::make_ctx_with_mode(
+            &before,
+            &after,
+            &file,
+            &created,
+            TransactionMode::OneTransactionPerFile,
+        );
+        ctx.transaction_opt_out = opt_out;
+        RuleId::Pgm003
+            .check(&normalized(parse_sql(change)), &ctx)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_file_whose_tool_reads_an_annotation_is_told_to_add_the_annotation() {
+        assert_eq!(
+            messages_in_a_tool_transaction(
+                "CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);",
+                GOOSE_FILE
+            ),
+            [
+                "CONCURRENTLY cannot run inside a transaction. goose runs this file in one. Add \
+                 -- +goose NO TRANSACTION to the file, and goose runs each statement on its own."
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::commit("COMMIT")]
+    #[case::rollback("ROLLBACK")]
+    fn after_the_end_of_the_tools_transaction_such_a_file_is_told_to_take_the_end_out(
+        #[case] keyword: &str,
+    ) {
+        let change = format!(
+            "ALTER TABLE orders ADD COLUMN note text;\n{keyword};\nCREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);"
+        );
+
+        assert_eq!(
+            messages_in_a_tool_transaction(&change, GOOSE_FILE),
+            [format!(
+                "This CONCURRENTLY statement follows the {keyword} on line 2, which ends the \
+                 transaction goose runs this file in. Do not end that transaction in the file. \
+                 Take the {keyword} out and add -- +goose NO TRANSACTION to the file, and goose \
+                 runs each statement on its own, outside a transaction."
+            )]
+        );
+    }
+
+    #[rstest]
+    #[case::first_transaction("CREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);")]
+    #[case::after_a_commit("COMMIT;\nCREATE INDEX CONCURRENTLY orders_code_idx ON orders (code);")]
+    fn a_changeset_and_a_file_under_the_config_setting_get_the_same_message(#[case] change: &str) {
+        let of_a_changeset =
+            messages_in_a_tool_transaction(change, TransactionOptOut::ChangesetAttribute);
+
+        assert_eq!(of_a_changeset.len(), 1);
+        assert!(
+            of_a_changeset[0].contains("runInTransaction"),
+            "{of_a_changeset:?}"
+        );
+        assert_eq!(
+            of_a_changeset,
+            messages_in_a_tool_transaction(change, TransactionOptOut::ConfigSetting)
+        );
     }
 
     #[test]

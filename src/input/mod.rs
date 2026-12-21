@@ -120,6 +120,26 @@ impl TransactionMode {
     }
 }
 
+/// How the author of a migration unit tells the migration tool to run it
+/// outside a transaction. PGM003 picks its advice by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransactionOptOut {
+    /// An attribute of the unit's changeset: Liquibase's
+    /// `runInTransaction="false"`.
+    ChangesetAttribute,
+    /// A setting for the whole run: `[migrations] transaction_mode`, for
+    /// plain SQL files.
+    ConfigSetting,
+    /// A line in the unit's own file, such as goose's
+    /// `-- +goose NO TRANSACTION`.
+    FileAnnotation {
+        /// The migration tool's name, as messages write it.
+        tool: &'static str,
+        /// The line to add to the file.
+        annotation: &'static str,
+    },
+}
+
 /// A single migration unit: one changeset (Liquibase) or one file (go-migrate).
 ///
 /// Generic over the IR's name type like [`IrNode`]: loaders produce
@@ -155,6 +175,9 @@ pub struct MigrationUnit<N = ResolvedName> {
     /// Plain SQL files: `[migrations] transaction_mode`.
     /// goose files: whether the file holds `-- +goose NO TRANSACTION`.
     pub transaction_mode: TransactionMode,
+
+    /// How the unit's author gets it run outside a transaction.
+    pub transaction_opt_out: TransactionOptOut,
 }
 
 impl<N> MigrationUnit<N> {
@@ -241,6 +264,9 @@ impl<N> MigrationUnit<N> {
                 "Warning: '{file}' line {line}: migration cannot be split into statements \
                  ({error}). {effect_of_an_unsplit_source}{ending}"
             ),
+            ParseFailureExtent::FileRejectedByItsTool => format!(
+                "Warning: '{file}' line {line}: {error}. {effect_of_an_unsplit_source}{ending}"
+            ),
             ParseFailureExtent::Statement => {
                 let others = match failures.count() {
                     0 => String::new(),
@@ -324,6 +350,7 @@ impl RawMigrationUnit {
             source_line_offset: self.source_line_offset,
             changelog_file: self.changelog_file,
             transaction_mode: self.transaction_mode,
+            transaction_opt_out: TransactionOptOut::ChangesetAttribute,
         }
     }
 }
@@ -616,6 +643,16 @@ pub enum LoadError {
         first: PathBuf,
         second: PathBuf,
     },
+
+    /// A `migrations.paths` entry is a file whose name goose takes for no
+    /// SQL migration.
+    #[error(
+        "migrations.paths names {}, which is not a goose SQL migration. goose reads a file \
+         whose name is a version number of 1 or more, an underscore, anything, and .sql, like \
+         00012_add_orders.sql. Name such a file, or the directory the migrations are in",
+        path_on_one_line(path)
+    )]
+    NotAGooseMigration { path: PathBuf },
 
     #[error("Liquibase bridge failed: {message}")]
     BridgeError { message: String },

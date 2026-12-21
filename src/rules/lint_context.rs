@@ -2,7 +2,7 @@ use std::{cell::OnceCell, collections::HashSet, path::Path};
 
 use crate::catalog::replay::{self, NamedTable};
 use crate::catalog::{Catalog, TableState, TablesBeforeUnit};
-use crate::input::{MigrationUnit, TransactionMode};
+use crate::input::{MigrationUnit, TransactionMode, TransactionOptOut};
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, TableScope, TransactionWindows};
@@ -47,6 +47,10 @@ pub struct LintContext<'a> {
 
     /// How this migration unit's statements reach PostgreSQL.
     pub transaction_mode: TransactionMode,
+
+    /// How the unit's author gets it run outside a transaction, which
+    /// PGM003 words its advice by.
+    pub transaction_opt_out: TransactionOptOut,
 
     /// The source file being linted.
     pub file: &'a Path,
@@ -670,6 +674,7 @@ mod tests {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         };
         let mut after = before.clone();
         let (traced, _warnings) = replay::apply_statements_tracing(&mut after, &unit, &created);

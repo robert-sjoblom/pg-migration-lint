@@ -136,6 +136,9 @@ pub enum ParseFailureExtent {
     /// A whole source the scanner rejected (an unterminated string, comment
     /// or dollar quote, a NUL byte), which cannot be split into statements.
     UnsplitSource,
+    /// A whole file its migration tool fails on before it runs any of it.
+    /// The PostgreSQL parser was not asked.
+    FileRejectedByItsTool,
 }
 
 impl ParseFailure {
@@ -144,6 +147,15 @@ impl ParseFailure {
         Self {
             error,
             extent: ParseFailureExtent::Statement,
+        }
+    }
+
+    /// The failure of a file its migration tool fails on. `error` names the
+    /// tool and the reason, as a clause that messages end with a full stop.
+    pub fn of_a_file_its_tool_rejects(error: String) -> Self {
+        Self {
+            error,
+            extent: ParseFailureExtent::FileRejectedByItsTool,
         }
     }
 

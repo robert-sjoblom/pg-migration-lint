@@ -4,7 +4,7 @@ expression: findings
 ---
 - rule_id: PGM003
   severity: Critical
-  message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: transaction_mode = \"one_transaction_per_file\" in the config says the migration tool runs every file in a transaction. If the tool runs this file outside one, acknowledge it with -- pgm-lint:suppress-file PGM003. If it opens no transaction around any file, change the setting: \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true."
+  message: "CONCURRENTLY cannot run inside a transaction. goose runs this file in one. Add -- +goose NO TRANSACTION to the file, and goose runs each statement on its own."
   file: repos/goose/migrations/00005_add_orders_status.sql
   start_line: 4
   end_line: 4

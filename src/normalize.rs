@@ -38,6 +38,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         source_line_offset,
         changelog_file,
         transaction_mode,
+        transaction_opt_out,
     } = unit;
     let mut session = SessionNames::new(default_schema);
     MigrationUnit {
@@ -53,6 +54,7 @@ fn resolve_unit(unit: MigrationUnit<QualifiedName>, default_schema: &str) -> Mig
         source_line_offset,
         changelog_file,
         transaction_mode,
+        transaction_opt_out,
     }
 }
 
@@ -547,6 +549,7 @@ mod tests {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         }
     }
 
@@ -665,6 +668,7 @@ mod tests {
                 source_line_offset: 1,
                 changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
+                transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
             })
             .collect();
         resolve_units(parsed, DEFAULT_SCHEMA)
@@ -936,6 +940,7 @@ mod tests {
             source_line_offset: 12,
             changelog_file: None,
             transaction_mode: TransactionMode::OneStatementAtATime,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         };
 
         let [resolved_unit]: [MigrationUnit; 1] = resolve_units(vec![parsed], DEFAULT_SCHEMA)

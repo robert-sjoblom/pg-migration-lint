@@ -6,9 +6,8 @@
 //! here are about lines: an annotation is a whole line, and a statement ends
 //! at a line that ends in a semicolon.
 
-use std::ops::Range;
-
-/// goose's `scanBufSize`. A longer line fails its scanner.
+/// goose's `scanBufSize`. Its scanner fails on a line that fills the buffer
+/// before the line feed, the carriage return of a CRLF ending included.
 const LONGEST_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 const LONGEST_QUOTED_ANNOTATION_CHARS: usize = 40;
@@ -111,15 +110,19 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
     let mut statement = UnfinishedStatement::default();
     let mut up_line = 0;
     let mut down_line = None;
+    let mut lines_goose_drops = Vec::new();
 
-    for (index, line) in lines_as_goose_scans_them(source).enumerate() {
+    for (index, line_with_carriage_return) in source.split_terminator('\n').enumerate() {
         let line_number = index + 1;
-        if line.len() >= LONGEST_LINE_BYTES {
+        if line_with_carriage_return.len() >= LONGEST_LINE_BYTES {
             return Err(Rejection::at(
                 line_number,
                 "a line of 4 MiB or more, which goose does not read",
             ));
         }
+        let line = line_with_carriage_return
+            .strip_suffix('\r')
+            .unwrap_or(line_with_carriage_return);
         if section == Section::BeforeUp && line.trim().is_empty() {
             continue;
         }
@@ -211,6 +214,12 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
         match block {
             Block::Outside if ends_with_semicolon(line) => statement.clear(),
             Block::PastEnd => {
+                // After a block goose stored no statement for, it leaves the
+                // next line out of what it sends (the `gooseStatementEndUp`
+                // case of its line switch).
+                if !is_comment(line) {
+                    lines_goose_drops.push(line_number);
+                }
                 statement.clear();
                 block = Block::Outside;
             }
@@ -231,9 +240,11 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
         return Err(Rejection::at(first_line, STATEMENT_WITHOUT_SEMICOLON));
     }
 
-    let after_the_up_section = down_line.unwrap_or(usize::MAX);
+    let up_section = up_line + 1..down_line.unwrap_or(usize::MAX);
     Ok(UpMigration {
-        sql: with_lines_blanked_outside(source, up_line + 1..after_the_up_section),
+        sql: with_lines_blanked_unless(source, |line_number| {
+            up_section.contains(&line_number) && !lines_goose_drops.contains(&line_number)
+        }),
         runs_in_transaction,
     })
 }
@@ -250,22 +261,11 @@ fn text_before_up(line: &str) -> &'static str {
     }
 }
 
-/// Lines as Go's `bufio.ScanLines` gives them: split at each line feed,
-/// without one carriage return before it, and no empty last line after a
-/// final line feed.
-fn lines_as_goose_scans_them(source: &str) -> impl Iterator<Item = &str> {
-    source
-        .split_terminator('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-}
-
 fn is_comment(line: &str) -> bool {
     line.trim().starts_with("--")
 }
 
-/// goose's `extractAnnotation`: every `--` and the first `+goose` are taken
-/// out of the line, and what is left, trimmed, must be an annotation's name
-/// in any letter case.
+/// goose's `extractAnnotation`.
 fn annotation_of(line: &str) -> Result<Annotation, String> {
     if line.starts_with([' ', '\t']) {
         return Err("whitespace before a '-- +goose' annotation".to_string());
@@ -303,19 +303,17 @@ fn shortened(written: &str) -> String {
     format!("{start}...")
 }
 
-/// Go's `strings.EqualFold` for an ASCII `name`: Unicode simple case
-/// folding, under which the long s and the Kelvin sign equal `s` and `k`.
+/// Go's `strings.EqualFold`, whose simple case folding makes the long s
+/// equal to `s`. No annotation name holds another letter with such a fold.
 fn equal_fold(name: &str, written: &str) -> bool {
     let folded = |character: char| match character {
         '\u{17f}' => 's',
-        '\u{212a}' => 'k',
         other => other.to_ascii_lowercase(),
     };
     name.chars().map(folded).eq(written.chars().map(folded))
 }
 
-/// goose's `endsWithSemicolon`: the last word before the first word that
-/// starts a `--` comment ends in a semicolon.
+/// goose's `endsWithSemicolon`.
 fn ends_with_semicolon(line: &str) -> bool {
     line.split_whitespace()
         .take_while(|word| !word.starts_with("--"))
@@ -323,10 +321,10 @@ fn ends_with_semicolon(line: &str) -> bool {
         .is_some_and(|word| word.ends_with(';'))
 }
 
-fn with_lines_blanked_outside(source: &str, kept_line_numbers: Range<usize>) -> String {
+fn with_lines_blanked_unless(source: &str, is_kept: impl Fn(usize) -> bool) -> String {
     let mut sql = String::with_capacity(source.len());
     for (index, line) in source.split_inclusive('\n').enumerate() {
-        if kept_line_numbers.contains(&(index + 1)) {
+        if is_kept(index + 1) {
             sql.push_str(line);
         } else {
             let text = line.strip_suffix('\n').unwrap_or(line);
@@ -572,10 +570,75 @@ DROP TABLE users;
     fn a_block_inside_a_block_is_rejected() {
         assert_eq!(
             rejection_of(
-                "-- +goose Up\n-- +goose StatementBegin\n-- +goose StatementBegin\nSELECT 1;\n"
+                "-- +goose Up\n-- +goose StatementBegin\n-- +goose StatementBegin\nSELECT 1;\n-- +goose StatementEnd\n"
+            ),
+            (
+                3,
+                "'-- +goose StatementBegin' inside a block that has no '-- +goose StatementEnd' yet"
+                    .to_string()
             )
-            .0,
-            3
+        );
+    }
+
+    const EMPTY_BLOCK: &str =
+        "-- +goose StatementBegin\n-- nothing here yet\n-- +goose StatementEnd\n";
+
+    #[test]
+    fn the_line_after_an_empty_block_is_blanked_as_goose_does_not_send_it() {
+        let sql = up_sql_of(&format!(
+            "-- +goose Up\n{EMPTY_BLOCK}DROP TABLE orders;\nSELECT 2;\n"
+        ));
+
+        assert!(!sql.contains("DROP TABLE"), "{sql}");
+        assert!(sql.contains("SELECT 2;"), "{sql}");
+    }
+
+    #[test]
+    fn only_the_first_line_of_a_statement_after_an_empty_block_is_blanked() {
+        let sql = up_sql_of(&format!(
+            "-- +goose Up\n{EMPTY_BLOCK}\n-- adds x\nALTER TABLE users\n  ADD COLUMN x int;\n"
+        ));
+
+        assert!(!sql.contains("ALTER TABLE"), "{sql}");
+        assert!(sql.contains("\n  ADD COLUMN x int;\n"), "{sql}");
+    }
+
+    #[test]
+    fn a_down_line_straight_after_an_empty_block_ends_the_up_section_and_blanks_no_more() {
+        let source = format!("-- +goose Up\nSELECT 1;\n{EMPTY_BLOCK}-- +goose Down\nSELECT 2;\n");
+
+        let sql = up_sql_of(&source);
+
+        assert!(sql.contains("SELECT 1;"), "{sql}");
+        assert!(!sql.contains("SELECT 2;"), "{sql}");
+    }
+
+    #[test]
+    fn a_block_with_a_statement_drops_no_line_after_it() {
+        let sql = up_sql_of(
+            "-- +goose Up\n-- +goose StatementBegin\nSELECT 1;\n-- +goose StatementEnd\nSELECT 2;\n",
+        );
+
+        assert!(
+            sql.contains("SELECT 1;") && sql.contains("SELECT 2;"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_file_with_crlf_line_endings_is_read_like_one_with_line_feeds() {
+        let source = "-- +goose Up\r\nSELECT 1;\r\n\r\n-- done\r\n-- +goose Down\r\nSELECT 2;\r\n";
+
+        let sql = up_sql_of(source);
+
+        assert_eq!(sql.len(), source.len());
+        assert_eq!(sql.trim(), "SELECT 1;\r\n\r\n-- done");
+    }
+
+    #[test]
+    fn a_whitespace_only_line_before_the_down_line_is_no_unfinished_statement() {
+        assert!(
+            read_up_migration("-- +goose Up\nSELECT 1;\n   \n-- +goose Down\nSELECT 2;\n").is_ok()
         );
     }
 
@@ -738,14 +801,37 @@ DROP FUNCTION touch();
         assert!(sql.contains("TO ${ROLE};"), "{sql}");
     }
 
-    #[test]
-    fn a_line_of_four_mebibytes_is_rejected() {
-        let source = format!(
-            "-- +goose Up\n-- {}\nSELECT 1;\n",
-            "x".repeat(4 * 1024 * 1024)
-        );
+    fn file_whose_second_line_is(comment_bytes: usize, line_ending: &str) -> String {
+        format!(
+            "-- +goose Up{line_ending}--{}{line_ending}SELECT 1;{line_ending}",
+            "x".repeat(comment_bytes - 2)
+        )
+    }
 
-        assert_eq!(rejection_of(&source).0, 2);
+    #[rstest]
+    #[case::line_feed(LONGEST_LINE_BYTES - 1, "\n")]
+    #[case::crlf_counting_the_carriage_return(LONGEST_LINE_BYTES - 2, "\r\n")]
+    fn a_line_one_byte_short_of_four_mebibytes_is_read(
+        #[case] comment_bytes: usize,
+        #[case] line_ending: &str,
+    ) {
+        assert!(read_up_migration(&file_whose_second_line_is(comment_bytes, line_ending)).is_ok());
+    }
+
+    #[rstest]
+    #[case::line_feed(LONGEST_LINE_BYTES, "\n")]
+    #[case::crlf_counting_the_carriage_return(LONGEST_LINE_BYTES - 1, "\r\n")]
+    fn a_line_of_four_mebibytes_is_rejected(
+        #[case] comment_bytes: usize,
+        #[case] line_ending: &str,
+    ) {
+        assert_eq!(
+            rejection_of(&file_whose_second_line_is(comment_bytes, line_ending)),
+            (
+                2,
+                "a line of 4 MiB or more, which goose does not read".to_string()
+            )
+        );
     }
 
     #[rstest]

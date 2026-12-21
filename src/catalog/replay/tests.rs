@@ -26,6 +26,7 @@ fn make_unit(nodes: Vec<IrNode<QualifiedName>>) -> MigrationUnit {
         source_line_offset: 1,
         changelog_file: None,
         transaction_mode: TransactionMode::OneTransactionPerFile,
+        transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
     }
 }
 
@@ -42,6 +43,7 @@ fn steps_from_sql(sql_steps: &[&str], default_schema: &str) -> Vec<MigrationUnit
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         })
         .collect();
     resolve_units(units, default_schema)

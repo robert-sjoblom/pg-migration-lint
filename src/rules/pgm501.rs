@@ -2191,6 +2191,7 @@ mod tests {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         };
         let mut pipeline = LintPipeline::new();
         pipeline.replay(&unit("history.sql", history));

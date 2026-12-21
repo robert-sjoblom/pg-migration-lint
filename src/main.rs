@@ -15,7 +15,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The `github-review` subcommand, behind the default-on `github-review`
 /// Cargo feature. Gating it here (rather than compiling it unconditionally)
@@ -649,10 +649,20 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
         }
         "goose" => {
             stderr_line!("pg-migration-lint: using goose strategy");
-            GooseLoader::new()
+            let loaded = GooseLoader::new()
                 .reading(project_files_of(config)?)
-                .load(&config.migrations.paths)
-                .context("Failed to load migrations")
+                .load_listing_skipped_files(&config.migrations.paths)
+                .context("Failed to load migrations")?;
+            let working_dir = RunDirectories::from_env();
+            for file in &loaded.sql_files_without_a_version {
+                let displayed = paths::report_path(
+                    file,
+                    Some(working_dir.working_dir()),
+                    config.output.strip_prefix.as_deref(),
+                );
+                stderr_line!("{}", goose_cli_failure_warning(&displayed));
+            }
+            Ok(loaded.history)
         }
         other => anyhow::bail!(unknown_value_message(
             "migrations.strategy",
@@ -660,6 +670,18 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
             &MIGRATION_STRATEGIES
         )),
     }
+}
+
+/// The stderr warning for a `.sql` file in a goose migration directory whose
+/// name is no goose migration's. `displayed_file` is the file as the reports
+/// write it.
+fn goose_cli_failure_warning(displayed_file: &Path) -> String {
+    format!(
+        "Warning: '{}' is not read: its name does not start with a version number of 1 or \
+         more and an underscore, so it is no goose migration. The goose CLI fails while its \
+         migration directory holds such a .sql file, and runs no migration.",
+        displayed_file.display()
+    )
 }
 
 /// The files the run may read, or the configuration error that a configured
@@ -1146,6 +1168,7 @@ mod strip_prefix_hunk_routing_tests {
                 source_line_offset: 1,
                 changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
+                transaction_opt_out: pg_migration_lint::input::TransactionOptOut::ConfigSetting,
             }],
         }
     }

@@ -158,7 +158,7 @@ The catalog tracks:
 - If in changed files: apply unit, lint with both before/after catalogs. The before catalog is a second catalog the pipeline keeps one unit behind, not a copy made per unit
 - Otherwise: just apply unit to catalog
 - Down migration files (name ends in `.down.sql`, in any letter case) never become units: `SqlLoader::load` (`src/input/sql.rs`) leaves them out, so they are never replayed or linted, and one named in the changed files matches nothing. Every other `.sql` file is a forward migration, including `X_down.sql` and `x.down.up.sql`
-- With `[migrations] strategy = "goose"`, `GooseLoader` (`src/input/goose.rs`) makes one unit per goose file from the statements between `-- +goose Up` and `-- +goose Down`; the down section never becomes a unit either. Lines outside the up section are blanked, not cut, so spans are the file's. The unit's `transaction_mode` is the file's own: `OneTransactionPerFile`, or `OneStatementAtATime` with `-- +goose NO TRANSACTION`. `src/input/goose/annotations.rs` reads the annotations as goose v3.30.2 does when it migrates up; a file goose rejects becomes one `Unparseable` node (`ParseFailureExtent::UnsplitSource`) at the line goose fails on, so PGM902 or the stderr warning reports it. Nothing after the loader knows about goose
+- With `[migrations] strategy = "goose"`, `GooseLoader` (`src/input/goose.rs`) makes one unit per goose file from the statements between `-- +goose Up` and `-- +goose Down`; the down section never becomes a unit either. Lines outside the up section are blanked, not cut, so spans are the file's. The unit's `transaction_mode` is the file's own: `OneTransactionPerFile`, or `OneStatementAtATime` with `-- +goose NO TRANSACTION`. `src/input/goose/annotations.rs` reads the annotations as goose v3.30.2 does when it migrates up; a file goose rejects becomes one `Unparseable` node (`ParseFailureExtent::FileRejectedByItsTool`) at the line goose fails on, so PGM902 or the stderr warning reports it, and the line goose drops after an empty `StatementBegin` block is blanked too. The unit's `transaction_opt_out` is `FileAnnotation` with goose's name and `-- +goose NO TRANSACTION`, which is all PGM003 knows. `GooseLoader::load_listing_skipped_files` also returns the `.sql` files without a version, which `main.rs` warns about (the goose CLI fails on them); a `.go` file's name counts for the duplicate-version error, its content is never read. Nothing after the loader knows about goose
 - No separate "replay_until" phase
 
 ### Rule System
@@ -189,6 +189,8 @@ pub struct LintContext<'a> {
     pub tables_before_unit: TablesBeforeUnit,  // Which table a name means before each statement, for names a table rename of the unit takes or gives
     pub named_like_temporary_tables_of_unit: HashSet<RelationName>,  // unqualified names the unit also creates a temporary table under: never unseen
     pub transaction_mode: TransactionMode,  // From MigrationUnit metadata
+    pub transaction_opt_out: TransactionOptOut,  // From MigrationUnit: how the author gets the unit run outside a transaction
+                                                 // (ChangesetAttribute, ConfigSetting, FileAnnotation { tool, annotation }); PGM003 words its advice by it
     pub file: &'a Path,
     pub rest_of_file: Option<RestOfFile<'a>>,  // Later units up to the last one from the same source file, and the
                                                // pipeline's cell for the catalog after them; None for a file's last unit

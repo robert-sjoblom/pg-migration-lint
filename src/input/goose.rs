@@ -7,10 +7,12 @@
 
 use crate::input::project_files::ProjectFiles;
 use crate::input::sql::natural_order;
-use crate::input::{LoadError, MigrationHistory, MigrationUnit, TransactionMode};
+use crate::input::{
+    LoadError, MigrationHistory, MigrationUnit, TransactionMode, TransactionOptOut,
+};
 use crate::parser::ir::{IrNode, Located, ParseFailure, QualifiedName, SourceSpan};
 use crate::parser::pg_query::parse_sql;
-use std::collections::HashMap;
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 mod annotations;
@@ -20,8 +22,10 @@ mod annotations;
 /// A migration is a file directly in a migration directory whose name is a
 /// version number of 1 or more, an underscore, anything, and `.sql`:
 /// `00003_add_orders.sql`, `20240131120000_add_orders.sql`. The files of all
-/// paths are ordered by that number. Other files are left out, as goose
-/// leaves them out, and so are Go migrations (`.go`).
+/// paths are ordered by that number. Go migrations (`.go`) are not read.
+/// Another `.sql` file in the directory is left out and listed in
+/// [`GooseHistory::sql_files_without_a_version`]: goose's Provider skips
+/// such a file, and the goose CLI fails on it (`collectMigrationsFS`).
 ///
 /// Each file becomes one `MigrationUnit` that holds the statements between
 /// `-- +goose Up` and `-- +goose Down`. The down section is ignored, like
@@ -70,22 +74,40 @@ impl GooseLoader {
     ///
     /// # Errors
     ///
+    /// As [`load_listing_skipped_files`](Self::load_listing_skipped_files).
+    pub fn load(&self, paths: &[PathBuf]) -> Result<MigrationHistory, LoadError> {
+        Ok(self.load_listing_skipped_files(paths)?.history)
+    }
+
+    /// [`load`](Self::load), with the `.sql` files of the directories that
+    /// were left out for their names.
+    ///
+    /// # Errors
+    ///
     /// [`LoadError::DuplicateGooseVersion`] when two files of one directory
-    /// have the same version, on which goose stops before it runs anything.
+    /// have the same version, a Go migration counted, on which goose stops
+    /// before it runs anything. [`LoadError::NotAGooseMigration`] when a
+    /// path is a file whose name is not a goose migration's.
     /// [`LoadError::RefusedFile`] and [`LoadError::Io`] as
     /// [`SqlLoader::load`](crate::input::sql::SqlLoader::load).
-    pub fn load(&self, paths: &[PathBuf]) -> Result<MigrationHistory, LoadError> {
+    pub fn load_listing_skipped_files(&self, paths: &[PathBuf]) -> Result<GooseHistory, LoadError> {
         let files = self.files_for(paths)?;
         let mut migrations: Vec<VersionedFile> = Vec::new();
+        let mut sql_files_without_a_version = Vec::new();
 
         for path in paths {
             if path.is_dir() {
                 files
                     .check_directory(path)
                     .map_err(|error| LoadError::reading(path, error))?;
-                migrations.extend(versioned_files_in(path)?);
+                let directory = MigrationDirectory::read(path)?;
+                directory.reject_duplicate_versions()?;
+                migrations.extend(directory.sql_migrations);
+                sql_files_without_a_version.extend(directory.sql_files_without_a_version);
             } else if path.is_file() {
-                migrations.extend(VersionedFile::of(path));
+                let migration = VersionedFile::of(path, SQL_EXTENSION)
+                    .ok_or_else(|| LoadError::NotAGooseMigration { path: path.clone() })?;
+                migrations.push(migration);
             } else {
                 return Err(LoadError::Io {
                     path: path.clone(),
@@ -97,18 +119,17 @@ impl GooseLoader {
             }
         }
 
-        migrations.sort_by(|a, b| {
-            a.version
-                .cmp(&b.version)
-                .then_with(|| natural_order(a.name_bytes(), b.name_bytes()))
-        });
-        reject_duplicate_versions(&migrations)?;
+        migrations.sort_by(VersionedFile::in_goose_order);
+        sql_files_without_a_version.sort();
 
         let units = migrations
             .iter()
             .map(|migration| self.load_file_reading(&migration.path, &files))
             .collect::<Result<_, _>>()?;
-        Ok(MigrationHistory { units })
+        Ok(GooseHistory {
+            history: MigrationHistory { units },
+            sql_files_without_a_version,
+        })
     }
 
     /// Load a single goose migration file into a `MigrationUnit`. The
@@ -154,13 +175,15 @@ impl GooseLoader {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode,
+            transaction_opt_out: TransactionOptOut::FileAnnotation {
+                tool: "goose",
+                annotation: "-- +goose NO TRANSACTION",
+            },
         })
     }
 }
 
-/// goose opens a transaction and sends each statement in it, or, for a
-/// `NO TRANSACTION` file, sends each statement on the bare connection
-/// (`runSQLMigration` in goose's `migration_sql.go`).
+/// `runSQLMigration` in goose's `migration_sql.go`.
 fn transaction_mode_of(runs_in_transaction: bool) -> TransactionMode {
     if runs_in_transaction {
         TransactionMode::OneTransactionPerFile
@@ -185,8 +208,8 @@ fn rejected_file(
     Located {
         node: IrNode::Unparseable {
             raw_sql: source,
-            parse_error: Some(ParseFailure::of_unsplit_source(format!(
-                "goose rejects the file, {}",
+            parse_error: Some(ParseFailure::of_a_file_its_tool_rejects(format!(
+                "goose fails on this file: {}",
                 rejection.reason
             ))),
         },
@@ -199,16 +222,30 @@ fn rejected_file(
     }
 }
 
+/// What [`GooseLoader::load_listing_skipped_files`] found.
+#[derive(Debug)]
+pub struct GooseHistory {
+    /// The migrations, in the order goose runs them.
+    pub history: MigrationHistory,
+    /// The `.sql` files directly in the migration directories whose names
+    /// are no goose migration's, sorted. They are not in `history`. The
+    /// goose CLI fails while its directory holds one.
+    pub sql_files_without_a_version: Vec<PathBuf>,
+}
+
+const SQL_EXTENSION: &str = ".sql";
+const GO_EXTENSION: &str = ".go";
+
 struct VersionedFile {
     version: i64,
     path: PathBuf,
 }
 
 impl VersionedFile {
-    fn of(path: &Path) -> Option<Self> {
+    fn of(path: &Path, extension: &str) -> Option<Self> {
         let name = path.file_name()?.to_string_lossy();
         Some(Self {
-            version: goose_version(&name)?,
+            version: goose_version(&name, extension)?,
             path: path.to_path_buf(),
         })
     }
@@ -216,50 +253,81 @@ impl VersionedFile {
     fn name_bytes(&self) -> &[u8] {
         self.path.file_name().unwrap_or_default().as_encoded_bytes()
     }
+
+    fn in_goose_order(&self, other: &Self) -> Ordering {
+        self.version
+            .cmp(&other.version)
+            .then_with(|| natural_order(self.name_bytes(), other.name_bytes()))
+    }
 }
 
-/// The version goose reads from a SQL file's name (`NumericComponent` in
-/// goose's `migration.go`): the text before the first underscore as a
-/// 64-bit integer of 1 or more. `None` for a name goose takes for no
-/// migration. The extension is `.sql` in lower case only, as goose finds
-/// the files with the pattern `*.sql`.
-fn goose_version(file_name: &str) -> Option<i64> {
-    let (before_underscore, _) = file_name.strip_suffix(".sql")?.split_once('_')?;
+/// `NumericComponent` in goose's `migration.go`. The extension is compared
+/// in lower case only, as goose finds the files with `*.sql` and `*.go`.
+fn goose_version(file_name: &str, extension: &str) -> Option<i64> {
+    let (before_underscore, _) = file_name.strip_suffix(extension)?.split_once('_')?;
     before_underscore
         .parse::<i64>()
         .ok()
         .filter(|version| *version >= 1)
 }
 
-fn versioned_files_in(dir: &Path) -> Result<Vec<VersionedFile>, LoadError> {
-    let read_error = |source| LoadError::Io {
-        path: dir.to_path_buf(),
-        source,
-    };
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(read_error)? {
-        let path = entry.map_err(read_error)?.path();
-        if path.is_dir() {
-            continue;
-        }
-        files.extend(VersionedFile::of(&path));
-    }
-    Ok(files)
+struct MigrationDirectory {
+    sql_migrations: Vec<VersionedFile>,
+    /// Never opened: goose counts a Go migration's version among the SQL
+    /// ones, and the file name has it.
+    go_migrations: Vec<VersionedFile>,
+    sql_files_without_a_version: Vec<PathBuf>,
 }
 
-fn reject_duplicate_versions(sorted_by_version: &[VersionedFile]) -> Result<(), LoadError> {
-    let mut first_of_version: HashMap<(Option<&Path>, i64), &Path> = HashMap::new();
-    for migration in sorted_by_version {
-        let key = (migration.path.parent(), migration.version);
-        if let Some(first) = first_of_version.insert(key, &migration.path) {
-            return Err(LoadError::DuplicateGooseVersion {
-                version: migration.version,
-                first: first.to_path_buf(),
-                second: migration.path.clone(),
-            });
+impl MigrationDirectory {
+    fn read(dir: &Path) -> Result<Self, LoadError> {
+        let read_error = |source| LoadError::Io {
+            path: dir.to_path_buf(),
+            source,
+        };
+        let mut directory = Self {
+            sql_migrations: Vec::new(),
+            go_migrations: Vec::new(),
+            sql_files_without_a_version: Vec::new(),
+        };
+        for entry in std::fs::read_dir(dir).map_err(read_error)? {
+            let path = entry.map_err(read_error)?.path();
+            if path.is_dir() {
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if let Some(migration) = VersionedFile::of(&path, SQL_EXTENSION) {
+                directory.sql_migrations.push(migration);
+            } else if name.ends_with(SQL_EXTENSION) {
+                directory.sql_files_without_a_version.push(path);
+            } else if !name.ends_with("_test.go") {
+                directory
+                    .go_migrations
+                    .extend(VersionedFile::of(&path, GO_EXTENSION));
+            }
+        }
+        Ok(directory)
+    }
+
+    fn reject_duplicate_versions(&self) -> Result<(), LoadError> {
+        let mut in_goose_order: Vec<&VersionedFile> = self
+            .sql_migrations
+            .iter()
+            .chain(&self.go_migrations)
+            .collect();
+        in_goose_order.sort_by(|a, b| a.in_goose_order(b));
+        match in_goose_order
+            .windows(2)
+            .find(|pair| pair[0].version == pair[1].version)
+        {
+            Some(pair) => Err(LoadError::DuplicateGooseVersion {
+                version: pair[0].version,
+                first: pair[0].path.clone(),
+                second: pair[1].path.clone(),
+            }),
+            None => Ok(()),
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -320,7 +388,7 @@ mod tests {
         #[case] file_name: &str,
         #[case] version: Option<i64>,
     ) {
-        assert_eq!(goose_version(file_name), version);
+        assert_eq!(goose_version(file_name, SQL_EXTENSION), version);
     }
 
     #[test]
@@ -395,6 +463,94 @@ mod tests {
         assert_eq!(version, 2);
         assert_eq!(first, directory.path().join("2_invoices.sql"));
         assert_eq!(second, directory.path().join("00002_orders.sql"));
+    }
+
+    #[rstest]
+    #[case::go_before_sql("00002_backfill.go", "00002_orders.sql")]
+    #[case::sql_before_go("00002_archive.sql", "2_backfill.go")]
+    fn a_go_and_an_sql_migration_with_the_same_version_fail_the_load(
+        #[case] first_in_order: &str,
+        #[case] second_in_order: &str,
+    ) {
+        let directory = directory_with(&[
+            (first_in_order, ANY_MIGRATION),
+            (second_in_order, ANY_MIGRATION),
+        ]);
+
+        let error = GooseLoader::new()
+            .load(&[directory.path().to_path_buf()])
+            .expect_err("goose stops on a duplicate version");
+
+        assert!(
+            matches!(
+                &error,
+                LoadError::DuplicateGooseVersion { version: 2, first, second }
+                    if first.ends_with(first_in_order) && second.ends_with(second_in_order)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_go_test_file_and_a_go_file_without_a_version_share_no_version_with_a_migration() {
+        let directory = directory_with(&[
+            ("00002_orders.sql", ANY_MIGRATION),
+            ("00002_orders_test.go", "package migrations\n"),
+            ("helpers.go", "package migrations\n"),
+        ]);
+
+        assert_eq!(ids_in_load_order(&directory), ["00002_orders.sql"]);
+    }
+
+    #[test]
+    fn a_go_migration_that_is_not_utf8_is_never_read() {
+        let directory = directory_with(&[("00001_users.sql", ANY_MIGRATION)]);
+        fs::write(directory.path().join("00002_backfill.go"), [0xff, 0xfe]).expect("write");
+
+        assert_eq!(ids_in_load_order(&directory), ["00001_users.sql"]);
+    }
+
+    #[test]
+    fn the_sql_files_of_a_directory_without_a_version_are_listed_and_not_loaded() {
+        let directory = directory_with(&[
+            ("00001_users.sql", ANY_MIGRATION),
+            ("schema.sql", "CREATE TABLE dumped (id int);"),
+            ("0_init.sql", ANY_MIGRATION),
+            ("00002_orders.SQL", ANY_MIGRATION),
+            ("README.md", "# Migrations\n"),
+        ]);
+
+        let loaded = GooseLoader::new()
+            .load_listing_skipped_files(&[directory.path().to_path_buf()])
+            .expect("load migrations");
+
+        assert_eq!(
+            loaded.sql_files_without_a_version,
+            [
+                directory.path().join("0_init.sql"),
+                directory.path().join("schema.sql")
+            ]
+        );
+        assert_eq!(loaded.history.units.len(), 1);
+    }
+
+    #[rstest]
+    #[case::no_version("schema.sql")]
+    #[case::version_zero("0_init.sql")]
+    #[case::upper_case_extension("00002_orders.SQL")]
+    #[case::go_migration("00003_backfill.go")]
+    fn a_path_that_is_a_file_goose_takes_for_no_sql_migration_fails_the_load(#[case] name: &str) {
+        let directory = directory_with(&[(name, ANY_MIGRATION)]);
+        let file = directory.path().join(name);
+
+        let error = GooseLoader::new()
+            .load(std::slice::from_ref(&file))
+            .expect_err("the file is no goose migration");
+
+        assert!(
+            matches!(&error, LoadError::NotAGooseMigration { path } if *path == file),
+            "{error}"
+        );
     }
 
     #[test]
@@ -517,10 +673,10 @@ mod tests {
         else {
             panic!("{:?}", statement.node);
         };
-        assert_eq!(failure.extent, ParseFailureExtent::UnsplitSource);
+        assert_eq!(failure.extent, ParseFailureExtent::FileRejectedByItsTool);
         assert_eq!(
             failure.error,
-            "goose rejects the file, a second '-- +goose Up'"
+            "goose fails on this file: a second '-- +goose Up'"
         );
         assert_eq!((statement.span.start_line, statement.span.end_line), (3, 3));
         assert_eq!(
@@ -537,7 +693,7 @@ mod tests {
             matches!(
                 &unit.statements[0].node,
                 IrNode::Unparseable { parse_error: Some(failure), .. }
-                    if failure.error.starts_with("goose rejects the file, a byte order mark")
+                    if failure.error.starts_with("goose fails on this file: a byte order mark")
             ),
             "{:?}",
             unit.statements[0].node

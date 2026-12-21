@@ -29,7 +29,7 @@ CREATE TABLE users (id bigint PRIMARY KEY);
 DROP TABLE users;
 ```
 
-The linter reads the statements between `-- +goose Up` and `-- +goose Down`. Findings point at the lines of the file. [Suppression comments](rules#suppression) work as in any SQL file.
+The linter reads the statements between `-- +goose Up` and `-- +goose Down`. Findings point at the lines of the file. [Suppression comments](rules#suppression) work as in any SQL file. A `-- pgm-lint:suppress-file` comment covers the up section wherever it stands, also in the down section.
 
 The down section is ignored. It gets no findings and changes nothing in the schema the linter builds.
 
@@ -37,21 +37,25 @@ The down section is ignored. It gets no findings and changes nothing in the sche
 
 ## Which files are read
 
-The linter reads the files goose reads. A migration is a file directly in the directory whose name is a version number, an underscore, anything, and `.sql`.
+A migration is a file directly in the directory whose name is a version number, an underscore, anything, and `.sql`.
 
 | File | Read |
 |---|---|
 | `00003_add_orders.sql` | yes |
 | `20240131120000_add_orders.sql` | yes |
-| `schema.sql` | no, it has no version |
-| `0_init.sql` | no, a version starts at 1 |
+| `schema.sql` | no, it has no version. Warning on stderr |
+| `0_init.sql` | no, a version starts at 1. Warning on stderr |
 | `00003_add_orders.SQL` | no, goose wants `.sql` in lower case |
 | `seeds/00004_countries.sql` | no, subdirectories aren't read |
 | `00005_backfill.go` | no, see [Limits](#limits) |
 
 Files are ordered by version number. `9_x.sql` comes before `00010_y.sql`, and sequence numbers come before timestamps. With several `paths`, the files of all of them are ordered together.
 
-Two files of one directory with the same version fail the run (exit 2). goose stops on that too.
+A `.sql` file in the directory without a version, like `schema.sql`, isn't read. Every run prints a warning on stderr that names it, because the goose CLI fails while the directory holds such a file. goose used as a library skips it.
+
+Two files of one directory with the same version fail the run (exit 2). goose stops on that too. A Go migration counts, so `00005_backfill.go` next to `00005_add_orders.sql` fails the run.
+
+A path in `paths` can also be one migration file. A file that isn't a goose SQL migration there fails the run (exit 2).
 
 A changed `.sql` file under `migrations.paths` that isn't a goose migration gets a `Warning: changed file '...'` line on stderr.
 
@@ -65,7 +69,7 @@ CREATE INDEX CONCURRENTLY idx_orders_created_at ON orders (created_at);
 
 goose runs a file in one transaction. A file with `-- +goose NO TRANSACTION` runs one statement at a time, outside a transaction. The linter reads that line from each file, so `transaction_mode` in the config file is ignored.
 
-[PGM003](rules#pgm003) reports a `CONCURRENTLY` statement in a file without `-- +goose NO TRANSACTION`. Add the line to fix it. The message of that finding talks about Liquibase and `transaction_mode`. Neither applies to goose.
+[PGM003](rules#pgm003) reports a `CONCURRENTLY` statement in a file without `-- +goose NO TRANSACTION`. Add the line to fix it.
 
 ## Files goose rejects
 
@@ -88,6 +92,7 @@ The name of an annotation can be in any letter case, so `-- +goose up` works. `+
 - Go migrations (`.go` files) aren't read. A table a Go migration creates is one [the migration history never creates](rules#tables-the-migration-history-never-creates). What a Go migration alters or drops stays as it was in the schema the linter builds.
 - With `-- +goose ENVSUB ON` goose fills in `${VAR}` before it runs a statement. The linter reads the text as written. A statement that doesn't parse with the placeholder in it gets PGM902 in a changed file and a warning on stderr in an unchanged one.
 - goose splits statements by line and the linter splits them with PG's parser. In a `NO TRANSACTION` file, goose sends two statements on one line, or in one `StatementBegin` block, to PG as one query. The linter lints each of them as a statement sent on its own.
-- A file that runs in goose's transaction shouldn't hold a `COMMIT`. The linter takes the statements after one as a new transaction. That hasn't been checked against goose.
+- A file that runs in goose's transaction shouldn't hold a `COMMIT`. goose opens one transaction for the file and no second one, so the statements after the `COMMIT` run outside a transaction. The linter lints them as if they ran in a new transaction.
+- After a `StatementBegin` block with no SQL in it, goose leaves out the next line of the file. The linter leaves it out too, so what it lints is what goose sends.
 - A statement without a semicolon in the down section isn't reported. goose finds it only when it migrates down.
 - All of this follows the source of goose v3.30.2. It hasn't been tested against a running goose.

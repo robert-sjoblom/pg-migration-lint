@@ -222,6 +222,7 @@ impl LintPipeline {
             tables_before_unit,
             named_like_temporary_tables_of_unit: names_shared_with_temporary_tables_of(unit),
             transaction_mode: unit.transaction_mode,
+            transaction_opt_out: unit.transaction_opt_out,
             file: &unit.source_file,
             rest_of_file: catalog_at_end_of_file
                 .map(|catalog_at_end| RestOfFile::new(rest_of_file, catalog_at_end)),
@@ -403,6 +404,7 @@ mod tests {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         };
         resolve_units(vec![parsed], TEST_DEFAULT_SCHEMA)
             .pop()
