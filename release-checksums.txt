@@ -1,0 +1,8 @@
+# SHA-256 of the files of release v3.0.0. The release workflow writes this file
+# in the release pull request; scripts/release-checksums.sh has the format.
+# Do not edit it by hand.
+version 3.0.0
+source cfc3f2c1fbc0636f27a8cad0efbe347267c016da971e5632e09a443ae5d2056e
+run 50833178500
+97a10d9123fe41aafe0e37af00e5e161efe419d60cf9bef72e704405c2ac3a63  pg-migration-lint-3.0.0-x86_64-unknown-linux-musl.tar.gz
+091aaa18c66c59648abe15875f6221ff8bc468e75c41e7a5cf3c15629e164dd1  liquibase-bridge.jar
