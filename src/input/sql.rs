@@ -179,7 +179,7 @@ fn collect_sql_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
 }
 
 /// Check if a path has a `.sql` extension.
-fn is_sql_file(path: &Path) -> bool {
+pub(crate) fn is_sql_file(path: &Path) -> bool {
     path.extension()
         .map(|ext| ext.eq_ignore_ascii_case("sql"))
         .unwrap_or(false)
@@ -213,7 +213,7 @@ fn sort_by_file_name(files: &mut [PathBuf]) {
 /// so zero-padded versions and timestamps keep their lexicographic order.
 /// Names that differ only in leading zeros (`V01` and `V1`) fall back to the
 /// byte comparison.
-fn natural_order(a: &[u8], b: &[u8]) -> Ordering {
+pub(super) fn natural_order(a: &[u8], b: &[u8]) -> Ordering {
     let (mut rest_of_a, mut rest_of_b) = (a, b);
     loop {
         match (rest_of_a.first(), rest_of_b.first()) {

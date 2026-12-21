@@ -34,6 +34,7 @@ use pg_migration_lint::config::{
 };
 use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
+use pg_migration_lint::input::goose::GooseLoader;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase_reading;
 use pg_migration_lint::input::liquibase_search_paths::{locate_changelog, unusable_search_path};
 use pg_migration_lint::input::project_files::ProjectFiles;
@@ -612,6 +613,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 ///
 /// - `"filename_lexicographic"` (default): Load `.sql` files sorted by filename, digit runs as numbers.
 /// - `"liquibase"`: Load the changelogs with the Liquibase bridge JAR.
+/// - `"goose"`: Load the up section of each goose `.sql` file, sorted by version.
 ///
 /// # Errors
 ///
@@ -644,6 +646,13 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .load(&config.migrations.paths)
                 .context("Failed to load migrations")?;
             Ok(history)
+        }
+        "goose" => {
+            stderr_line!("pg-migration-lint: using goose strategy");
+            GooseLoader::new()
+                .reading(project_files_of(config)?)
+                .load(&config.migrations.paths)
+                .context("Failed to load migrations")
         }
         other => anyhow::bail!(unknown_value_message(
             "migrations.strategy",
@@ -804,7 +813,8 @@ mod load_migrations_tests {
 
         assert_eq!(
             error.to_string(),
-            "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase"
+            "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase, \
+             goose"
         );
     }
 

@@ -52,7 +52,7 @@ Download `liquibase-bridge.jar` from the same [release](https://github.com/rober
 
 ## The strategy keys
 
-`[migrations] strategy` is `"liquibase"` or `"filename_lexicographic"`. `[liquibase] strategy` has one value, `"bridge"`. It's the default, so you can leave the key out. Any other value in either key is a config error (exit 2). `"auto"` and `"update-sql"` are gone, see [Upgrading from update-sql or auto](#upgrading-from-update-sql-or-auto).
+`[migrations] strategy` is `"liquibase"` for a Liquibase project. `[liquibase] strategy` has one value, `"bridge"`. It's the default, so you can leave the key out. Any other value in either key is a config error (exit 2). `"auto"` and `"update-sql"` are gone, see [Upgrading from update-sql or auto](#upgrading-from-update-sql-or-auto).
 
 ## Where includes are resolved from
 

@@ -1,0 +1,16 @@
+---
+source: tests/goose.rs
+expression: findings
+---
+- rule_id: PGM003
+  severity: Critical
+  message: "CONCURRENTLY cannot run inside a transaction. Run this migration outside one. Liquibase: runInTransaction=\"false\" on the changeset. Plain SQL: transaction_mode = \"one_transaction_per_file\" in the config says the migration tool runs every file in a transaction. If the tool runs this file outside one, acknowledge it with -- pgm-lint:suppress-file PGM003. If it opens no transaction around any file, change the setting: \"one_query_per_file\" for golang-migrate, \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true."
+  file: repos/goose/migrations/00005_add_orders_status.sql
+  start_line: 4
+  end_line: 4
+- rule_id: PGM902
+  severity: Critical
+  message: "Statement holds the unresolved placeholder '${REPORTING_ROLE}' and fails to parse: syntax error at or near \"$\". The linter reads the text before the placeholder is replaced, so it cannot lint the statement, and the statements and migrations after it are linted as if it changed nothing. Define the value where the linter can see it (for Liquibase, a <property> tag in the changelog), or suppress PGM902 on this statement."
+  file: repos/goose/migrations/20240215093000_grant_reporting.sql
+  start_line: 3
+  end_line: 3

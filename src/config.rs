@@ -272,7 +272,8 @@ pub struct MigrationsConfig {
 
     /// How the migration runner sends a plain SQL file to PostgreSQL: one of
     /// [`TransactionMode::config_values`]. The Liquibase strategy does not
-    /// read it, as each changeset carries its own setting.
+    /// read it, as each changeset carries its own setting, and neither does
+    /// the goose strategy, where each file does.
     #[serde(
         default = "default_transaction_mode",
         deserialize_with = "transaction_mode_as_written"
@@ -673,7 +674,7 @@ fn default_fail_on() -> String {
 }
 
 /// The values `[migrations] strategy` accepts.
-pub const MIGRATION_STRATEGIES: [&str; 2] = ["filename_lexicographic", "liquibase"];
+pub const MIGRATION_STRATEGIES: [&str; 3] = ["filename_lexicographic", "liquibase", "goose"];
 
 /// The one value `[liquibase] strategy` accepts: the bridge JAR is the only
 /// Liquibase loader.
@@ -1095,9 +1096,12 @@ const SECTION_MIGRATIONS: &str = "\
   strategy = \"filename_lexicographic\"
     Migration ordering strategy. \"filename_lexicographic\" sorts by
     filename, comparing a run of digits as a number (V2 before V10).
+    \"goose\" reads goose SQL migrations: the statements between
+    \"-- +goose Up\" and \"-- +goose Down\" of each file, ordered by
+    the version number the filename starts with.
     Any other value is a config error.
     Type: string
-    Values: \"filename_lexicographic\", \"liquibase\"
+    Values: \"filename_lexicographic\", \"liquibase\", \"goose\"
     Default: \"filename_lexicographic\"
 
   default_schema = \"public\"
@@ -1110,7 +1114,9 @@ const SECTION_MIGRATIONS: &str = "\
     How the migration runner sends a plain SQL file to PostgreSQL, which
     decides the transaction each statement runs in. PGM003 and PGM024
     read it. The \"liquibase\" strategy ignores it: each changeset carries
-    its own runInTransaction.
+    its own runInTransaction. The \"goose\" strategy ignores it too: a
+    file runs in one transaction unless it holds
+    \"-- +goose NO TRANSACTION\".
       \"one_query_per_file\": the runner opens no transaction and sends
         the file as one query. golang-migrate does this unless
         x-multi-statement is on. PostgreSQL runs a file of one statement
@@ -2320,7 +2326,7 @@ mod tests {
             error.to_string(),
             format!(
                 "Invalid configuration: unknown migrations.strategy '{strategy}'. \
-                 Valid values: filename_lexicographic, liquibase"
+                 Valid values: filename_lexicographic, liquibase, goose"
             )
         );
     }

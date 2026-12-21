@@ -52,7 +52,7 @@ Keys that 2.x had and 3.0 removed are errors too. [Upgrading to 3.0](upgrading-t
 | Key | Default | What it sets |
 |---|---|---|
 | `paths` | `["db/migrations"]` | Where the migrations are. |
-| `strategy` | `"filename_lexicographic"` | How the migrations are ordered. The other value is `"liquibase"`. |
+| `strategy` | `"filename_lexicographic"` | How the migrations are read and ordered. The other values are `"liquibase"` and `"goose"`. |
 | `default_schema` | `"public"` | The schema of a table name written without one. |
 | `transaction_mode` | `"one_query_per_file"` | How your runner sends a plain SQL file to PostgreSQL. |
 
@@ -70,6 +70,8 @@ There's no key that leaves files out. [#527](https://github.com/robert-sjoblom/p
 
 With `strategy = "liquibase"` each path is a master changelog file, like `db/changelog/migrations.xml`. The order comes from the changelog's includes. See [Liquibase Support](liquibase).
 
+With `strategy = "goose"` each path is a directory of goose migrations. The linter reads the up section of each file and orders the files by version number. See [goose Support](goose).
+
 ### default_schema
 
 `orders` and `public.orders` are the same table to the linter. If your tables live in another schema than `public`, set `default_schema` to the schema your search path puts first.
@@ -85,6 +87,7 @@ The linter can't see how your runner sends a plain SQL file to PG. This key tell
 | another runner that sends each statement on its own | `transaction_mode = "one_statement_at_a_time"` |
 | wraps each file in a transaction | `transaction_mode = "one_transaction_per_file"` |
 | Liquibase | nothing, the key is ignored |
+| goose | nothing, the key is ignored |
 
 - `"one_query_per_file"`: the runner opens no transaction and sends the whole file as one query. PG runs a file of one statement outside a transaction block, and a file of several statements inside one.
 - `"one_statement_at_a_time"`: the runner opens no transaction and sends each statement on its own. Each statement is its own transaction unless the file opens one with `BEGIN`.
@@ -94,7 +97,7 @@ The linter can't see how your runner sends a plain SQL file to PG. This key tell
 
 With `"one_query_per_file"` and `"one_transaction_per_file"`, the statements after a `COMMIT` in the file run in a new transaction. So a `COMMIT` before a `CONCURRENTLY` statement doesn't help.
 
-Under `strategy = "liquibase"` each changeset carries its own `runInTransaction`.
+Under `strategy = "liquibase"` each changeset carries its own `runInTransaction`. Under `strategy = "goose"` a file runs in one transaction unless it holds `-- +goose NO TRANSACTION`.
 
 ## [liquibase]
 

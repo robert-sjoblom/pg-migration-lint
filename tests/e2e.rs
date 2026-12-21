@@ -291,7 +291,7 @@ fn unknown_migrations_strategy_exits_2_and_lists_the_valid_ones(#[case] extra_ar
     assert_strategy_config_exits_2(
         "strategy = \"flyway\"\n",
         extra_args,
-        "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase",
+        "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase, goose",
     );
 }
 

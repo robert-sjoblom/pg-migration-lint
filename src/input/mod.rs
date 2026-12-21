@@ -1,6 +1,6 @@
 //! Migration loading from different input formats
 //!
-//! Supports SQL files and Liquibase XML changesets.
+//! Supports SQL files, goose SQL files and Liquibase XML changesets.
 
 use crate::names::ResolvedName;
 use crate::neutralise::{on_one_line, path_on_one_line};
@@ -12,6 +12,7 @@ use thiserror::Error;
 
 pub mod bounded_child;
 pub mod child_environment;
+pub mod goose;
 pub mod liquibase_bridge;
 pub mod liquibase_search_paths;
 pub mod project_files;
@@ -50,8 +51,9 @@ pub enum TransactionMode {
     OneQueryPerFile,
 
     /// The runner opens no transaction and sends each statement as a query of
-    /// its own, as golang-migrate does with `x-multi-statement=true` and
-    /// Liquibase does for a changeset with `runInTransaction="false"`.
+    /// its own, as golang-migrate does with `x-multi-statement=true`,
+    /// Liquibase does for a changeset with `runInTransaction="false"` and
+    /// goose does for a file with `-- +goose NO TRANSACTION`.
     ///
     /// PostgreSQL runs each statement in a transaction of its own, unless the
     /// file opens a transaction block with `BEGIN`: the statements from there
@@ -60,8 +62,9 @@ pub enum TransactionMode {
     OneStatementAtATime,
 
     /// The runner opens a transaction and runs the unit's statements in it:
-    /// a plain SQL file under a runner that wraps each file, or a Liquibase
-    /// changeset without `runInTransaction="false"`.
+    /// a plain SQL file under a runner that wraps each file, a Liquibase
+    /// changeset without `runInTransaction="false"`, or a goose file without
+    /// `-- +goose NO TRANSACTION`.
     ///
     /// No statement runs outside a transaction block, a unit of one statement
     /// included. A `BEGIN` in the unit does nothing, as a transaction is
@@ -150,6 +153,7 @@ pub struct MigrationUnit<N = ResolvedName> {
     /// How this unit's statements reach PostgreSQL.
     /// Liquibase: derived from the changeset's runInTransaction attribute.
     /// Plain SQL files: `[migrations] transaction_mode`.
+    /// goose files: whether the file holds `-- +goose NO TRANSACTION`.
     pub transaction_mode: TransactionMode,
 }
 
@@ -256,7 +260,8 @@ impl<N> MigrationUnit<N> {
 /// as the loaders produce it: parsed, not yet normalized.
 ///
 /// It holds forward migrations only. `sql::SqlLoader::load` leaves out down
-/// migration files, and the Liquibase loader reads no rollback SQL.
+/// migration files, `goose::GooseLoader` the down section of each file, and
+/// the Liquibase loader reads no rollback SQL.
 #[derive(Debug)]
 pub struct MigrationHistory {
     pub units: Vec<MigrationUnit<QualifiedName>>,
@@ -597,6 +602,20 @@ pub enum LoadError {
 
     #[error("Parse error in {}: {}", path_on_one_line(path), on_one_line(message))]
     Parse { path: PathBuf, message: String },
+
+    /// Two goose migration files of one directory have the same version.
+    /// goose stops on that before it runs a migration.
+    #[error(
+        "goose migrations {} and {} both have version {version}. goose runs nothing while two \
+         files of a directory have the same version, so give one of them another number",
+        path_on_one_line(first),
+        path_on_one_line(second)
+    )]
+    DuplicateGooseVersion {
+        version: i64,
+        first: PathBuf,
+        second: PathBuf,
+    },
 
     #[error("Liquibase bridge failed: {message}")]
     BridgeError { message: String },

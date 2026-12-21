@@ -30,7 +30,7 @@ Input Files → Parser → IR → Normalize → Replay Engine → Rule Engine �
                                       Table Catalog
 ```
 
-1. **Input Layer** (`src/input/`): Loads raw SQL and Liquibase migrations
+1. **Input Layer** (`src/input/`): Loads raw SQL, goose SQL and Liquibase migrations
 2. **Parser** (`src/parser/`): Converts SQL to Intermediate Representation (IR) using `pg_query` bindings. A source that does not parse as a whole is parsed statement by statement (`parse_statement_by_statement`), so only the statements that fail become `Unparseable`
 3. **Normalize** (`src/normalize.rs`): `resolve_units` resolves every parsed `QualifiedName` against `default_schema` into a `ResolvedName`, so replay and rules only see schema-qualified names. An unqualified temporary table resolves into `pg_temp` (`names::TEMPORARY_SCHEMA`), and so do the unqualified names that mean it later in the same unit (`SessionNames`)
 4. **Catalog** (`src/catalog/`): Replays all migrations to build table state
@@ -158,6 +158,7 @@ The catalog tracks:
 - If in changed files: apply unit, lint with both before/after catalogs. The before catalog is a second catalog the pipeline keeps one unit behind, not a copy made per unit
 - Otherwise: just apply unit to catalog
 - Down migration files (name ends in `.down.sql`, in any letter case) never become units: `SqlLoader::load` (`src/input/sql.rs`) leaves them out, so they are never replayed or linted, and one named in the changed files matches nothing. Every other `.sql` file is a forward migration, including `X_down.sql` and `x.down.up.sql`
+- With `[migrations] strategy = "goose"`, `GooseLoader` (`src/input/goose.rs`) makes one unit per goose file from the statements between `-- +goose Up` and `-- +goose Down`; the down section never becomes a unit either. Lines outside the up section are blanked, not cut, so spans are the file's. The unit's `transaction_mode` is the file's own: `OneTransactionPerFile`, or `OneStatementAtATime` with `-- +goose NO TRANSACTION`. `src/input/goose/annotations.rs` reads the annotations as goose v3.30.2 does when it migrates up; a file goose rejects becomes one `Unparseable` node (`ParseFailureExtent::UnsplitSource`) at the line goose fails on, so PGM902 or the stderr warning reports it. Nothing after the loader knows about goose
 - No separate "replay_until" phase
 
 ### Rule System
@@ -321,6 +322,7 @@ Integration tests use fixture repos in `tests/fixtures/repos/`:
 - `enterprise/` - Realistic 31-file migration history
 - `fk-with-later-index/` - PGM501 FK detection across migration boundaries; `V004__drop_index.sql` drops the covering index again, the drop-coverage case, and `V006__rename_then_drop_index.sql` drops it under the name an `ALTER INDEX ... RENAME TO` earlier in the file gave it
 - `go-migrate/` - go-migrate convention (.up.sql files loaded, .down.sql files ignored)
+- `goose/` - goose history for `strategy = "goose"` (`tests/goose.rs`): sequence and timestamp versions, a `NO TRANSACTION` file with `CREATE INDEX CONCURRENTLY`, the same in a file that runs in goose's transaction (PGM003), a function body in a `StatementBegin` block, an `ENVSUB` placeholder (PGM902), a `.go` migration that is not read, and down sections that drop what the up creates
 - `go-migrate-real-world/` - golang-migrate history of patterns seen in real migration histories (repartition by swap, `CONCURRENTLY` files, `DO` blocks, up and down files that do not pair by name); `tests/real_world_go_migrate.rs` pins the exact findings per file, wrong and missing ones included
 - `liquibase-fresh/` - Liquibase bridge on a fresh repo with every changeset changed, expect only PGM402
 - `liquibase-multi-schema/` - Liquibase bridge with multi-schema changelogs
