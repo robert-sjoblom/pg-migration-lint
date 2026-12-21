@@ -24,8 +24,8 @@ mod annotations;
 /// `00003_add_orders.sql`, `20240131120000_add_orders.sql`. The files of all
 /// paths are ordered by that number. Go migrations (`.go`) are not read.
 /// Another `.sql` file in the directory is left out and listed in
-/// [`GooseHistory::sql_files_without_a_version`]: goose's Provider skips
-/// such a file, and the goose CLI fails on it (`collectMigrationsFS`).
+/// [`GooseHistory::sql_files_without_a_version`]: goose's Provider API
+/// skips such a file, and the goose CLI fails on it (`collectMigrationsFS`).
 ///
 /// Each file becomes one `MigrationUnit` that holds the statements between
 /// `-- +goose Up` and `-- +goose Down`. The down section is ignored, like
@@ -532,6 +532,45 @@ mod tests {
             ]
         );
         assert_eq!(loaded.history.units.len(), 1);
+    }
+
+    #[test]
+    fn the_sql_files_without_a_version_are_listed_sorted_whatever_the_order_of_the_paths() {
+        let project = tempfile::tempdir().expect("tempdir");
+        for (directory, name) in [("c", "views.sql"), ("b", "schema.sql"), ("a", "seed.sql")] {
+            fs::create_dir(project.path().join(directory)).expect("create directory");
+            fs::write(project.path().join(directory).join(name), "SELECT 1;\n").expect("write");
+        }
+        let paths: Vec<PathBuf> = ["c", "b", "a"]
+            .iter()
+            .map(|directory| project.path().join(directory))
+            .collect();
+
+        let loaded = GooseLoader::new()
+            .load_listing_skipped_files(&paths)
+            .expect("load migrations");
+
+        assert_eq!(
+            loaded.sql_files_without_a_version,
+            [
+                project.path().join("a/seed.sql"),
+                project.path().join("b/schema.sql"),
+                project.path().join("c/views.sql"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_version_written_with_a_plus_sign_is_ordered_by_its_number_and_not_by_its_name() {
+        let directory = directory_with(&[
+            ("+10_orders.sql", ANY_MIGRATION),
+            ("9_users.sql", ANY_MIGRATION),
+        ]);
+
+        assert_eq!(
+            ids_in_load_order(&directory),
+            ["9_users.sql", "+10_orders.sql"]
+        );
     }
 
     #[rstest]

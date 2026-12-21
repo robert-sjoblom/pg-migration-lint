@@ -102,7 +102,8 @@ impl UnfinishedStatement {
 }
 
 /// A statement of the down section that has no semicolon is no rejection:
-/// goose finds it only when it migrates down.
+/// the goose CLI finds it only when it migrates down. goose's Provider API
+/// parses both directions and fails on it when it migrates up too.
 pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> {
     let mut section = Section::BeforeUp;
     let mut block = Block::Outside;
@@ -110,7 +111,7 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
     let mut statement = UnfinishedStatement::default();
     let mut up_line = 0;
     let mut down_line = None;
-    let mut lines_goose_drops = Vec::new();
+    let mut lines_goose_drops_in_ascending_order = Vec::new();
 
     for (index, line_with_carriage_return) in source.split_terminator('\n').enumerate() {
         let line_number = index + 1;
@@ -218,7 +219,7 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
                 // next line out of what it sends (the `gooseStatementEndUp`
                 // case of its line switch).
                 if !is_comment(line) {
-                    lines_goose_drops.push(line_number);
+                    lines_goose_drops_in_ascending_order.push(line_number);
                 }
                 statement.clear();
                 block = Block::Outside;
@@ -243,7 +244,10 @@ pub(super) fn read_up_migration(source: &str) -> Result<UpMigration, Rejection> 
     let up_section = up_line + 1..down_line.unwrap_or(usize::MAX);
     Ok(UpMigration {
         sql: with_lines_blanked_unless(source, |line_number| {
-            up_section.contains(&line_number) && !lines_goose_drops.contains(&line_number)
+            up_section.contains(&line_number)
+                && lines_goose_drops_in_ascending_order
+                    .binary_search(&line_number)
+                    .is_err()
         }),
         runs_in_transaction,
     })
@@ -614,6 +618,39 @@ DROP TABLE users;
     }
 
     #[test]
+    fn the_line_after_each_of_many_empty_blocks_is_blanked() {
+        const BLOCKS: usize = 3000;
+        let source = format!(
+            "-- +goose Up\n{}DROP TABLE users;\n",
+            "-- +goose StatementBegin\n-- +goose StatementEnd\ndropped;\n".repeat(BLOCKS)
+        );
+
+        let sql = up_sql_of(&source);
+
+        assert!(!sql.contains("dropped"), "a dropped line was kept");
+        let kept: Vec<(usize, &str)> = sql
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty() && !line.starts_with("--"))
+            .collect();
+        assert_eq!(kept, [(1 + 3 * BLOCKS, "DROP TABLE users;")]);
+        assert_eq!(sql.matches("-- +goose StatementBegin").count(), BLOCKS);
+    }
+
+    #[test]
+    fn a_second_block_end_straight_after_an_empty_block_is_rejected() {
+        assert_eq!(
+            rejection_of(
+                "-- +goose Up\n-- +goose StatementBegin\n-- +goose StatementEnd\n-- +goose StatementEnd\nSELECT 1;\n"
+            ),
+            (
+                4,
+                "'-- +goose StatementEnd' without a '-- +goose StatementBegin'".to_string()
+            )
+        );
+    }
+
+    #[test]
     fn a_block_with_a_statement_drops_no_line_after_it() {
         let sql = up_sql_of(
             "-- +goose Up\n-- +goose StatementBegin\nSELECT 1;\n-- +goose StatementEnd\nSELECT 2;\n",
@@ -716,7 +753,7 @@ DROP FUNCTION touch();
     }
 
     #[test]
-    fn a_down_statement_without_a_semicolon_is_accepted_as_goose_migrating_up_accepts_it() {
+    fn a_down_statement_without_a_semicolon_is_accepted_as_the_goose_cli_migrating_up_accepts_it() {
         assert!(
             read_up_migration("-- +goose Up\nSELECT 1;\n-- +goose Down\nDROP TABLE t\n").is_ok()
         );
@@ -844,6 +881,8 @@ DROP FUNCTION touch();
     #[case::alone(";", true)]
     #[case::empty("", false)]
     #[case::comment_only("-- ;", false)]
+    #[case::before_a_comment_without_a_space_after_the_dashes("SELECT 1; --one", true)]
+    #[case::inside_a_comment_without_a_space_after_the_dashes("SELECT 1 --one;", false)]
     fn a_line_ends_a_statement_when_its_last_word_before_a_comment_ends_in_a_semicolon(
         #[case] line: &str,
         #[case] ends: bool,

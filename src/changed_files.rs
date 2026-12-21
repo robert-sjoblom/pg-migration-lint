@@ -497,7 +497,7 @@ pub(crate) fn unmatched_changed_file(
         return is_sql_file(entry).then(|| {
             UnmatchedChangedFile::new(entry, |entry| {
                 format!(
-                    "changed file '{entry}' is under migrations.paths but is not a goose \
+                    "changed file '{entry}' is under migrations.paths but is not a loaded goose \
                      migration, so it was not linted. goose reads the .sql files directly in \
                      its directory whose names start with a version number and an underscore, \
                      like 00012_add_orders.sql. A deleted file needs no linting."
@@ -1181,8 +1181,8 @@ mod tests {
 
         assert!(
             warning.starts_with(&format!(
-                "Warning: changed file '{entry}' is under migrations.paths but is not a goose \
-                 migration, so it was not linted."
+                "Warning: changed file '{entry}' is under migrations.paths but is not a loaded \
+                 goose migration, so it was not linted."
             )),
             "{warning}"
         );

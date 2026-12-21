@@ -672,9 +672,6 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
     }
 }
 
-/// The stderr warning for a `.sql` file in a goose migration directory whose
-/// name is no goose migration's. `displayed_file` is the file as the reports
-/// write it.
 fn goose_cli_failure_warning(displayed_file: &Path) -> String {
     format!(
         "Warning: '{}' is not read: its name does not start with a version number of 1 or \
