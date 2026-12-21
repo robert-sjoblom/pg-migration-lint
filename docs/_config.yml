@@ -15,5 +15,6 @@ nav_pages:
   - configuration.md
   - github-actions.md
   - liquibase.md
+  - goose.md
   - security.md
   - upgrading-to-3.md

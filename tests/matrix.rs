@@ -26,6 +26,7 @@ fn make_ctx<'a>(
         named_like_temporary_tables_of_unit: HashSet::new(),
         // PGM003 reports a unit of one CONCURRENTLY statement only in this mode.
         transaction_mode: TransactionMode::OneTransactionPerFile,
+        transaction_opt_out: pg_migration_lint::input::TransactionOptOut::ConfigSetting,
         file,
         rest_of_file: None,
     }

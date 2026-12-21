@@ -22,6 +22,7 @@ fn outline(source: &str) -> Vec<Outline> {
                     match failure.extent {
                         ParseFailureExtent::Statement => "Unparseable",
                         ParseFailureExtent::UnsplitSource => "UnsplitSource",
+                        ParseFailureExtent::FileRejectedByItsTool => "FileRejectedByItsTool",
                     },
                     Some(failure.error),
                 ),

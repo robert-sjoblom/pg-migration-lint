@@ -20,7 +20,7 @@ use crate::paths::{RunDirectories, comparable_file, lexically_normalized, report
 
 use crate::config::MigrationsConfig;
 use crate::input::project_files::ProjectFiles;
-use crate::input::sql::is_forward_migration_file;
+use crate::input::sql::{is_forward_migration_file, is_sql_file};
 
 const LIQUIBASE_CHANGELOG_EXTENSIONS: [&str; 5] = ["xml", "yaml", "yml", "json", "sql"];
 
@@ -453,7 +453,9 @@ fn on_one_line(file: &Path) -> String {
 ///
 /// With a plain SQL strategy the entry is warned about when a file it may
 /// name lies inside a `migrations.paths` directory, at any depth, and the
-/// loader reads such a name: `.sql`, and not a down migration.
+/// loader reads such a name: `.sql`, and not a down migration. With goose a
+/// name ending in `.down.sql` is warned about too, as goose has no such
+/// files.
 ///
 /// With Liquibase it is warned about when it lies in the directory tree of a
 /// `migrations.paths` changelog or, when `liquibase_search_paths` are
@@ -491,6 +493,18 @@ pub(crate) fn unmatched_changed_file(
     })?;
     let entry = entry.as_given();
 
+    if migrations.strategy == "goose" {
+        return is_sql_file(entry).then(|| {
+            UnmatchedChangedFile::new(entry, |entry| {
+                format!(
+                    "changed file '{entry}' is under migrations.paths but is not a loaded goose \
+                     migration, so it was not linted. goose reads the .sql files directly in \
+                     its directory whose names start with a version number and an underscore, \
+                     like 00012_add_orders.sql. A deleted file needs no linting."
+                )
+            })
+        });
+    }
     if !liquibase {
         return is_forward_migration_file(entry).then(|| {
             UnmatchedChangedFile::new(entry, |entry| {
@@ -1149,6 +1163,40 @@ mod tests {
     #[case::only_the_last_directory_in_common("migrations/V001__ordres.sql")]
     fn other_files_get_no_warning_with_a_plain_sql_strategy(#[case] entry: &str) {
         assert_eq!(Repo::sql().sql_warning(entry), None);
+    }
+
+    #[rstest]
+    #[case::no_version("services/a/db/migrations/schema.sql")]
+    #[case::version_zero("services/a/db/migrations/0_init.sql")]
+    #[case::no_underscore_after_the_version("services/a/db/migrations/00002-orders.sql")]
+    #[case::upper_case_extension("services/a/db/migrations/00002_orders.SQL")]
+    #[case::named_like_a_golang_migrate_down("services/a/db/migrations/orders.down.sql")]
+    #[case::in_a_subdirectory("services/a/db/migrations/seeds/00001_countries.sql")]
+    fn an_sql_file_under_the_migrations_path_that_goose_does_not_load_is_warned_about(
+        #[case] entry: &str,
+    ) {
+        let warning = Repo::sql()
+            .warning("goose", "services/a/db/migrations", Path::new(entry))
+            .expect("a warning");
+
+        assert!(
+            warning.starts_with(&format!(
+                "Warning: changed file '{entry}' is under migrations.paths but is not a loaded \
+                 goose migration, so it was not linted."
+            )),
+            "{warning}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_no_sql_file_gets_no_warning_with_the_goose_strategy() {
+        let warning = Repo::sql().warning(
+            "goose",
+            "services/a/db/migrations",
+            Path::new("services/a/db/migrations/00003_backfill.go"),
+        );
+
+        assert_eq!(warning, None);
     }
 
     #[test]

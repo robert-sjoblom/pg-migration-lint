@@ -15,7 +15,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The `github-review` subcommand, behind the default-on `github-review`
 /// Cargo feature. Gating it here (rather than compiling it unconditionally)
@@ -34,6 +34,7 @@ use pg_migration_lint::config::{
 };
 use pg_migration_lint::input::LoadError;
 use pg_migration_lint::input::MigrationHistory;
+use pg_migration_lint::input::goose::GooseLoader;
 use pg_migration_lint::input::liquibase_bridge::load_liquibase_reading;
 use pg_migration_lint::input::liquibase_search_paths::{locate_changelog, unusable_search_path};
 use pg_migration_lint::input::project_files::ProjectFiles;
@@ -612,6 +613,7 @@ fn parse_changed_files(args: &Args) -> Result<Vec<PathBuf>> {
 ///
 /// - `"filename_lexicographic"` (default): Load `.sql` files sorted by filename, digit runs as numbers.
 /// - `"liquibase"`: Load the changelogs with the Liquibase bridge JAR.
+/// - `"goose"`: Load the up section of each goose `.sql` file, sorted by version.
 ///
 /// # Errors
 ///
@@ -645,12 +647,38 @@ fn load_migrations(config: &Config) -> Result<MigrationHistory> {
                 .context("Failed to load migrations")?;
             Ok(history)
         }
+        "goose" => {
+            stderr_line!("pg-migration-lint: using goose strategy");
+            let loaded = GooseLoader::new()
+                .reading(project_files_of(config)?)
+                .load_listing_skipped_files(&config.migrations.paths)
+                .context("Failed to load migrations")?;
+            let working_dir = RunDirectories::from_env();
+            for file in &loaded.sql_files_without_a_version {
+                let displayed = paths::report_path(
+                    file,
+                    Some(working_dir.working_dir()),
+                    config.output.strip_prefix.as_deref(),
+                );
+                stderr_line!("{}", goose_cli_failure_warning(&displayed));
+            }
+            Ok(loaded.history)
+        }
         other => anyhow::bail!(unknown_value_message(
             "migrations.strategy",
             other,
             &MIGRATION_STRATEGIES
         )),
     }
+}
+
+fn goose_cli_failure_warning(displayed_file: &Path) -> String {
+    format!(
+        "Warning: '{}' is not read: its name does not start with a version number of 1 or \
+         more and an underscore, so it is no goose migration. The goose CLI fails while its \
+         migration directory holds such a .sql file, and runs no migration.",
+        displayed_file.display()
+    )
 }
 
 /// The files the run may read, or the configuration error that a configured
@@ -804,7 +832,8 @@ mod load_migrations_tests {
 
         assert_eq!(
             error.to_string(),
-            "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase"
+            "unknown migrations.strategy 'flyway'. Valid values: filename_lexicographic, liquibase, \
+             goose"
         );
     }
 
@@ -1136,6 +1165,7 @@ mod strip_prefix_hunk_routing_tests {
                 source_line_offset: 1,
                 changelog_file: None,
                 transaction_mode: TransactionMode::OneTransactionPerFile,
+                transaction_opt_out: pg_migration_lint::input::TransactionOptOut::ConfigSetting,
             }],
         }
     }

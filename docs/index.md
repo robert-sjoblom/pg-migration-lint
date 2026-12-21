@@ -12,6 +12,7 @@ pg-migration-lint is a static analyzer for PostgreSQL migration files. It catche
 - [Configuration](configuration) -- every key of `pg-migration-lint.toml`
 - [GitHub Actions Integration](github-actions) -- the GitHub Action that posts review comments on pull requests, and how to upload SARIF to Code Scanning
 - [Liquibase Support](liquibase) -- how to configure the bridge
+- [goose Support](goose) -- how goose files are read
 - [Security Model](security) -- what linting runs and reads, what the linter trusts, and how to lint pull requests from forks
 - [Upgrading to 3.0](upgrading-to-3) -- what breaks when you come from 2.x, and what to change
 - [GitHub Repository](https://github.com/robert-sjoblom/pg-migration-lint)

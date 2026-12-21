@@ -30,6 +30,7 @@ pub fn make_ctx<'a>(
         tables_before_unit: TablesBeforeUnit::unchanged(),
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode: TransactionMode::OneTransactionPerFile,
+        transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         file,
         rest_of_file: None,
     }
@@ -50,6 +51,7 @@ pub fn make_ctx_with_mode<'a>(
         tables_before_unit: TablesBeforeUnit::unchanged(),
         named_like_temporary_tables_of_unit: HashSet::new(),
         transaction_mode,
+        transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         file,
         rest_of_file: None,
     }
@@ -178,6 +180,7 @@ pub fn replayed(catalog: &Catalog, statements: &[Located<IrNode>]) -> Catalog {
         source_line_offset: 1,
         changelog_file: None,
         transaction_mode: TransactionMode::OneTransactionPerFile,
+        transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
     };
     let mut replayed = catalog.clone();
     crate::catalog::replay::apply_statements(&mut replayed, &unit);
@@ -208,6 +211,7 @@ pub fn findings_per_changed_migration(
         source_line_offset: 1,
         changelog_file: None,
         transaction_mode,
+        transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
     };
     let mut pipeline = LintPipeline::new();
     for (index, sql) in history.iter().enumerate() {
@@ -296,6 +300,7 @@ pub fn units_of(units: &[(&str, &str)]) -> Vec<MigrationUnit> {
             source_line_offset: 1,
             changelog_file: None,
             transaction_mode: TransactionMode::OneTransactionPerFile,
+            transaction_opt_out: crate::input::TransactionOptOut::ConfigSetting,
         })
         .collect()
 }

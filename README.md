@@ -10,7 +10,7 @@ Static analyzer for PostgreSQL migration files.
 
 pg-migration-lint catches dangerous migrations before they reach production: a missing `CONCURRENTLY`, a table rewrite, a foreign key without an index, a constraint added the unsafe way, a `DROP COLUMN` that silently takes a constraint with it.
 
-It replays your whole migration history to build its own picture of the schema. Then it lints only the new or changed migration files, against 47 rules. It reads plain SQL migrations (golang-migrate style) and Liquibase changelogs. Down migrations (`.down.sql` files) aren't linted.
+It replays your whole migration history to build its own picture of the schema. Then it lints only the new or changed migration files, against 47 rules. It reads plain SQL migrations (golang-migrate style), goose SQL migrations and Liquibase changelogs. Down migrations (`.down.sql` files, and the down section of a goose file) aren't linted.
 
 It never connects to a database. It works from the migration files alone, so it can report a problem that doesn't happen and miss one that does.
 
@@ -136,6 +136,7 @@ fail_on = "major"
 - [Configuration](https://robert-sjoblom.github.io/pg-migration-lint/configuration). Every key of the config file.
 - [GitHub Actions](https://robert-sjoblom.github.io/pg-migration-lint/github-actions). The action, its inputs, pinning, SARIF upload.
 - [Liquibase](https://robert-sjoblom.github.io/pg-migration-lint/liquibase). The bridge, changelog formats, line numbers.
+- [goose](https://robert-sjoblom.github.io/pg-migration-lint/goose). Which files are read, transactions, what goose rejects.
 - [Security model](https://robert-sjoblom.github.io/pg-migration-lint/security). What linting runs and reads, what's trusted, and how to lint pull requests from forks.
 - [Upgrading to 3.0](https://robert-sjoblom.github.io/pg-migration-lint/upgrading-to-3). What breaks when you come from 2.x, and what to change.
 

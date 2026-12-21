@@ -4,6 +4,8 @@
 use pg_migration_lint::Config;
 use pg_migration_lint::changed_files::ChangedFiles;
 use pg_migration_lint::config::BRIDGE_JAR_ENV;
+use pg_migration_lint::input::MigrationHistory;
+use pg_migration_lint::input::goose::GooseLoader;
 use pg_migration_lint::input::project_files::ProjectFiles;
 use pg_migration_lint::input::sql::SqlLoader;
 use pg_migration_lint::paths::RunDirectories;
@@ -151,6 +153,37 @@ pub fn lint_migrations<S: AsRef<str>>(
         .load(&config.migrations.paths)
         .expect("Failed to load fixture");
 
+    lint_loaded_history(history, migrations, changed_filenames, &config)
+}
+
+/// [`lint_fixture_run`] on a fixture repo of goose migrations, loaded as
+/// `[migrations] strategy = "goose"` loads them.
+pub fn lint_goose_fixture_run<S: AsRef<str>>(
+    fixture_name: &str,
+    changed_filenames: &[S],
+    config: &Config,
+) -> FixtureRun {
+    let migrations = fixture_repos().join(fixture_name).join("migrations");
+    let mut config = config.clone();
+    config.migrations.strategy = "goose".to_string();
+    config.migrations.paths = vec![migrations.clone()];
+
+    let project =
+        ProjectFiles::new(&fixture_repos(), None, &config.migrations.paths).expect("roots");
+    let history = GooseLoader::new()
+        .reading(project)
+        .load(&config.migrations.paths)
+        .expect("Failed to load fixture");
+
+    lint_loaded_history(history, &migrations, changed_filenames, &config)
+}
+
+fn lint_loaded_history<S: AsRef<str>>(
+    history: MigrationHistory,
+    migrations: &Path,
+    changed_filenames: &[S],
+    config: &Config,
+) -> FixtureRun {
     let directories = RunDirectories::new(&fixture_repos(), None);
     let changed_files: Vec<PathBuf> = changed_filenames
         .iter()
@@ -162,7 +195,7 @@ pub fn lint_migrations<S: AsRef<str>>(
     let mut warnings = Vec::new();
     let run = lint_history(
         history,
-        &config,
+        config,
         &directories,
         changed_files.as_ref(),
         &mut |warning| warnings.push(warning.to_string()),
