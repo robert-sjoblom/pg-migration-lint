@@ -64,7 +64,7 @@ fn test_fk_cross_file(
 
     if let Some(substr) = expected_message_substr {
         assert!(
-            findings[0].message.contains(substr),
+            findings[0].message.as_str().contains(substr),
             "PGM501 message should mention '{substr}'. Got: {}",
             findings[0].message.as_str()
         );

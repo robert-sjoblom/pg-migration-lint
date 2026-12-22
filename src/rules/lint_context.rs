@@ -593,7 +593,12 @@ mod tests {
         let noted: Vec<(String, bool)> = tables
             .into_iter()
             .map(|table| ctx.with_unseen_table_note(table, finding(&ctx)))
-            .map(|finding| (finding.message.to_string(), finding.has_unseen_table_note))
+            .map(|finding| {
+                (
+                    finding.message.as_str().to_string(),
+                    finding.has_unseen_table_note,
+                )
+            })
             .collect();
 
         assert_eq!(

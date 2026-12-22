@@ -120,7 +120,7 @@ fn marker_span(body: &str) -> Option<(InlineMarker, std::ops::Range<usize>)> {
 /// written by one release has to be read by every later one.
 pub(super) fn finding_key(entry: &InlineEntry) -> String {
     let rule_id = entry.finding.rule_id.to_string();
-    let message = with_line_numbers_as_placeholder(&entry.finding.message);
+    let message = with_line_numbers_as_placeholder(entry.finding.message.as_str());
     let hash = fnv1a_64(
         [
             rule_id.as_bytes(),
@@ -190,7 +190,7 @@ pub(super) fn inline_comment_body(entry: &InlineEntry, scope: &CommentScope) -> 
 
 /// Releases before finding keys showed no part of a message as code.
 fn unkeyed_inline_comment_body(entry: &InlineEntry) -> String {
-    let message = markdown::text(&entry.finding.message);
+    let message = markdown::text(entry.finding.message.as_str());
     inline_comment_body_of(entry, &message, UNKEYED_INLINE_MARKER)
 }
 

@@ -341,7 +341,7 @@ mod tests {
         RuleId::Pgm504
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -442,7 +442,12 @@ mod tests {
             .into_iter()
             .flatten()
             .map(|finding| {
-                let renamed = finding.message.split('\'').nth(1).unwrap_or_default();
+                let renamed = finding
+                    .message
+                    .as_str()
+                    .split('\'')
+                    .nth(1)
+                    .unwrap_or_default();
                 (finding.start_line, renamed.to_string())
             })
             .collect()

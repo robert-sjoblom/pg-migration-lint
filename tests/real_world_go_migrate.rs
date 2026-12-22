@@ -68,7 +68,7 @@ fn pgm003_messages(file_name: &str) -> Vec<String> {
     lint_only(file_name)
         .into_iter()
         .filter(|finding| finding.rule_id == RuleId::Pgm003)
-        .map(|finding| finding.message.to_string())
+        .map(|finding| finding.message.as_str().to_string())
         .collect()
 }
 
@@ -90,8 +90,9 @@ fn pgm024_several_parents_sentences(file_name: &str, mode: TransactionMode) -> V
         .map(|finding| {
             finding
                 .message
+                .as_str()
                 .find("The same transaction")
-                .map(|start| finding.message[start..].to_owned())
+                .map(|start| finding.message.as_str()[start..].to_owned())
                 .unwrap_or_default()
         })
         .collect()
@@ -173,7 +174,7 @@ fn a_primary_key_added_to_a_partitioned_parent_is_advised_to_build_it_partition_
     assert_eq!(reported(file_name), [(RuleId::Pgm016, 2)]);
     let advice = the_one_finding_of(RuleId::Pgm016, file_name).message;
     assert!(
-        advice.contains(
+        advice.as_str().contains(
             "USING INDEX is not supported on a partitioned table. \
              Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent"
         ),
@@ -399,6 +400,7 @@ fn timestamp_to_timestamptz_using_at_time_zone_is_reported_as_a_critical_rewrite
     assert!(
         rewrite
             .message
+            .as_str()
             .contains("with a USING expression rewrites the entire table"),
         "Got: {}",
         rewrite.message.as_str()
@@ -416,7 +418,7 @@ fn widening_the_elements_of_a_varchar_array_is_reported_as_a_critical_rewrite() 
     let rewrite = the_one_finding_of(RuleId::Pgm007, file_name);
     assert_eq!(rewrite.severity, Severity::Critical);
     assert!(
-        rewrite.message.starts_with(
+        rewrite.message.as_str().starts_with(
             "Changing column type on existing table 'shelf' ('genres': varchar(20)[] \u{2192} \
              varchar(40)[]) rewrites the entire table"
         ),

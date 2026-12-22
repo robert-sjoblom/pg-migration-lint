@@ -161,7 +161,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -194,7 +194,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -231,7 +231,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -261,7 +261,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, ["Table 'users' has no primary key."]);
     }

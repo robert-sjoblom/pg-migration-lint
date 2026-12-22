@@ -117,7 +117,7 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "Should fire even with empty catalog");
-        assert!(findings[0].message.contains("emptyschema"));
+        assert!(findings[0].message.as_str().contains("emptyschema"));
     }
 
     #[test]
@@ -140,11 +140,11 @@ mod tests {
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "Should list myschema.orders"
         );
         assert!(
-            !findings[0].message.contains("myschema_extra"),
+            !findings[0].message.as_str().contains("myschema_extra"),
             "Should NOT match myschema_extra prefix"
         );
     }
@@ -162,8 +162,8 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 2);
-        assert!(findings[0].message.contains("schema_a"));
-        assert!(findings[1].message.contains("schema_b"));
+        assert!(findings[0].message.as_str().contains("schema_a"));
+        assert!(findings[1].message.as_str().contains("schema_b"));
     }
 
     #[test]

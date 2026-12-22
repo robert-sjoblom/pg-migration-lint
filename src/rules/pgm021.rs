@@ -119,7 +119,7 @@ mod tests {
         let findings = RuleId::Pgm021.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "message should include schema-qualified name, got: {}",
             findings[0].message.as_str(),
         );
@@ -150,7 +150,7 @@ mod tests {
         let findings = RuleId::Pgm021.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("every table"),
+            findings[0].message.as_str().contains("every table"),
             "message should mention all tables, got: {}",
             findings[0].message.as_str(),
         );

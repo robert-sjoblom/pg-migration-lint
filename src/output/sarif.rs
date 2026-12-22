@@ -270,8 +270,8 @@ fn results_for(finding: &Finding) -> Vec<SarifResult> {
         .filter_map(|chunk| {
             let (first, others) = chunk.split_first()?;
             let text = match super::also_at_lines(first.start_line, others) {
-                Some(also_at) => format!("{} {also_at}", message_text(&first.message)),
-                None => message_text(&first.message),
+                Some(also_at) => format!("{} {also_at}", message_text(first.message.as_str())),
+                None => message_text(first.message.as_str()),
             };
             Some(SarifResult {
                 rule_id: finding.rule_id.to_string(),
@@ -288,7 +288,7 @@ fn results_for(finding: &Finding) -> Vec<SarifResult> {
                             },
                         },
                         message: is_group.then(|| SarifMessage {
-                            text: message_text(&location.message),
+                            text: message_text(location.message.as_str()),
                         }),
                     })
                     .collect(),

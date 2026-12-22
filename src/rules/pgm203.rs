@@ -287,7 +287,12 @@ mod tests {
         let line_severity_and_first_words: Vec<(usize, Severity, &str)> = findings
             .iter()
             .map(|finding| {
-                let first_words = finding.message.split(" removes").next().unwrap_or_default();
+                let first_words = finding
+                    .message
+                    .as_str()
+                    .split(" removes")
+                    .next()
+                    .unwrap_or_default();
                 (finding.start_line, finding.severity, first_words)
             })
             .collect();
@@ -301,6 +306,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .ends_with("Known FK dependencies from: orders."),
             "{}",
             findings[0].message.as_str()

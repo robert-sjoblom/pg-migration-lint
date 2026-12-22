@@ -23,7 +23,7 @@ pub(super) fn check(
         |tn| tn.name.eq_ignore_ascii_case("json"),
         |col, table, _tn| {
             finding_message!(
-                "Column '{column}' on '{table}' uses 'json'. Use 'jsonb' instead \u{2014} \
+                "Column '{column}' on '{table}' uses 'json'. Use 'jsonb' instead — \
                      it's faster, smaller, indexable, and supports containment \
                      operators. Only use 'json' if you need to preserve exact \
                      text representation or key order.",

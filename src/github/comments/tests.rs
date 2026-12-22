@@ -239,15 +239,15 @@ fn char_column_entry(column: &str) -> InlineEntry {
 }
 
 fn drop_cascade_entry(table: &str) -> InlineEntry {
-    use pg_migration_lint::message::{Slot, Template};
-    const TEMPLATE: Template =
-        Template::checked("`DROP TABLE` '{table}' `CASCADE` removes it.", &["table"]);
     let mut entry = inline_entry(
         finding(RuleId::Pgm201, Severity::Critical, "a.sql", 1, 1),
         "a.sql",
         1,
     );
-    entry.finding.message = TEMPLATE.filled(&[("table", Slot::<false>::filled_with(table))]);
+    entry.finding.message = pg_migration_lint::message::finding_message!(
+        "`DROP TABLE` '{table}' `CASCADE` removes it.",
+        table
+    );
     entry
 }
 

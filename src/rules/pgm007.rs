@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('code': {types_in_message}) \
                  with a USING expression rewrites the entire table"
             )),
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
                  rewrites the entire table"
             )),
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
                  with a USING expression rewrites the entire table"
             )),
@@ -829,7 +829,7 @@ mod tests {
 
         assert_eq!(finding.severity, Severity::Major);
         assert!(
-            finding.message.contains(
+            finding.message.as_str().contains(
                 ") rebuilds indexes 'events_seen', 'events_by_day' under an ACCESS EXCLUSIVE lock"
             ),
             "got {}",
@@ -848,6 +848,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains("'events_seen_10', and 2 more under an ACCESS EXCLUSIVE lock"),
             "got {}",
             finding.message.as_str()
@@ -974,13 +975,17 @@ mod tests {
         assert!(
             unindexed
                 .message
+                .as_str()
                 .contains("Then PostgreSQL rewrites nothing"),
             "got {}",
             unindexed.message.as_str()
         );
         assert_eq!(indexed.severity, Severity::Major);
         assert!(
-            indexed.message.contains("rebuilds index 'events_seen'"),
+            indexed
+                .message
+                .as_str()
+                .contains("rebuilds index 'events_seen'"),
             "got {}",
             indexed.message.as_str()
         );
@@ -1010,7 +1015,10 @@ mod tests {
             finding.message.as_str()
         );
         assert!(
-            finding.message.contains(") rebuilds index 'i' under"),
+            finding
+                .message
+                .as_str()
+                .contains(") rebuilds index 'i' under"),
             "got {}",
             finding.message.as_str()
         );
@@ -1036,7 +1044,10 @@ mod tests {
             finding.message.as_str()
         );
         assert!(
-            finding.message.contains("PostgreSQL rewrites nothing"),
+            finding
+                .message
+                .as_str()
+                .contains("PostgreSQL rewrites nothing"),
             "got {}",
             finding.message.as_str()
         );
@@ -1055,6 +1066,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
             finding.message.as_str()
@@ -1088,7 +1100,10 @@ mod tests {
             finding.message.as_str()
         );
         assert!(
-            finding.message.contains(") rebuilds index 'i' under"),
+            finding
+                .message
+                .as_str()
+                .contains(") rebuilds index 'i' under"),
             "got {}",
             finding.message.as_str()
         );
@@ -1110,6 +1125,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds indexes 'on_parent', 'on_2025_q1', 'on_2026' under"),
             "got {}",
             finding.message.as_str()
@@ -1169,6 +1185,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
             finding.message.as_str()
@@ -1207,6 +1224,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
             finding.message.as_str()
@@ -1264,12 +1282,12 @@ mod tests {
             .into_iter()
             .map(|finding| {
                 let message = &finding.message;
-                let start = message.find("('").map_or(0, |at| at + 1);
+                let start = message.as_str().find("('").map_or(0, |at| at + 1);
                 let end = [") rewrites", ") rebuilds"]
                     .iter()
-                    .find_map(|after| message.find(after))
-                    .unwrap_or(message.len());
-                (finding.severity, message[start..end].to_string())
+                    .find_map(|after| message.as_str().find(after))
+                    .unwrap_or(message.as_str().len());
+                (finding.severity, message.as_str()[start..end].to_string())
             })
             .collect()
     }
@@ -1462,12 +1480,13 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .ends_with("Consider creating a new column, backfilling, and swapping instead."),
             "got {}",
             findings[0].message.as_str()
         );
         assert!(
-            !findings[0].message.contains("TimeZone"),
+            !findings[0].message.as_str().contains("TimeZone"),
             "got {}",
             findings[0].message.as_str()
         );
@@ -1495,7 +1514,7 @@ mod tests {
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "Changing column type on existing table 'orders' ('code': int4 \u{2192} int8) \
                  rewrites the entire table"
             ),
@@ -1654,7 +1673,7 @@ mod tests {
 
         let reported: Vec<(Severity, String)> = findings
             .into_iter()
-            .map(|finding| (finding.severity, finding.message.to_string()))
+            .map(|finding| (finding.severity, finding.message.as_str().to_string()))
             .collect();
         assert_eq!(
             reported,

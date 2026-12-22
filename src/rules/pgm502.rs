@@ -174,7 +174,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -203,7 +203,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -387,7 +387,7 @@ mod tests {
         RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -553,7 +553,7 @@ mod tests {
             .map(|of_one_file| {
                 of_one_file
                     .into_iter()
-                    .map(|f| f.message.to_string())
+                    .map(|f| f.message.as_str().to_string())
                     .collect()
             })
             .collect();

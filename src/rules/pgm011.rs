@@ -433,7 +433,7 @@ mod tests {
 
         let findings = RuleId::Pgm011.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("subscribers"));
+        assert!(findings[0].message.as_str().contains("subscribers"));
     }
 
     const ORDERS_WITH_COMPOSITE_PK: &str = "CREATE TABLE orders (id bigint, tenant bigint, status text, CONSTRAINT orders_pkey PRIMARY KEY (id, tenant));";

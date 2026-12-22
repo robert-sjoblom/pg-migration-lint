@@ -139,7 +139,7 @@ fn test_catalog_ops_set_default_volatile_fires_pgm006() {
         "SET DEFAULT volatile should be INFO, not WARNING"
     );
     assert!(
-        findings[0].message.contains("NOT backfilled"),
+        findings[0].message.as_str().contains("NOT backfilled"),
         "Message should mention existing rows are NOT backfilled"
     );
 }

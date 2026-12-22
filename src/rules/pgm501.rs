@@ -703,14 +703,14 @@ mod tests {
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {
         findings_for_change(history, change)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
     fn lines_and_messages_for_change(history: &str, change: &str) -> Vec<(usize, String)> {
         findings_for_change(history, change)
             .into_iter()
-            .map(|finding| (finding.start_line, finding.message.to_string()))
+            .map(|finding| (finding.start_line, finding.message.as_str().to_string()))
             .collect()
     }
 
@@ -852,12 +852,14 @@ mod tests {
         let findings = RuleId::Pgm501.check(&stmts, &ctx);
         let message = &findings[0].message;
         assert!(
-            message.contains("joining or filtering"),
+            message.as_str().contains("joining or filtering"),
             "message should name query joins/filters as a seq-scan cause, \
              the more frequent one, not just constraint enforcement: {message:?}"
         );
         assert!(
-            !message.contains("deletes/updates on the referenced table"),
+            !message
+                .as_str()
+                .contains("deletes/updates on the referenced table"),
             "message must not imply any UPDATE on the referenced table triggers \
              the check — only deletes or updates to the referenced key do: {message:?}"
         );
@@ -2219,7 +2221,7 @@ mod tests {
                 pipeline
                     .lint(unit, &units[index + 1..], &[RuleId::Pgm501])
                     .into_iter()
-                    .map(|finding| finding.message.to_string())
+                    .map(|finding| finding.message.as_str().to_string())
                     .collect()
             })
             .collect()

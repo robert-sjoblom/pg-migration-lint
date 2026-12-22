@@ -252,11 +252,11 @@ mod tests {
             "Partition child should suggest CONCURRENTLY"
         );
         assert!(
-            findings[0].message.contains("CONCURRENTLY"),
+            findings[0].message.as_str().contains("CONCURRENTLY"),
             "Should suggest CONCURRENTLY, not the partitioned-table message"
         );
         assert!(
-            !findings[0].message.contains("lock all partitions"),
+            !findings[0].message.as_str().contains("lock all partitions"),
             "Should NOT mention locking partitions — this is a leaf child"
         );
     }
@@ -299,7 +299,7 @@ mod tests {
             "Sub-partitioned table should emit partition finding"
         );
         assert!(
-            findings[0].message.contains("lock all partitions"),
+            findings[0].message.as_str().contains("lock all partitions"),
             "Should emit the partition-specific message for sub-partitioned tables"
         );
     }

@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.contains(
+            findings[0].message.as_str().contains(
                 "with a sequence default (smallserial, serial or bigserial, or nextval())"
             ),
             "got {}",
@@ -795,7 +795,7 @@ mod tests {
         let findings = RuleId::Pgm006.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "volatile SET DEFAULT should fire");
         assert_eq!(findings[0].severity, Severity::Info);
-        assert!(findings[0].message.contains("NOT backfilled"));
+        assert!(findings[0].message.as_str().contains("NOT backfilled"));
     }
 
     #[test]
@@ -910,7 +910,7 @@ mod tests {
             "unknown function SET DEFAULT should fire"
         );
         assert_eq!(findings[0].severity, Severity::Info);
-        assert!(findings[0].message.contains("NOT backfilled"));
+        assert!(findings[0].message.as_str().contains("NOT backfilled"));
     }
 
     #[test]
@@ -991,7 +991,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
             findings[0].message.as_str()
         );
@@ -1161,6 +1161,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("SET EXPRESSION on stored generated column 'doubled' of 'orders'"),
             "got {}",
             findings[0].message.as_str()
@@ -1222,6 +1223,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with(SET_EXPRESSION_MESSAGE_START),
             "got {}",
             findings[0].message.as_str()
@@ -1426,10 +1428,13 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "SET EXPRESSION with ONLY on stored generated column 'doubled' of partitioned \
                  table 'events'"
-            ) && !findings[0].message.contains("rewrites the whole table"),
+            ) && !findings[0]
+                .message
+                .as_str()
+                .contains("rewrites the whole table"),
             "got {}",
             findings[0].message.as_str()
         );
@@ -1700,7 +1705,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Adding column 'c' to 'orders' with a default that calls the volatile function \
                  '{function}()' rewrites the whole table"
             )),
@@ -1747,7 +1752,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Adding column 'c' to 'orders' with a default that calls the volatile functions \
                  {functions} rewrites the whole table"
             )),
@@ -1815,7 +1820,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Column 'c' on 'orders' calls functions {functions} in its default. \
                  If any of these functions is volatile"
             )),
@@ -1954,7 +1959,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Column 'c' on 'orders' calls function '{function}()' in its default. \
                  If this function is volatile"
             )),
@@ -1983,6 +1988,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("Adding column 'c' to 'orders' with a sequence default"),
             "got {}",
             findings[0].message.as_str()
@@ -2083,7 +2089,7 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
             findings[0].message.as_str()
         );

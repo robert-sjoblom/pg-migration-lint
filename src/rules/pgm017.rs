@@ -208,7 +208,7 @@ mod tests {
         RuleId::Pgm017
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -245,7 +245,7 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD UNIQUE USING INDEX 'events_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
@@ -271,7 +271,7 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD UNIQUE USING INDEX 'customers_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
@@ -308,7 +308,7 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
             findings[0].message.as_str()
         );
@@ -333,6 +333,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("ADD UNIQUE USING INDEX 'events_uq' on partitioned table 'events':"),
             "got {}",
             findings[0].message.as_str()
@@ -371,6 +372,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("ADD UNIQUE on existing table 'orders' without USING INDEX"),
             "got {}",
             findings[0].message.as_str()
@@ -427,7 +429,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm017
             .check(&normalized(parse_sql(&change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -660,8 +662,8 @@ mod tests {
 
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("hash"));
-        assert!(findings[0].message.contains("btree"));
+        assert!(findings[0].message.as_str().contains("hash"));
+        assert!(findings[0].message.as_str().contains("btree"));
     }
 
     const ORDERS: &str = "CREATE TABLE orders (id bigint NOT NULL, email text NOT NULL);";
@@ -729,7 +731,7 @@ mod tests {
 
         let messages: Vec<String> = findings_for_change(&history, &change, true)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -749,7 +751,7 @@ mod tests {
             true,
         )
         .into_iter()
-        .map(|finding| finding.message.to_string())
+        .map(|finding| finding.message.as_str().to_string())
         .collect();
         assert_eq!(
             messages,
@@ -774,6 +776,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .contains("referenced index does not exist")
         );
     }

@@ -185,7 +185,7 @@ fn test_sarif_output_round_trip_from_fixture() {
     for finding in &findings {
         let matching = results.iter().find(|r| {
             r["ruleId"].as_str() == Some(finding.rule_id.as_str())
-                && r["message"]["text"].as_str() == Some(&finding.message)
+                && r["message"]["text"].as_str() == Some(finding.message.as_str())
         });
         assert!(
             matching.is_some(),

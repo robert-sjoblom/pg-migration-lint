@@ -44,10 +44,11 @@ fn test_default_threshold_reports_the_flood_as_one_finding() {
     assert_eq!(group.rule_id, RuleId::Pgm401);
     assert_eq!(group.severity, RuleId::Pgm401.default_severity());
     assert_eq!(lines_of(group), (1..=20).collect::<Vec<_>>());
-    assert!(group.message.contains("'legacy_report_01'"));
+    assert!(group.message.as_str().contains("'legacy_report_01'"));
     assert!(
         group.additional_locations[18]
             .message
+            .as_str()
             .contains("'legacy_report_20'")
     );
 }

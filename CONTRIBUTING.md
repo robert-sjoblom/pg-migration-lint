@@ -197,7 +197,7 @@ The catalog is only as good as replay. [design/replay.md](design/replay.md) says
 
 ### Finding construction
 
-The message is built with `finding_message!` (`src/message.rs`) from a template literal and named arguments. The template is checked at build time: every placeholder is named and has an argument.
+Build the message with `finding_message!` (`src/message.rs`). It takes a template literal and named arguments, and the build checks that every placeholder has an argument.
 
 ```rust
 let message = finding_message!(
@@ -205,6 +205,20 @@ let message = finding_message!(
     table = drop.name.display_name()
 );
 ```
+
+A backtick in a template is syntax. It marks code the linter wrote, and a review comment shows that part as code.
+
+```rust
+finding_message!(
+    "`DROP TABLE` '{table}' `{option}` removes an existing table.",
+    table = drop.name.display_name(),
+    option = code!("CASCADE")
+)
+```
+
+- For a backtick in the message itself, write two.
+- A placeholder inside backticks takes a `Code`. Make one with `code!("...")`, which takes a string literal.
+- A name from a migration is never a `Code`, so it doesn't compile inside backticks. Leave it outside, in quotes.
 
 Rules have two options for creating findings:
 

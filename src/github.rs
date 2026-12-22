@@ -809,7 +809,7 @@ fn routing_log_line(route: &str, path: &str, finding: &pg_migration_lint::Findin
         finding.rule_id,
         finding.start_line,
         finding.end_line,
-        single_line(&finding.message),
+        single_line(finding.message.as_str()),
     )
 }
 

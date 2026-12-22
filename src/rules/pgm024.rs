@@ -460,8 +460,9 @@ mod tests {
     fn several_parents_sentences(finding: &Finding) -> Option<&str> {
         finding
             .message
+            .as_str()
             .find("The same transaction")
-            .map(|start| &finding.message[start..])
+            .map(|start| &finding.message.as_str()[start..])
     }
 
     const HOLDS_MEASUREMENTS_THEN_READINGS: &str = "The same transaction takes ACCESS EXCLUSIVE \

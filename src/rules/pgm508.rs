@@ -166,7 +166,7 @@ impl Overlap {
                 duplicated_index = &other_idx.name
             ),
             Self::NewIsCoveredOnTheSameKeys => finding_message!(
-                "Index '{index}' on '{table}' {columns} is redundant \u{2014} \
+                "Index '{index}' on '{table}' {columns} is redundant — \
                  index '{other_index}' {other_columns} covers the same columns.",
                 index = index_name,
                 table,
@@ -176,7 +176,8 @@ impl Overlap {
             ),
             Self::NewCoversOtherOnTheSameKeys => finding_message!(
                 "Index '{index}' on '{table}' {columns} makes existing index '{other_index}' \
-                 {other_columns} redundant \u{2014} the new index covers the same columns.",
+                 {other_columns} redundant — \
+                 the new index covers the same columns.",
                 index = index_name,
                 table,
                 columns = columns_with_include(new_idx),
@@ -184,7 +185,7 @@ impl Overlap {
                 other_columns = columns_with_include(other_idx)
             ),
             Self::NewIsPrefixOfOther => finding_message!(
-                "Index '{index}' on '{table}' ({columns}) is redundant \u{2014} \
+                "Index '{index}' on '{table}' ({columns}) is redundant — \
                  index '{other_index}' ({other_columns}) covers the same prefix.",
                 index = index_name,
                 table,
@@ -194,7 +195,8 @@ impl Overlap {
             ),
             Self::OtherIsPrefixOfNew => finding_message!(
                 "Index '{index}' on '{table}' ({columns}) makes existing index '{other_index}' \
-                 ({other_columns}) redundant \u{2014} the new index covers the same prefix.",
+                 ({other_columns}) redundant — \
+                 the new index covers the same prefix.",
                 index = index_name,
                 table,
                 columns = key_columns(new_idx),
@@ -270,7 +272,7 @@ mod tests {
         RuleId::Pgm508
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 

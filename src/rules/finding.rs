@@ -506,6 +506,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .starts_with("CREATE INDEX on 'legacy' The linter has not seen")
         );
     }
@@ -569,15 +570,16 @@ mod tests {
             lines_and_notes,
             [(1, vec![3, 5], false), (2, vec![4, 6], true)]
         );
-        assert!(
-            grouped[1]
-                .locations()
-                .all(|location| location.message.ends_with("knows nothing else about it."))
-        );
+        assert!(grouped[1].locations().all(|location| {
+            location
+                .message
+                .as_str()
+                .ends_with("knows nothing else about it.")
+        }));
         assert!(
             grouped[0]
                 .locations()
-                .all(|location| !location.message.contains("has not seen"))
+                .all(|location| !location.message.as_str().contains("has not seen"))
         );
     }
 

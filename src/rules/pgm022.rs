@@ -123,6 +123,7 @@ mod tests {
             assert!(
                 findings[0]
                     .message
+                    .as_str()
                     .contains(&format!("REINDEX {kind_label}")),
                 "message should mention REINDEX {kind_label}, got: {}",
                 findings[0].message.as_str(),
@@ -145,7 +146,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm022
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         insta::assert_yaml_snapshot!(messages);
     }
@@ -163,7 +164,7 @@ mod tests {
         let findings = RuleId::Pgm022.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "message should include schema-qualified name, got: {}",
             findings[0].message.as_str(),
         );

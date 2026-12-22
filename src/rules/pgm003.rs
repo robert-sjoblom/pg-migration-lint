@@ -228,7 +228,7 @@ mod tests {
         RuleId::Pgm003
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -345,6 +345,7 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(&format!("the one the file opens on line {opening_line}.")),
             "{}",
             finding.message.as_str()
@@ -373,7 +374,10 @@ mod tests {
         };
         assert_eq!(finding.start_line, 3);
         assert!(
-            finding.message.contains("The ROLLBACK on line 2 ends"),
+            finding
+                .message
+                .as_str()
+                .contains("The ROLLBACK on line 2 ends"),
             "{}",
             finding.message.as_str()
         );
@@ -394,8 +398,14 @@ mod tests {
             .map(|finding| {
                 (
                     finding.start_line,
-                    finding.message.contains("The COMMIT on line 2 ends"),
-                    finding.message.contains("The COMMIT on line 5 ends"),
+                    finding
+                        .message
+                        .as_str()
+                        .contains("The COMMIT on line 2 ends"),
+                    finding
+                        .message
+                        .as_str()
+                        .contains("The COMMIT on line 5 ends"),
                 )
             })
             .collect();
@@ -412,7 +422,7 @@ mod tests {
         let messages = |change: &str| -> Vec<String> {
             findings_for_change(change, true)
                 .into_iter()
-                .map(|finding| finding.message.to_string())
+                .map(|finding| finding.message.as_str().to_string())
                 .collect()
         };
         let wrapped_in_begin = messages(change);

@@ -4,72 +4,112 @@
 //! A pull request comment shows those parts as Markdown code spans. Text
 //! from a migration is chosen by the pull request's author and must never
 //! be shown as code the linter vouches for, so the two are told apart where
-//! the message is built, by type, and not by searching the finished text:
+//! the message is built, and not by searching the finished text:
 //!
-//! - a rule builds its message with `finding_message!` from a template
-//!   that is a string literal, with backticks around its own code;
-//! - a placeholder inside backticks takes a [`Code`], which only holds text
-//!   written in the linter's source, and nothing else;
+//! - [`finding_message!`] takes its template as a string literal, with
+//!   backticks around the template's own code;
+//! - a placeholder inside backticks takes a [`Code`] and nothing else, and
+//!   [`code!`] makes a `Code` from a string literal;
 //! - every other placeholder is text, whatever its value holds.
+//!
+//! The two macros are the way in, and what they enforce is that the
+//! template and the code are literals of the linter's source. The functions
+//! they expand to are public, as a macro used in the binary crate and in
+//! doctests can only call public functions, and are hidden from the
+//! documentation. Calling one directly, with a string that is no literal,
+//! compiles: nothing but review stops that.
 
 use std::fmt::Display;
-use std::ops::{Deref, Range};
+use std::ops::Range;
 
 use serde::{Serialize, Serializer};
 
 use crate::neutralise::markdown::Run;
 
-/// Text written in the linter's source that a message shows as code.
+/// Text written in the linter's source that a message shows as code. Made
+/// by [`code!`].
 ///
 /// It has no `Display`, so it cannot be formatted into a `String` and lose
 /// what it is on the way into a message:
 ///
 /// ```compile_fail
-/// use pg_migration_lint::message::Code;
+/// use pg_migration_lint::message::code;
 ///
-/// const COMMIT: Code = Code::new("COMMIT");
-/// let _ = format!("Take the {COMMIT} out.");
+/// let commit = code!("COMMIT");
+/// let _ = format!("Take the {commit} out.");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Code(&'static str);
 
 impl Code {
-    /// The code `written_in_the_linter`, which is never text from a
-    /// migration.
+    /// What [`code!`] expands to, in a `const` block. Public because a macro
+    /// used outside this crate can call nothing less.
     ///
     /// # Panics
     ///
     /// When the text is empty or only spaces, which CommonMark does not
-    /// render as the code span it was written as. Build a `Code` in a
-    /// `const`, where that is a build error:
-    ///
-    /// ```compile_fail
-    /// use pg_migration_lint::message::Code;
-    ///
-    /// const BLANK: Code = Code::new("  ");
-    /// ```
+    /// render as the code span it was written as.
+    #[doc(hidden)]
     pub const fn new(written_in_the_linter: &'static str) -> Self {
-        let bytes = written_in_the_linter.as_bytes();
-        let mut index = 0;
-        let mut is_shown = false;
-        while index < bytes.len() {
-            if bytes[index] != b' ' {
-                is_shown = true;
-            }
-            index += 1;
-        }
-        assert!(is_shown, "code is empty or only spaces");
+        assert!(
+            is_shown(written_in_the_linter.as_bytes()),
+            "code is empty or only spaces"
+        );
         Self(written_in_the_linter)
     }
 }
 
+const fn is_shown(code: &[u8]) -> bool {
+    let mut index = 0;
+    while index < code.len() {
+        if code[index] != b' ' {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// A [`Code`] of a string literal, checked when the linter is built: the
+/// literal may not be empty or only spaces.
+///
+/// ```
+/// use pg_migration_lint::message::{Code, code};
+///
+/// const NO_TRANSACTION: Code = code!("-- +goose NO TRANSACTION");
+/// ```
+///
+/// Only a literal is taken, so text from a migration cannot become code:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::code;
+///
+/// let table_from_a_migration: &'static str = String::from("orders").leak();
+/// let _ = code!(table_from_a_migration);
+/// ```
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::code;
+///
+/// let _ = code!("  ");
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __code {
+    ($written_in_the_linter:literal) => {
+        const { $crate::message::Code::new($written_in_the_linter) }
+    };
+}
+#[doc(inline)]
+pub use __code as code;
+
 /// A finding's message.
 ///
-/// It reads as its text (`Deref<Target = str>`), compares with strings and
-/// serialises as a plain string. It has no `Display`: formatting it into
-/// another string would drop its code without a trace. Put it in a
-/// `finding_message!` placeholder to keep the code, or call
-/// [`as_str`](Self::as_str) where only the text is wanted.
+/// It compares with strings and serialises as a plain string. It has no
+/// `Display` and does not deref to `str`: formatting it into another string
+/// would drop its code without a trace. Put it in a [`finding_message!`]
+/// placeholder to keep the code, or call [`as_str`](Self::as_str) where
+/// only the text is wanted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     text: String,
@@ -126,14 +166,6 @@ impl Message {
     }
 }
 
-impl Deref for Message {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.text
-    }
-}
-
 impl Serialize for Message {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.text)
@@ -168,11 +200,12 @@ impl PartialEq<String> for Message {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TemplateError {
+enum TemplateError {
     PlaceholderNotClosed,
     PlaceholderIsNotAName,
     LoneClosingBrace,
     BacktickNotClosed,
+    BlankCode,
     PlaceholderWithoutArgument,
     ArgumentWithoutPlaceholder,
     ArgumentInsideAndOutsideBackticks,
@@ -191,6 +224,7 @@ impl TemplateError {
             }
             Self::LoneClosingBrace => "a closing brace in the template is not doubled",
             Self::BacktickNotClosed => "a backtick in the template is not closed",
+            Self::BlankCode => "code in the template is only spaces",
             Self::PlaceholderWithoutArgument => "a placeholder in the template has no argument",
             Self::ArgumentWithoutPlaceholder => "an argument has no placeholder in the template",
             Self::ArgumentInsideAndOutsideBackticks => {
@@ -291,6 +325,7 @@ const fn placeholders_of(template: &str, argument: &str) -> Result<PlaceholdersO
     };
     let mut position = 0;
     let mut in_code = false;
+    let mut code_is_shown = false;
     loop {
         let (part, next) = match part_at(template, position) {
             Ok(part_and_next) => part_and_next,
@@ -298,17 +333,31 @@ const fn placeholders_of(template: &str, argument: &str) -> Result<PlaceholdersO
         };
         match part {
             Part::End => break,
-            Part::Backtick => in_code = !in_code,
-            Part::Placeholder { start, end }
-                if is_placeholder_of(template, start, end, argument.as_bytes()) =>
-            {
-                if in_code {
-                    found.inside_backticks = true;
-                } else {
-                    found.outside_backticks = true;
+            Part::Backtick => {
+                if in_code && !code_is_shown {
+                    return Err(TemplateError::BlankCode);
+                }
+                in_code = !in_code;
+                code_is_shown = false;
+            }
+            Part::Literal { start, end } => {
+                let (up_to_end, _) = template.split_at(end);
+                let (_, literal) = up_to_end.split_at(start);
+                if is_shown(literal) {
+                    code_is_shown = true;
                 }
             }
-            _ => {}
+            Part::Placeholder { start, end } => {
+                code_is_shown = true;
+                if is_placeholder_of(template, start, end, argument.as_bytes()) {
+                    if in_code {
+                        found.inside_backticks = true;
+                    } else {
+                        found.outside_backticks = true;
+                    }
+                }
+            }
+            Part::EscapedBacktick | Part::OpenBrace | Part::CloseBrace => code_is_shown = true,
         }
         position = next;
     }
@@ -374,13 +423,10 @@ const fn check(template: &str, arguments: &[&str]) -> Result<(), TemplateError> 
     }
 }
 
-/// A message template that `finding_message!` has checked against its
-/// argument names.
-///
-/// The syntax is `format!`'s with one more character. `{name}` is a
-/// placeholder, always named and without a format spec. `{{` and `}}` are
-/// braces. A backtick starts or ends code, and two backticks in a row are
-/// one backtick.
+/// A template that [`finding_message!`] has checked against its argument
+/// names. Public, like everything of it, because a macro used outside this
+/// crate can name nothing less.
+#[doc(hidden)]
 pub struct Template(&'static str);
 
 impl Template {
@@ -389,8 +435,8 @@ impl Template {
     /// # Panics
     ///
     /// When the template is not well formed, or its placeholders and
-    /// `arguments` are not the same names. `finding_message!` calls it in a
-    /// `const`, where that is a build error.
+    /// `arguments` are not the same names. [`finding_message!`] calls it in
+    /// a `const` block, where that is a build error.
     pub const fn checked(template: &'static str, arguments: &[&str]) -> Self {
         match check(template, arguments) {
             Ok(()) => Self(template),
@@ -452,6 +498,7 @@ impl Template {
 }
 
 /// What fills one placeholder of a [`Template`].
+#[doc(hidden)]
 pub enum Argument {
     /// Text, wherever its placeholder stands.
     Text(String),
@@ -464,6 +511,7 @@ pub enum Argument {
 /// A value for a placeholder outside backticks: anything with a `Display`,
 /// which becomes text, or a [`Message`], which keeps its code. A [`Code`] is
 /// neither, so it cannot end up as text by mistake.
+#[doc(hidden)]
 pub trait IntoTextArgument {
     /// The value as the argument of a placeholder outside backticks.
     fn into_text_argument(self) -> Argument;
@@ -482,26 +530,9 @@ impl IntoTextArgument for Message {
 }
 
 /// A placeholder of a template, inside backticks (`Slot<true>`) or outside
-/// them (`Slot<false>`). `finding_message!` picks the one the template
+/// them (`Slot<false>`). [`finding_message!`] picks the one the template
 /// says, and with it the type the placeholder's value must have.
-///
-/// A placeholder inside backticks takes a [`Code`] and nothing else, so a
-/// name from a migration does not compile there:
-///
-/// ```compile_fail
-/// use pg_migration_lint::message::Slot;
-///
-/// let table_from_a_migration = String::from("orders");
-/// Slot::<true>::filled_with(table_from_a_migration);
-/// ```
-///
-/// A placeholder outside backticks does not take a [`Code`]:
-///
-/// ```compile_fail
-/// use pg_migration_lint::message::{Code, Slot};
-///
-/// Slot::<false>::filled_with(Code::new("COMMIT"));
-/// ```
+#[doc(hidden)]
 pub struct Slot<const IN_CODE: bool>;
 
 impl Slot<true> {
@@ -521,27 +552,71 @@ impl Slot<false> {
 /// Builds a [`Message`] from a template literal and its named arguments,
 /// `name = value` or `name` alone for a variable of that name:
 ///
-/// ```text
-/// finding_message!(
-///     "`DROP TABLE` '{table}' `CASCADE` removes an existing table.",
-///     table = table_as_written.display_name()
-/// )
+/// ```
+/// use pg_migration_lint::message::{code, finding_message};
+///
+/// let table = "orders";
+/// let message = finding_message!(
+///     "`DROP TABLE` '{table}' `{option}` removes an existing table. See {{docs}}.",
+///     table,
+///     option = code!("CASCADE")
+/// );
+/// assert_eq!(message, "DROP TABLE 'orders' CASCADE removes an existing table. See {docs}.");
 /// ```
 ///
-/// The template ([`Template`]) is checked when the linter is built: every
-/// placeholder has an argument and every argument a placeholder, and a
-/// placeholder inside backticks only accepts a [`Code`].
-macro_rules! finding_message {
-    ($template:literal $(, $name:ident $(= $value:expr)?)* $(,)?) => {{
-        const TEMPLATE: $crate::message::Template =
-            $crate::message::Template::checked($template, &[$(stringify!($name)),*]);
-        TEMPLATE.filled(&[$((
+/// The template's syntax is `format!`'s with one more character. `{name}`
+/// is a placeholder, always named and without a format spec. `{{` and `}}`
+/// are braces. A backtick starts or ends code of the linter, and two
+/// backticks in a row are one backtick of the message.
+///
+/// The template is checked when the linter is built: every placeholder has
+/// an argument, every argument a placeholder, and no code is only spaces.
+/// A placeholder inside backticks takes a [`Code`] and nothing else, so a
+/// name from a migration does not compile there:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::finding_message;
+///
+/// let table_from_a_migration = String::from("orders");
+/// let _ = finding_message!("`DROP TABLE {table}`", table = table_from_a_migration);
+/// ```
+///
+/// A placeholder outside backticks does not take a [`Code`]:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::{code, finding_message};
+///
+/// let _ = finding_message!("Take the {keyword} out.", keyword = code!("COMMIT"));
+/// ```
+///
+/// The template is a literal:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::finding_message;
+///
+/// let from_a_migration: &'static str = String::from("`DROP TABLE`").leak();
+/// let _ = finding_message!(from_a_migration);
+/// ```
+// The template is a `const` block at each use and has no name, so no
+// argument expression of the caller can name it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __finding_message {
+    ($template:literal $(, $name:ident $(= $value:expr)?)* $(,)?) => {
+        $crate::__finding_message!(@filled $template [$($name)*] $(($name $(= $value)?))*)
+    };
+    (@filled $template:literal $names:tt $(($name:ident $(= $value:expr)?))*) => {
+        const { $crate::__finding_message!(@checked $template $names) }.filled(&[$((
             stringify!($name),
-            $crate::message::Slot::<{ TEMPLATE.places_in_code(stringify!($name)) }>::filled_with(
-                $crate::message::finding_message!(@value $name $(= $value)?),
-            ),
+            $crate::message::Slot::<{
+                $crate::__finding_message!(@checked $template $names)
+                    .places_in_code(stringify!($name))
+            }>::filled_with($crate::__finding_message!(@value $name $(= $value)?)),
         )),*])
-    }};
+    };
+    (@checked $template:literal [$($name:ident)*]) => {
+        $crate::message::Template::checked($template, &[$(stringify!($name)),*])
+    };
     (@value $name:ident) => {
         $name
     };
@@ -549,7 +624,8 @@ macro_rules! finding_message {
         $value
     };
 }
-pub(crate) use finding_message;
+#[doc(inline)]
+pub use __finding_message as finding_message;
 
 #[cfg(test)]
 mod tests;

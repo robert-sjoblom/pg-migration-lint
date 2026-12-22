@@ -174,7 +174,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm013
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -775,7 +775,7 @@ mod tests {
     ) {
         let messages: Vec<String> = findings_for_change(ORDERS, &change, true)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
 
         assert_eq!(messages, expected);

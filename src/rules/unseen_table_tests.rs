@@ -109,7 +109,7 @@ fn every_existing_table_rule_reports_a_table_the_history_never_creates() {
     assert_eq!(reporting, BTreeSet::from(EXISTING_TABLE_RULES));
     for finding in &findings {
         assert!(
-            finding.message.ends_with(UNSEEN_TABLE_NOTE_ENDING),
+            finding.message.as_str().ends_with(UNSEEN_TABLE_NOTE_ENDING),
             "{}: {}",
             finding.rule_id,
             finding.message.as_str()

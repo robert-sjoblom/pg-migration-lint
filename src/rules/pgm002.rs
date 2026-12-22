@@ -284,7 +284,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm002
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -386,7 +386,7 @@ mod tests {
         let findings = RuleId::Pgm002.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("CONCURRENTLY"),
+            findings[0].message.as_str().contains("CONCURRENTLY"),
             "Non-partitioned table should get standard CONCURRENTLY message"
         );
     }
@@ -413,12 +413,13 @@ mod tests {
         let findings = RuleId::Pgm002.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("partitioned table"),
+            findings[0].message.as_str().contains("partitioned table"),
             "After ATTACH, should get partition-specific message"
         );
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .contains("CONCURRENTLY is not supported"),
             "Should explain CONCURRENTLY not supported for partitioned indexes"
         );

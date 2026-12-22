@@ -158,7 +158,7 @@ mod tests {
     fn messages_for(change: &str) -> Vec<String> {
         findings_for(change)
             .into_iter()
-            .map(|finding| finding.message.to_string())
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 

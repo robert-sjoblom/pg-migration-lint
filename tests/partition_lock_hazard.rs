@@ -37,7 +37,7 @@ fn test_repartition_reports_each_parent_once_in_one_grouped_pgm024_finding() {
     assert_eq!(
         locations
             .iter()
-            .map(|location| several_parents_sentence(&location.message))
+            .map(|location| several_parents_sentence(location.message.as_str()))
             .collect::<Vec<_>>(),
         [Some(holds_all_five_parents); 5],
         "20 DROP TABLEs + 5 CREATE TABLE ... PARTITION OF statements across 5 distinct parents should dedup to exactly 5 locations, one per parent"
@@ -64,7 +64,7 @@ fn test_repartition_reports_one_pgm024_finding_per_parent_with_grouping_off() {
 }
 
 fn several_parents_sentences(finding: &pg_migration_lint::Finding) -> Option<&str> {
-    several_parents_sentence(&finding.message)
+    several_parents_sentence(finding.message.as_str())
 }
 
 fn several_parents_sentence(message: &str) -> Option<&str> {
