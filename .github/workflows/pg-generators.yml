@@ -7,7 +7,7 @@ name: Generated PG catalogs
 # files are regenerated. The weekly run is a backstop.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "v3.*"]
     paths:
       - verify/docker-compose.yml
       - verify/gen-fn-volatility.sh
