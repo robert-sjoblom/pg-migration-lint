@@ -2,6 +2,7 @@
 //!
 //! Supports SQL files, goose SQL files and Liquibase XML changesets.
 
+use crate::message::Code;
 use crate::names::ResolvedName;
 use crate::neutralise::{on_one_line, path_on_one_line};
 use crate::parser::ir::{IrNode, Located, ParseFailureExtent, QualifiedName};
@@ -135,8 +136,8 @@ pub enum TransactionOptOut {
     FileAnnotation {
         /// The migration tool's name, as messages write it.
         tool: &'static str,
-        /// The line to add to the file.
-        annotation: &'static str,
+        /// The line to add to the file, which messages show as code.
+        annotation: Code,
     },
 }
 

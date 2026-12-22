@@ -95,17 +95,17 @@ fn index_build_message(at: &AlterTable, columns: &[String], origin: ConstraintOr
         // The column does not exist before the statement, so no index can be
         // built on it first: the column has to be added on its own.
         ConstraintOrigin::AddColumn => finding_message!(
-            "ADD COLUMN ... UNIQUE on existing table '{table}' builds a unique index \
-             on column(s) [{columns}] while the table is locked. Add the column without \
-             UNIQUE, create a unique index CONCURRENTLY, then use ADD CONSTRAINT ... \
-             UNIQUE USING INDEX.",
+            "`ADD COLUMN ... UNIQUE` on existing table '{table}' builds a unique index on \
+             column(s) [{columns}] while the table is locked. Add the column without `UNIQUE`, \
+             create a unique index `CONCURRENTLY`, then use `ADD CONSTRAINT ... UNIQUE USING \
+             INDEX`.",
             table,
             columns
         ),
         ConstraintOrigin::AddConstraint => finding_message!(
-            "ADD UNIQUE on existing table '{table}' without USING INDEX \
-             on column(s) [{columns}]. Create a unique index CONCURRENTLY \
-             first, then use ADD CONSTRAINT ... UNIQUE USING INDEX.",
+            "`ADD UNIQUE` on existing table '{table}' without `USING INDEX` on column(s) \
+             [{columns}]. Create a unique index `CONCURRENTLY` first, then use `ADD CONSTRAINT ... \
+             UNIQUE USING INDEX`.",
             table,
             columns
         ),
@@ -126,28 +126,26 @@ fn partitioned_table_message(
 ) -> Option<Message> {
     let online_path = || {
         finding_message!(
-            "Use ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE on the parent, which \
-         builds nothing. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and \
-         ADD CONSTRAINT ... UNIQUE USING INDEX, and ALTER INDEX ... ATTACH PARTITION \
-         the partition's index to the parent's."
+            "Use `ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE` on the parent, which builds \
+             nothing. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD \
+             CONSTRAINT ... UNIQUE USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the \
+             partition's index to the parent's."
         )
     };
     let table = at.name.display_name();
     match using_index {
         Some(idx_name) => Some(finding_message!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on partitioned table '{table}': \
-             PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a \
-             partitioned table. {online_path}",
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on partitioned table '{table}': PostgreSQL does \
+             not support `ADD CONSTRAINT ... USING INDEX` on a partitioned table. {online_path}",
             idx_name,
             table,
             online_path = online_path()
         )),
         None if at.only => None,
         None => Some(finding_message!(
-            "ADD UNIQUE on partitioned table '{table}' on column(s) [{columns}] \
-             holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
-             while it builds an index on each, and USING INDEX is not supported on a \
-             partitioned table. {online_path}",
+            "`ADD UNIQUE` on partitioned table '{table}' on column(s) [{columns}] holds ACCESS \
+             EXCLUSIVE on the table and blocks writes to every partition while it builds an index \
+             on each, and `USING INDEX` is not supported on a partitioned table. {online_path}",
             table,
             columns = listed_columns(columns),
             online_path = online_path()
@@ -162,21 +160,21 @@ fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) 
     let table = at.name.display_name();
     match target {
         UsingIndex::Missing => Some(finding_message!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index does not exist.",
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index does not \
+             exist.",
             idx_name,
             table
         )),
         UsingIndex::OfTable { index, .. } if !index.unique => Some(finding_message!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index is not UNIQUE.",
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index is not \
+             `UNIQUE`.",
             idx_name,
             table
         )),
         UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(finding_message!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index uses access method '{access_method}', but only btree \
-             indexes can back a UNIQUE constraint.",
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index uses \
+             access method '{access_method}', but only btree indexes can back a `UNIQUE` \
+             constraint.",
             idx_name,
             table,
             access_method = &index.access_method

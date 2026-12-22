@@ -1,6 +1,6 @@
 #![doc = include_str!("docs/pgm022.md")]
 
-use crate::message::finding_message;
+use crate::message::{Code, code, finding_message};
 use crate::parser::ir::{IrNode, Located, ReindexObjectKind, ReindexTarget};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -44,9 +44,9 @@ pub(super) fn check(
 
             findings.push(rule.make_finding(
                 finding_message!(
-                    "REINDEX {kind} '{target_display}' blocks {blocked}. \
-                     Use REINDEX {kind} CONCURRENTLY '{target_display}'.",
-                    kind = r.kind,
+                    "`REINDEX {kind}` '{target_display}' blocks {blocked}. Use `REINDEX {kind} \
+                     CONCURRENTLY` '{target_display}'.",
+                    kind = keyword_of(r.kind),
                     target_display,
                     blocked
                 ),
@@ -59,6 +59,17 @@ pub(super) fn check(
     findings
 }
 
+// Must spell each kind as its `Display` does, or the message's text changes.
+fn keyword_of(kind: ReindexObjectKind) -> Code {
+    match kind {
+        ReindexObjectKind::Table => code!("TABLE"),
+        ReindexObjectKind::Index => code!("INDEX"),
+        ReindexObjectKind::Schema => code!("SCHEMA"),
+        ReindexObjectKind::Database => code!("DATABASE"),
+        ReindexObjectKind::System => code!("SYSTEM"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +77,18 @@ mod tests {
     use crate::parser::ir::*;
     use crate::rules::RuleId;
     use crate::rules::test_helpers::{lint_ctx, located};
+
+    #[rstest::rstest]
+    #[case(ReindexObjectKind::Table)]
+    #[case(ReindexObjectKind::Index)]
+    #[case(ReindexObjectKind::Schema)]
+    #[case(ReindexObjectKind::Database)]
+    #[case(ReindexObjectKind::System)]
+    fn the_keyword_of_a_kind_is_what_the_kind_is_displayed_as(#[case] kind: ReindexObjectKind) {
+        let keyword = finding_message!("`{keyword}`", keyword = keyword_of(kind));
+
+        assert_eq!(keyword, kind.to_string());
+    }
 
     #[test]
     fn reindex_table_without_concurrently_fires() {

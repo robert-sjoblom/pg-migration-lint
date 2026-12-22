@@ -35,6 +35,8 @@ mod lint_context;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
+#[cfg(test)]
+mod messages_as_markdown_tests;
 mod names_given_by_renames;
 mod partition_parent_lock;
 mod removed;

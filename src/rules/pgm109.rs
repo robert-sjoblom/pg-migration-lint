@@ -34,7 +34,7 @@ pub(super) fn check(
             let display = display_name(&tn.name);
             finding_message!(
                 "Column '{column}' on '{table}' uses '{type_name}'. Floating-point types have \
-                 precision issues (0.1 + 0.2 ≠ 0.3). Use numeric for exact values.",
+                 precision issues (0.1 + 0.2 ≠ 0.3). Use `numeric` for exact values.",
                 column = col,
                 table = table.display_name(),
                 type_name = display

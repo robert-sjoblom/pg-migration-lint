@@ -30,10 +30,10 @@ pub(super) fn check(
             if names_a_table_from_before_the_unit {
                 findings.push(rule.make_finding(
                     finding_message!(
-                        "CREATE TABLE IF NOT EXISTS '{table}' is a no-op \u{2014} the table already \
-                             exists in the migration history. The definition in this statement is \
-                             silently ignored by PostgreSQL. If the column definitions differ from \
-                             the actual table state, this migration is misleading.",
+                        "`CREATE TABLE IF NOT EXISTS` '{table}' is a no-op \u{2014} the table \
+                         already exists in the migration history. The definition in this statement \
+                         is silently ignored by PostgreSQL. If the column definitions differ from \
+                         the actual table state, this migration is misleading.",
                         table = ct.name.display_name()
                     ),
                     ctx.file,

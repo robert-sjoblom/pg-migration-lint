@@ -28,10 +28,9 @@ pub(super) fn check(
                 .map(|m| m.to_string())
                 .unwrap_or_default();
             finding_message!(
-                "Column '{column}' on '{table}' uses varchar({length}). Prefer text \
-                 — varchar(n) has no performance benefit in PostgreSQL \
-                 and adds an artificial limit that may require future \
-                 schema changes.",
+                "Column '{column}' on '{table}' uses varchar({length}). Prefer `text` — \
+                 `varchar(n)` has no performance benefit in PostgreSQL and adds an artificial \
+                 limit that may require future schema changes.",
                 column = col,
                 table = table.display_name(),
                 length = n

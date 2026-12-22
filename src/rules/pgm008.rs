@@ -27,9 +27,9 @@ pub(super) fn check(
             {
                 vec![rule.make_finding(
                     finding_message!(
-                        "Adding NOT NULL column '{col}' to existing table '{table}' \
-                         without a DEFAULT will fail if the table has any rows. \
-                         Add a DEFAULT value, or add the column as nullable and backfill.",
+                        "Adding `NOT NULL` column '{col}' to existing table '{table}' without a \
+                         `DEFAULT` will fail if the table has any rows. Add a `DEFAULT` value, or \
+                         add the column as nullable and backfill.",
                         col = &col.name,
                         table = at.name.display_name()
                     ),

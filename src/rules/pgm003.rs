@@ -1,7 +1,7 @@
 #![doc = include_str!("docs/pgm003.md")]
 
 use crate::input::TransactionOptOut;
-use crate::message::{Message, finding_message};
+use crate::message::{Code, Message, code, finding_message};
 use crate::parser::ir::{
     AlterTableAction, DetachPartitionMode, IrNode, Located, TransactionControl,
 };
@@ -84,21 +84,19 @@ fn transaction_block_message(
 fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> Message {
     match previous_end {
         None => finding_message!(
-            "CONCURRENTLY cannot run inside a transaction. Run this migration \
-                 outside one. Liquibase: runInTransaction=\"false\" on the changeset. \
-                 Plain SQL: transaction_mode = \"one_transaction_per_file\" in the config \
-                 says the migration tool runs every file in a transaction. If the tool runs \
-                 this file outside one, acknowledge it with \
-                 -- pgm-lint:suppress-file PGM003. If it opens no transaction around any \
-                 file, change the setting: \"one_query_per_file\" for golang-migrate, \
-                 \"one_statement_at_a_time\" for golang-migrate with x-multi-statement=true."
+            "`CONCURRENTLY` cannot run inside a transaction. Run this migration outside one. \
+             Liquibase: `runInTransaction=\"false\"` on the changeset. Plain SQL: \
+             `transaction_mode = \"one_transaction_per_file\"` in the config says the migration \
+             tool runs every file in a transaction. If the tool runs this file outside one, \
+             acknowledge it with `-- pgm-lint:suppress-file PGM003`. If it opens no transaction \
+             around any file, change the setting: `\"one_query_per_file\"` for golang-migrate, \
+             `\"one_statement_at_a_time\"` for golang-migrate with `x-multi-statement=true`."
         ),
         Some(ToolTransactionEnd { keyword, line }) => finding_message!(
-            "CONCURRENTLY cannot run inside a transaction. The {keyword} on line {line} \
-             ends the migration tool's transaction, but the tool runs the statements \
-             after it in a new one. Move this statement to a migration of its own that \
-             runs outside a transaction (runInTransaction=\"false\" in Liquibase; \
-             for plain SQL see --explain PGM003).",
+            "`CONCURRENTLY` cannot run inside a transaction. The `{keyword}` on line {line} ends \
+             the migration tool's transaction, but the tool runs the statements after it in a new \
+             one. Move this statement to a migration of its own that runs outside a transaction \
+             (`runInTransaction=\"false\"` in Liquibase; for plain SQL see `--explain PGM003`).",
             keyword,
             line
         ),
@@ -110,20 +108,20 @@ fn tool_transaction_message(previous_end: Option<ToolTransactionEnd>) -> Message
 /// transaction handle, as goose does, opens no new transaction there.
 fn annotated_file_message(
     tool: &str,
-    annotation: &str,
+    annotation: Code,
     previous_end: Option<ToolTransactionEnd>,
 ) -> Message {
     match previous_end {
         None => finding_message!(
-            "CONCURRENTLY cannot run inside a transaction. {tool} runs this file in one. Add \
-             {annotation} to the file, and {tool} runs each statement on its own.",
+            "`CONCURRENTLY` cannot run inside a transaction. {tool} runs this file in one. Add \
+             `{annotation}` to the file, and {tool} runs each statement on its own.",
             tool,
             annotation
         ),
         Some(ToolTransactionEnd { keyword, line }) => finding_message!(
-            "This CONCURRENTLY statement follows the {keyword} on line {line}, which ends the \
-             transaction {tool} runs this file in. Do not end that transaction in the file. \
-             Take the {keyword} out and add {annotation} to the file, and {tool} runs each \
+            "This `CONCURRENTLY` statement follows the `{keyword}` on line {line}, which ends the \
+             transaction {tool} runs this file in. Do not end that transaction in the file. Take \
+             the `{keyword}` out and add `{annotation}` to the file, and {tool} runs each \
              statement on its own, outside a transaction.",
             keyword,
             line,
@@ -135,29 +133,28 @@ fn annotated_file_message(
 
 fn implicit_transaction_message() -> Message {
     finding_message!(
-        "CONCURRENTLY cannot run inside a transaction block. This file is linted as sent to \
-     PostgreSQL in one query, as golang-migrate sends it by default \
-     (transaction_mode = \"one_query_per_file\", the default), and PostgreSQL runs every \
-     statement of a query of several statements in a transaction block. Move this \
-     statement to a file of its own that holds nothing else. If the migration tool sends \
-     one statement at a time (golang-migrate with x-multi-statement=true), say so under \
-     [migrations] in the config: transaction_mode = \"one_statement_at_a_time\". If it \
-     runs each file in a transaction: transaction_mode = \"one_transaction_per_file\"."
+        "`CONCURRENTLY` cannot run inside a transaction block. This file is linted as sent to \
+         PostgreSQL in one query, as golang-migrate sends it by default (`transaction_mode = \
+         \"one_query_per_file\"`, the default), and PostgreSQL runs every statement of a query of \
+         several statements in a transaction block. Move this statement to a file of its own that \
+         holds nothing else. If the migration tool sends one statement at a time (golang-migrate \
+         with `x-multi-statement=true`), say so under `[migrations]` in the config: \
+         `transaction_mode = \"one_statement_at_a_time\"`. If it runs each file in a transaction: \
+         `transaction_mode = \"one_transaction_per_file\"`."
     )
 }
 
 fn begin_block_message(opening_line: usize) -> Message {
     finding_message!(
-        "CONCURRENTLY cannot run inside a transaction block, and this statement runs in \
-         the one the file opens on line {opening_line}. Move it out of the \
-         BEGIN ... COMMIT block.",
+        "`CONCURRENTLY` cannot run inside a transaction block, and this statement runs in the one \
+         the file opens on line {opening_line}. Move it out of the `BEGIN ... COMMIT` block.",
         opening_line
     )
 }
 
 /// A `COMMIT` or `ROLLBACK` in the file that ends a tool transaction.
 struct ToolTransactionEnd {
-    keyword: &'static str,
+    keyword: Code,
     line: usize,
 }
 
@@ -170,8 +167,8 @@ fn end_of_the_previous_tool_transaction(
 ) -> Option<ToolTransactionEnd> {
     let end = statements.get(window.statement_range().start.checked_sub(1)?)?;
     let keyword = match end.node {
-        IrNode::TransactionControl(TransactionControl::Commit) => "COMMIT",
-        IrNode::TransactionControl(TransactionControl::Rollback) => "ROLLBACK",
+        IrNode::TransactionControl(TransactionControl::Commit) => code!("COMMIT"),
+        IrNode::TransactionControl(TransactionControl::Rollback) => code!("ROLLBACK"),
         _ => return None,
     };
     Some(ToolTransactionEnd {
@@ -209,7 +206,7 @@ mod tests {
 
     const GOOSE_FILE: TransactionOptOut = TransactionOptOut::FileAnnotation {
         tool: "goose",
-        annotation: "-- +goose NO TRANSACTION",
+        annotation: code!("-- +goose NO TRANSACTION"),
     };
 
     fn messages_in_a_tool_transaction(change: &str, opt_out: TransactionOptOut) -> Vec<String> {

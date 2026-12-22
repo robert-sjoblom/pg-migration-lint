@@ -23,9 +23,9 @@ pub(super) fn check(
         |tn| tn.name.eq_ignore_ascii_case("money"),
         |col, table, _tn| {
             finding_message!(
-                "Column '{column}' on '{table}' uses the 'money' type. The money type \
-                     depends on the lc_monetary locale setting, making it \
-                     unreliable across environments. Use numeric(p,s) instead.",
+                "Column '{column}' on '{table}' uses the 'money' type. The money type depends on \
+                 the `lc_monetary` locale setting, making it unreliable across environments. Use \
+                 `numeric(p,s)` instead.",
                 column = col,
                 table = table.display_name()
             )

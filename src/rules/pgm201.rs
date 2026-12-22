@@ -50,8 +50,8 @@ pub(super) fn check(
 
 fn plain_message(table: &ResolvedName) -> Message {
     finding_message!(
-        "DROP TABLE '{table}' removes an existing table. \
-         This is irreversible and all data will be lost.",
+        "`DROP TABLE` '{table}' removes an existing table. This is irreversible and all data will \
+         be lost.",
         table = table.display_name()
     )
 }
@@ -62,8 +62,8 @@ fn cascade_message(
     ctx: &LintContext<'_>,
 ) -> Message {
     let dropped_with_it = finding_message!(
-        "DROP TABLE '{table}' CASCADE removes an existing table and silently drops the \
-         objects that depend on it. This is irreversible and all data will be lost.",
+        "`DROP TABLE` '{table}' `CASCADE` removes an existing table and silently drops the objects \
+         that depend on it. This is irreversible and all data will be lost.",
         table = table_as_written.display_name()
     );
     let referencing = existing_table_check::tables_with_foreign_key_to(

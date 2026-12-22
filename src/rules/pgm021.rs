@@ -26,8 +26,8 @@ pub(super) fn check(
                             table,
                             rule.make_finding(
                                 finding_message!(
-                                    "VACUUM FULL on table '{table}' rewrites the entire table under \
-                                     ACCESS EXCLUSIVE lock, blocking all reads and writes. \
+                                    "`VACUUM FULL` on table '{table}' rewrites the entire table \
+                                     under ACCESS EXCLUSIVE lock, blocking all reads and writes. \
                                      Use pg_repack or pg_squeeze for online compaction.",
                                     table = table.display_name()
                                 ),
@@ -40,9 +40,9 @@ pub(super) fn check(
                 None => {
                     findings.push(rule.make_finding(
                         finding_message!(
-                            "VACUUM FULL without a table list targets every table in the \
-                         database, each rewritten under ACCESS EXCLUSIVE lock. \
-                         Use pg_repack or pg_squeeze for online compaction."
+                            "`VACUUM FULL` without a table list targets every table in the \
+                             database, each rewritten under ACCESS EXCLUSIVE lock. Use pg_repack \
+                             or pg_squeeze for online compaction."
                         ),
                         ctx.file,
                         &stmt.span,

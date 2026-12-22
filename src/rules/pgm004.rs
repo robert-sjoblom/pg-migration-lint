@@ -27,10 +27,9 @@ pub(super) fn check(
             {
                 vec![rule.make_finding(
                     finding_message!(
-                        "DETACH PARTITION on existing partitioned table '{table}' \
-                         without CONCURRENTLY acquires ACCESS EXCLUSIVE on the \
-                         entire table, blocking all reads and writes. Use \
-                         DETACH PARTITION ... CONCURRENTLY.",
+                        "`DETACH PARTITION` on existing partitioned table '{table}' without \
+                         `CONCURRENTLY` acquires ACCESS EXCLUSIVE on the entire table, blocking \
+                         all reads and writes. Use `DETACH PARTITION ... CONCURRENTLY`.",
                         table = at.name.display_name()
                     ),
                     ctx.file,

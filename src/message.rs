@@ -65,7 +65,7 @@ use crate::neutralise::markdown::Run;
 ///
 /// let _ = Code("COMMIT");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Code(&'static str);
 
 impl Code {

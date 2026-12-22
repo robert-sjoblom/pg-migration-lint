@@ -35,9 +35,10 @@ pub(super) fn check(
                 if table.is_partitioned() {
                     findings.push(rule.make_finding(
                         finding_message!(
-                            "CREATE INDEX on partitioned table '{table}' will lock all partitions. \
-                             Use CREATE INDEX ON ONLY, then CREATE INDEX CONCURRENTLY on each \
-                             partition, then ALTER INDEX ... ATTACH PARTITION.",
+                            "`CREATE INDEX` on partitioned table '{table}' will lock all \
+                             partitions. Use `CREATE INDEX ON ONLY`, then `CREATE INDEX \
+                             CONCURRENTLY` on each partition, then `ALTER INDEX ... ATTACH \
+                             PARTITION`.",
                             table = ci.table_name.display_name()
                         ),
                         ctx.file,
@@ -48,8 +49,8 @@ pub(super) fn check(
                         &ci.table_name,
                         rule.make_finding(
                             finding_message!(
-                                "CREATE INDEX on existing table '{table}' should use CONCURRENTLY \
-                                 to avoid holding a SHARE lock that blocks writes.",
+                                "`CREATE INDEX` on existing table '{table}' should use \
+                                 `CONCURRENTLY` to avoid holding a SHARE lock that blocks writes.",
                                 table = ci.table_name.display_name()
                             ),
                             ctx.file,

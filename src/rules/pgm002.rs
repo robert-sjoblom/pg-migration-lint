@@ -125,16 +125,15 @@ fn drop_index_finding(
         // PG does not support DROP INDEX CONCURRENTLY on a partitioned
         // parent's index, so the usual advice would not work here.
         finding_message!(
-            "DROP INDEX '{index}' on partitioned table '{table}' will lock all \
-             partitions. CONCURRENTLY is not supported for partitioned \
-             parent indexes.",
+            "`DROP INDEX` '{index}' on partitioned table '{table}' will lock all partitions. \
+             `CONCURRENTLY` is not supported for partitioned parent indexes.",
             index = di.index_name.display_name(),
             table = display_name
         )
     } else {
         finding_message!(
-            "DROP INDEX '{index}' on existing table '{table}' should use CONCURRENTLY \
-             to avoid holding an exclusive lock.",
+            "`DROP INDEX` '{index}' on existing table '{table}' should use `CONCURRENTLY` to avoid \
+             holding an exclusive lock.",
             index = di.index_name.display_name(),
             table = display_name
         )

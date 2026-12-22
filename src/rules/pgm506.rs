@@ -23,8 +23,8 @@ pub(super) fn check(
         {
             findings.push(rule.make_finding(
                 finding_message!(
-                    "CREATE UNLOGGED TABLE '{table}'. Unlogged tables are truncated on \
-                     crash recovery and are not replicated to standbys.",
+                    "`CREATE UNLOGGED TABLE` '{table}'. Unlogged tables are truncated on crash \
+                     recovery and are not replicated to standbys.",
                     table = ct.name.display_name()
                 ),
                 ctx.file,
