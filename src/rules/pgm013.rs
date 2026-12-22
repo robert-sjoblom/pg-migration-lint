@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -112,13 +113,12 @@ fn statement_findings(
                 Some(ctx.with_unseen_table_note(
                     &at.name,
                     rule.make_finding(
-                        format!(
-                            "SET NOT NULL on column '{col}' of existing table '{table}' \
-                             requires an ACCESS EXCLUSIVE lock and full table scan. \
-                             Use a CHECK constraint with NOT VALID, validate it, \
-                             then set NOT NULL.",
+                        finding_message!(
+                            "`SET NOT NULL` on column '{col}' of existing table '{table}' requires \
+                             an ACCESS EXCLUSIVE lock and full table scan. Use a `CHECK` \
+                             constraint with `NOT VALID`, validate it, then set `NOT NULL`.",
                             col = column_name,
-                            table = at.name.display_name(),
+                            table = at.name.display_name()
                         ),
                         ctx.file,
                         &stmt.span,
@@ -173,7 +173,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm013
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -774,7 +774,7 @@ mod tests {
     ) {
         let messages: Vec<String> = findings_for_change(ORDERS, &change, true)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
 
         assert_eq!(messages, expected);

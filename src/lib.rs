@@ -12,6 +12,7 @@ pub mod config;
 #[cfg(feature = "docgen")]
 pub mod docgen;
 pub mod input;
+pub mod message;
 pub mod names;
 pub mod neutralise;
 pub mod normalize;

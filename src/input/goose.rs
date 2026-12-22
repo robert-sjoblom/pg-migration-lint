@@ -10,6 +10,7 @@ use crate::input::sql::natural_order;
 use crate::input::{
     LoadError, MigrationHistory, MigrationUnit, TransactionMode, TransactionOptOut,
 };
+use crate::message::code;
 use crate::parser::ir::{IrNode, Located, ParseFailure, QualifiedName, SourceSpan};
 use crate::parser::pg_query::parse_sql;
 use std::cmp::Ordering;
@@ -177,7 +178,7 @@ impl GooseLoader {
             transaction_mode,
             transaction_opt_out: TransactionOptOut::FileAnnotation {
                 tool: "goose",
-                annotation: "-- +goose NO TRANSACTION",
+                annotation: code!("-- +goose NO TRANSACTION"),
             },
         })
     }

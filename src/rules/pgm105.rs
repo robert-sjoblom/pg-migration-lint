@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm105.md")]
 
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -8,6 +9,16 @@ pub(super) const DESCRIPTION: &str = "Column uses serial/bigserial instead of id
 pub(super) const EXPLAIN: &str = include_str!("docs/pgm105.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Info;
+
+fn sequence_default_message(column: &str, table: &str) -> Message {
+    finding_message!(
+        "Column '{column}' on '{table}' uses a sequence default (`serial`/`bigserial`). Prefer \
+         `GENERATED {{ ALWAYS | BY DEFAULT }} AS IDENTITY` for new tables. Identity columns have \
+         better ownership semantics and are the SQL standard approach.",
+        column,
+        table
+    )
+}
 
 pub(super) fn check(
     rule: impl Rule,
@@ -22,17 +33,10 @@ pub(super) fn check(
                 for col in &ct.columns {
                     if col.is_serial {
                         findings.push(rule.make_finding(
-                                format!(
-                                    "Column '{}' on '{}' uses a sequence default \
-                                     (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                     AS IDENTITY for new tables. Identity columns \
-                                     have better ownership semantics and are the SQL standard \
-                                     approach.",
-                                    col.name, ct.name.display_name(),
-                                ),
-                                ctx.file,
-                                &stmt.span,
-                            ));
+                            sequence_default_message(&col.name, &ct.name.display_name()),
+                            ctx.file,
+                            &stmt.span,
+                        ));
                     }
                 }
             }
@@ -42,17 +46,10 @@ pub(super) fn check(
                         && col.is_serial
                     {
                         findings.push(rule.make_finding(
-                                    format!(
-                                        "Column '{}' on '{}' uses a sequence default \
-                                         (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                         AS IDENTITY for new tables. Identity columns \
-                                         have better ownership semantics and are the SQL standard \
-                                         approach.",
-                                        col.name, at.name.display_name(),
-                                    ),
-                                    ctx.file,
-                                    &stmt.span,
-                                ));
+                            sequence_default_message(&col.name, &at.name.display_name()),
+                            ctx.file,
+                            &stmt.span,
+                        ));
                     }
                 }
             }

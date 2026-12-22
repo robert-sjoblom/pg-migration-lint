@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm010.md")]
 
 use crate::catalog::types::ConstraintState;
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IndexColumn, IrNode, Located};
 use crate::rules::listing::listed_columns;
 use crate::rules::{Finding, LintContext, Rule, Severity, drop_column_check};
@@ -41,14 +42,17 @@ pub(super) fn check(
             };
             let finding = |kind: &str, removed: &str, key: &[&str], remaining: &[String]| {
                 rule.make_finding(
-                    format!(
+                    finding_message!(
                         "Dropping column '{name}' from table '{table}' silently removes \
                          unique {kind} '{removed}' on ({key}). The remaining column(s) \
                          [{remaining}] lose that uniqueness guarantee. Add a unique \
                          constraint or index on them if it is still needed.",
+                        name,
                         table = at.name.display_name(),
+                        kind,
+                        removed,
                         key = listed_columns(key),
-                        remaining = listed_columns(remaining),
+                        remaining = listed_columns(remaining)
                     ),
                     ctx.file,
                     &stmt.span,

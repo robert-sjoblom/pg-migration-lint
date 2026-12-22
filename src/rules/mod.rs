@@ -3,6 +3,7 @@
 //! Each rule implements the `Rule` trait and checks for specific migration safety issues.
 //! Rules receive IR nodes and catalog state, returning findings with severity levels.
 
+use crate::message::Message;
 use crate::parser::ir::{IrNode, Located, SourceSpan};
 pub use crate::rules::finding::{
     Finding, FindingLocation, dedup_findings, group_repeated_findings,
@@ -34,6 +35,8 @@ mod lint_context;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
+#[cfg(test)]
+mod messages_as_markdown_tests;
 mod names_given_by_renames;
 mod partition_parent_lock;
 mod removed;
@@ -141,7 +144,7 @@ pub trait Rule: Send + Sync {
     fn check(&self, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>;
 
     /// Convenience method to construct a Finding with this rule's ID and default severity.
-    fn make_finding(&self, message: String, file: &std::path::Path, span: &SourceSpan) -> Finding {
+    fn make_finding(&self, message: Message, file: &std::path::Path, span: &SourceSpan) -> Finding {
         Finding::new(self.id(), self.default_severity(), message, file, span)
     }
 }

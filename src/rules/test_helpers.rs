@@ -254,7 +254,7 @@ pub fn findings_for_change(rule: RuleId, history: &str, change: &str) -> Vec<Fin
 pub fn messages_for_change(rule: RuleId, history: &str, change: &str) -> Vec<String> {
     findings_for_change(rule, history, change)
         .into_iter()
-        .map(|finding| finding.message)
+        .map(|finding| finding.message.as_str().to_string())
         .collect()
 }
 
@@ -281,7 +281,7 @@ pub fn messages_per_unit(rule: RuleId, units: &[(&str, &str)]) -> Vec<Vec<String
             pipeline
                 .lint(unit, &units[index + 1..], &[rule])
                 .into_iter()
-                .map(|finding| finding.message)
+                .map(|finding| finding.message.as_str().to_string())
                 .collect()
         })
         .collect()

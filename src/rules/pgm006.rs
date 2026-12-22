@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
+use crate::message::finding_message;
 use crate::names::ResolvedName;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, ColumnDef, DefaultExpr, GeneratedColumn, IrNode, Located,
@@ -187,41 +188,53 @@ fn check_set_expression(
             return None;
         }
         return Some(rule.make_finding(
-            format!(
-                "SET EXPRESSION with ONLY on stored generated column '{col}' of partitioned \
-                 table '{table_name}', which has an index that involves the column, leaves \
-                 that index unreadable on every existing partition. With a btree index, \
-                 reads and writes on such a partition then fail, plain SELECTs included, \
-                 until the partition's index is rebuilt with REINDEX. No data is lost. This \
-                 is a PostgreSQL defect, measured on PostgreSQL 17 to 19. With ONLY the \
-                 statement changes the expression of the parent alone and rewrites nothing: \
-                 existing partitions keep the old expression. Drop the index, or the \
-                 constraint it belongs to, first, or change the expression without ONLY, \
-                 which rewrites every partition under an ACCESS EXCLUSIVE lock.",
+            finding_message!(
+                "`SET EXPRESSION` with `ONLY` on stored generated column '{col}' of partitioned \
+                 table '{table_name}', which has an index that involves the column, leaves that \
+                 index unreadable on every existing partition. With a btree index, reads and \
+                 writes on such a partition then fail, plain SELECTs included, until the \
+                 partition's index is rebuilt with `REINDEX`. No data is lost. This is a \
+                 PostgreSQL defect, measured on PostgreSQL 17 to 19. With `ONLY` the statement \
+                 changes the expression of the parent alone and rewrites nothing: existing \
+                 partitions keep the old expression. Drop the index, or the constraint it belongs \
+                 to, first, or change the expression without `ONLY`, which rewrites every \
+                 partition under an ACCESS EXCLUSIVE lock.",
+                col,
+                table_name
             ),
             file,
             span,
         ));
     }
 
-    const REWRITE_AND_FIX: &str = "rewrites the whole table under an ACCESS EXCLUSIVE lock, \
+    let rewrite_and_fix = || {
+        finding_message!(
+            "rewrites the whole table under an ACCESS EXCLUSIVE lock, \
          which blocks all reads and writes until it finishes: the new expression is computed \
          and stored for every existing row. To avoid the rewrite, add a plain column, backfill \
          the existing rows with batched UPDATEs, keep it up to date with a trigger or in the \
-         application, then drop the generated column and rename the new one in its place.";
+         application, then drop the generated column and rename the new one in its place."
+        )
+    };
 
     let message = if column_before_statement.is_some() || added_by_statement.is_some() {
-        format!(
-            "SET EXPRESSION on stored generated column '{col}' of '{table_name}' \
-             {REWRITE_AND_FIX} A VIRTUAL generated column (PostgreSQL 18 or later) is computed \
-             when it is read, and SET EXPRESSION on one rewrites nothing."
+        finding_message!(
+            "`SET EXPRESSION` on stored generated column '{col}' of '{table_name}' \
+             {rewrite_and_fix} A `VIRTUAL` generated column (PostgreSQL 18 or later) is computed \
+             when it is read, and `SET EXPRESSION` on one rewrites nothing.",
+            col,
+            table_name,
+            rewrite_and_fix = rewrite_and_fix()
         )
     } else {
-        format!(
-            "SET EXPRESSION on column '{col}' of '{table_name}', unless it is a virtual \
-             generated column, {REWRITE_AND_FIX} The linter has not seen '{col}' created, so \
-             it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): \
-             SET EXPRESSION on a virtual generated column rewrites nothing."
+        finding_message!(
+            "`SET EXPRESSION` on column '{col}' of '{table_name}', unless it is a virtual \
+             generated column, {rewrite_and_fix} The linter has not seen '{col}' created, so it \
+             cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): `SET \
+             EXPRESSION` on a virtual generated column rewrites nothing.",
+            col,
+            table_name,
+            rewrite_and_fix = rewrite_and_fix()
         )
     };
     Some(rule.make_finding(message, file, span))
@@ -239,18 +252,17 @@ fn check_column(
     match col.generated {
         Some(GeneratedColumn::Identity) => {
             return Some(rule.make_finding(
-                format!(
-                    "Adding identity column '{col}' to '{table}' rewrites the whole table \
-                     under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until \
-                     it finishes: a sequence value is written to every existing row. To avoid \
-                     the rewrite, create a sequence, add the column as a plain integer type \
-                     without a default, set the default to nextval() with \
-                     ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
-                     rows), then backfill the existing rows with batched UPDATEs. That column \
-                     takes its values from the sequence, as a serial column does; it is not \
-                     an identity column.",
-                    col = col.name,
-                    table = table_name.display_name(),
+                finding_message!(
+                    "Adding identity column '{col}' to '{table}' rewrites the whole table under an \
+                     ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a \
+                     sequence value is written to every existing row. To avoid the rewrite, create \
+                     a sequence, add the column as a plain integer type without a default, set the \
+                     default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only \
+                     change that applies to new rows), then backfill the existing rows with \
+                     batched UPDATEs. That column takes its values from the sequence, as a \
+                     `serial` column does; it is not an identity column.",
+                    col = &col.name,
+                    table = table_name.display_name()
                 ),
                 file,
                 span,
@@ -258,16 +270,16 @@ fn check_column(
         }
         Some(GeneratedColumn::StoredExpression) => {
             return Some(rule.make_finding(
-                format!(
-                    "Adding stored generated column '{col}' to '{table}' rewrites the whole \
-                     table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes \
-                     until it finishes: the expression is computed and stored for every \
-                     existing row. On PostgreSQL 18 or later, a VIRTUAL generated column is \
-                     computed when it is read and rewrites nothing. Otherwise add a plain \
-                     column, backfill the existing rows with batched UPDATEs, and keep it up \
-                     to date with a trigger or in the application.",
-                    col = col.name,
-                    table = table_name.display_name(),
+                finding_message!(
+                    "Adding stored generated column '{col}' to '{table}' rewrites the whole table \
+                     under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
+                     finishes: the expression is computed and stored for every existing row. On \
+                     PostgreSQL 18 or later, a `VIRTUAL` generated column is computed when it is \
+                     read and rewrites nothing. Otherwise add a plain column, backfill the \
+                     existing rows with batched UPDATEs, and keep it up to date with a trigger or \
+                     in the application.",
+                    col = &col.name,
+                    table = table_name.display_name()
                 ),
                 file,
                 span,
@@ -286,55 +298,70 @@ fn check_column(
         let message = match calls.only_function() {
             Some(function) => {
                 let uses_function = if calls.one_function_is_the_whole_default {
-                    format!("uses function '{function}()' as default")
+                    finding_message!("uses function '{function}()' as default", function)
                 } else {
-                    format!("calls function '{function}()' in its default")
+                    finding_message!("calls function '{function}()' in its default", function)
                 };
-                format!(
+                finding_message!(
                     "Column '{col}' on '{table}' {uses_function}. \
                      If this function is volatile (the default for user-defined functions), \
                      it forces a full table rewrite under an ACCESS EXCLUSIVE lock instead \
                      of a cheap catalog-only change. Verify the function's volatility \
                      classification.",
+                    col,
+                    table,
+                    uses_function
                 )
             }
-            None => format!(
+            None => finding_message!(
                 "Column '{col}' on '{table}' calls functions {listed} in its default. \
                  If any of these functions is volatile (the default for user-defined \
                  functions), it forces a full table rewrite under an ACCESS EXCLUSIVE lock \
                  instead of a cheap catalog-only change. Verify each function's volatility \
                  classification.",
+                col,
+                table,
+                listed
             ),
         };
         return Some(Finding::new(rule.id(), Severity::Info, message, file, span));
     }
 
     let message = if default_expr.is_nextval() {
-        format!(
-            "Adding column '{col}' to '{table}' with a sequence default \
-             (smallserial, serial or bigserial, or nextval()) rewrites the whole table \
-             under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
-             finishes: a sequence value is written to every existing row. Create the \
-             sequence, add the column as a plain integer type without a default, set the \
-             default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only \
-             change that applies to new rows), then backfill the existing rows with \
-             batched UPDATEs.",
+        finding_message!(
+            "Adding column '{col}' to '{table}' with a sequence default (`smallserial`, `serial` \
+             or `bigserial`, or `nextval()`) rewrites the whole table under an ACCESS EXCLUSIVE \
+             lock, which blocks all reads and writes until it finishes: a sequence value is \
+             written to every existing row. Create the sequence, add the column as a plain integer \
+             type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET \
+             DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing \
+             rows with batched UPDATEs.",
+            col,
+            table
         )
     } else {
         let the_default = if calls.one_function_is_the_whole_default {
-            format!("the volatile default {listed}")
+            finding_message!("the volatile default {listed}", listed)
         } else if calls.only_function().is_some() {
-            format!("a default that calls the volatile function {listed}")
+            finding_message!(
+                "a default that calls the volatile function {listed}",
+                listed
+            )
         } else {
-            format!("a default that calls the volatile functions {listed}")
+            finding_message!(
+                "a default that calls the volatile functions {listed}",
+                listed
+            )
         };
-        format!(
-            "Adding column '{col}' to '{table}' with {the_default} \
-             rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all \
-             reads and writes until it finishes: the default is computed for every \
-             existing row. Add the column without a default, set the default with \
-             ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
-             rows), then backfill the existing rows with batched UPDATEs.",
+        finding_message!(
+            "Adding column '{col}' to '{table}' with {the_default} rewrites the whole table under \
+             an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the \
+             default is computed for every existing row. Add the column without a default, set the \
+             default with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to \
+             new rows), then backfill the existing rows with batched UPDATEs.",
+            col,
+            table,
+            the_default
         )
     };
     Some(rule.make_finding(message, file, span))
@@ -359,39 +386,60 @@ fn check_set_default(
     let table = table_name.display_name();
     let listed = calls.listed();
 
+    let set_default_to = |listed: &str| {
+        finding_message!(
+            "`SET DEFAULT` {listed} on column '{col}' of '{table}'",
+            listed,
+            col,
+            table = &table
+        )
+    };
     let message = if default_expr.is_nextval() {
-        format!(
-            "SET DEFAULT 'nextval()' on column '{col}' of '{table}' sets a sequence \
-             default. It applies to new rows only and rewrites nothing: existing rows \
-             are NOT backfilled. To populate them, use batched UPDATEs.",
+        finding_message!(
+            "{set_default} sets a sequence default. It applies to new rows only and rewrites \
+             nothing: existing rows are NOT backfilled. To populate them, use batched UPDATEs.",
+            set_default = set_default_to("'nextval()'")
         )
     } else {
         let set_default = if calls.one_function_is_the_whole_default {
-            format!("SET DEFAULT {listed} on column '{col}' of '{table}'")
+            set_default_to(&listed)
         } else {
-            format!("SET DEFAULT on column '{col}' of '{table}' calls {listed}")
+            finding_message!(
+                "`SET DEFAULT` on column '{col}' of '{table}' calls {listed}",
+                col,
+                table = &table,
+                listed
+            )
         };
+        let only_future_inserts = finding_message!(
+            "`SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled."
+        );
         if calls.known_volatile {
-            format!(
-                "{set_default} (known volatile). \
-                 Note: SET DEFAULT only affects future INSERTs; existing rows are NOT \
-                 backfilled. If you need to populate existing rows, use a batched UPDATE.",
+            finding_message!(
+                "{set_default} (known volatile). Note: {only_future_inserts} If you need to \
+                 populate existing rows, use a batched `UPDATE`.",
+                set_default,
+                only_future_inserts
             )
         } else if calls.one_function_is_the_whole_default {
-            format!(
-                "{set_default} uses a function \
-                 default. If this function is volatile, note that SET DEFAULT only affects \
-                 future INSERTs; existing rows are NOT backfilled.",
+            finding_message!(
+                "{set_default} uses a function default. If this function is volatile, note that \
+                 {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         } else if calls.only_function().is_some() {
-            format!(
-                "{set_default}. If this function is volatile, note that SET DEFAULT only \
-                 affects future INSERTs; existing rows are NOT backfilled.",
+            finding_message!(
+                "{set_default}. If this function is volatile, note that {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         } else {
-            format!(
-                "{set_default}. If any of these functions is volatile, note that SET DEFAULT \
-                 only affects future INSERTs; existing rows are NOT backfilled.",
+            finding_message!(
+                "{set_default}. If any of these functions is volatile, note that \
+                 {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         }
     };
@@ -540,11 +588,11 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.contains(
+            findings[0].message.as_str().contains(
                 "with a sequence default (smallserial, serial or bigserial, or nextval())"
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -749,7 +797,7 @@ mod tests {
         let findings = RuleId::Pgm006.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "volatile SET DEFAULT should fire");
         assert_eq!(findings[0].severity, Severity::Info);
-        assert!(findings[0].message.contains("NOT backfilled"));
+        assert!(findings[0].message.as_str().contains("NOT backfilled"));
     }
 
     #[test]
@@ -864,7 +912,7 @@ mod tests {
             "unknown function SET DEFAULT should fire"
         );
         assert_eq!(findings[0].severity, Severity::Info);
-        assert!(findings[0].message.contains("NOT backfilled"));
+        assert!(findings[0].message.as_str().contains("NOT backfilled"));
     }
 
     #[test]
@@ -945,9 +993,9 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1115,9 +1163,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("SET EXPRESSION on stored generated column 'doubled' of 'orders'"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1176,9 +1225,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with(SET_EXPRESSION_MESSAGE_START),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1380,12 +1430,15 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "SET EXPRESSION with ONLY on stored generated column 'doubled' of partitioned \
                  table 'events'"
-            ) && !findings[0].message.contains("rewrites the whole table"),
+            ) && !findings[0]
+                .message
+                .as_str()
+                .contains("rewrites the whole table"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1654,12 +1707,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Adding column 'c' to 'orders' with a default that calls the volatile function \
                  '{function}()' rewrites the whole table"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1701,12 +1754,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Adding column 'c' to 'orders' with a default that calls the volatile functions \
                  {functions} rewrites the whole table"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1769,12 +1822,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Column 'c' on 'orders' calls functions {functions} in its default. \
                  If any of these functions is volatile"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1908,12 +1961,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Column 'c' on 'orders' calls function '{function}()' in its default. \
                  If this function is volatile"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1937,9 +1990,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("Adding column 'c' to 'orders' with a sequence default"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -2037,9 +2091,9 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Info);
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 

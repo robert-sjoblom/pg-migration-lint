@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm402.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{CreateIndex, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -20,9 +21,10 @@ pub(super) fn check(
         match &stmt.node {
             IrNode::CreateTable(ct) if !ct.if_not_exists => {
                 findings.push(rule.make_finding(
-                    format!(
-                        "CREATE TABLE '{}' without IF NOT EXISTS will fail if the table already exists.",
-                        ct.name.display_name()
+                    finding_message!(
+                        "`CREATE TABLE` '{table}' without `IF NOT EXISTS` will fail if the table \
+                         already exists.",
+                        table = ct.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,
@@ -34,9 +36,10 @@ pub(super) fn check(
                 ..
             }) => {
                 findings.push(rule.make_finding(
-                    format!(
-                        "CREATE INDEX '{}' without IF NOT EXISTS will fail if the index already exists.",
-                        index_name
+                    finding_message!(
+                        "`CREATE INDEX` '{index}' without `IF NOT EXISTS` will fail if the index \
+                         already exists.",
+                        index = index_name
                     ),
                     ctx.file,
                     &stmt.span,

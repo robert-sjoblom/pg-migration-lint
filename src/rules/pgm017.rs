@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{
     AlterTable, AlterTableAction, ConstraintOrigin, IrNode, Located, TableConstraint,
 };
@@ -87,22 +88,26 @@ fn statement_findings(
     findings
 }
 
-fn index_build_message(at: &AlterTable, columns: &[String], origin: ConstraintOrigin) -> String {
+fn index_build_message(at: &AlterTable, columns: &[String], origin: ConstraintOrigin) -> Message {
     let table = at.name.display_name();
     let columns = listed_columns(columns);
     match origin {
         // The column does not exist before the statement, so no index can be
         // built on it first: the column has to be added on its own.
-        ConstraintOrigin::AddColumn => format!(
-            "ADD COLUMN ... UNIQUE on existing table '{table}' builds a unique index \
-             on column(s) [{columns}] while the table is locked. Add the column without \
-             UNIQUE, create a unique index CONCURRENTLY, then use ADD CONSTRAINT ... \
-             UNIQUE USING INDEX."
+        ConstraintOrigin::AddColumn => finding_message!(
+            "`ADD COLUMN ... UNIQUE` on existing table '{table}' builds a unique index on \
+             column(s) [{columns}] while the table is locked. Add the column without `UNIQUE`, \
+             create a unique index `CONCURRENTLY`, then use `ADD CONSTRAINT ... UNIQUE USING \
+             INDEX`.",
+            table,
+            columns
         ),
-        ConstraintOrigin::AddConstraint => format!(
-            "ADD UNIQUE on existing table '{table}' without USING INDEX \
-             on column(s) [{columns}]. Create a unique index CONCURRENTLY \
-             first, then use ADD CONSTRAINT ... UNIQUE USING INDEX."
+        ConstraintOrigin::AddConstraint => finding_message!(
+            "`ADD UNIQUE` on existing table '{table}' without `USING INDEX` on column(s) \
+             [{columns}]. Create a unique index `CONCURRENTLY` first, then use `ADD CONSTRAINT ... \
+             UNIQUE USING INDEX`.",
+            table,
+            columns
         ),
     }
 }
@@ -118,25 +123,32 @@ fn partitioned_table_message(
     at: &AlterTable,
     columns: &[String],
     using_index: Option<&str>,
-) -> Option<String> {
-    const ONLINE_PATH: &str = "Use ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE on the parent, which \
-         builds nothing. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and \
-         ADD CONSTRAINT ... UNIQUE USING INDEX, and ALTER INDEX ... ATTACH PARTITION \
-         the partition's index to the parent's.";
+) -> Option<Message> {
+    let online_path = || {
+        finding_message!(
+            "Use `ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE` on the parent, which builds \
+             nothing. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD \
+             CONSTRAINT ... UNIQUE USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the \
+             partition's index to the parent's."
+        )
+    };
     let table = at.name.display_name();
     match using_index {
-        Some(idx_name) => Some(format!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on partitioned table '{table}': \
-             PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a \
-             partitioned table. {ONLINE_PATH}"
+        Some(idx_name) => Some(finding_message!(
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on partitioned table '{table}': PostgreSQL does \
+             not support `ADD CONSTRAINT ... USING INDEX` on a partitioned table. {online_path}",
+            idx_name,
+            table,
+            online_path = online_path()
         )),
         None if at.only => None,
-        None => Some(format!(
-            "ADD UNIQUE on partitioned table '{table}' on column(s) [{columns}] \
-             holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
-             while it builds an index on each, and USING INDEX is not supported on a \
-             partitioned table. {ONLINE_PATH}",
+        None => Some(finding_message!(
+            "`ADD UNIQUE` on partitioned table '{table}' on column(s) [{columns}] holds ACCESS \
+             EXCLUSIVE on the table and blocks writes to every partition while it builds an index \
+             on each, and `USING INDEX` is not supported on a partitioned table. {online_path}",
+            table,
             columns = listed_columns(columns),
+            online_path = online_path()
         )),
     }
 }
@@ -144,22 +156,28 @@ fn partitioned_table_message(
 /// The message for `ALTER TABLE at ADD UNIQUE USING INDEX idx_name`, where
 /// `target` is what `idx_name` refers to just before the statement. `None`
 /// when there is nothing to report: attaching the index takes no long lock.
-fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) -> Option<String> {
+fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) -> Option<Message> {
     let table = at.name.display_name();
     match target {
-        UsingIndex::Missing => Some(format!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index does not exist."
+        UsingIndex::Missing => Some(finding_message!(
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index does not \
+             exist.",
+            idx_name,
+            table
         )),
-        UsingIndex::OfTable { index, .. } if !index.unique => Some(format!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index is not UNIQUE."
+        UsingIndex::OfTable { index, .. } if !index.unique => Some(finding_message!(
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index is not \
+             `UNIQUE`.",
+            idx_name,
+            table
         )),
-        UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(format!(
-            "ADD UNIQUE USING INDEX '{idx_name}' on table '{table}': \
-             referenced index uses access method '{}', but only btree \
-             indexes can back a UNIQUE constraint.",
-            index.access_method,
+        UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(finding_message!(
+            "`ADD UNIQUE USING INDEX` '{idx_name}' on table '{table}': referenced index uses \
+             access method '{access_method}', but only btree indexes can back a `UNIQUE` \
+             constraint.",
+            idx_name,
+            table,
+            access_method = &index.access_method
         )),
         UsingIndex::OfTable { .. } => None,
     }
@@ -188,7 +206,7 @@ mod tests {
         RuleId::Pgm017
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -225,12 +243,12 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD UNIQUE USING INDEX 'events_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -251,12 +269,12 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD UNIQUE USING INDEX 'customers_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -288,9 +306,9 @@ mod tests {
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -313,9 +331,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("ADD UNIQUE USING INDEX 'events_uq' on partitioned table 'events':"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -351,9 +370,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("ADD UNIQUE on existing table 'orders' without USING INDEX"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -407,7 +427,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm017
             .check(&normalized(parse_sql(&change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -640,8 +660,8 @@ mod tests {
 
         let findings = RuleId::Pgm017.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("hash"));
-        assert!(findings[0].message.contains("btree"));
+        assert!(findings[0].message.as_str().contains("hash"));
+        assert!(findings[0].message.as_str().contains("btree"));
     }
 
     const ORDERS: &str = "CREATE TABLE orders (id bigint NOT NULL, email text NOT NULL);";
@@ -709,7 +729,7 @@ mod tests {
 
         let messages: Vec<String> = findings_for_change(&history, &change, true)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -729,7 +749,7 @@ mod tests {
             true,
         )
         .into_iter()
-        .map(|finding| finding.message)
+        .map(|finding| finding.message.as_str().to_string())
         .collect();
         assert_eq!(
             messages,
@@ -754,6 +774,7 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .contains("referenced index does not exist")
         );
     }

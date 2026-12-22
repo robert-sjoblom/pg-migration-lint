@@ -634,7 +634,10 @@ fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> Stri
         finding.start_line,
         finding.end_line,
         workflow_command::property(&format!("pg-migration-lint {}", finding.rule_id)),
-        workflow_command::message(&on_one_line(&format!("{}{other_lines}", finding.message))),
+        workflow_command::message(&on_one_line(&format!(
+            "{}{other_lines}",
+            finding.message.as_str()
+        ))),
     )
 }
 
@@ -806,7 +809,7 @@ fn routing_log_line(route: &str, path: &str, finding: &pg_migration_lint::Findin
         finding.rule_id,
         finding.start_line,
         finding.end_line,
-        single_line(&finding.message),
+        single_line(finding.message.as_str()),
     )
 }
 
@@ -1138,7 +1141,7 @@ mod tests {
         pg_migration_lint::Finding::new(
             pg_migration_lint::RuleId::Pgm001,
             pg_migration_lint::Severity::Critical,
-            message.to_string(),
+            pg_migration_lint::message::finding_message!("{message}", message),
             std::path::Path::new("db/a.sql"),
             &pg_migration_lint::parser::SourceSpan::at(3, 4),
         )
@@ -1188,7 +1191,7 @@ mod tests {
                 pg_migration_lint::Finding::new(
                     pg_migration_lint::RuleId::Pgm401,
                     pg_migration_lint::Severity::Minor,
-                    "DROP TABLE without IF EXISTS".to_string(),
+                    pg_migration_lint::message::finding_message!("DROP TABLE without IF EXISTS"),
                     std::path::Path::new("a.sql"),
                     &pg_migration_lint::parser::SourceSpan::at(line, line),
                 )
@@ -1419,7 +1422,7 @@ mod tests {
         pg_migration_lint::Finding::new(
             rule_id,
             severity,
-            message.to_string(),
+            pg_migration_lint::message::finding_message!("{message}", message),
             std::path::Path::new(file),
             &pg_migration_lint::parser::SourceSpan::at(3, 4),
         )
@@ -1542,7 +1545,7 @@ mod tests {
                 pg_migration_lint::Finding::new(
                     pg_migration_lint::RuleId::Pgm401,
                     pg_migration_lint::Severity::Minor,
-                    "DROP TABLE without IF EXISTS".to_string(),
+                    pg_migration_lint::message::finding_message!("DROP TABLE without IF EXISTS"),
                     std::path::Path::new("a.sql"),
                     &pg_migration_lint::parser::SourceSpan::at(line, line),
                 )

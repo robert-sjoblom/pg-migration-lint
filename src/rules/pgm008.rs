@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm008.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -25,12 +26,12 @@ pub(super) fn check(
                 && col.generated.is_none()
             {
                 vec![rule.make_finding(
-                    format!(
-                        "Adding NOT NULL column '{col}' to existing table '{table}' \
-                         without a DEFAULT will fail if the table has any rows. \
-                         Add a DEFAULT value, or add the column as nullable and backfill.",
-                        col = col.name,
-                        table = at.name.display_name(),
+                    finding_message!(
+                        "Adding `NOT NULL` column '{col}' to existing table '{table}' without a \
+                         `DEFAULT` will fail if the table has any rows. Add a `DEFAULT` value, or \
+                         add the column as nullable and backfill.",
+                        col = &col.name,
+                        table = at.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

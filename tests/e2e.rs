@@ -8409,9 +8409,9 @@ async fn github_review_writes_names_as_text_in_its_log_its_annotations_and_its_c
         listed_findings,
         [
             "- **error** `PGM001` db/migrations/V002__a\\\\u{1b}[2K\\\\n::warning::b [c\\](d) \
-          @&#8203;octocat.sql:1-3 -- CREATE INDEX on existing table \
+          @&#8203;octocat.sql:1-3 -- `CREATE INDEX` on existing table \
           'o\\\\u{1b}[2K\\\\n::warning::x\\\\n##[error]y [a\\](http:&#8203;//e.example) \
-          @&#8203;octocat' should use CONCURRENTLY to avoid holding a SHARE lock that blocks \
+          @&#8203;octocat' should use `CONCURRENTLY` to avoid holding a SHARE lock that blocks \
           writes. (file's diff is too large for GitHub to report line ranges)"
         ]
     );

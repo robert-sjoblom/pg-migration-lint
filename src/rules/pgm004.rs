@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm004.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, DetachPartitionMode, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -25,12 +26,11 @@ pub(super) fn check(
             } = action
             {
                 vec![rule.make_finding(
-                    format!(
-                        "DETACH PARTITION on existing partitioned table '{}' \
-                         without CONCURRENTLY acquires ACCESS EXCLUSIVE on the \
-                         entire table, blocking all reads and writes. Use \
-                         DETACH PARTITION ... CONCURRENTLY.",
-                        at.name.display_name(),
+                    finding_message!(
+                        "`DETACH PARTITION` on existing partitioned table '{table}' without \
+                         `CONCURRENTLY` acquires ACCESS EXCLUSIVE on the entire table, blocking \
+                         all reads and writes. Use `DETACH PARTITION ... CONCURRENTLY`.",
+                        table = at.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

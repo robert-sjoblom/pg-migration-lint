@@ -1,0 +1,156 @@
+---
+source: src/rules/messages_as_markdown_tests.rs
+expression: "rendered.join(\"\\n\")"
+---
+PGM003 in the tool's transaction
+`CONCURRENTLY` cannot run inside a transaction. Run this migration outside one. Liquibase: `runInTransaction="false"` on the changeset. Plain SQL: `transaction_mode = "one_transaction_per_file"` in the config says the migration tool runs every file in a transaction. If the tool runs this file outside one, acknowledge it with `-- pgm-lint:suppress-file PGM003`. If it opens no transaction around any file, change the setting: `"one_query_per_file"` for golang-migrate, `"one_statement_at_a_time"` for golang-migrate with `x-multi-statement=true`.
+
+PGM003 after the end of the tool's transaction
+`CONCURRENTLY` cannot run inside a transaction. The `ROLLBACK` on line 2 ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own that runs outside a transaction (`runInTransaction="false"` in Liquibase; for plain SQL see `--explain PGM003`).
+
+PGM003 after a COMMIT that ends the tool's transaction
+`CONCURRENTLY` cannot run inside a transaction. The `COMMIT` on line 2 ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own that runs outside a transaction (`runInTransaction="false"` in Liquibase; for plain SQL see `--explain PGM003`).
+
+PGM003 after a COMMIT that ends the transaction of a tool with an annotation
+This `CONCURRENTLY` statement follows the `COMMIT` on line 2, which ends the transaction goose runs this file in. Do not end that transaction in the file. Take the `COMMIT` out and add `-- +goose NO TRANSACTION` to the file, and goose runs each statement on its own, outside a transaction.
+
+PGM003 in a file with a tool annotation
+`CONCURRENTLY` cannot run inside a transaction. goose runs this file in one. Add `-- +goose NO TRANSACTION` to the file, and goose runs each statement on its own.
+
+PGM003 after the end of the transaction of a tool with an annotation
+This `CONCURRENTLY` statement follows the `ROLLBACK` on line 2, which ends the transaction goose runs this file in. Do not end that transaction in the file. Take the `ROLLBACK` out and add `-- +goose NO TRANSACTION` to the file, and goose runs each statement on its own, outside a transaction.
+
+PGM003 in a block the file opens
+`CONCURRENTLY` cannot run inside a transaction block, and this statement runs in the one the file opens on line 1. Move it out of the `BEGIN ... COMMIT` block.
+
+PGM016 USING INDEX of a hash index
+`ADD PRIMARY KEY USING INDEX` 'notes_a_hash' on table 'notes': referenced index uses access method 'hash', but only btree indexes can back a `PRIMARY KEY` constraint.
+
+PGM017 USING INDEX of a hash index
+`ADD UNIQUE USING INDEX` 'notes_a_hash' on table 'notes': referenced index uses access method 'hash', but only btree indexes can back a `UNIQUE` constraint.
+
+PGM001 on a partitioned table
+`CREATE INDEX` on partitioned table 'measurements' will lock all partitions. Use `CREATE INDEX ON ONLY`, then `CREATE INDEX CONCURRENTLY` on each partition, then `ALTER INDEX ... ATTACH PARTITION`.
+
+PGM002 on a partitioned table
+`DROP INDEX` 'measurements_taken_idx' on partitioned table 'measurements' will lock all partitions. `CONCURRENTLY` is not supported for partitioned parent indexes.
+
+PGM006 SET EXPRESSION with ONLY on a partitioned table
+`SET EXPRESSION` with `ONLY` on stored generated column 'doubled' of partitioned table 'measurements', which has an index that involves the column, leaves that index unreadable on every existing partition. With a btree index, reads and writes on such a partition then fail, plain SELECTs included, until the partition's index is rebuilt with `REINDEX`. No data is lost. This is a PostgreSQL defect, measured on PostgreSQL 17 to 19. With `ONLY` the statement changes the expression of the parent alone and rewrites nothing: existing partitions keep the old expression. Drop the index, or the constraint it belongs to, first, or change the expression without `ONLY`, which rewrites every partition under an ACCESS EXCLUSIVE lock.
+
+PGM006 SET EXPRESSION on a stored column
+`SET EXPRESSION` on stored generated column 'doubled' of 'totals' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the new expression is computed and stored for every existing row. To avoid the rewrite, add a plain column, backfill the existing rows with batched UPDATEs, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place. A `VIRTUAL` generated column (PostgreSQL 18 or later) is computed when it is read, and `SET EXPRESSION` on one rewrites nothing.
+
+PGM006 SET EXPRESSION on a column the linter has not seen
+`SET EXPRESSION` on column 'doubled' of 'unseen', unless it is a virtual generated column, rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the new expression is computed and stored for every existing row. To avoid the rewrite, add a plain column, backfill the existing rows with batched UPDATEs, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place. The linter has not seen 'doubled' created, so it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): `SET EXPRESSION` on a virtual generated column rewrites nothing. The linter has not seen 'unseen' created in the migration history: it assumes the table exists and knows nothing else about it.
+
+PGM006 identity column
+Adding identity column 'number' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. To avoid the rewrite, create a sequence, add the column as a plain integer type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. That column takes its values from the sequence, as a `serial` column does; it is not an identity column.
+
+PGM006 stored generated column
+Adding stored generated column 'doubled' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the expression is computed and stored for every existing row. On PostgreSQL 18 or later, a `VIRTUAL` generated column is computed when it is read and rewrites nothing. Otherwise add a plain column, backfill the existing rows with batched UPDATEs, and keep it up to date with a trigger or in the application.
+
+PGM006 serial column
+Adding column 'number' to 'orders' with a sequence default (`smallserial`, `serial` or `bigserial`, or `nextval()`) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs.
+
+PGM006 SET DEFAULT nextval
+`SET DEFAULT` 'nextval()' on column 'id' of 'orders' sets a sequence default. It applies to new rows only and rewrites nothing: existing rows are NOT backfilled. To populate them, use batched UPDATEs.
+
+PGM006 SET DEFAULT of a volatile function
+`SET DEFAULT` 'gen_random_uuid()' on column 'code' of 'orders' (known volatile). Note: `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled. If you need to populate existing rows, use a batched `UPDATE`.
+
+PGM006 SET DEFAULT of a function of unknown volatility
+`SET DEFAULT` 'next_code()' on column 'code' of 'orders' uses a function default. If this function is volatile, note that `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.
+
+PGM006 SET DEFAULT that calls a function of unknown volatility
+`SET DEFAULT` on column 'code' of 'orders' calls 'next_code()'. If this function is volatile, note that `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.
+
+PGM006 SET DEFAULT that calls two functions of unknown volatility
+`SET DEFAULT` on column 'code' of 'orders' calls 'next_code()', 'next_suffix()'. If any of these functions is volatile, note that `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.
+
+PGM007 with a USING expression
+Changing column type on existing table 'orders' ('code': text → int4) with a `USING` expression rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead.
+
+PGM007 to a timestamptz of a low precision
+Changing column type on existing table 'orders' ('created': timestamp → timestamptz(3)) rewrites the entire table under an ACCESS EXCLUSIVE lock in every time zone, because the new precision is below 6. With `timestamptz` without a precision, or `timestamptz(6)`, PostgreSQL keeps the table when the session's `TimeZone` is UTC and rebuilds only the indexes on the column.
+
+PGM007 to timestamptz without an index
+Changing column type on existing table 'orders' ('created': timestamp → timestamptz) rewrites the entire table under an ACCESS EXCLUSIVE lock unless the session's `TimeZone` is UTC or another name for it, such as GMT. Then PostgreSQL rewrites nothing, as the linter knows of no index it would have to rebuild.
+
+PGM007 to timestamptz with an index
+Changing column type on existing table 'notes' ('created': timestamp → timestamptz) rebuilds index 'notes_created_idx' under an ACCESS EXCLUSIVE lock, also when the session's `TimeZone` is UTC or another name for it, such as GMT. With a time zone that has rules of its own, such as Europe/Stockholm, PostgreSQL rewrites the entire table as well.
+
+PGM007 on a column of a type the linter does not know
+The linter cannot tell whether changing column type on existing table 'unseen' ('code': unknown → int8) rewrites the table, because it does not know the column's current type. The change rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one of the safe casts, such as widening a `varchar`. For large tables, a rewrite causes extended downtime. Consider creating a new column, backfilling, and swapping instead. The linter has not seen 'unseen' created in the migration history: it assumes the table exists and knows nothing else about it.
+
+PGM015 ADD COLUMN with a CHECK
+`ADD COLUMN ... CHECK` on existing table 'orders' will scan the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Add the column without the `CHECK`, use `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration.
+
+PGM016 on a partitioned table
+`ADD PRIMARY KEY` on partitioned table 'measurements' on column(s) [id, taken] holds ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an index on each, and `USING INDEX` is not supported on a partitioned table. Use `ALTER TABLE ONLY ... ADD PRIMARY KEY` on the parent, which builds nothing; the key columns must already be `NOT NULL` on the parent and on every partition. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD PRIMARY KEY USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the partition's index to the parent's.
+
+PGM016 USING INDEX on a partitioned table
+`ADD PRIMARY KEY USING INDEX` 'measurements_taken_idx' on partitioned table 'measurements': PostgreSQL does not support `ADD CONSTRAINT ... USING INDEX` on a partitioned table. Use `ALTER TABLE ONLY ... ADD PRIMARY KEY` on the parent, which builds nothing; the key columns must already be `NOT NULL` on the parent and on every partition. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD PRIMARY KEY USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the partition's index to the parent's.
+
+PGM016 USING INDEX of no index
+`ADD PRIMARY KEY USING INDEX` 'notes_none' on table 'notes': referenced index does not exist.
+
+PGM016 USING INDEX of an index that is not unique
+`ADD PRIMARY KEY USING INDEX` 'notes_a_idx' on table 'notes': referenced index is not `UNIQUE`.
+
+PGM016 USING INDEX on a nullable column
+`ADD PRIMARY KEY USING INDEX` 'notes_a_key' on table 'notes': column(s) [a] are nullable. PostgreSQL will implicitly `SET NOT NULL` under ACCESS EXCLUSIVE lock. Run `ALTER COLUMN ... SET NOT NULL` with a `CHECK` constraint first.
+
+PGM017 ADD COLUMN UNIQUE
+`ADD COLUMN ... UNIQUE` on existing table 'orders' builds a unique index on column(s) [reference] while the table is locked. Add the column without `UNIQUE`, create a unique index `CONCURRENTLY`, then use `ADD CONSTRAINT ... UNIQUE USING INDEX`.
+
+PGM017 on a partitioned table
+`ADD UNIQUE` on partitioned table 'measurements' on column(s) [id, taken] holds ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an index on each, and `USING INDEX` is not supported on a partitioned table. Use `ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE` on the parent, which builds nothing. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD CONSTRAINT ... UNIQUE USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the partition's index to the parent's.
+
+PGM017 USING INDEX on a partitioned table
+`ADD UNIQUE USING INDEX` 'measurements_taken_idx' on partitioned table 'measurements': PostgreSQL does not support `ADD CONSTRAINT ... USING INDEX` on a partitioned table. Use `ALTER TABLE ONLY ... ADD CONSTRAINT ... UNIQUE` on the parent, which builds nothing. Then on each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD CONSTRAINT ... UNIQUE USING INDEX`, and `ALTER INDEX ... ATTACH PARTITION` the partition's index to the parent's.
+
+PGM017 USING INDEX of no index
+`ADD UNIQUE USING INDEX` 'notes_none' on table 'notes': referenced index does not exist.
+
+PGM017 USING INDEX of an index that is not unique
+`ADD UNIQUE USING INDEX` 'notes_a_idx' on table 'notes': referenced index is not `UNIQUE`.
+
+PGM020 of user triggers
+`DISABLE TRIGGER USER` on table 'orders' suppresses user-defined triggers (FK enforcement triggers are not affected). If this is not re-enabled in the same migration, business logic guarantees are lost.
+
+PGM020 of a named trigger
+`DISABLE TRIGGER` 'orders_audit' on table 'orders' suppresses the named trigger. If this trigger enforces business logic and is not re-enabled in the same migration, those guarantees are lost.
+
+PGM021 without a table
+`VACUUM FULL` without a table list targets every table in the database, each rewritten under ACCESS EXCLUSIVE lock. Use pg_repack or pg_squeeze for online compaction.
+
+PGM022 of an index
+`REINDEX INDEX` 'orders_status_idx' blocks writes and nearly all reads on its table until its transaction ends. Use `REINDEX INDEX CONCURRENTLY` 'orders_status_idx'.
+
+PGM022 of a schema
+`REINDEX SCHEMA` 'public' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX SCHEMA CONCURRENTLY` 'public'.
+
+PGM022 of a database
+`REINDEX DATABASE` 'shop' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX DATABASE CONCURRENTLY` 'shop'.
+
+PGM022 of the system catalogs
+`REINDEX SYSTEM` 'shop' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX SYSTEM CONCURRENTLY` 'shop'.
+
+PGM024 CREATE TABLE PARTITION OF
+`CREATE TABLE` 'measurements_2025' `PARTITION OF` 'measurements' acquires ACCESS EXCLUSIVE on 'measurements' for the duration, blocking all reads and writes routed through it until commit. Create 'measurements_2025' as a standalone table and `ATTACH PARTITION` it instead — `ATTACH` only takes SHARE UPDATE EXCLUSIVE on the parent.
+
+PGM105 ADD COLUMN serial
+Column 'number' on 'orders' uses a sequence default (`serial`/`bigserial`). Prefer `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY` for new tables. Identity columns have better ownership semantics and are the SQL standard approach.
+
+PGM205 of a schema with no table the linter knows
+`DROP SCHEMA` 'reporting' `CASCADE` drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible.
+
+PGM302 DELETE with a WHERE
+`DELETE FROM` existing table 'orders' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.
+
+PGM302 UPDATE without a WHERE
+`UPDATE` without a `WHERE` clause on existing table 'orders' in a migration. It updates every row of the table in one statement, holding the row locks until the transaction ends and writing a new version of every row. Add a `WHERE` clause, or update in batches if every row must change.
+
+PGM902 with a placeholder
+Statement holds the unresolved placeholder '${schema}' and fails to parse: syntax error at or near "$". The linter reads the text before the placeholder is replaced, so it cannot lint the statement, and the statements and migrations after it are linted as if it changed nothing. Define the value where the linter can see it (for Liquibase, a `<property>` tag in the changelog), or suppress PGM902 on this statement.

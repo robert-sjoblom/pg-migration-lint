@@ -207,7 +207,7 @@ How it fits together:
 
 The action runs on every push. Each run compares its findings with the comments it already left on the pull request.
 
-- A finding that is still reported keeps its inline comment untouched, with the thread's replies and its resolved state. That also holds when its line shifted because lines above it were added or removed. A thread you resolved stays resolved. When only a line number in the finding's message changed, the comment's text is edited in place.
+- A finding that is still reported keeps its inline comment untouched, with the thread's replies and its resolved state. That also holds when its line shifted because lines above it were added or removed. A thread you resolved stays resolved. When only a line number in the finding's message changed, the comment's text is edited in place. A comment left by an older release is edited in place the same way.
 - A new finding gets a new inline comment. All new comments of a run are submitted as one review. A run with nothing new submits no review, so nobody is notified.
 - The comment of a finding that is gone is deleted. When someone replied in its thread, it's edited to say that the finding is no longer reported, and it isn't deleted, so the replies stay. The action never resolves a thread itself.
 - When you change the line a comment sits on and the finding is still there, GitHub marks the old comment as outdated. The action treats it like a finding that is gone and comments on the current line.
@@ -215,6 +215,8 @@ The action runs on every push. Each run compares its findings with the comments 
 - The summary comment is a single comment per scope (see [Several jobs on one pull request](#several-jobs-on-one-pull-request)). It's edited in place, and deleted when a run of that scope has no findings left.
 
 Table names, file names and the other text a finding quotes come from the pull request, so the action writes them into its comments, its annotations and the job log as text and nothing more. In a comment a name such as `*x*`, `<b>` or `[a](https://example.com)` is shown as those characters and doesn't become emphasis, HTML or a link. `@name` in a migration notifies nobody. A control character is shown as its escape sequence (`\u{1b}`), and a name can't start a workflow command (`::error::`) in the log. Names made of ordinary characters look as they always did.
+
+The SQL the linter itself writes in a message is shown as code, for example `CONCURRENTLY` or `ADD CONSTRAINT ... NOT VALID`. So are config settings, flags and tool annotations such as `-- +goose NO TRANSACTION`. A name from the pull request is never shown as code. The text output and the SARIF report hold the same message without the code formatting.
 
 To keep GitHub from linking it, a name that holds `@`, `#` before a digit, a URL or a leading `www.` is written with an invisible zero-width space at that place, so copy such a name from the migration file or the job log, and don't copy it from the comment.
 

@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::without_constraints_dropped_by;
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TypeName};
 use crate::rules::listing::listed_quoted;
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
@@ -64,50 +65,64 @@ pub(super) fn check(
                     let rebuilt = RebuiltAtUtc::of(state_before_statement, at, column_name);
                     (
                         rebuilt.severity(),
-                        format!(
+                        finding_message!(
                             "Changing column type on existing table '{table}' \
                              ('{column_name}': {old} \u{2192} {new_type}) {effect}",
-                            effect = rebuilt.effect(),
+                            table,
+                            column_name,
+                            old,
+                            new_type,
+                            effect = rebuilt.effect()
                         ),
                     )
                 }
                 (CastSafety::RewritesForTimestamptzPrecision, _, _) => (
                     rule.default_severity(),
-                    format!(
-                        "Changing column type on existing table '{table}' \
-                         ('{column_name}': {old} \u{2192} {new_type}) rewrites the entire \
-                         table under an ACCESS EXCLUSIVE lock in every time zone, because \
-                         the new precision is below 6. With timestamptz without a precision, \
-                         or timestamptz(6), PostgreSQL keeps the table when the session's \
-                         TimeZone is UTC and rebuilds only the indexes on the column.",
+                    finding_message!(
+                        "Changing column type on existing table '{table}' ('{column_name}': {old} \
+                         \u{2192} {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE \
+                         lock in every time zone, because the new precision is below 6. With \
+                         `timestamptz` without a precision, or `timestamptz(6)`, PostgreSQL keeps \
+                         the table when the session's `TimeZone` is UTC and rebuilds only the \
+                         indexes on the column.",
+                        table,
+                        column_name,
+                        old,
+                        new_type
                     ),
                 ),
                 (CastSafety::Unsafe, None, None) => (
                     rule.default_severity(),
-                    format!(
-                        "The linter cannot tell whether changing column type on existing \
-                         table '{table}' ('{column_name}': unknown \u{2192} {new_type}) \
-                         rewrites the table, because it does not know the column's current \
-                         type. The change rewrites the entire table under an ACCESS \
-                         EXCLUSIVE lock unless it is one of the safe casts, such as \
-                         widening a varchar. For large tables, a rewrite causes extended \
-                         downtime. Consider creating a new column, backfilling, and \
-                         swapping instead.",
+                    finding_message!(
+                        "The linter cannot tell whether changing column type on existing table \
+                         '{table}' ('{column_name}': unknown \u{2192} {new_type}) rewrites the \
+                         table, because it does not know the column's current type. The change \
+                         rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one \
+                         of the safe casts, such as widening a `varchar`. For large tables, a \
+                         rewrite causes extended downtime. Consider creating a new column, \
+                         backfilling, and swapping instead.",
+                        table,
+                        column_name,
+                        new_type
                     ),
                 ),
                 (CastSafety::Unsafe, _, _) => (
                     rule.default_severity(),
-                    format!(
+                    finding_message!(
                         "Changing column type on existing table '{table}' \
                          ('{column_name}': {old} \u{2192} {new_type}){with_using} rewrites \
                          the entire table under an ACCESS EXCLUSIVE lock. For large tables, \
                          this causes extended downtime. Consider creating a new column, \
                          backfilling, and swapping instead.",
+                        table,
+                        column_name,
+                        old,
+                        new_type,
                         with_using = if using.is_some() {
-                            " with a USING expression"
+                            finding_message!(" with a `USING` expression")
                         } else {
-                            ""
-                        },
+                            Message::default()
+                        }
                     ),
                 ),
             };
@@ -177,20 +192,20 @@ impl RebuiltAtUtc {
     }
 
     /// The rest of the finding's message, after the table, column and types.
-    fn effect(&self) -> String {
+    fn effect(&self) -> Message {
         match self {
-            Self::Nothing => "rewrites the entire table under an ACCESS EXCLUSIVE lock unless \
-                              the session's TimeZone is UTC or another name for it, such as \
-                              GMT. Then PostgreSQL rewrites nothing, as the linter knows of no \
-                              index it would have to rebuild."
-                .to_string(),
-            Self::Indexes(names) => format!(
-                "rebuilds {noun} {indexes} under an ACCESS EXCLUSIVE lock, also when the \
-                 session's TimeZone is UTC or another name for it, such as GMT. With a time \
-                 zone that has rules of its own, such as Europe/Stockholm, PostgreSQL \
-                 rewrites the entire table as well.",
+            Self::Nothing => finding_message!(
+                "rewrites the entire table under an ACCESS EXCLUSIVE lock unless the session's \
+                 `TimeZone` is UTC or another name for it, such as GMT. Then PostgreSQL rewrites \
+                 nothing, as the linter knows of no index it would have to rebuild."
+            ),
+            Self::Indexes(names) => finding_message!(
+                "rebuilds {noun} {indexes} under an ACCESS EXCLUSIVE lock, also when the session's \
+                 `TimeZone` is UTC or another name for it, such as GMT. With a time zone that has \
+                 rules of its own, such as Europe/Stockholm, PostgreSQL rewrites the entire table \
+                 as well.",
                 noun = if names.len() == 1 { "index" } else { "indexes" },
-                indexes = listed_quoted(names),
+                indexes = listed_quoted(names)
             ),
         }
     }
@@ -526,12 +541,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('code': {types_in_message}) \
                  with a USING expression rewrites the entire table"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -607,12 +622,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
                  rewrites the entire table"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -645,12 +660,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity, Severity::Critical);
         assert!(
-            findings[0].message.starts_with(&format!(
+            findings[0].message.as_str().starts_with(&format!(
                 "Changing column type on existing table 'orders' ('tags': {types_in_message}) \
                  with a USING expression rewrites the entire table"
             )),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -812,11 +827,11 @@ mod tests {
 
         assert_eq!(finding.severity, Severity::Major);
         assert!(
-            finding.message.contains(
+            finding.message.as_str().contains(
                 ") rebuilds indexes 'events_seen', 'events_by_day' under an ACCESS EXCLUSIVE lock"
             ),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -831,9 +846,10 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains("'events_seen_10', and 2 more under an ACCESS EXCLUSIVE lock"),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -957,15 +973,19 @@ mod tests {
         assert!(
             unindexed
                 .message
+                .as_str()
                 .contains("Then PostgreSQL rewrites nothing"),
             "got {}",
-            unindexed.message
+            unindexed.message.as_str()
         );
         assert_eq!(indexed.severity, Severity::Major);
         assert!(
-            indexed.message.contains("rebuilds index 'events_seen'"),
+            indexed
+                .message
+                .as_str()
+                .contains("rebuilds index 'events_seen'"),
             "got {}",
-            indexed.message
+            indexed.message.as_str()
         );
     }
 
@@ -986,11 +1006,19 @@ mod tests {
     ) {
         let finding = seen_to_timestamptz_with(index_ddl);
 
-        assert_eq!(finding.severity, Severity::Major, "got {}", finding.message);
-        assert!(
-            finding.message.contains(") rebuilds index 'i' under"),
+        assert_eq!(
+            finding.severity,
+            Severity::Major,
             "got {}",
-            finding.message
+            finding.message.as_str()
+        );
+        assert!(
+            finding
+                .message
+                .as_str()
+                .contains(") rebuilds index 'i' under"),
+            "got {}",
+            finding.message.as_str()
         );
     }
 
@@ -1007,11 +1035,19 @@ mod tests {
     fn timestamp_to_timestamptz_is_info_for_an_index_postgres_keeps(#[case] index_ddl: &str) {
         let finding = seen_to_timestamptz_with(index_ddl);
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
-        assert!(
-            finding.message.contains("PostgreSQL rewrites nothing"),
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
             "got {}",
-            finding.message
+            finding.message.as_str()
+        );
+        assert!(
+            finding
+                .message
+                .as_str()
+                .contains("PostgreSQL rewrites nothing"),
+            "got {}",
+            finding.message.as_str()
         );
     }
 
@@ -1028,9 +1064,10 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -1054,11 +1091,19 @@ mod tests {
             SEEN_TO_TIMESTAMPTZ,
         ));
 
-        assert_eq!(finding.severity, Severity::Major, "got {}", finding.message);
-        assert!(
-            finding.message.contains(") rebuilds index 'i' under"),
+        assert_eq!(
+            finding.severity,
+            Severity::Major,
             "got {}",
-            finding.message
+            finding.message.as_str()
+        );
+        assert!(
+            finding
+                .message
+                .as_str()
+                .contains(") rebuilds index 'i' under"),
+            "got {}",
+            finding.message.as_str()
         );
     }
 
@@ -1078,9 +1123,10 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds indexes 'on_parent', 'on_2025_q1', 'on_2026' under"),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -1095,7 +1141,12 @@ mod tests {
             "ALTER TABLE events_2025_q1 ALTER COLUMN seen TYPE timestamptz;",
         ));
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
+            "got {}",
+            finding.message.as_str()
+        );
     }
 
     #[rstest]
@@ -1109,7 +1160,12 @@ mod tests {
             &format!("ALTER TABLE events {subcommands};"),
         ));
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
+            "got {}",
+            finding.message.as_str()
+        );
     }
 
     #[test]
@@ -1127,9 +1183,10 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -1146,7 +1203,12 @@ mod tests {
         let findings = pgm007_findings(EVENTS, &format!("ALTER TABLE events {subcommands};"));
         let finding = only_finding(findings);
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
+            "got {}",
+            finding.message.as_str()
+        );
     }
 
     #[test]
@@ -1160,9 +1222,10 @@ mod tests {
         assert!(
             finding
                 .message
+                .as_str()
                 .contains(") rebuilds index 'events_seen' under"),
             "got {}",
-            finding.message
+            finding.message.as_str()
         );
     }
 
@@ -1173,7 +1236,12 @@ mod tests {
             &format!("DROP INDEX events_seen; {SEEN_TO_TIMESTAMPTZ}"),
         ));
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
+            "got {}",
+            finding.message.as_str()
+        );
     }
 
     #[test]
@@ -1183,7 +1251,12 @@ mod tests {
             &format!("{SEEN_TO_TIMESTAMPTZ} CREATE INDEX events_seen ON events (seen);"),
         ));
 
-        assert_eq!(finding.severity, Severity::Info, "got {}", finding.message);
+        assert_eq!(
+            finding.severity,
+            Severity::Info,
+            "got {}",
+            finding.message.as_str()
+        );
     }
 
     #[test]
@@ -1207,12 +1280,12 @@ mod tests {
             .into_iter()
             .map(|finding| {
                 let message = &finding.message;
-                let start = message.find("('").map_or(0, |at| at + 1);
+                let start = message.as_str().find("('").map_or(0, |at| at + 1);
                 let end = [") rewrites", ") rebuilds"]
                     .iter()
-                    .find_map(|after| message.find(after))
-                    .unwrap_or(message.len());
-                (finding.severity, message[start..end].to_string())
+                    .find_map(|after| message.as_str().find(after))
+                    .unwrap_or(message.as_str().len());
+                (finding.severity, message.as_str()[start..end].to_string())
             })
             .collect()
     }
@@ -1405,14 +1478,15 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .ends_with("Consider creating a new column, backfilling, and swapping instead."),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
         assert!(
-            !findings[0].message.contains("TimeZone"),
+            !findings[0].message.as_str().contains("TimeZone"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1438,12 +1512,12 @@ mod tests {
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "Changing column type on existing table 'orders' ('code': int4 \u{2192} int8) \
                  rewrites the entire table"
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -1597,7 +1671,7 @@ mod tests {
 
         let reported: Vec<(Severity, String)> = findings
             .into_iter()
-            .map(|finding| (finding.severity, finding.message))
+            .map(|finding| (finding.severity, finding.message.as_str().to_string()))
             .collect();
         assert_eq!(
             reported,

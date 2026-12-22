@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm022.md")]
 
+use crate::message::{Code, code, finding_message};
 use crate::parser::ir::{IrNode, Located, ReindexObjectKind, ReindexTarget};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -42,10 +43,12 @@ pub(super) fn check(
             };
 
             findings.push(rule.make_finding(
-                format!(
-                    "REINDEX {} '{target_display}' blocks {blocked}. \
-                     Use REINDEX {} CONCURRENTLY '{target_display}'.",
-                    r.kind, r.kind,
+                finding_message!(
+                    "`REINDEX {kind}` '{target_display}' blocks {blocked}. Use `REINDEX {kind} \
+                     CONCURRENTLY` '{target_display}'.",
+                    kind = keyword_of(r.kind),
+                    target_display,
+                    blocked
                 ),
                 ctx.file,
                 &stmt.span,
@@ -56,6 +59,17 @@ pub(super) fn check(
     findings
 }
 
+// Must spell each kind as its `Display` does, or the message's text changes.
+fn keyword_of(kind: ReindexObjectKind) -> Code {
+    match kind {
+        ReindexObjectKind::Table => code!("TABLE"),
+        ReindexObjectKind::Index => code!("INDEX"),
+        ReindexObjectKind::Schema => code!("SCHEMA"),
+        ReindexObjectKind::Database => code!("DATABASE"),
+        ReindexObjectKind::System => code!("SYSTEM"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +77,18 @@ mod tests {
     use crate::parser::ir::*;
     use crate::rules::RuleId;
     use crate::rules::test_helpers::{lint_ctx, located};
+
+    #[rstest::rstest]
+    #[case(ReindexObjectKind::Table)]
+    #[case(ReindexObjectKind::Index)]
+    #[case(ReindexObjectKind::Schema)]
+    #[case(ReindexObjectKind::Database)]
+    #[case(ReindexObjectKind::System)]
+    fn the_keyword_of_a_kind_is_what_the_kind_is_displayed_as(#[case] kind: ReindexObjectKind) {
+        let keyword = finding_message!("`{keyword}`", keyword = keyword_of(kind));
+
+        assert_eq!(keyword, kind.to_string());
+    }
 
     #[test]
     fn reindex_table_without_concurrently_fires() {
@@ -120,9 +146,10 @@ mod tests {
             assert!(
                 findings[0]
                     .message
+                    .as_str()
                     .contains(&format!("REINDEX {kind_label}")),
                 "message should mention REINDEX {kind_label}, got: {}",
-                findings[0].message,
+                findings[0].message.as_str(),
             );
         }
     }
@@ -142,7 +169,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm022
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         insta::assert_yaml_snapshot!(messages);
     }
@@ -160,9 +187,9 @@ mod tests {
         let findings = RuleId::Pgm022.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "message should include schema-qualified name, got: {}",
-            findings[0].message,
+            findings[0].message.as_str(),
         );
     }
 }

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm201.md")]
 
+use crate::message::{Message, finding_message};
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
@@ -47,11 +48,11 @@ pub(super) fn check(
         .collect()
 }
 
-fn plain_message(table: &ResolvedName) -> String {
-    format!(
-        "DROP TABLE '{}' removes an existing table. \
-         This is irreversible and all data will be lost.",
-        table.display_name()
+fn plain_message(table: &ResolvedName) -> Message {
+    finding_message!(
+        "`DROP TABLE` '{table}' removes an existing table. This is irreversible and all data will \
+         be lost.",
+        table = table.display_name()
     )
 }
 
@@ -59,25 +60,27 @@ fn cascade_message(
     table_as_written: &ResolvedName,
     table_name_before_unit: &RelationName,
     ctx: &LintContext<'_>,
-) -> String {
-    let dropped_with_it = format!(
-        "DROP TABLE '{}' CASCADE removes an existing table and silently drops the \
-         objects that depend on it. This is irreversible and all data will be lost.",
-        table_as_written.display_name()
+) -> Message {
+    let dropped_with_it = finding_message!(
+        "`DROP TABLE` '{table}' `CASCADE` removes an existing table and silently drops the objects \
+         that depend on it. This is irreversible and all data will be lost.",
+        table = table_as_written.display_name()
     );
     let referencing = existing_table_check::tables_with_foreign_key_to(
         ctx.catalog_before,
         table_name_before_unit,
     );
     if referencing.is_empty() {
-        format!(
+        finding_message!(
             "{dropped_with_it} Views, triggers, and rules referencing this table are not \
-             tracked by the catalog and may also be affected."
+             tracked by the catalog and may also be affected.",
+            dropped_with_it
         )
     } else {
-        format!(
-            "{dropped_with_it} Known FK dependencies from: {}.",
-            listed(referencing)
+        finding_message!(
+            "{dropped_with_it} Known FK dependencies from: {referencing}.",
+            dropped_with_it,
+            referencing = listed(referencing)
         )
     }
 }
@@ -287,7 +290,12 @@ mod tests {
         let line_severity_and_first_words: Vec<(usize, Severity, &str)> = findings
             .iter()
             .map(|finding| {
-                let first_words = finding.message.split(" removes").next().unwrap_or_default();
+                let first_words = finding
+                    .message
+                    .as_str()
+                    .split(" removes")
+                    .next()
+                    .unwrap_or_default();
                 (finding.start_line, finding.severity, first_words)
             })
             .collect();
@@ -301,9 +309,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .ends_with("Known FK dependencies from: orders."),
             "{}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 

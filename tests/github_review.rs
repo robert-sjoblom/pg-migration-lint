@@ -53,10 +53,21 @@ SQAwRgIhAKM60kBrfzAeAX7CaI0nmTPwrj17YoLwWjnfynkcgTERAiEAsVaWVd6U
 
 const LONGEST_A_RUN_MAY_TAKE: Duration = Duration::from_secs(60);
 
+const INDEX_FINDING_IN_A_COMMENT: &str = "`CREATE INDEX` on existing table 'orders' should use \
+                                          `CONCURRENTLY` to avoid holding a SHARE lock that \
+                                          blocks writes.";
+
 fn inline_comment_of_the_index_finding(scope: &str) -> String {
     format!(
-        "**error** {INDEX_FINDING} (PGM001)\n\n\
+        "**error** {INDEX_FINDING_IN_A_COMMENT} (PGM001)\n\n\
          <!-- pg-migration-lint:inline scope={scope} key=PGM001-bf5d6e10e2eaaa53 -->"
+    )
+}
+
+fn inline_comment_of_the_index_finding_as_3_0_0_posted_it() -> String {
+    format!(
+        "**error** {INDEX_FINDING} (PGM001)\n\n\
+         <!-- pg-migration-lint:inline scope=. key=PGM001-bf5d6e10e2eaaa53 -->"
     )
 }
 
@@ -698,8 +709,8 @@ async fn a_finding_on_a_line_outside_the_diff_is_listed_in_the_summary_comment_a
     assert_eq!(
         findings_listed_in(&run.the_summary_comment()),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (outside this pull \
-             request's diff)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this \
+             pull request's diff)"
         )]
     );
     assert_eq!(
@@ -752,8 +763,8 @@ async fn the_summary_comment_the_inline_comment_the_log_and_the_sarif_report_nam
     assert_eq!(
         findings_listed_in(&run.the_summary_comment()),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (outside this pull \
-             request's diff)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this \
+             pull request's diff)"
         )]
     );
     assert_eq!(
@@ -863,6 +874,214 @@ async fn a_second_run_on_the_comments_of_the_first_writes_nothing_to_the_pull_re
     );
     run.assert_exit_code(1);
     assert_eq!(run.github_output, "exit-code=1\nfindings-count=1\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inline_comment_3_0_0_posted_is_edited_once_and_the_next_run_writes_nothing() {
+    let checkout = Checkout::with_an_index_created_without_concurrently();
+    let summary_comment = GithubApi::of_a_pull_request_that_adds_the_index_migration()
+        .await
+        .run_the_workflow_step(&checkout)
+        .await
+        .the_summary_comment();
+    checkout.runner_starts_a_step();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let posted_by_3_0_0 = review_comment(
+        100,
+        INDEX_ORDERS,
+        1,
+        &inline_comment_of_the_index_finding_as_3_0_0_posted_it(),
+    );
+    api.answers("GET", REVIEW_COMMENTS, 200, json!([posted_by_3_0_0]))
+        .await;
+    api.answers(
+        "GET",
+        ISSUE_COMMENTS,
+        200,
+        json!([issue_comment(200, &summary_comment)]),
+    )
+    .await;
+    api.answers("PATCH", REVIEW_COMMENT_100, 200, json!({}))
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(run.writes(), [format!("PATCH {REVIEW_COMMENT_100}")]);
+    assert_eq!(
+        run.bodies_patched_at(REVIEW_COMMENT_100),
+        [json!({ "body": inline_comment_of_the_index_finding(".") })]
+    );
+    assert_eq!(
+        run.last_stderr_line(),
+        "github-review: PR #7 comments are up to date -- inline comments: 0 unchanged, 0 new, \
+         1 updated, 0 removed; summary comment unchanged"
+    );
+
+    checkout.runner_starts_a_step();
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+    let edited = review_comment(
+        100,
+        INDEX_ORDERS,
+        1,
+        &inline_comment_of_the_index_finding("."),
+    );
+    api.answers("GET", REVIEW_COMMENTS, 200, json!([edited]))
+        .await;
+    api.answers(
+        "GET",
+        ISSUE_COMMENTS,
+        200,
+        json!([issue_comment(200, &summary_comment)]),
+    )
+    .await;
+
+    let next_run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(next_run.writes(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_comment_3_0_0_posted_is_edited_once_and_the_next_run_writes_nothing() {
+    let checkout = Checkout::whose_pull_request_adds(&format!(
+        "{INDEX_WITHOUT_CONCURRENTLY}\n\nCOMMENT ON TABLE orders IS 'orders of customers';\n"
+    ));
+    let files = || {
+        vec![file_changed_at(
+            INDEX_ORDERS,
+            "modified",
+            "@@ -3,0 +4 @@\n+COMMENT ON TABLE orders IS 'orders of customers';",
+        )]
+    };
+    let summary_of_this_version = GithubApi::of_a_pull_request_with_files(files())
+        .await
+        .run_the_workflow_step(&checkout)
+        .await
+        .the_summary_comment();
+    let summary_3_0_0_posted =
+        summary_of_this_version.replace(INDEX_FINDING_IN_A_COMMENT, INDEX_FINDING);
+    assert_ne!(summary_3_0_0_posted, summary_of_this_version);
+    checkout.runner_starts_a_step();
+    let api = GithubApi::of_a_pull_request_with_files(files()).await;
+    api.answers(
+        "GET",
+        ISSUE_COMMENTS,
+        200,
+        json!([issue_comment(200, &summary_3_0_0_posted)]),
+    )
+    .await;
+    api.answers("PATCH", ISSUE_COMMENT_200, 200, issue_comment(200, ""))
+        .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(run.writes(), [format!("PATCH {ISSUE_COMMENT_200}")]);
+    assert_eq!(
+        run.bodies_patched_at(ISSUE_COMMENT_200),
+        [json!({ "body": summary_of_this_version })]
+    );
+
+    checkout.runner_starts_a_step();
+    let api = GithubApi::of_a_pull_request_with_files(files()).await;
+    api.answers(
+        "GET",
+        ISSUE_COMMENTS,
+        200,
+        json!([issue_comment(200, &summary_of_this_version)]),
+    )
+    .await;
+
+    let next_run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(next_run.writes(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_name_written_as_markdown_is_text_beside_the_code_of_the_inline_comment() {
+    let checkout = Checkout::whose_pull_request_adds(
+        "CREATE INDEX idx_named_as_markdown \
+         ON \"o` *b* `x [a](http://e.example) @octocat\" (id);\n",
+    );
+    checkout.write(
+        CREATE_ORDERS,
+        "CREATE TABLE \"o` *b* `x [a](http://e.example) @octocat\" (id bigint PRIMARY KEY);\n",
+    );
+    let api = GithubApi::of_a_pull_request_that_adds_the_index_migration().await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    assert_eq!(
+        run.the_review()["comments"][0]["body"],
+        json!(
+            "**error** `CREATE INDEX` on existing table 'o\\` \\*b\\* \\`x \
+             [a\\](http:&#8203;//e.example) @&#8203;octocat' should use `CONCURRENTLY` to avoid \
+             holding a SHARE lock that blocks writes. (PGM001)\n\n\
+             <!-- pg-migration-lint:inline scope=. key=PGM001-8b4be11ae0077ff9 -->"
+        )
+    );
+}
+
+impl Checkout {
+    fn of_the_all_rules_fixture_linted_with_every_rule() -> Self {
+        let checkout = Self::whose_pull_request_adds("");
+        let migrations = checkout.repository().join("db/migrations");
+        std::fs::remove_dir_all(&migrations).expect("empty the migrations directory");
+        common::copy_directory(
+            &common::fixture_repos().join("all-rules/migrations"),
+            &migrations,
+        );
+        let every_rule: Vec<String> = pg_migration_lint::RuleId::lint_rules()
+            .map(|rule| format!("\"{rule}\""))
+            .collect();
+        checkout.write(
+            "pg-migration-lint.toml",
+            &format!(
+                "[migrations]\npaths = [\"db/migrations\"]\n\n[output]\ndir = \"reports\"\n\n\
+                 [rules]\nenabled = [{}]\n",
+                every_rule.join(", ")
+            ),
+        );
+        checkout
+    }
+
+    fn files_the_all_rules_fixture_adds_to_its_baseline(&self) -> Vec<Value> {
+        common::changed_files_for("all-rules")
+            .iter()
+            .map(|name| {
+                let file = format!("db/migrations/{name}");
+                let content = std::fs::read_to_string(self.repository().join(&file))
+                    .expect("read a migration of the fixture");
+                added_file(&file, &content)
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inline_comments_of_the_all_rules_fixture_show_what_the_linter_wrote_as_code() {
+    let checkout = Checkout::of_the_all_rules_fixture_linted_with_every_rule();
+    let api = GithubApi::of_a_pull_request_with_files(
+        checkout.files_the_all_rules_fixture_adds_to_its_baseline(),
+    )
+    .await;
+
+    let run = api.run_the_workflow_step(&checkout).await;
+
+    let review = run.the_review();
+    let comments: Vec<String> = review["comments"]
+        .as_array()
+        .expect("a review has comments")
+        .iter()
+        .map(|comment| {
+            format!(
+                "{}:{}\n{}\n",
+                comment["path"].as_str().expect("path"),
+                comment["line"],
+                comment["body"].as_str().expect("body"),
+            )
+        })
+        .collect();
+    insta::assert_snapshot!(comments.join("\n"));
+    assert_eq!(findings_listed_in(&run.the_summary_comment()), [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1308,8 +1527,8 @@ async fn a_review_github_does_not_accept_puts_the_finding_in_the_summary_comment
     assert_eq!(
         findings_listed_in(&summary),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING} (inline comment could \
-             not be posted)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (inline \
+             comment could not be posted)"
         )]
     );
     assert!(

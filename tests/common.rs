@@ -217,7 +217,14 @@ fn lint_loaded_history<S: AsRef<str>>(
 pub fn format_findings(findings: &[Finding]) -> String {
     findings
         .iter()
-        .map(|f| format!("{} {} (line {})", f.rule_id, f.message, f.start_line))
+        .map(|f| {
+            format!(
+                "{} {} (line {})",
+                f.rule_id,
+                f.message.as_str(),
+                f.start_line
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n  ")
 }

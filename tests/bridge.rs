@@ -442,7 +442,7 @@ mod tests {
          The IF EXISTS variants must NOT fire.\nAll findings: {:?}",
             findings
                 .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
+                .map(|f| format!("{}: {}", f.rule_id, f.message.as_str()))
                 .collect::<Vec<_>>()
         );
 
@@ -456,7 +456,7 @@ mod tests {
             "Expected exactly 1 PGM203 finding (TRUNCATE TABLE CASCADE on existing table).\nAll findings: {:?}",
             findings
                 .iter()
-                .map(|f| format!("{}: {}", f.rule_id, f.message))
+                .map(|f| format!("{}: {}", f.rule_id, f.message.as_str()))
                 .collect::<Vec<_>>()
         );
         assert_eq!(pgm203_bridge[0].severity, Severity::Major);

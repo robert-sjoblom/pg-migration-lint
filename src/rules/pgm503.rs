@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm503.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located, TablePersistence};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -40,11 +41,11 @@ pub(super) fn check(
 
                 if has_unique_not_null {
                     findings.push(rule.make_finding(
-                        format!(
-                            "Table '{}' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
-                                 Functionally equivalent but PRIMARY KEY is conventional \
-                                 and more explicit.",
-                            ct.name.display_name()
+                        finding_message!(
+                            "Table '{table}' uses `UNIQUE NOT NULL` instead of `PRIMARY KEY`. \
+                             Functionally equivalent but `PRIMARY KEY` is conventional and more \
+                             explicit.",
+                            table = ct.name.display_name()
                         ),
                         ctx.file,
                         &stmt.span,
@@ -160,7 +161,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -193,7 +194,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -230,7 +231,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm503
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -260,7 +261,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(messages, ["Table 'users' has no primary key."]);
     }

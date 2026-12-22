@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm505.md")]
 
+use crate::message::finding_message;
 use std::collections::HashSet;
 
 use crate::catalog::Catalog;
@@ -49,10 +50,12 @@ pub(super) fn check(
                     return None;
                 }
                 let finding = rule.make_finding(
-                    format!(
+                    finding_message!(
                         "Renaming column '{old_name}' to '{new_name}' on existing table \
                          '{table}' will break queries referencing the old column name.",
-                        table = table.display_name(),
+                        old_name,
+                        new_name,
+                        table = table.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

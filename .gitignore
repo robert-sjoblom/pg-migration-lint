@@ -7,5 +7,6 @@
 /repos
 TODO.md
 *.snap.new
+proptest-regressions/
 mutants.out**/
 .envrc

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm014.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, TableConstraint};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -28,14 +29,12 @@ pub(super) fn check(
             } = action
             {
                 vec![rule.make_finding(
-                    format!(
-                        "Adding FOREIGN KEY constraint on existing table '{}' \
-                         without NOT VALID will scan the entire table while \
-                         holding a SHARE ROW EXCLUSIVE lock on both the \
-                         referencing and referenced tables. Use ADD CONSTRAINT \
-                         ... NOT VALID, then VALIDATE CONSTRAINT in a separate \
-                         migration.",
-                        at.name.display_name(),
+                    finding_message!(
+                        "Adding `FOREIGN KEY` constraint on existing table '{table}' without `NOT \
+                         VALID` will scan the entire table while holding a SHARE ROW EXCLUSIVE \
+                         lock on both the referencing and referenced tables. Use `ADD CONSTRAINT \
+                         ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration.",
+                        table = at.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

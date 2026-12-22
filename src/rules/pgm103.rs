@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm103.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -26,13 +27,13 @@ pub(super) fn check(
             } else {
                 "char".to_string()
             };
-            format!(
-                "Column '{}' on '{}' uses '{}'. The char(n) type pads with \
-                     spaces, wastes storage, and is no faster than text or varchar \
-                     in PostgreSQL. Use text or varchar instead.",
-                col,
-                table.display_name(),
-                display,
+            finding_message!(
+                "Column '{column}' on '{table}' uses '{type_name}'. The `char(n)` type pads with \
+                 spaces, wastes storage, and is no faster than `text` or `varchar` in PostgreSQL. \
+                 Use `text` or `varchar` instead.",
+                column = col,
+                table = table.display_name(),
+                type_name = display
             )
         },
     )

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm011.md")]
 
+use crate::message::finding_message;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
@@ -46,11 +47,12 @@ pub(super) fn check(
                          reconsider the column drop."
                     };
                     findings.push(rule.make_finding(
-                        format!(
+                        finding_message!(
                             "Dropping column '{col}' from table '{table}' \
                              silently removes the primary key. {outcome}",
                             col = name,
                             table = at.name.display_name(),
+                            outcome
                         ),
                         ctx.file,
                         &stmt.span,
@@ -431,7 +433,7 @@ mod tests {
 
         let findings = RuleId::Pgm011.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("subscribers"));
+        assert!(findings[0].message.as_str().contains("subscribers"));
     }
 
     const ORDERS_WITH_COMPOSITE_PK: &str = "CREATE TABLE orders (id bigint, tenant bigint, status text, CONSTRAINT orders_pkey PRIMARY KEY (id, tenant));";

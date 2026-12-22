@@ -321,6 +321,53 @@ pub mod markdown {
         };
         format!("{fence}{padding}{content}{padding}{fence}")
     }
+
+    /// One piece of a line that mixes text with code.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Run<'a> {
+        /// Rendered as [`text`].
+        Text(&'a str),
+        /// Rendered as a [`code_span`].
+        Code(&'a str),
+    }
+
+    /// `runs` as Markdown on one line: each stretch of text as [`text`] and
+    /// each stretch of code as one [`code_span`], valid wherever [`text`]
+    /// is.
+    ///
+    /// Neighbouring code runs share one span. Two spans with nothing
+    /// between them would read as one span with other content, or leave a
+    /// run of backticks that closes on a backtick further down the line.
+    /// Neighbouring text runs are rendered as one text, so [`text`] sees a
+    /// character's neighbours as it does in a line without code.
+    pub fn text_with_code<'a>(runs: impl IntoIterator<Item = Run<'a>>) -> String {
+        let mut stretches: Vec<(bool, String)> = Vec::new();
+        for run in runs {
+            let (is_code, piece) = match run {
+                Run::Text(piece) => (false, piece),
+                Run::Code(piece) => (true, piece),
+            };
+            if piece.is_empty() {
+                continue;
+            }
+            match stretches.last_mut() {
+                Some((last_is_code, stretch)) if *last_is_code == is_code => {
+                    stretch.push_str(piece);
+                }
+                _ => stretches.push((is_code, piece.to_string())),
+            }
+        }
+        stretches
+            .iter()
+            .map(|(is_code, stretch)| {
+                if *is_code {
+                    code_span(stretch)
+                } else {
+                    text(stretch)
+                }
+            })
+            .collect()
+    }
 }
 
 /// Text for a SARIF `message.text`.
@@ -560,6 +607,222 @@ mod tests {
     #[case::markdown_inside("<b>@x</b> [a](b)", "`<b>@x</b> [a](b)`")]
     fn a_code_span_holds_any_text(#[case] text: &str, #[case] span: &str) {
         assert_eq!(markdown::code_span(text), span);
+    }
+
+    use markdown::Run::{Code, Text};
+
+    #[rstest]
+    #[case::no_code(&[Text("CREATE INDEX on 'a*b' locks")], "CREATE INDEX on 'a\\*b' locks")]
+    #[case::code_first_and_last(
+        &[Code("DROP TABLE"), Text(" 'orders' "), Code("CASCADE")],
+        "`DROP TABLE` 'orders' `CASCADE`"
+    )]
+    #[case::name_with_a_backtick_on_each_side_of_code(
+        &[Text("a`"), Code("CASCADE"), Text("`b")],
+        "a\\``CASCADE`\\`b"
+    )]
+    #[case::name_ending_in_a_backslash_before_code(
+        &[Text("a\\"), Code("CASCADE"), Text(" x")],
+        "a\\\\`CASCADE` x"
+    )]
+    #[case::name_ending_in_two_backslashes_before_code(
+        &[Text("a\\\\"), Code("CASCADE")],
+        "a\\\\\\\\`CASCADE`"
+    )]
+    #[case::code_holding_a_backtick(
+        &[Text("use "), Code("a`b"), Text(" and "), Code("`")],
+        "use ``a`b`` and `` ` ``"
+    )]
+    #[case::neighbouring_code_runs_share_a_span(&[Code("a"), Code("b")], "`ab`")]
+    #[case::neighbouring_code_runs_with_backticks_share_a_span(
+        &[Code("a`"), Code("`b"), Text(" x`y")],
+        "```a``b``` x\\`y"
+    )]
+    #[case::code_runs_around_an_empty_name_share_a_span(
+        &[Code("DROP TABLE"), Text(""), Code("CASCADE")],
+        "`DROP TABLECASCADE`"
+    )]
+    #[case::neighbouring_text_runs_are_one_text(&[Text("created"), Text("_at")], "created_at")]
+    #[case::name_that_reads_like_code(
+        &[Code("DROP TABLE"), Text(" '`CASCADE` @octocat' "), Code("CASCADE")],
+        "`DROP TABLE` '\\`CASCADE\\` @&#8203;octocat' `CASCADE`"
+    )]
+    #[case::nothing(&[], "")]
+    fn markdown_text_with_code_renders_code_runs_as_spans_and_text_runs_as_text(
+        #[case] runs: &[markdown::Run<'_>],
+        #[case] rendered: &str,
+    ) {
+        assert_eq!(markdown::text_with_code(runs.iter().copied()), rendered);
+    }
+
+    /// What CommonMark 0.31 makes of the backticks of one line, by its
+    /// sections 6.1 and 6.3 alone: a backslash before ASCII punctuation is
+    /// read with it, and a run of n backticks opens a code span that the
+    /// next run of exactly n closes, backslashes not honoured.
+    struct ScannedLine {
+        code_spans: Vec<String>,
+        line_with_each_span_as_the_mark: String,
+        backtick_runs_that_open_nothing: usize,
+    }
+
+    const CODE_SPAN_MARK: char = '\u{1}';
+
+    fn scan_code_spans(line: &str) -> ScannedLine {
+        let characters: Vec<char> = line.chars().collect();
+        let run_length_at = |start: usize| {
+            characters[start..]
+                .iter()
+                .take_while(|&&character| character == '`')
+                .count()
+        };
+        let mut scanned = ScannedLine {
+            code_spans: Vec::new(),
+            line_with_each_span_as_the_mark: String::new(),
+            backtick_runs_that_open_nothing: 0,
+        };
+        let mut position = 0;
+        while position < characters.len() {
+            let character = characters[position];
+            let next = characters.get(position + 1);
+            if character == '\\' && next.is_some_and(char::is_ascii_punctuation) {
+                scanned
+                    .line_with_each_span_as_the_mark
+                    .extend([character, characters[position + 1]]);
+                position += 2;
+                continue;
+            }
+            if character != '`' {
+                scanned.line_with_each_span_as_the_mark.push(character);
+                position += 1;
+                continue;
+            }
+            let opening = run_length_at(position);
+            let content_start = position + opening;
+            let mut closing_run = None;
+            let mut candidate = content_start;
+            while candidate < characters.len() {
+                let run = run_length_at(candidate);
+                if run == opening {
+                    closing_run = Some(candidate);
+                    break;
+                }
+                candidate += run.max(1);
+            }
+            match closing_run {
+                Some(content_end) => {
+                    let content: String = characters[content_start..content_end].iter().collect();
+                    let is_padded = content.starts_with(' ')
+                        && content.ends_with(' ')
+                        && content.chars().any(|character| character != ' ');
+                    scanned.code_spans.push(if is_padded {
+                        content[1..content.len() - 1].to_string()
+                    } else {
+                        content
+                    });
+                    scanned.line_with_each_span_as_the_mark.push(CODE_SPAN_MARK);
+                    position = content_end + opening;
+                }
+                None => {
+                    scanned.backtick_runs_that_open_nothing += 1;
+                    scanned
+                        .line_with_each_span_as_the_mark
+                        .extend(std::iter::repeat_n('`', opening));
+                    position = content_start;
+                }
+            }
+        }
+        scanned
+    }
+
+    #[test]
+    fn two_code_spans_with_nothing_between_do_not_scan_as_the_two_they_were_written_as() {
+        let unmerged = format!("{}{}", markdown::code_span("a"), markdown::code_span("b"));
+
+        assert_eq!(scan_code_spans(&unmerged).code_spans, ["a``b"]);
+    }
+
+    #[test]
+    fn two_code_spans_of_different_fences_with_nothing_between_leave_a_run_that_opens_nothing() {
+        let unmerged = format!("{}{}", markdown::code_span("a`"), markdown::code_span("b"));
+
+        assert_eq!(
+            scan_code_spans(&unmerged).backtick_runs_that_open_nothing,
+            1
+        );
+    }
+
+    fn merged(runs: &[(bool, String)]) -> Vec<(bool, String)> {
+        let mut merged: Vec<(bool, String)> = Vec::new();
+        for (is_code, piece) in runs.iter().filter(|(_, piece)| !piece.is_empty()) {
+            match merged.last_mut() {
+                Some((last_is_code, last)) if last_is_code == is_code => last.push_str(piece),
+                _ => merged.push((*is_code, piece.clone())),
+            }
+        }
+        merged
+    }
+
+    fn a_text_run() -> impl proptest::strategy::Strategy<Value = (bool, String)> {
+        use proptest::strategy::Strategy;
+        "[`\\\\a *_~\\[\\]()<>&@#:/.w'1\n]{0,6}".prop_map(|text| (false, text))
+    }
+
+    /// Never only spaces, as [`crate::message::Code`] never is.
+    fn a_code_run() -> impl proptest::strategy::Strategy<Value = (bool, String)> {
+        use proptest::strategy::Strategy;
+        "[`\\\\a *_]{1,5}"
+            .prop_filter("code is never only spaces", |code| code.trim() != "")
+            .prop_map(|code| (true, code))
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(4096))]
+
+        #[test]
+        fn markdown_text_with_code_scans_as_its_code_runs_between_its_text_runs(
+            runs in proptest::collection::vec(
+                proptest::prop_oneof![a_text_run(), a_code_run()],
+                0..7,
+            ),
+        ) {
+            let rendered = markdown::text_with_code(runs.iter().map(|(is_code, piece)| {
+                if *is_code { Code(piece) } else { Text(piece) }
+            }));
+            let merged = merged(&runs);
+            let code_runs: Vec<&str> = merged
+                .iter()
+                .filter(|(is_code, _)| *is_code)
+                .map(|(_, code)| code.as_str())
+                .collect();
+            let line_with_each_code_run_as_the_mark: String = merged
+                .iter()
+                .map(|(is_code, piece)| {
+                    if *is_code { CODE_SPAN_MARK.to_string() } else { markdown::text(piece) }
+                })
+                .collect();
+
+            proptest::prop_assert!(!rendered.contains(['\n', '\r']));
+            for line_start in ["**error** ", "> **error** ", "- **error** `PGM001` a.sql:1-1 -- "] {
+                let scanned = scan_code_spans(&format!("{line_start}{rendered} (PGM001)"));
+                let before_the_message = scan_code_spans(line_start);
+                let code_spans: Vec<&str> = before_the_message
+                    .code_spans
+                    .iter()
+                    .map(String::as_str)
+                    .chain(code_runs.iter().copied())
+                    .collect();
+
+                proptest::prop_assert_eq!(&scanned.code_spans, &code_spans);
+                proptest::prop_assert_eq!(scanned.backtick_runs_that_open_nothing, 0);
+                proptest::prop_assert_eq!(
+                    scanned.line_with_each_span_as_the_mark,
+                    format!(
+                        "{}{line_with_each_code_run_as_the_mark} (PGM001)",
+                        before_the_message.line_with_each_span_as_the_mark
+                    )
+                );
+            }
+        }
     }
 
     #[test]

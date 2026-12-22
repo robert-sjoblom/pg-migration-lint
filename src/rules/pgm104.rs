@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm104.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -21,12 +22,12 @@ pub(super) fn check(
         rule,
         |tn| tn.name.eq_ignore_ascii_case("money"),
         |col, table, _tn| {
-            format!(
-                "Column '{}' on '{}' uses the 'money' type. The money type \
-                     depends on the lc_monetary locale setting, making it \
-                     unreliable across environments. Use numeric(p,s) instead.",
-                col,
-                table.display_name(),
+            finding_message!(
+                "Column '{column}' on '{table}' uses the 'money' type. The money type depends on \
+                 the `lc_monetary` locale setting, making it unreliable across environments. Use \
+                 `numeric(p,s)` instead.",
+                column = col,
+                table = table.display_name()
             )
         },
     )

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm009.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -21,12 +22,12 @@ pub(super) fn check(
         |at, action, stmt, ctx| {
             if let AlterTableAction::DropColumn { name } = action {
                 vec![rule.make_finding(
-                    format!(
+                    finding_message!(
                         "Dropping column '{col}' from existing table '{table}'. \
                          The DDL is cheap but ensure no application code references \
                          this column.",
                         col = name,
-                        table = at.name.display_name(),
+                        table = at.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,
