@@ -15,7 +15,9 @@ pub fn test_finding() -> Finding {
     Finding::new(
         RuleId::Pgm001,
         Severity::Critical,
-        "CREATE INDEX on existing table 'orders' should use CONCURRENTLY.".to_string(),
+        "CREATE INDEX on existing table 'orders' should use CONCURRENTLY."
+            .to_string()
+            .into(),
         Path::new("db/migrations/V042__add_index.sql"),
         &SourceSpan::at(3, 3),
     )
@@ -35,7 +37,7 @@ pub fn grouped_test_finding_at(lines: &[usize]) -> Finding {
     let mut group = Finding::new(
         RuleId::Pgm401,
         Severity::Minor,
-        drop_table_message(*primary_line),
+        drop_table_message(*primary_line).into(),
         Path::new("db/migrations/V043__drop_legacy_reports.sql"),
         &SourceSpan::at(*primary_line, *primary_line),
     );

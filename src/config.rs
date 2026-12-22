@@ -2569,7 +2569,7 @@ mod tests {
             Finding::new(
                 crate::rules::RuleId::Pgm001,
                 severity,
-                "m".to_string(),
+                "m".to_string().into(),
                 Path::new("a.sql"),
                 &crate::parser::ir::SourceSpan {
                     start_line: 1,

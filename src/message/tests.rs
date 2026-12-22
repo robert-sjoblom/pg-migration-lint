@@ -202,6 +202,8 @@ fn a_template_without_backticks_fills_as_format_does() {
 #[case::backtick_not_closed("`DROP '{table}'", &["table"], TemplateError::BacktickNotClosed)]
 #[case::backtick_not_closed_without_arguments("`DROP", &[], TemplateError::BacktickNotClosed)]
 #[case::code_of_one_space("Add ` ` here", &[], TemplateError::BlankCode)]
+#[case::code_of_a_tab("Add `\t` here", &[], TemplateError::BlankCode)]
+#[case::code_of_a_line_break_and_a_space("Add `\n ` here", &[], TemplateError::BlankCode)]
 #[case::code_of_spaces_before_other_code("`  ` `DROP`", &[], TemplateError::BlankCode)]
 #[case::code_of_spaces_after_other_code("`DROP` '{t}' `  `", &["t"], TemplateError::BlankCode)]
 #[case::placeholder_without_argument("{a} {b}", &["a"], TemplateError::PlaceholderWithoutArgument)]
@@ -272,16 +274,22 @@ fn a_template_filled_without_its_macro_shows_code_only_where_it_or_the_argument_
     assert_eq!(runs(&message), [CodeRun("COMMIT"), Text(" {table} orders")]);
 }
 
-#[test]
-#[should_panic(expected = "code is empty or only spaces")]
-fn code_of_only_spaces_is_rejected() {
-    let _ = Code::new("  ");
+#[rstest]
+#[case::empty("")]
+#[case::spaces("  ")]
+#[case::a_tab("\t")]
+#[case::a_line_break("\n")]
+#[case::every_ascii_whitespace(" \t\n\r\x0C")]
+#[should_panic(expected = "code is empty or only whitespace")]
+fn code_that_is_not_shown_is_rejected(#[case] blank: &'static str) {
+    let _ = Code::new(blank);
 }
 
-#[test]
-#[should_panic(expected = "code is empty or only spaces")]
-fn empty_code_is_rejected() {
-    let _ = Code::new("");
+#[rstest]
+#[case::a_keyword("COMMIT")]
+#[case::spaces_around_a_keyword(" COMMIT ")]
+fn code_that_is_shown_is_accepted(#[case] shown: &'static str) {
+    assert_eq!(Code::new(shown), Code(shown));
 }
 
 proptest! {

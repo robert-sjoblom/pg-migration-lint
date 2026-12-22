@@ -65,14 +65,14 @@ impl Finding {
     pub fn new(
         rule_id: RuleId,
         severity: Severity,
-        message: impl Into<Message>,
+        message: Message,
         file: &Path,
         span: &SourceSpan,
     ) -> Self {
         Self {
             rule_id,
             severity,
-            message: message.into(),
+            message,
             file: file.to_path_buf(),
             start_line: span.start_line,
             end_line: span.end_line,
@@ -250,7 +250,7 @@ mod tests {
         let mut f = Finding::new(
             rule_id,
             rule_id.default_severity(),
-            "test".to_string(),
+            "test".to_string().into(),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         );
@@ -314,7 +314,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm024,
             severity,
-            "test".to_string(),
+            "test".to_string().into(),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         )
@@ -376,7 +376,7 @@ mod tests {
         Finding::new(
             rule_id,
             severity,
-            format!("{rule_id} at line {line}"),
+            format!("{rule_id} at line {line}").into(),
             Path::new(file),
             &SourceSpan::at(line, line),
         )
@@ -771,7 +771,7 @@ mod tests {
                 Finding::new(
                     RuleId::Pgm401,
                     Severity::Minor,
-                    "m".to_string(),
+                    "m".to_string().into(),
                     Path::new("a.sql"),
                     &SourceSpan::at(start, end),
                 )

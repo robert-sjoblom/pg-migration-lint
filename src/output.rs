@@ -219,7 +219,7 @@ mod tests {
         let first = vec![Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "message of the first emit".to_string(),
+            "message of the first emit".to_string().into(),
             Path::new("a.sql"),
             &SourceSpan::at(1, 1),
         )];
@@ -230,7 +230,7 @@ mod tests {
         let second = vec![Finding::new(
             RuleId::Pgm501,
             Severity::Major,
-            "message of the second emit".to_string(),
+            "message of the second emit".to_string().into(),
             Path::new("b.sql"),
             &SourceSpan::at(2, 2),
         )];

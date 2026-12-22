@@ -127,14 +127,14 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "first finding".to_string(),
+                "first finding".to_string().into(),
                 Path::new("a.sql"),
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "second finding".to_string(),
+                "second finding".to_string().into(),
                 Path::new("b.sql"),
                 &SourceSpan::at(7, 7),
             ),
@@ -175,7 +175,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            message.to_string(),
+            message.to_string().into(),
             Path::new(file),
             &SourceSpan::at(1, 1),
         )
@@ -238,7 +238,7 @@ mod tests {
         let finding = Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "test".to_string(),
+            "test".to_string().into(),
             Path::new("db/migrations/V042__add_index.sql"),
             &SourceSpan::at(1, 1),
         );

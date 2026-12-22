@@ -2,6 +2,7 @@ use super::reconcile::{RESOLVED_MARKER, UNKEYED_INLINE_MARKER, finding_key};
 use super::*;
 use crate::github::github_path;
 use pg_migration_lint::Severity;
+use pg_migration_lint::message::finding_message;
 use pg_migration_lint::parser::SourceSpan;
 use std::path::Path;
 
@@ -49,7 +50,7 @@ fn finding(rule_id: RuleId, severity: Severity, file: &str, start: usize, end: u
     Finding::new(
         rule_id,
         severity,
-        format!("{rule_id} test finding"),
+        finding_message!("{rule_id} test finding", rule_id),
         Path::new(file),
         &SourceSpan::at(start, end),
     )
@@ -89,7 +90,7 @@ fn outside_diff(finding: Finding) -> SummaryEntry {
 
 fn finding_with_message_of_len(severity: Severity, file: &str, message_len: usize) -> Finding {
     let mut padded = finding(RuleId::Pgm501, severity, file, 1, 1);
-    padded.message = "x".repeat(message_len).into();
+    padded.message = finding_message!("{padding}", padding = "x".repeat(message_len));
     padded
 }
 
@@ -155,11 +156,11 @@ fn concurrently_in_block_entry(line: usize, block_opens_on: usize) -> InlineEntr
         "a.sql",
         line,
     );
-    entry.finding.message = format!(
+    entry.finding.message = finding_message!(
         "CONCURRENTLY cannot run inside a transaction block, and this statement runs in \
-         the one the file opens on line {block_opens_on}."
-    )
-    .into();
+         the one the file opens on line {block_opens_on}.",
+        block_opens_on
+    );
     entry
 }
 
@@ -207,7 +208,8 @@ fn planned(existing: &[ExistingComment], inline: &[InlineEntry]) -> Planned {
 
 fn partition_index_entry(partition: &str, line: usize) -> InlineEntry {
     let mut entry = create_index_entry(line);
-    entry.finding.message = format!("CREATE INDEX on existing table '{partition}'").into();
+    entry.finding.message =
+        finding_message!("CREATE INDEX on existing table '{partition}'", partition);
     entry
 }
 
@@ -234,7 +236,7 @@ fn char_column_entry(column: &str) -> InlineEntry {
         "a.sql",
         1,
     );
-    entry.finding.message = format!("Column '{column}' uses char(10)").into();
+    entry.finding.message = finding_message!("Column '{column}' uses char(10)", column);
     entry
 }
 
@@ -244,10 +246,7 @@ fn drop_cascade_entry(table: &str) -> InlineEntry {
         "a.sql",
         1,
     );
-    entry.finding.message = pg_migration_lint::message::finding_message!(
-        "`DROP TABLE` '{table}' `CASCADE` removes it.",
-        table
-    );
+    entry.finding.message = finding_message!("`DROP TABLE` '{table}' `CASCADE` removes it.", table);
     entry
 }
 
@@ -1338,7 +1337,7 @@ mod reconcile_tests {
         other_severity.finding.severity = Severity::Info;
         let mut other_message = create_index_entry(3);
         other_message.finding.message =
-            format!("{}!", other_message.finding.message.as_str()).into();
+            finding_message!("{message}!", message = other_message.finding.message);
         let mut other_path = create_index_entry(3);
         other_path.path = "b.sql".to_string();
         let mut other_rule = create_index_entry(3);
@@ -1363,7 +1362,7 @@ mod reconcile_tests {
     fn the_finding_key_reads_only_the_digits_after_the_word_line_as_a_line_number() {
         let key_of = |message: &str| {
             let mut entry = create_index_entry(3);
-            entry.finding.message = message.to_string().into();
+            entry.finding.message = finding_message!("{message}", message);
             finding_key(&entry)
         };
 
@@ -4432,7 +4431,7 @@ mod names_from_migrations {
     fn finding_key_of_a_message_with_code_is_the_key_of_its_text() {
         let with_code = drop_cascade_entry("orders");
         let mut as_text = drop_cascade_entry("orders");
-        as_text.finding.message = "DROP TABLE 'orders' CASCADE removes it.".to_string().into();
+        as_text.finding.message = finding_message!("DROP TABLE 'orders' CASCADE removes it.");
 
         assert_eq!(finding_key(&with_code), finding_key(&as_text));
     }
@@ -4485,7 +4484,10 @@ mod names_from_migrations {
     #[test]
     fn summary_comment_renders_a_file_name_and_a_message_that_are_markdown_as_text() {
         let mut finding = finding(RuleId::Pgm103, Severity::Minor, "db/_a_ <b>.sql", 1, 1);
-        finding.message = format!("Column '{COLUMN_NAMED_AS_MARKDOWN}' uses char(10)").into();
+        finding.message = finding_message!(
+            "Column '{column}' uses char(10)",
+            column = COLUMN_NAMED_AS_MARKDOWN
+        );
 
         let body = summary_comment_body(
             &[outside_diff(finding)],

@@ -16,8 +16,12 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm501.md");
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Major;
 
 /// The closing sentence of every finding: what an uncovered foreign key costs.
-const SEQUENTIAL_SCAN_COST: &str = "Queries joining or filtering on these columns, and \
-     referential integrity checks, cause sequential scans on the referencing table.";
+fn sequential_scan_cost() -> Message {
+    finding_message!(
+        "Queries joining or filtering on these columns, and referential integrity checks, \
+         cause sequential scans on the referencing table."
+    )
+}
 
 pub(super) fn check(
     rule: impl Rule,
@@ -110,11 +114,11 @@ fn added_fks_without_coverage(
                 rule.make_finding(
                     finding_message!(
                         "Foreign key on '{table}({cols})' {no_covering_index}. \
-                         {SEQUENTIAL_SCAN_COST}",
+                         {sequential_scan_cost}",
                         table = &fk.display_name,
                         cols = listed_columns(&fk.columns),
                         no_covering_index,
-                        SEQUENTIAL_SCAN_COST
+                        sequential_scan_cost = sequential_scan_cost()
                     ),
                     ctx.file,
                     &fk.span,
@@ -300,12 +304,12 @@ fn fks_left_without_coverage_by_drops(
         let finding = rule.make_finding(
             finding_message!(
                 "{dropping} leaves foreign key '{fk_name}' on '{table}({cols})' without a \
-                 covering index. {SEQUENTIAL_SCAN_COST}",
+                 covering index. {sequential_scan_cost}",
                 dropping,
                 fk_name = fk.name,
                 table = &fk.table.display_name,
                 cols = listed_columns(fk.columns),
-                SEQUENTIAL_SCAN_COST
+                sequential_scan_cost = sequential_scan_cost()
             ),
             ctx.file,
             &stmt.span,

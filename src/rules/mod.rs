@@ -142,12 +142,7 @@ pub trait Rule: Send + Sync {
     fn check(&self, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>;
 
     /// Convenience method to construct a Finding with this rule's ID and default severity.
-    fn make_finding(
-        &self,
-        message: impl Into<Message>,
-        file: &std::path::Path,
-        span: &SourceSpan,
-    ) -> Finding {
+    fn make_finding(&self, message: Message, file: &std::path::Path, span: &SourceSpan) -> Finding {
         Finding::new(self.id(), self.default_severity(), message, file, span)
     }
 }

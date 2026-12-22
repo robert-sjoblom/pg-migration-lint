@@ -568,7 +568,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm203,
             Severity::Minor,
-            "Finding.".to_string(),
+            "Finding.".to_string().into(),
             ctx.file,
             &SourceSpan::at(1, 1),
         )

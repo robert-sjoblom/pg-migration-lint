@@ -12,12 +12,18 @@
 //!   [`code!`] makes a `Code` from a string literal;
 //! - every other placeholder is text, whatever its value holds.
 //!
-//! The two macros are the way in, and what they enforce is that the
-//! template and the code are literals of the linter's source. The functions
-//! they expand to are public, as a macro used in the binary crate and in
-//! doctests can only call public functions, and are hidden from the
-//! documentation. Calling one directly, with a string that is no literal,
-//! compiles: nothing but review stops that.
+//! Only a constant of the build can become code or a template. The two
+//! macros take a literal. What they expand to is public, as a macro used in
+//! the binary crate can call nothing less, and hidden from the
+//! documentation. `Code::of` and `Template::of` take their text from an
+//! associated constant of a type (`CodeLiteral`, `TemplateLiteral`), and a
+//! constant cannot hold a string made at run time, a leaked one included.
+//! Both check the text in a `const`, so text they reject fails the build
+//! and never panics in a run. The functions that take a `&'static str` are
+//! private.
+//!
+//! A `String` does not turn into a [`Message`] outside this crate's own
+//! tests, so a rule has no way around the template.
 
 use std::fmt::Display;
 use std::ops::Range;
@@ -38,31 +44,81 @@ use crate::neutralise::markdown::Run;
 /// let commit = code!("COMMIT");
 /// let _ = format!("Take the {commit} out.");
 /// ```
+///
+/// No run-time string gets in, not through the trait behind [`code!`]
+/// either, as a constant cannot hold one:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::{Code, CodeLiteral};
+///
+/// let table_from_a_migration: &'static str = String::from("orders").leak();
+/// struct FromAMigration;
+/// impl CodeLiteral for FromAMigration {
+///     const TEXT: &'static str = table_from_a_migration;
+/// }
+/// let _ = Code::of::<FromAMigration>();
+/// ```
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::Code;
+///
+/// let _ = Code::new("COMMIT");
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Code(&'static str);
 
 impl Code {
-    /// What [`code!`] expands to, in a `const` block. Public because a macro
-    /// used outside this crate can call nothing less.
+    /// The code [`code!`] makes of its literal, the `TEXT` of `L`. The text
+    /// is checked in a `const`: a text that is empty or only whitespace
+    /// fails the build, wherever this is called from.
+    #[doc(hidden)]
+    pub const fn of<L: CodeLiteral>() -> Self {
+        const { Self::new(L::TEXT) }
+    }
+
+    /// The check [`Code::of`] makes, for [`code!`] to make first in a
+    /// constant of its own, so that the build error points at the literal.
     ///
     /// # Panics
     ///
-    /// When the text is empty or only spaces, which CommonMark does not
-    /// render as the code span it was written as.
+    /// When the text is empty or only ASCII whitespace, which CommonMark
+    /// does not render as the code span it was written as.
     #[doc(hidden)]
-    pub const fn new(written_in_the_linter: &'static str) -> Self {
+    pub const fn require_shown(written_in_the_linter: &str) {
         assert!(
             is_shown(written_in_the_linter.as_bytes()),
-            "code is empty or only spaces"
+            "code is empty or only whitespace"
         );
+    }
+
+    const fn new(written_in_the_linter: &'static str) -> Self {
+        Self::require_shown(written_in_the_linter);
         Self(written_in_the_linter)
     }
+}
+
+/// A type that stands for one string constant, as [`code!`] writes one for
+/// its literal. A constant is the only way text reaches [`Code::of`].
+#[doc(hidden)]
+pub trait CodeLiteral {
+    /// The text of the code.
+    const TEXT: &'static str;
+}
+
+/// A type that stands for one template and the names of its arguments, as
+/// [`finding_message!`] writes one for its literal.
+#[doc(hidden)]
+pub trait TemplateLiteral {
+    /// The template.
+    const TEMPLATE: &'static str;
+    /// The names of the arguments, in the order they are listed.
+    const ARGUMENTS: &'static [&'static str];
 }
 
 const fn is_shown(code: &[u8]) -> bool {
     let mut index = 0;
     while index < code.len() {
-        if code[index] != b' ' {
+        if !code[index].is_ascii_whitespace() {
             return true;
         }
         index += 1;
@@ -71,7 +127,7 @@ const fn is_shown(code: &[u8]) -> bool {
 }
 
 /// A [`Code`] of a string literal, checked when the linter is built: the
-/// literal may not be empty or only spaces.
+/// literal may not be empty or only whitespace.
 ///
 /// ```
 /// use pg_migration_lint::message::{Code, code};
@@ -91,14 +147,22 @@ const fn is_shown(code: &[u8]) -> bool {
 /// ```compile_fail
 /// use pg_migration_lint::message::code;
 ///
-/// let _ = code!("  ");
+/// let _ = code!(" \t");
 /// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __code {
-    ($written_in_the_linter:literal) => {
-        const { $crate::message::Code::new($written_in_the_linter) }
-    };
+    ($written_in_the_linter:literal) => {{
+        struct Written;
+        impl $crate::message::CodeLiteral for Written {
+            const TEXT: &'static str = $written_in_the_linter;
+        }
+        const CODE: $crate::message::Code = {
+            $crate::message::Code::require_shown(<Written as $crate::message::CodeLiteral>::TEXT);
+            $crate::message::Code::of::<Written>()
+        };
+        CODE
+    }};
 }
 #[doc(inline)]
 pub use __code as code;
@@ -110,6 +174,16 @@ pub use __code as code;
 /// would drop its code without a trace. Put it in a [`finding_message!`]
 /// placeholder to keep the code, or call [`as_str`](Self::as_str) where
 /// only the text is wanted.
+///
+/// [`finding_message!`] is the only way to make one with text. A `String`
+/// does not convert, so a rule cannot pass `format!(..)` and skip the
+/// template:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::Message;
+///
+/// let _: Message = format!("DROP TABLE '{}'", "orders").into();
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     text: String,
@@ -172,6 +246,8 @@ impl Serialize for Message {
     }
 }
 
+// Tests only: a rule that could pass `format!(..)` would skip the template.
+#[cfg(test)]
 impl From<String> for Message {
     fn from(text: String) -> Self {
         Self {
@@ -224,7 +300,7 @@ impl TemplateError {
             }
             Self::LoneClosingBrace => "a closing brace in the template is not doubled",
             Self::BacktickNotClosed => "a backtick in the template is not closed",
-            Self::BlankCode => "code in the template is only spaces",
+            Self::BlankCode => "code in the template is only whitespace",
             Self::PlaceholderWithoutArgument => "a placeholder in the template has no argument",
             Self::ArgumentWithoutPlaceholder => "an argument has no placeholder in the template",
             Self::ArgumentInsideAndOutsideBackticks => {
@@ -426,22 +502,57 @@ const fn check(template: &str, arguments: &[&str]) -> Result<(), TemplateError> 
 /// A template that [`finding_message!`] has checked against its argument
 /// names. Public, like everything of it, because a macro used outside this
 /// crate can name nothing less.
+///
+/// Only [`Template::of`] makes one outside this module:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::Template;
+///
+/// let _ = Template::checked("`DROP TABLE`", &[]);
+/// ```
+///
+/// and no run-time string gets in through it:
+///
+/// ```compile_fail
+/// use pg_migration_lint::message::{Template, TemplateLiteral};
+///
+/// let from_a_migration: &'static str = String::from("`DROP TABLE`").leak();
+/// struct FromAMigration;
+/// impl TemplateLiteral for FromAMigration {
+///     const TEMPLATE: &'static str = from_a_migration;
+///     const ARGUMENTS: &'static [&'static str] = &[];
+/// }
+/// let _ = Template::of::<FromAMigration>();
+/// ```
 #[doc(hidden)]
 pub struct Template(&'static str);
 
 impl Template {
-    /// `template`, which `arguments` fill.
+    /// The template of `L`, checked against the argument names of `L` in a
+    /// `const`: one that is not well formed, or whose placeholders and
+    /// arguments are not the same names, fails the build, wherever this is
+    /// called from.
+    pub const fn of<L: TemplateLiteral>() -> Self {
+        const { Self::checked(L::TEMPLATE, L::ARGUMENTS) }
+    }
+
+    /// The check [`Template::of`] makes, for [`finding_message!`] to make
+    /// first in a constant of its own, so that the build error points at
+    /// the template.
     ///
     /// # Panics
     ///
     /// When the template is not well formed, or its placeholders and
-    /// `arguments` are not the same names. [`finding_message!`] calls it in
-    /// a `const` block, where that is a build error.
-    pub const fn checked(template: &'static str, arguments: &[&str]) -> Self {
-        match check(template, arguments) {
-            Ok(()) => Self(template),
-            Err(error) => panic!("{}", error.description()),
+    /// `arguments` are not the same names.
+    pub const fn require_well_formed(template: &str, arguments: &[&str]) {
+        if let Err(error) = check(template, arguments) {
+            panic!("{}", error.description())
         }
+    }
+
+    const fn checked(template: &'static str, arguments: &[&str]) -> Self {
+        Self::require_well_formed(template, arguments);
+        Self(template)
     }
 
     /// Whether the placeholder of `argument` stands inside backticks.
@@ -570,7 +681,8 @@ impl Slot<false> {
 /// backticks in a row are one backtick of the message.
 ///
 /// The template is checked when the linter is built: every placeholder has
-/// an argument, every argument a placeholder, and no code is only spaces.
+/// an argument, every argument a placeholder, and no code is only
+/// whitespace.
 /// A placeholder inside backticks takes a [`Code`] and nothing else, so a
 /// name from a migration does not compile there:
 ///
@@ -597,8 +709,9 @@ impl Slot<false> {
 /// let from_a_migration: &'static str = String::from("`DROP TABLE`").leak();
 /// let _ = finding_message!(from_a_migration);
 /// ```
-// The template is a `const` block at each use and has no name, so no
-// argument expression of the caller can name it.
+// Each use of the template is a block of its own that holds no expression
+// of the caller, so no argument can name what the block declares. The
+// `const` item in it is what makes `cargo check` evaluate the check.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __finding_message {
@@ -606,7 +719,7 @@ macro_rules! __finding_message {
         $crate::__finding_message!(@filled $template [$($name)*] $(($name $(= $value)?))*)
     };
     (@filled $template:literal $names:tt $(($name:ident $(= $value:expr)?))*) => {
-        const { $crate::__finding_message!(@checked $template $names) }.filled(&[$((
+        $crate::__finding_message!(@checked $template $names).filled(&[$((
             stringify!($name),
             $crate::message::Slot::<{
                 $crate::__finding_message!(@checked $template $names)
@@ -615,7 +728,21 @@ macro_rules! __finding_message {
         )),*])
     };
     (@checked $template:literal [$($name:ident)*]) => {
-        $crate::message::Template::checked($template, &[$(stringify!($name)),*])
+        {
+            struct Written;
+            impl $crate::message::TemplateLiteral for Written {
+                const TEMPLATE: &'static str = $template;
+                const ARGUMENTS: &'static [&'static str] = &[$(stringify!($name)),*];
+            }
+            const CHECKED: $crate::message::Template = {
+                $crate::message::Template::require_well_formed(
+                    <Written as $crate::message::TemplateLiteral>::TEMPLATE,
+                    <Written as $crate::message::TemplateLiteral>::ARGUMENTS,
+                );
+                $crate::message::Template::of::<Written>()
+            };
+            CHECKED
+        }
     };
     (@value $name:ident) => {
         $name

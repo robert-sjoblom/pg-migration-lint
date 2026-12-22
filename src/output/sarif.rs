@@ -360,7 +360,7 @@ mod tests {
         let finding = Finding::new(
             RuleId::Pgm502,
             Severity::Major,
-            "Table 'events' has no primary key.".to_string(),
+            "Table 'events' has no primary key.".to_string().into(),
             Path::new(file),
             &SourceSpan::at(1, 1),
         );
@@ -377,7 +377,9 @@ mod tests {
         let finding = Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "table '[a](https://example.com)\u{1b}[2K\u{202e}' is locked".to_string(),
+            "table '[a](https://example.com)\u{1b}[2K\u{202e}' is locked"
+                .to_string()
+                .into(),
             std::path::Path::new("a.sql"),
             &crate::parser::SourceSpan::at(1, 1),
         );
@@ -468,7 +470,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm502,
             severity,
-            format!("Table '{table}' has no primary key."),
+            format!("Table '{table}' has no primary key.").into(),
             Path::new("db/migrations/V044__create_tables.sql"),
             &SourceSpan::at(1, 1),
         )
@@ -536,7 +538,7 @@ mod tests {
                 Finding::new(
                     rule,
                     rule.default_severity(),
-                    format!("{rule} finding"),
+                    format!("{rule} finding").into(),
                     Path::new("a.sql"),
                     &SourceSpan::at(1, 1),
                 )
@@ -722,28 +724,28 @@ mod tests {
             Finding::new(
                 RuleId::Pgm003,
                 Severity::Critical,
-                "critical finding".to_string(),
+                "critical finding".to_string().into(),
                 Path::new("b.sql"),
                 &SourceSpan::at(2, 2),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "major finding".to_string(),
+                "major finding".to_string().into(),
                 Path::new("c.sql"),
                 &SourceSpan::at(3, 3),
             ),
             Finding::new(
                 RuleId::Pgm502,
                 Severity::Minor,
-                "minor finding".to_string(),
+                "minor finding".to_string().into(),
                 Path::new("d.sql"),
                 &SourceSpan::at(4, 4),
             ),
             Finding::new(
                 RuleId::Pgm503,
                 Severity::Info,
-                "info finding".to_string(),
+                "info finding".to_string().into(),
                 Path::new("e.sql"),
                 &SourceSpan::at(5, 5),
             ),
@@ -761,7 +763,7 @@ mod tests {
         let findings = vec![Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "test".to_string(),
+            "test".to_string().into(),
             Path::new("db/migrations/V042__add_index.sql"),
             &SourceSpan::at(1, 1),
         )];
@@ -783,21 +785,21 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "first".to_string(),
+                "first".to_string().into(),
                 Path::new("a.sql"),
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "second".to_string(),
+                "second".to_string().into(),
                 Path::new("b.sql"),
                 &SourceSpan::at(2, 2),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "third".to_string(),
+                "third".to_string().into(),
                 Path::new("c.sql"),
                 &SourceSpan::at(3, 3),
             ),
@@ -816,21 +818,21 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "index issue in file A".to_string(),
+                "index issue in file A".to_string().into(),
                 Path::new("db/migrations/V001__create_tables.sql"),
                 &SourceSpan::at(5, 5),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "missing FK index in file B".to_string(),
+                "missing FK index in file B".to_string().into(),
                 Path::new("db/migrations/V002__add_fk.sql"),
                 &SourceSpan::at(10, 12),
             ),
             Finding::new(
                 RuleId::Pgm502,
                 Severity::Major,
-                "no primary key in file C".to_string(),
+                "no primary key in file C".to_string().into(),
                 Path::new("db/changelog/003_audit.sql"),
                 &SourceSpan::at(1, 1),
             ),
@@ -849,21 +851,21 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "critical finding".to_string(),
+                "critical finding".to_string().into(),
                 Path::new("a.sql"),
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "major finding".to_string(),
+                "major finding".to_string().into(),
                 Path::new("b.sql"),
                 &SourceSpan::at(2, 2),
             ),
             Finding::new(
                 RuleId::Pgm503,
                 Severity::Info,
-                "info finding".to_string(),
+                "info finding".to_string().into(),
                 Path::new("c.sql"),
                 &SourceSpan::at(3, 3),
             ),
@@ -882,21 +884,21 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "single line".to_string(),
+                "single line".to_string().into(),
                 Path::new("a.sql"),
                 &SourceSpan::at(7, 7),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "multi line".to_string(),
+                "multi line".to_string().into(),
                 Path::new("b.sql"),
                 &SourceSpan::at(15, 20),
             ),
             Finding::new(
                 RuleId::Pgm502,
                 Severity::Major,
-                "line 1".to_string(),
+                "line 1".to_string().into(),
                 Path::new("c.sql"),
                 &SourceSpan::at(1, 1),
             ),
@@ -915,21 +917,27 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "CREATE INDEX on 'orders' should use CONCURRENTLY.".to_string(),
+                "CREATE INDEX on 'orders' should use CONCURRENTLY."
+                    .to_string()
+                    .into(),
                 Path::new("db/migrations/V042__add_index.sql"),
                 &SourceSpan::at(3, 3),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "FK on 'orders.customer_id' has no covering index.".to_string(),
+                "FK on 'orders.customer_id' has no covering index."
+                    .to_string()
+                    .into(),
                 Path::new("db/migrations/V043__add_fk.sql"),
                 &SourceSpan::at(10, 12),
             ),
             Finding::new(
                 RuleId::Pgm503,
                 Severity::Info,
-                "Table 'events' has UNIQUE NOT NULL but no PRIMARY KEY.".to_string(),
+                "Table 'events' has UNIQUE NOT NULL but no PRIMARY KEY."
+                    .to_string()
+                    .into(),
                 Path::new("db/migrations/V042__add_index.sql"),
                 &SourceSpan::at(20, 20),
             ),
