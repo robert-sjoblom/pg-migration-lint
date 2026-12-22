@@ -243,6 +243,7 @@ pub fn group_repeated_findings(findings: Vec<Finding>, threshold: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
     use crate::neutralise::markdown::Run;
     use crate::{catalog::builder::rel, rules::Rule};
 
@@ -250,7 +251,7 @@ mod tests {
         let mut f = Finding::new(
             rule_id,
             rule_id.default_severity(),
-            "test".to_string().into(),
+            plain_message_for_tests("test"),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         );
@@ -314,7 +315,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm024,
             severity,
-            "test".to_string().into(),
+            plain_message_for_tests("test"),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         )
@@ -376,7 +377,7 @@ mod tests {
         Finding::new(
             rule_id,
             severity,
-            format!("{rule_id} at line {line}").into(),
+            plain_message_for_tests(format!("{rule_id} at line {line}")),
             Path::new(file),
             &SourceSpan::at(line, line),
         )
@@ -393,7 +394,7 @@ mod tests {
         FindingLocation {
             start_line: line,
             end_line: line,
-            message: message.to_string().into(),
+            message: plain_message_for_tests(message),
         }
     }
 
@@ -771,7 +772,7 @@ mod tests {
                 Finding::new(
                     RuleId::Pgm401,
                     Severity::Minor,
-                    "m".to_string().into(),
+                    plain_message_for_tests("m"),
                     Path::new("a.sql"),
                     &SourceSpan::at(start, end),
                 )

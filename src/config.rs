@@ -1571,6 +1571,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
 
     /// Helper: parse TOML into Config and run validation.
     fn parse_and_validate(toml_str: &str) -> Result<Config, ConfigError> {
@@ -2569,7 +2570,7 @@ mod tests {
             Finding::new(
                 crate::rules::RuleId::Pgm001,
                 severity,
-                "m".to_string().into(),
+                plain_message_for_tests("m"),
                 Path::new("a.sql"),
                 &crate::parser::ir::SourceSpan {
                     start_line: 1,

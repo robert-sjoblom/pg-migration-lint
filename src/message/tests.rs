@@ -96,8 +96,8 @@ fn code_that_ends_one_message_and_code_that_follows_it_are_one_run() {
 }
 
 #[test]
-fn a_message_from_a_string_has_no_code() {
-    let message = Message::from("`DROP TABLE` 'orders'".to_string());
+fn a_plain_message_for_tests_has_no_code() {
+    let message = plain_message_for_tests("`DROP TABLE` 'orders'");
 
     assert_eq!(runs(&message), [Text("`DROP TABLE` 'orders'")]);
 }
@@ -125,7 +125,7 @@ fn a_message_differs_from_a_string_of_another_text() {
 fn a_message_with_code_differs_from_one_of_the_same_text_without() {
     let message = finding_message!("`DROP TABLE` '{table}'", table = "orders");
 
-    assert_ne!(message, Message::from("DROP TABLE 'orders'".to_string()));
+    assert_ne!(message, plain_message_for_tests("DROP TABLE 'orders'"));
 }
 
 #[test]
@@ -241,17 +241,24 @@ fn a_template_that_fits_its_arguments_is_accepted(
 }
 
 #[test]
-#[should_panic(expected = "a placeholder in the template has no argument")]
-fn a_rejected_template_panics_with_what_is_wrong_with_it() {
-    let _ = Template::checked("{table}", &[]);
+fn a_rejected_template_is_a_problem_that_says_what_is_wrong_with_it() {
+    assert_eq!(
+        Template::problem_with("{table}", &[]),
+        Some("a placeholder in the template has no argument")
+    );
+}
+
+#[test]
+fn a_template_that_matches_its_arguments_is_no_problem() {
+    assert_eq!(
+        Template::problem_with("`DROP TABLE` '{table}'", &["table"]),
+        None
+    );
 }
 
 #[test]
 fn the_placeholder_of_an_argument_is_in_code_only_inside_backticks() {
-    const TEMPLATE: Template = Template::checked(
-        "`{keyword}` '{table}' `x` {tool}",
-        &["keyword", "table", "tool"],
-    );
+    const TEMPLATE: Template = Template("`{keyword}` '{table}' `x` {tool}");
 
     assert!(TEMPLATE.places_in_code("keyword"));
     assert!(!TEMPLATE.places_in_code("table"));
@@ -261,10 +268,7 @@ fn the_placeholder_of_an_argument_is_in_code_only_inside_backticks() {
 
 #[test]
 fn a_template_filled_without_its_macro_shows_code_only_where_it_or_the_argument_is_code() {
-    const TEMPLATE: Template = Template::checked(
-        "`{keyword}` {table} `{name}`",
-        &["keyword", "table", "name"],
-    );
+    const TEMPLATE: Template = Template("`{keyword}` {table} `{name}`");
 
     let message = TEMPLATE.filled(&[
         ("keyword", Argument::Code(COMMIT)),
@@ -280,16 +284,18 @@ fn a_template_filled_without_its_macro_shows_code_only_where_it_or_the_argument_
 #[case::a_tab("\t")]
 #[case::a_line_break("\n")]
 #[case::every_ascii_whitespace(" \t\n\r\x0C")]
-#[should_panic(expected = "code is empty or only whitespace")]
-fn code_that_is_not_shown_is_rejected(#[case] blank: &'static str) {
-    let _ = Code::new(blank);
+fn code_that_is_not_shown_is_a_problem(#[case] blank: &str) {
+    assert_eq!(
+        Code::problem_with(blank),
+        Some("code is empty or only whitespace")
+    );
 }
 
 #[rstest]
 #[case::a_keyword("COMMIT")]
 #[case::spaces_around_a_keyword(" COMMIT ")]
-fn code_that_is_shown_is_accepted(#[case] shown: &'static str) {
-    assert_eq!(Code::new(shown), Code(shown));
+fn code_that_is_shown_is_no_problem(#[case] shown: &str) {
+    assert_eq!(Code::problem_with(shown), None);
 }
 
 proptest! {

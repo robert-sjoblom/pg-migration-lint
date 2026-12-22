@@ -18,12 +18,13 @@
 //! documentation. `Code::of` and `Template::of` take their text from an
 //! associated constant of a type (`CodeLiteral`, `TemplateLiteral`), and a
 //! constant cannot hold a string made at run time, a leaked one included.
-//! Both check the text in a `const`, so text they reject fails the build
-//! and never panics in a run. The functions that take a `&'static str` are
-//! private.
+//! Both check the text in a `const`, so text they reject fails the build.
+//! Nothing public here panics in a run. The checks a macro makes first, to
+//! get the build error at its own line, are functions that return what is
+//! wrong, and the panic is in the macro's `const`.
 //!
-//! A `String` does not turn into a [`Message`] outside this crate's own
-//! tests, so a rule has no way around the template.
+//! A `String` does not turn into a [`Message`], so a rule has no way around
+//! the template.
 
 use std::fmt::Display;
 use std::ops::Range;
@@ -62,7 +63,7 @@ use crate::neutralise::markdown::Run;
 /// ```compile_fail
 /// use pg_migration_lint::message::Code;
 ///
-/// let _ = Code::new("COMMIT");
+/// let _ = Code("COMMIT");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Code(&'static str);
@@ -73,27 +74,25 @@ impl Code {
     /// fails the build, wherever this is called from.
     #[doc(hidden)]
     pub const fn of<L: CodeLiteral>() -> Self {
-        const { Self::new(L::TEXT) }
+        const {
+            if let Some(problem) = Self::problem_with(L::TEXT) {
+                panic!("{}", problem)
+            }
+            Self(L::TEXT)
+        }
     }
 
-    /// The check [`Code::of`] makes, for [`code!`] to make first in a
-    /// constant of its own, so that the build error points at the literal.
-    ///
-    /// # Panics
-    ///
-    /// When the text is empty or only ASCII whitespace, which CommonMark
-    /// does not render as the code span it was written as.
+    /// What [`Code::of`] rejects the text for, if it does: it is empty or
+    /// only ASCII whitespace, which CommonMark does not render as the code
+    /// span it was written as. [`code!`] asks first, in a constant of its
+    /// own, so that the build error points at the literal.
     #[doc(hidden)]
-    pub const fn require_shown(written_in_the_linter: &str) {
-        assert!(
-            is_shown(written_in_the_linter.as_bytes()),
-            "code is empty or only whitespace"
-        );
-    }
-
-    const fn new(written_in_the_linter: &'static str) -> Self {
-        Self::require_shown(written_in_the_linter);
-        Self(written_in_the_linter)
+    pub const fn problem_with(written_in_the_linter: &str) -> Option<&'static str> {
+        if is_shown(written_in_the_linter.as_bytes()) {
+            None
+        } else {
+            Some("code is empty or only whitespace")
+        }
     }
 }
 
@@ -158,7 +157,11 @@ macro_rules! __code {
             const TEXT: &'static str = $written_in_the_linter;
         }
         const CODE: $crate::message::Code = {
-            $crate::message::Code::require_shown(<Written as $crate::message::CodeLiteral>::TEXT);
+            if let Some(problem) =
+                $crate::message::Code::problem_with(<Written as $crate::message::CodeLiteral>::TEXT)
+            {
+                ::core::panic!("{}", problem)
+            }
             $crate::message::Code::of::<Written>()
         };
         CODE
@@ -246,14 +249,13 @@ impl Serialize for Message {
     }
 }
 
-// Tests only: a rule that could pass `format!(..)` would skip the template.
+/// A message of text alone, for a test that needs a finding and does not
+/// care how its message was made. Rules use [`finding_message!`].
 #[cfg(test)]
-impl From<String> for Message {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            code: Vec::new(),
-        }
+pub(crate) fn plain_message_for_tests(text: impl Into<String>) -> Message {
+    Message {
+        text: text.into(),
+        code: Vec::new(),
     }
 }
 
@@ -508,7 +510,7 @@ const fn check(template: &str, arguments: &[&str]) -> Result<(), TemplateError> 
 /// ```compile_fail
 /// use pg_migration_lint::message::Template;
 ///
-/// let _ = Template::checked("`DROP TABLE`", &[]);
+/// let _ = Template("`DROP TABLE`");
 /// ```
 ///
 /// and no run-time string gets in through it:
@@ -533,26 +535,23 @@ impl Template {
     /// arguments are not the same names, fails the build, wherever this is
     /// called from.
     pub const fn of<L: TemplateLiteral>() -> Self {
-        const { Self::checked(L::TEMPLATE, L::ARGUMENTS) }
-    }
-
-    /// The check [`Template::of`] makes, for [`finding_message!`] to make
-    /// first in a constant of its own, so that the build error points at
-    /// the template.
-    ///
-    /// # Panics
-    ///
-    /// When the template is not well formed, or its placeholders and
-    /// `arguments` are not the same names.
-    pub const fn require_well_formed(template: &str, arguments: &[&str]) {
-        if let Err(error) = check(template, arguments) {
-            panic!("{}", error.description())
+        const {
+            if let Some(problem) = Self::problem_with(L::TEMPLATE, L::ARGUMENTS) {
+                panic!("{}", problem)
+            }
+            Self(L::TEMPLATE)
         }
     }
 
-    const fn checked(template: &'static str, arguments: &[&str]) -> Self {
-        Self::require_well_formed(template, arguments);
-        Self(template)
+    /// What [`Template::of`] rejects the template for, if it does: it is
+    /// not well formed, or its placeholders and `arguments` are not the same
+    /// names. [`finding_message!`] asks first, in a constant of its own, so
+    /// that the build error points at the template.
+    pub const fn problem_with(template: &str, arguments: &[&str]) -> Option<&'static str> {
+        match check(template, arguments) {
+            Ok(()) => None,
+            Err(error) => Some(error.description()),
+        }
     }
 
     /// Whether the placeholder of `argument` stands inside backticks.
@@ -735,10 +734,12 @@ macro_rules! __finding_message {
                 const ARGUMENTS: &'static [&'static str] = &[$(stringify!($name)),*];
             }
             const CHECKED: $crate::message::Template = {
-                $crate::message::Template::require_well_formed(
+                if let Some(problem) = $crate::message::Template::problem_with(
                     <Written as $crate::message::TemplateLiteral>::TEMPLATE,
                     <Written as $crate::message::TemplateLiteral>::ARGUMENTS,
-                );
+                ) {
+                    ::core::panic!("{}", problem)
+                }
                 $crate::message::Template::of::<Written>()
             };
             CHECKED

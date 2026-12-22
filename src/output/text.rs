@@ -104,6 +104,7 @@ impl Reporter for TextReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
     use crate::output::test_helpers::{
         grouped_test_finding, grouped_test_finding_at, test_finding,
     };
@@ -127,14 +128,14 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "first finding".to_string().into(),
+                plain_message_for_tests("first finding"),
                 Path::new("a.sql"),
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "second finding".to_string().into(),
+                plain_message_for_tests("second finding"),
                 Path::new("b.sql"),
                 &SourceSpan::at(7, 7),
             ),
@@ -175,7 +176,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            message.to_string().into(),
+            plain_message_for_tests(message),
             Path::new(file),
             &SourceSpan::at(1, 1),
         )
@@ -238,7 +239,7 @@ mod tests {
         let finding = Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "test".to_string().into(),
+            plain_message_for_tests("test"),
             Path::new("db/migrations/V042__add_index.sql"),
             &SourceSpan::at(1, 1),
         );

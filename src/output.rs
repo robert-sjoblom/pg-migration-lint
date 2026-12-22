@@ -177,6 +177,7 @@ pub use sarif::sarif_level;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
     use crate::output::test_helpers::{report_directory_at, test_finding};
     use crate::parser::SourceSpan;
     use crate::rules::{Finding, FindingLocation, RuleId, Severity};
@@ -219,7 +220,7 @@ mod tests {
         let first = vec![Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "message of the first emit".to_string().into(),
+            plain_message_for_tests("message of the first emit"),
             Path::new("a.sql"),
             &SourceSpan::at(1, 1),
         )];
@@ -230,7 +231,7 @@ mod tests {
         let second = vec![Finding::new(
             RuleId::Pgm501,
             Severity::Major,
-            "message of the second emit".to_string().into(),
+            plain_message_for_tests("message of the second emit"),
             Path::new("b.sql"),
             &SourceSpan::at(2, 2),
         )];
@@ -301,7 +302,7 @@ mod tests {
             .map(|&line| FindingLocation {
                 start_line: line,
                 end_line: line + 2,
-                message: format!("statement at line {line}").into(),
+                message: plain_message_for_tests(format!("statement at line {line}")),
             })
             .collect()
     }
