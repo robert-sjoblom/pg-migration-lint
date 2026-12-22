@@ -3,6 +3,7 @@
 use crate::catalog::replay::for_each_with_state_before;
 use crate::catalog::{Catalog, IndexState, TableState};
 use crate::input::MigrationUnit;
+use crate::message::{Message, finding_message};
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, SourceSpan, TableConstraint};
 use crate::rules::listing::{listed_columns, listed_quoted};
@@ -107,11 +108,13 @@ fn added_fks_without_coverage(
                 &fk.table_name,
                 &fk.display_name,
                 rule.make_finding(
-                    format!(
+                    finding_message!(
                         "Foreign key on '{table}({cols})' {no_covering_index}. \
                          {SEQUENTIAL_SCAN_COST}",
-                        table = fk.display_name,
+                        table = &fk.display_name,
                         cols = listed_columns(&fk.columns),
+                        no_covering_index,
+                        SEQUENTIAL_SCAN_COST
                     ),
                     ctx.file,
                     &fk.span,
@@ -295,12 +298,14 @@ fn fks_left_without_coverage_by_drops(
             continue;
         };
         let finding = rule.make_finding(
-            format!(
+            finding_message!(
                 "{dropping} leaves foreign key '{fk_name}' on '{table}({cols})' without a \
                  covering index. {SEQUENTIAL_SCAN_COST}",
+                dropping,
                 fk_name = fk.name,
-                table = fk.table.display_name,
+                table = &fk.table.display_name,
                 cols = listed_columns(fk.columns),
+                SEQUENTIAL_SCAN_COST
             ),
             ctx.file,
             &stmt.span,
@@ -363,7 +368,7 @@ fn fks_losing_coverage<'a>(
 #[derive(Default)]
 struct CoverageThroughUnit {
     before_latest_statement: Option<(usize, FkBeforeStatement)>,
-    last_statement_ending_coverage: Option<(usize, Option<String>)>,
+    last_statement_ending_coverage: Option<(usize, Option<Message>)>,
 }
 
 impl CoverageThroughUnit {
@@ -392,7 +397,7 @@ impl CoverageThroughUnit {
     /// statement the key is as `catalog_after` holds it: not covered, as
     /// [`fks_losing_coverage`] requires. `None` when no statement ends the
     /// key's coverage, or the last that does drops no index covering it.
-    fn last_drop_ending_coverage(mut self) -> Option<(usize, String)> {
+    fn last_drop_ending_coverage(mut self) -> Option<(usize, Message)> {
         self.leave_latest_statement(Some(false));
         let (stmt_index, dropping) = self.last_statement_ending_coverage?;
         Some((stmt_index, dropping?))
@@ -456,7 +461,7 @@ enum DropCause<'s> {
 impl DropCause<'_> {
     /// The start of a finding's message: the statement, and which of the
     /// indexes it drops, `index_names`, covered the foreign key.
-    fn describe(&self, index_names: &[&str]) -> String {
+    fn describe(&self, index_names: &[&str]) -> Message {
         let quoted = listed_quoted(index_names);
         let noun = if index_names.len() == 1 {
             "index"
@@ -464,12 +469,20 @@ impl DropCause<'_> {
             "indexes"
         };
         match self {
-            DropCause::DropIndex => format!("Dropping {noun} {quoted}"),
+            DropCause::DropIndex => finding_message!("Dropping {noun} {quoted}", noun, quoted),
             DropCause::DropConstraint(constraint) => {
-                format!("Dropping constraint '{constraint}' drops its index, which")
+                finding_message!(
+                    "Dropping constraint '{constraint}' drops its index, which",
+                    constraint
+                )
             }
             DropCause::DropColumn(column) => {
-                format!("Dropping column '{column}' drops {noun} {quoted}, which")
+                finding_message!(
+                    "Dropping column '{column}' drops {noun} {quoted}, which",
+                    column,
+                    noun,
+                    quoted
+                )
             }
         }
     }
@@ -494,7 +507,7 @@ impl IndexDrop<'_, '_> {
         &self,
         fk_table: &TableState,
         fk_columns: &[String],
-    ) -> Option<String> {
+    ) -> Option<Message> {
         if !index_table_counts_for(self.table, fk_table) {
             return None;
         }
@@ -651,7 +664,7 @@ struct FkBeforeStatement {
     /// The last drop of the statement that takes indexes covering the key,
     /// as a finding describes it ([`IndexDrop::described_if_covering`]).
     /// `None` also for a key that is not covered.
-    dropping: Option<String>,
+    dropping: Option<Message>,
 }
 
 /// A foreign key added in the current migration unit, with enough context
@@ -690,14 +703,14 @@ mod tests {
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {
         findings_for_change(history, change)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.to_string())
             .collect()
     }
 
     fn lines_and_messages_for_change(history: &str, change: &str) -> Vec<(usize, String)> {
         findings_for_change(history, change)
             .into_iter()
-            .map(|finding| (finding.start_line, finding.message))
+            .map(|finding| (finding.start_line, finding.message.to_string()))
             .collect()
     }
 
@@ -2206,7 +2219,7 @@ mod tests {
                 pipeline
                     .lint(unit, &units[index + 1..], &[RuleId::Pgm501])
                     .into_iter()
-                    .map(|finding| finding.message)
+                    .map(|finding| finding.message.to_string())
                     .collect()
             })
             .collect()

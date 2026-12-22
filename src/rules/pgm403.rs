@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm403.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope};
 
@@ -28,12 +29,12 @@ pub(super) fn check(
             );
             if names_a_table_from_before_the_unit {
                 findings.push(rule.make_finding(
-                    format!(
-                        "CREATE TABLE IF NOT EXISTS '{}' is a no-op \u{2014} the table already \
+                    finding_message!(
+                        "CREATE TABLE IF NOT EXISTS '{table}' is a no-op \u{2014} the table already \
                              exists in the migration history. The definition in this statement is \
                              silently ignored by PostgreSQL. If the column definitions differ from \
                              the actual table state, this migration is misleading.",
-                        ct.name.display_name()
+                        table = ct.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

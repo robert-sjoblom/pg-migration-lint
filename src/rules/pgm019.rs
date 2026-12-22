@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm019.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, TableConstraint};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -27,12 +28,12 @@ pub(super) fn check(
                 }
             ) {
                 vec![rule.make_finding(
-                    format!(
-                        "Adding EXCLUDE constraint on existing table '{}' acquires \
+                    finding_message!(
+                        "Adding EXCLUDE constraint on existing table '{table}' acquires \
                          ACCESS EXCLUSIVE lock and scans all rows. There is no online \
                          alternative \u{2014} consider scheduling this during a maintenance \
                          window.",
-                        at.name.display_name(),
+                        table = at.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,
@@ -167,7 +168,7 @@ mod tests {
         assert!(
             findings[0].message.contains("myschema.orders"),
             "message should include schema-qualified name, got: {}",
-            findings[0].message,
+            findings[0].message.as_str(),
         );
     }
 

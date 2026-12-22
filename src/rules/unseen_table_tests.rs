@@ -112,7 +112,7 @@ fn every_existing_table_rule_reports_a_table_the_history_never_creates() {
             finding.message.ends_with(UNSEEN_TABLE_NOTE_ENDING),
             "{}: {}",
             finding.rule_id,
-            finding.message
+            finding.message.as_str()
         );
     }
     insta::assert_yaml_snapshot!(findings);

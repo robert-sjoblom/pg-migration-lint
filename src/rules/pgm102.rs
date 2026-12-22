@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm102.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -25,14 +26,14 @@ pub(super) fn check(
                 && tn.modifiers == [0]
         },
         |col, table, tn| {
-            format!(
-                "Column '{}' on '{}' uses '{}(0)'. Precision 0 causes \
+            finding_message!(
+                "Column '{column}' on '{table}' uses '{type_name}(0)'. Precision 0 causes \
                      rounding, not truncation \u{2014} a value of '23:59:59.9' \
                      rounds to the next day. Use full precision and format on \
                      output instead.",
-                col,
-                table.display_name(),
-                tn.name,
+                column = col,
+                table = table.display_name(),
+                type_name = &tn.name
             )
         },
     )

@@ -173,8 +173,8 @@ fn with_line_numbers_as_placeholder(message: &str) -> String {
 /// of its other statements, and the hidden marker with the run's `scope`
 /// and the finding's key. The rule's explanation is in the summary comment,
 /// once per rule. The message holds names from the migrations and is
-/// written as [`markdown::text`]; the key is of the message as the rule
-/// gave it.
+/// written as [`markdown::text_with_code`]; the key is of the message as
+/// the rule gave it.
 ///
 /// The badge is [`sarif_level`], the vocabulary of the summary comment's
 /// severity table, so the two never disagree on what counts as an error.
@@ -184,18 +184,24 @@ pub(super) fn inline_comment_body(entry: &InlineEntry, scope: &CommentScope) -> 
         scope.marker_attribute(),
         finding_key(entry)
     );
-    inline_comment_body_with_marker(entry, &marker)
+    let message = markdown::text_with_code(entry.finding.message.runs());
+    inline_comment_body_of(entry, &message, &marker)
 }
 
-fn inline_comment_body_with_marker(entry: &InlineEntry, marker: &str) -> String {
+/// Releases before finding keys showed no part of a message as code.
+fn unkeyed_inline_comment_body(entry: &InlineEntry) -> String {
+    let message = markdown::text(&entry.finding.message);
+    inline_comment_body_of(entry, &message, UNKEYED_INLINE_MARKER)
+}
+
+fn inline_comment_body_of(entry: &InlineEntry, message_as_markdown: &str, marker: &str) -> String {
     let finding = &entry.finding;
     let other_lines = also_at_lines(finding.start_line, &finding.additional_locations)
         .map(|also_at| format!("{also_at}\n\n"))
         .unwrap_or_default();
     format!(
-        "**{}** {} ({})\n\n{other_lines}{marker}",
+        "**{}** {message_as_markdown} ({})\n\n{other_lines}{marker}",
         sarif_level(&finding.severity),
-        markdown::text(&finding.message),
         finding.rule_id,
     )
 }
@@ -368,7 +374,7 @@ pub(super) fn plan_inline_comments<'a>(
             entry,
             body: inline_comment_body(entry, scope),
             marker: InlineMarker::of(scope, entry),
-            unkeyed_body: inline_comment_body_with_marker(entry, UNKEYED_INLINE_MARKER),
+            unkeyed_body: unkeyed_inline_comment_body(entry),
             comment: None,
         })
         .collect();

@@ -135,12 +135,12 @@ fn test_schema_qualified_pgm001_fires() {
     assert!(
         findings[0].message.contains("myschema.customers"),
         "PGM001 message should mention 'myschema.customers'. Got: {}",
-        findings[0].message
+        findings[0].message.as_str()
     );
     assert!(
         findings[0].message.contains("CONCURRENTLY"),
         "PGM001 message should mention CONCURRENTLY. Got: {}",
-        findings[0].message
+        findings[0].message.as_str()
     );
 }
 

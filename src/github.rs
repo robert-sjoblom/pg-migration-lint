@@ -634,7 +634,10 @@ fn workflow_annotation(path: &str, finding: &pg_migration_lint::Finding) -> Stri
         finding.start_line,
         finding.end_line,
         workflow_command::property(&format!("pg-migration-lint {}", finding.rule_id)),
-        workflow_command::message(&on_one_line(&format!("{}{other_lines}", finding.message))),
+        workflow_command::message(&on_one_line(&format!(
+            "{}{other_lines}",
+            finding.message.as_str()
+        ))),
     )
 }
 

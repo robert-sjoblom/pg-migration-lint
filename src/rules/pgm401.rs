@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm401.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -20,9 +21,9 @@ pub(super) fn check(
         match &stmt.node {
             IrNode::DropTable(dt) if !dt.if_exists => {
                 findings.push(rule.make_finding(
-                    format!(
-                        "DROP TABLE '{}' without IF EXISTS will fail if the table does not exist.",
-                        dt.name.display_name()
+                    finding_message!(
+                        "DROP TABLE '{table}' without IF EXISTS will fail if the table does not exist.",
+                        table = dt.name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,
@@ -30,9 +31,9 @@ pub(super) fn check(
             }
             IrNode::DropIndex(di) if !di.if_exists => {
                 findings.push(rule.make_finding(
-                    format!(
-                        "DROP INDEX '{}' without IF EXISTS will fail if the index does not exist.",
-                        di.index_name.display_name()
+                    finding_message!(
+                        "DROP INDEX '{index}' without IF EXISTS will fail if the index does not exist.",
+                        index = di.index_name.display_name()
                     ),
                     ctx.file,
                     &stmt.span,

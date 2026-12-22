@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm108.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -26,14 +27,14 @@ pub(super) fn check(
                 .first()
                 .map(|m| m.to_string())
                 .unwrap_or_default();
-            format!(
-                "Column '{}' on '{}' uses varchar({}). Prefer text \
+            finding_message!(
+                "Column '{column}' on '{table}' uses varchar({length}). Prefer text \
                  — varchar(n) has no performance benefit in PostgreSQL \
                  and adds an artificial limit that may require future \
                  schema changes.",
-                col,
-                table.display_name(),
-                n,
+                column = col,
+                table = table.display_name(),
+                length = n
             )
         },
     )

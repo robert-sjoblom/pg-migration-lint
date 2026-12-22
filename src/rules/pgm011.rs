@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm011.md")]
 
+use crate::message::finding_message;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
@@ -46,11 +47,12 @@ pub(super) fn check(
                          reconsider the column drop."
                     };
                     findings.push(rule.make_finding(
-                        format!(
+                        finding_message!(
                             "Dropping column '{col}' from table '{table}' \
                              silently removes the primary key. {outcome}",
                             col = name,
                             table = at.name.display_name(),
+                            outcome
                         ),
                         ctx.file,
                         &stmt.span,

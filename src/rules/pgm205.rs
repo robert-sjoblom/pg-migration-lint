@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm205.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -33,19 +34,19 @@ pub(super) fn check(
             affected_tables.sort();
 
             let message = if affected_tables.is_empty() {
-                format!(
-                    "DROP SCHEMA '{}' CASCADE drops every object in the schema \
+                finding_message!(
+                    "DROP SCHEMA '{schema}' CASCADE drops every object in the schema \
                      — tables, views, sequences, functions, and types. \
                      This is irreversible.",
-                    ds.schema_name
+                    schema = &ds.schema_name
                 )
             } else {
-                format!(
-                    "DROP SCHEMA '{}' CASCADE drops every object in the schema \
+                finding_message!(
+                    "DROP SCHEMA '{schema}' CASCADE drops every object in the schema \
                      — tables, views, sequences, functions, and types. \
-                     This is irreversible. Known affected tables: {}.",
-                    ds.schema_name,
-                    listed(affected_tables)
+                     This is irreversible. Known affected tables: {tables}.",
+                    schema = &ds.schema_name,
+                    tables = listed(affected_tables)
                 )
             };
 

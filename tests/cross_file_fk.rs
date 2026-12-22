@@ -66,7 +66,7 @@ fn test_fk_cross_file(
         assert!(
             findings[0].message.contains(substr),
             "PGM501 message should mention '{substr}'. Got: {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 }

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm106.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -21,13 +22,13 @@ pub(super) fn check(
         rule,
         |tn| tn.name.eq_ignore_ascii_case("json"),
         |col, table, _tn| {
-            format!(
-                "Column '{}' on '{}' uses 'json'. Use 'jsonb' instead — \
+            finding_message!(
+                "Column '{column}' on '{table}' uses 'json'. Use 'jsonb' instead \u{2014} \
                      it's faster, smaller, indexable, and supports containment \
                      operators. Only use 'json' if you need to preserve exact \
                      text representation or key order.",
-                col,
-                table.display_name(),
+                column = col,
+                table = table.display_name()
             )
         },
     )

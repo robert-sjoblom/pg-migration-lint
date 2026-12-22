@@ -5,6 +5,7 @@
 //! `AddColumn`, and `AlterColumnType`.
 
 use crate::Rule;
+use crate::message::Message;
 use crate::names::ResolvedName;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, TypeName};
 use crate::rules::{Finding, LintContext};
@@ -18,7 +19,7 @@ pub fn check_column_types(
     ctx: &LintContext<'_>,
     rule: impl Rule,
     predicate: impl Fn(&TypeName) -> bool,
-    message_fn: impl Fn(&str, &ResolvedName, &TypeName) -> String,
+    message_fn: impl Fn(&str, &ResolvedName, &TypeName) -> Message,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 

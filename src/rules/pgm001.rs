@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm001.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -33,11 +34,11 @@ pub(super) fn check(
 
                 if table.is_partitioned() {
                     findings.push(rule.make_finding(
-                        format!(
-                            "CREATE INDEX on partitioned table '{}' will lock all partitions. \
+                        finding_message!(
+                            "CREATE INDEX on partitioned table '{table}' will lock all partitions. \
                              Use CREATE INDEX ON ONLY, then CREATE INDEX CONCURRENTLY on each \
                              partition, then ALTER INDEX ... ATTACH PARTITION.",
-                            ci.table_name.display_name()
+                            table = ci.table_name.display_name()
                         ),
                         ctx.file,
                         &stmt.span,
@@ -46,10 +47,10 @@ pub(super) fn check(
                     findings.push(ctx.with_unseen_table_note(
                         &ci.table_name,
                         rule.make_finding(
-                            format!(
-                                "CREATE INDEX on existing table '{}' should use CONCURRENTLY \
+                            finding_message!(
+                                "CREATE INDEX on existing table '{table}' should use CONCURRENTLY \
                                  to avoid holding a SHARE lock that blocks writes.",
-                                ci.table_name.display_name()
+                                table = ci.table_name.display_name()
                             ),
                             ctx.file,
                             &stmt.span,

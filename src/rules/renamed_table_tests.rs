@@ -101,8 +101,8 @@ fn every_alter_table_rule_reports_a_statement_on_a_table_renamed_earlier_in_the_
         .collect();
     assert_eq!(reported, [(rule, 2)], "{on_the_renamed_table:?}");
     let message = &on_the_renamed_table[0].message;
-    assert!(message.contains("'purchases'"), "{message}");
-    assert!(!message.contains("has not seen"), "{message}");
+    assert!(message.contains("'purchases'"), "{}", message.as_str());
+    assert!(!message.contains("has not seen"), "{}", message.as_str());
     assert!(on_the_new_table.is_empty(), "{on_the_new_table:?}");
 }
 
@@ -125,7 +125,7 @@ fn a_type_change_on_a_renamed_table_is_critical_and_knows_the_columns_old_type()
              rewrites the entire table"
         ),
         "{}",
-        finding.message
+        finding.message.as_str()
     );
 }
 
@@ -335,7 +335,7 @@ fn a_rename_of_another_table_in_the_file_changes_no_finding(#[case] statements_o
     let messages = |findings: &[Finding], line_offset: usize| -> Vec<(usize, RuleId, String)> {
         findings
             .iter()
-            .map(|f| (f.start_line - line_offset, f.rule_id, f.message.clone()))
+            .map(|f| (f.start_line - line_offset, f.rule_id, f.message.to_string()))
             .collect()
     };
     assert_eq!(messages(&rename_first, 1), messages(&without, 0));
@@ -405,7 +405,13 @@ fn a_table_of_an_earlier_changed_file_renamed_in_this_file_stays_new_under_its_n
 fn reported(change: &str) -> Vec<(usize, RuleId, String)> {
     findings(&ALTER_TABLE_RULES, HISTORY, &[change])
         .into_iter()
-        .map(|finding| (finding.start_line, finding.rule_id, finding.message))
+        .map(|finding| {
+            (
+                finding.start_line,
+                finding.rule_id,
+                finding.message.to_string(),
+            )
+        })
         .collect()
 }
 

@@ -89,7 +89,7 @@ fn outside_diff(finding: Finding) -> SummaryEntry {
 
 fn finding_with_message_of_len(severity: Severity, file: &str, message_len: usize) -> Finding {
     let mut padded = finding(RuleId::Pgm501, severity, file, 1, 1);
-    padded.message = "x".repeat(message_len);
+    padded.message = "x".repeat(message_len).into();
     padded
 }
 
@@ -158,7 +158,8 @@ fn concurrently_in_block_entry(line: usize, block_opens_on: usize) -> InlineEntr
     entry.finding.message = format!(
         "CONCURRENTLY cannot run inside a transaction block, and this statement runs in \
          the one the file opens on line {block_opens_on}."
-    );
+    )
+    .into();
     entry
 }
 
@@ -206,7 +207,7 @@ fn planned(existing: &[ExistingComment], inline: &[InlineEntry]) -> Planned {
 
 fn partition_index_entry(partition: &str, line: usize) -> InlineEntry {
     let mut entry = create_index_entry(line);
-    entry.finding.message = format!("CREATE INDEX on existing table '{partition}'");
+    entry.finding.message = format!("CREATE INDEX on existing table '{partition}'").into();
     entry
 }
 
@@ -233,7 +234,20 @@ fn char_column_entry(column: &str) -> InlineEntry {
         "a.sql",
         1,
     );
-    entry.finding.message = format!("Column '{column}' uses char(10)");
+    entry.finding.message = format!("Column '{column}' uses char(10)").into();
+    entry
+}
+
+fn drop_cascade_entry(table: &str) -> InlineEntry {
+    use pg_migration_lint::message::{Slot, Template};
+    const TEMPLATE: Template =
+        Template::checked("`DROP TABLE` '{table}' `CASCADE` removes it.", &["table"]);
+    let mut entry = inline_entry(
+        finding(RuleId::Pgm201, Severity::Critical, "a.sql", 1, 1),
+        "a.sql",
+        1,
+    );
+    entry.finding.message = TEMPLATE.filled(&[("table", Slot::<false>::filled_with(table))]);
     entry
 }
 
@@ -1323,7 +1337,8 @@ mod reconcile_tests {
         let mut other_severity = create_index_entry(40);
         other_severity.finding.severity = Severity::Info;
         let mut other_message = create_index_entry(3);
-        other_message.finding.message.push('!');
+        other_message.finding.message =
+            format!("{}!", other_message.finding.message.as_str()).into();
         let mut other_path = create_index_entry(3);
         other_path.path = "b.sql".to_string();
         let mut other_rule = create_index_entry(3);
@@ -1348,7 +1363,7 @@ mod reconcile_tests {
     fn the_finding_key_reads_only_the_digits_after_the_word_line_as_a_line_number() {
         let key_of = |message: &str| {
             let mut entry = create_index_entry(3);
-            entry.finding.message = message.to_string();
+            entry.finding.message = message.to_string().into();
             finding_key(&entry)
         };
 
@@ -4383,6 +4398,69 @@ mod names_from_migrations {
     }
 
     #[test]
+    fn inline_comment_renders_the_code_of_a_message_as_code_spans_and_its_names_as_text() {
+        let body = inline_comment_body(&drop_cascade_entry("`CASCADE` *x*"));
+
+        assert!(
+            body.starts_with(
+                "**error** `DROP TABLE` '\\`CASCADE\\` \\*x\\*' `CASCADE` removes it. (PGM201)\n\n\
+                 <!-- pg-migration-lint:inline "
+            ),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn summary_comment_renders_the_code_of_a_message_as_code_spans() {
+        let body = summary_comment_body(
+            &[outside_diff(drop_cascade_entry("orders").finding)],
+            SeverityCounts::default(),
+            &[],
+            None,
+        );
+
+        assert_eq!(
+            finding_lines(&body),
+            [
+                "- **error** `PGM201` a.sql:1-1 -- `DROP TABLE` 'orders' `CASCADE` removes it. \
+                 (outside this pull request's diff)"
+            ]
+        );
+    }
+
+    #[test]
+    fn finding_key_of_a_message_with_code_is_the_key_of_its_text() {
+        let with_code = drop_cascade_entry("orders");
+        let mut as_text = drop_cascade_entry("orders");
+        as_text.finding.message = "DROP TABLE 'orders' CASCADE removes it.".to_string().into();
+
+        assert_eq!(finding_key(&with_code), finding_key(&as_text));
+    }
+
+    #[test]
+    fn a_comment_of_a_release_without_keys_is_adopted_by_a_finding_whose_message_has_code() {
+        let inline = [drop_cascade_entry("orders")];
+        let existing = [unkeyed(
+            existing_comment(10, &inline[0], 1),
+            format!(
+                "**error** DROP TABLE 'orders' CASCADE removes it. (PGM201)\n\n\
+                 {UNKEYED_INLINE_MARKER}"
+            ),
+        )];
+
+        let plan = plan_inline_comments(&existing, &inline);
+
+        assert_eq!(
+            plan.update
+                .iter()
+                .map(|update| update.id)
+                .collect::<Vec<_>>(),
+            comment_ids(&[10])
+        );
+        assert!(plan.post.is_empty() && plan.delete.is_empty());
+    }
+
+    #[test]
     fn inline_comment_of_a_name_that_is_markdown_is_still_found_as_the_comment_of_its_finding() {
         let entry = char_column_entry(COLUMN_NAMED_AS_MARKDOWN);
         let body = inline_comment_body(&entry);
@@ -4407,7 +4485,7 @@ mod names_from_migrations {
     #[test]
     fn summary_comment_renders_a_file_name_and_a_message_that_are_markdown_as_text() {
         let mut finding = finding(RuleId::Pgm103, Severity::Minor, "db/_a_ <b>.sql", 1, 1);
-        finding.message = format!("Column '{COLUMN_NAMED_AS_MARKDOWN}' uses char(10)");
+        finding.message = format!("Column '{COLUMN_NAMED_AS_MARKDOWN}' uses char(10)").into();
 
         let body = summary_comment_body(
             &[outside_diff(finding)],

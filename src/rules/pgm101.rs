@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm101.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -21,12 +22,12 @@ pub(super) fn check(
         rule,
         |tn| tn.name.eq_ignore_ascii_case("timestamp"),
         |col, table, _tn| {
-            format!(
-                "Column '{}' on '{}' uses 'timestamp without time zone'. \
+            finding_message!(
+                "Column '{column}' on '{table}' uses 'timestamp without time zone'. \
                      Use 'timestamptz' (timestamp with time zone) instead to \
                      store unambiguous points in time.",
-                col,
-                table.display_name(),
+                column = col,
+                table = table.display_name()
             )
         },
     )

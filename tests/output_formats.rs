@@ -191,7 +191,7 @@ fn test_sarif_output_round_trip_from_fixture() {
             matching.is_some(),
             "Finding {} with message '{}' should appear in SARIF output",
             finding.rule_id,
-            finding.message
+            finding.message.as_str()
         );
 
         let matched = matching.unwrap();

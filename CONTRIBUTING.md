@@ -197,6 +197,15 @@ The catalog is only as good as replay. [design/replay.md](design/replay.md) says
 
 ### Finding construction
 
+The message is built with `finding_message!` (`src/message.rs`) from a template literal and named arguments. The template is checked at build time: every placeholder is named and has an argument.
+
+```rust
+let message = finding_message!(
+    "DROP TABLE '{table}' removes an existing table.",
+    table = drop.name.display_name()
+);
+```
+
 Rules have two options for creating findings:
 
 ```rust

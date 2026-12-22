@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm018.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -22,20 +23,20 @@ pub(super) fn check(
 
             if table.is_existing() {
                 let message = match &c.index {
-                    Some(idx) => format!(
-                        "CLUSTER on table '{}' USING '{}' rewrites the entire table \
+                    Some(idx) => finding_message!(
+                        "CLUSTER on table '{table}' USING '{index}' rewrites the entire table \
                          under ACCESS EXCLUSIVE lock for the full duration. \
                          All reads and writes are blocked. \
                          This is rarely appropriate in an online migration.",
-                        c.table.display_name(),
-                        idx,
+                        table = c.table.display_name(),
+                        index = idx
                     ),
-                    None => format!(
-                        "CLUSTER on table '{}' rewrites the entire table \
+                    None => finding_message!(
+                        "CLUSTER on table '{table}' rewrites the entire table \
                          under ACCESS EXCLUSIVE lock for the full duration. \
                          All reads and writes are blocked. \
                          This is rarely appropriate in an online migration.",
-                        c.table.display_name(),
+                        table = c.table.display_name()
                     ),
                 };
 

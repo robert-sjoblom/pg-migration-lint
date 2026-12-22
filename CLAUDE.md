@@ -174,7 +174,7 @@ pub trait Rule: Send + Sync {
     fn check(&self, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>;
 
     // Provided: a Finding with this rule's ID and default severity
-    fn make_finding(&self, message: String, file: &std::path::Path, span: &SourceSpan) -> Finding {
+    fn make_finding(&self, message: impl Into<Message>, file: &std::path::Path, span: &SourceSpan) -> Finding {
         Finding::new(self.id(), self.default_severity(), message, file, span)
     }
 }
@@ -234,7 +234,7 @@ Four levels (`src/rules/severity.rs`), ordered `Info < Minor < Major < Critical`
    - `DESCRIPTION: &str` - short summary; the only copy of the rule's title
    - `EXPLAIN: &str` - `include_str!("docs/pgmXXX.md")`
    - `DEFAULT_SEVERITY: Severity` - Critical, Major, Minor, Info
-   - `fn check(rule: impl Rule, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>` - main rule logic; build findings with `rule.make_finding(..)`
+   - `fn check(rule: impl Rule, statements: &[Located<IrNode>], ctx: &LintContext<'_>) -> Vec<Finding>` - main rule logic; build findings with `rule.make_finding(..)` and their messages with `finding_message!` (`src/message.rs`)
 
    A rule that reports a statement because its table is an existing one asks `ctx.table_before_unit(index, name)`, with the statement's index in `statements` and the table's `name.relation()`, and reports when `.is_existing()` holds (`alter_table_check::check_alter_actions` does it for `ALTER TABLE` rules). Never look the statement's name up in `catalog_before` or `tables_created_in_change` yourself: a table renamed earlier in the file is under its old name there, and after a swap the old name means the new table. `InHistory(table)` gives the table's state from before the unit; pass the finding through `ctx.with_unseen_table_note(..)`.
 2. Write `src/rules/docs/pgmXXX.md`, the rule's markdown body. It is the module doc, the `--explain` output (printed verbatim) and the `docs/rules.md` body. No title line, no headings, a language tag on every fence, absolute docs URLs for cross-references; `src/rules/rule_docs_tests.rs` enforces this. Every `sql` block sits under an `**Example**` (the rule reports it), `**Fix**` (the rule does not, and no rule reports it at MAJOR or above) or `**Still reported**` label, and `src/rules/rule_doc_examples_tests.rs` lints it that way; give the example's schema in that file's `SCHEMAS_BEFORE` when the doc does not show it. `CONTRIBUTING.md` step 6 has the conventions.

@@ -301,7 +301,7 @@ mod tests {
             .map(|&line| FindingLocation {
                 start_line: line,
                 end_line: line + 2,
-                message: format!("statement at line {line}"),
+                message: format!("statement at line {line}").into(),
             })
             .collect()
     }

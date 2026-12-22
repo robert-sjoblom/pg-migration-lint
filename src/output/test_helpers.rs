@@ -44,7 +44,7 @@ pub fn grouped_test_finding_at(lines: &[usize]) -> Finding {
         .map(|&line| FindingLocation {
             start_line: line,
             end_line: line,
-            message: drop_table_message(line),
+            message: drop_table_message(line).into(),
         })
         .collect();
     group

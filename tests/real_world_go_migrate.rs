@@ -68,7 +68,7 @@ fn pgm003_messages(file_name: &str) -> Vec<String> {
     lint_only(file_name)
         .into_iter()
         .filter(|finding| finding.rule_id == RuleId::Pgm003)
-        .map(|finding| finding.message)
+        .map(|finding| finding.message.to_string())
         .collect()
 }
 
@@ -177,7 +177,7 @@ fn a_primary_key_added_to_a_partitioned_parent_is_advised_to_build_it_partition_
             "USING INDEX is not supported on a partitioned table. \
              Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent"
         ),
-        "Got: {advice}"
+        "Got: {advice:?}"
     );
 }
 
@@ -401,7 +401,7 @@ fn timestamp_to_timestamptz_using_at_time_zone_is_reported_as_a_critical_rewrite
             .message
             .contains("with a USING expression rewrites the entire table"),
         "Got: {}",
-        rewrite.message
+        rewrite.message.as_str()
     );
 }
 
@@ -421,7 +421,7 @@ fn widening_the_elements_of_a_varchar_array_is_reported_as_a_critical_rewrite() 
              varchar(40)[]) rewrites the entire table"
         ),
         "Got: {}",
-        rewrite.message
+        rewrite.message.as_str()
     );
 }
 

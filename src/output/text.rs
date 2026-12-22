@@ -38,7 +38,11 @@ fn format_finding(finding: &Finding) -> String {
     let mut buf = String::new();
     // Using write! on String is infallible, but we handle the result properly.
     let _ = writeln!(buf, "{}", terminal::line(&location));
-    let _ = writeln!(buf, "{}", terminal::line(&format!("  {}", finding.message)));
+    let _ = writeln!(
+        buf,
+        "{}",
+        terminal::line(&format!("  {}", finding.message.as_str()))
+    );
     if let Some(also_at) = super::also_at_lines(finding.start_line, &finding.additional_locations) {
         let _ = writeln!(buf, "  {also_at}");
     }

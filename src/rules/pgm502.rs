@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::input::MigrationUnit;
+use crate::message::finding_message;
 use crate::names::RelationName;
 use crate::parser::ir::{AlterTableAction, CreateTable, IrNode, Located, TablePersistence};
 use crate::rules::lint_context::same_table_after;
@@ -56,12 +57,13 @@ pub(super) fn check(
 
         let table = ct.name.display_name();
         let message = if ct.partition_by.is_some() {
-            format!(
+            finding_message!(
                 "Partitioned table '{table}' has no primary key. \
-                 Its partitions are not reported separately."
+                 Its partitions are not reported separately.",
+                table
             )
         } else {
-            format!("Table '{table}' has no primary key.")
+            finding_message!("Table '{table}' has no primary key.", table)
         };
         findings.push(rule.make_finding(message, ctx.file, &stmt.span));
     }
@@ -172,7 +174,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -201,7 +203,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.to_string())
             .collect();
         assert_eq!(messages, expected);
     }
@@ -385,7 +387,7 @@ mod tests {
         RuleId::Pgm502
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.to_string())
             .collect()
     }
 
@@ -548,7 +550,12 @@ mod tests {
 
         let messages: Vec<Vec<String>> = findings
             .into_iter()
-            .map(|of_one_file| of_one_file.into_iter().map(|f| f.message).collect())
+            .map(|of_one_file| {
+                of_one_file
+                    .into_iter()
+                    .map(|f| f.message.to_string())
+                    .collect()
+            })
             .collect();
         assert_eq!(
             messages,

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm302.md")]
 
+use crate::message::{Message, finding_message};
 use crate::names::ResolvedName;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -73,36 +74,40 @@ impl<'a> RowChange<'a> {
         }
     }
 
-    fn filtered_message(&self) -> String {
+    fn filtered_message(&self) -> Message {
         let table = self.table.display_name();
         match self.kind {
-            RowChangeKind::Update => format!(
+            RowChangeKind::Update => finding_message!(
                 "UPDATE on existing table '{table}' in a migration. Unbatched updates \
                  hold row locks until the transaction ends. Verify row volume \
-                 and consider batched execution."
+                 and consider batched execution.",
+                table
             ),
-            RowChangeKind::Delete => format!(
+            RowChangeKind::Delete => finding_message!(
                 "DELETE FROM existing table '{table}' in a migration. Unbatched deletes \
                  hold row locks and generate significant WAL. Verify row volume \
-                 and consider batched execution."
+                 and consider batched execution.",
+                table
             ),
         }
     }
 
-    fn unfiltered_message(&self) -> String {
+    fn unfiltered_message(&self) -> Message {
         let table = self.table.display_name();
         match self.kind {
-            RowChangeKind::Update => format!(
+            RowChangeKind::Update => finding_message!(
                 "UPDATE without a WHERE clause on existing table '{table}' in a migration. \
                  It updates every row of the table in one statement, holding the row locks \
                  until the transaction ends and writing a new version of every row. \
-                 Add a WHERE clause, or update in batches if every row must change."
+                 Add a WHERE clause, or update in batches if every row must change.",
+                table
             ),
-            RowChangeKind::Delete => format!(
+            RowChangeKind::Delete => finding_message!(
                 "DELETE FROM without a WHERE clause on existing table '{table}' in a \
                  migration. It deletes every row of the table in one statement, holding \
                  the row locks until the transaction ends and generating WAL for every row. \
-                 Add a WHERE clause, or delete in batches if every row must go."
+                 Add a WHERE clause, or delete in batches if every row must go.",
+                table
             ),
         }
     }
