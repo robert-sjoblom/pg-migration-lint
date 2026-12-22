@@ -233,7 +233,9 @@ What to leave as text:
 - Tool names and lock mode names.
 - Fixed text the message already puts in quotes.
 
-`src/rules/messages_as_markdown_tests.rs` and the snapshot of the `all-rules` comments in `tests/github_review.rs` show messages as a review comment shows them. A test in the first file fails when a template with a backtick in a `pgmXXX.rs` file has no line in either snapshot. It finds a template by its text, so a second test fails when one such template's text sits inside another template. Write shared text once and pass it through a placeholder. A template without a backtick needs no case.
+`src/rules/messages_as_markdown_tests.rs` and the snapshot of the `all-rules` comments in `tests/github_review.rs` show messages as a review comment shows them. A test in the first file reads every `finding_message!` template in the rule code under `src/rules/`. It fails when one with a backtick has no line in either snapshot that holds the template's text. It also fails on a template it can't read, such as a raw string. It finds a template by its text, so a second test fails when one such template's text sits inside another template. Write shared text once and pass it through a placeholder. A template without a backtick needs no case.
+
+The test can't tell two templates apart when they render the same text. A new ``"`DISABLE TRIGGER {scope}` on table '{table}' {detail}"`` with a `Code` for `scope` passes on the line that `` `DISABLE TRIGGER ALL` `` already has. Add a case for such a template yourself.
 
 Rules have two options for creating findings:
 

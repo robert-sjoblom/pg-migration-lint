@@ -8,6 +8,12 @@ PGM003 in the tool's transaction
 PGM003 after the end of the tool's transaction
 `CONCURRENTLY` cannot run inside a transaction. The `ROLLBACK` on line 2 ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own that runs outside a transaction (`runInTransaction="false"` in Liquibase; for plain SQL see `--explain PGM003`).
 
+PGM003 after a COMMIT that ends the tool's transaction
+`CONCURRENTLY` cannot run inside a transaction. The `COMMIT` on line 2 ends the migration tool's transaction, but the tool runs the statements after it in a new one. Move this statement to a migration of its own that runs outside a transaction (`runInTransaction="false"` in Liquibase; for plain SQL see `--explain PGM003`).
+
+PGM003 after a COMMIT that ends the transaction of a tool with an annotation
+This `CONCURRENTLY` statement follows the `COMMIT` on line 2, which ends the transaction goose runs this file in. Do not end that transaction in the file. Take the `COMMIT` out and add `-- +goose NO TRANSACTION` to the file, and goose runs each statement on its own, outside a transaction.
+
 PGM003 in a file with a tool annotation
 `CONCURRENTLY` cannot run inside a transaction. goose runs this file in one. Add `-- +goose NO TRANSACTION` to the file, and goose runs each statement on its own.
 
@@ -124,6 +130,12 @@ PGM022 of an index
 
 PGM022 of a schema
 `REINDEX SCHEMA` 'public' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX SCHEMA CONCURRENTLY` 'public'.
+
+PGM022 of a database
+`REINDEX DATABASE` 'shop' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX DATABASE CONCURRENTLY` 'shop'.
+
+PGM022 of the system catalogs
+`REINDEX SYSTEM` 'shop' blocks writes and nearly all reads on each table while it rebuilds that table's indexes. Use `REINDEX SYSTEM CONCURRENTLY` 'shop'.
 
 PGM024 CREATE TABLE PARTITION OF
 `CREATE TABLE` 'measurements_2025' `PARTITION OF` 'measurements' acquires ACCESS EXCLUSIVE on 'measurements' for the duration, blocking all reads and writes routed through it until commit. Create 'measurements_2025' as a standalone table and `ATTACH PARTITION` it instead — `ATTACH` only takes SHARE UPDATE EXCLUSIVE on the parent.

@@ -394,10 +394,6 @@ fn check_set_default(
             table = &table
         )
     };
-    let only_future_inserts = finding_message!(
-        "`SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled."
-    );
-
     let message = if default_expr.is_nextval() {
         finding_message!(
             "{set_default} sets a sequence default. It applies to new rows only and rewrites \
@@ -415,6 +411,9 @@ fn check_set_default(
                 listed
             )
         };
+        let only_future_inserts = finding_message!(
+            "`SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled."
+        );
         if calls.known_volatile {
             finding_message!(
                 "{set_default} (known volatile). Note: {only_future_inserts} If you need to \

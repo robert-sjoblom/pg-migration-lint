@@ -83,6 +83,8 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
     };
     let after_a_rollback =
         format!("ALTER TABLE orders ADD COLUMN note text;\nROLLBACK;\n{CREATE_INDEX_CONCURRENTLY}");
+    let after_a_commit =
+        format!("ALTER TABLE orders ADD COLUMN note text;\nCOMMIT;\n{CREATE_INDEX_CONCURRENTLY}");
     let pgm003 = [
         (
             "PGM003 in the tool's transaction",
@@ -98,6 +100,22 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
                 &after_a_rollback,
                 TransactionMode::OneTransactionPerFile,
                 TransactionOptOut::ConfigSetting,
+            ),
+        ),
+        (
+            "PGM003 after a COMMIT that ends the tool's transaction",
+            pgm003_findings(
+                &after_a_commit,
+                TransactionMode::OneTransactionPerFile,
+                TransactionOptOut::ConfigSetting,
+            ),
+        ),
+        (
+            "PGM003 after a COMMIT that ends the transaction of a tool with an annotation",
+            pgm003_findings(
+                &after_a_commit,
+                TransactionMode::OneTransactionPerFile,
+                goose_file,
             ),
         ),
         (
@@ -126,7 +144,7 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
         ),
     ];
 
-    let cases: [(&str, RuleId, &str, &str); 40] = [
+    let cases: [(&str, RuleId, &str, &str); 42] = [
         (
             "PGM001 on a partitioned table",
             RuleId::Pgm001,
@@ -334,6 +352,18 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
             "REINDEX SCHEMA public;",
         ),
         (
+            "PGM022 of a database",
+            RuleId::Pgm022,
+            ORDERS,
+            "REINDEX DATABASE shop;",
+        ),
+        (
+            "PGM022 of the system catalogs",
+            RuleId::Pgm022,
+            ORDERS,
+            "REINDEX SYSTEM shop;",
+        ),
+        (
             "PGM024 CREATE TABLE PARTITION OF",
             RuleId::Pgm024,
             MEASUREMENTS,
@@ -414,12 +444,9 @@ const RENDERED_ALL_RULES_COMMENTS: &str = include_str!(concat!(
     "the_inline_comments_of_the_all_rules_fixture_show_what_the_linter_wrote_as_code.snap"
 ));
 
-/// One `finding_message!` template of a rule file, as the rule wrote it.
 struct WrittenTemplate {
     place: String,
-    /// The template's text between its placeholders, backticks included.
     text_between_placeholders: Vec<String>,
-    /// The whole template, each placeholder as `{name}`.
     text: String,
 }
 
@@ -445,7 +472,7 @@ fn templates_of_every_rule() -> Vec<WrittenTemplate> {
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("pgm") && name.ends_with(".rs")
+            name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "test_helpers.rs"
         })
         .collect();
     rule_files.sort();
@@ -463,31 +490,62 @@ fn templates_of_every_rule() -> Vec<WrittenTemplate> {
         .collect()
 }
 
+/// # Panics
+///
+/// When the first argument of a `finding_message!` is no plain string
+/// literal, a raw string included: a template this reader skipped would
+/// need no rendered case.
 fn templates_written_in(file_name: &str, source: &str) -> Vec<WrittenTemplate> {
     const INVOCATION: &str = "finding_message!(";
-    let rule_code = source
-        .split("\n#[cfg(test)]\nmod tests")
-        .next()
-        .unwrap_or(source);
+    let rule_code = without_its_tests_module(source);
+    let rule_code = rule_code.as_str();
     rule_code
         .match_indices(INVOCATION)
-        .filter_map(|(at, _)| {
-            let after = rule_code[at + INVOCATION.len()..].trim_start();
-            let literal = after.strip_prefix('"')?;
-            let text = string_literal_value(literal);
-            let line = rule_code[..at].matches('\n').count() + 1;
-            Some(WrittenTemplate {
-                place: format!("{file_name}:{line}"),
+        .filter(|(at, _)| !is_in_a_comment(rule_code, *at))
+        .map(|(at, _)| {
+            let place = format!("{file_name}:{}", rule_code[..at].matches('\n').count() + 1);
+            let first_argument = rule_code[at + INVOCATION.len()..].trim_start();
+            let Some(literal) = first_argument.strip_prefix('"') else {
+                panic!(
+                    "{place}: the template is not a plain string literal, so the test cannot \
+                     read it. Write it as one, without `r\"..\"`."
+                );
+            };
+            let text = value_of_the_string_literal_opened_before(literal, &place);
+            WrittenTemplate {
+                place,
                 text_between_placeholders: text_between_placeholders(&text),
                 text,
-            })
+            }
         })
         .collect()
 }
 
-/// The value of the string literal whose text after the opening quote
-/// `literal` starts with, for the escapes the rule files use.
-fn string_literal_value(literal: &str) -> String {
+/// Code below the module is kept: a template there needs a case too.
+fn without_its_tests_module(source: &str) -> String {
+    const MODULE_START: &str = "\n#[cfg(test)]\nmod tests {";
+    const MODULE_END: &str = "\n}\n";
+    let Some((above, tests_and_below)) = source.split_once(MODULE_START) else {
+        return source.to_string();
+    };
+    let below = tests_and_below
+        .split_once(MODULE_END)
+        .map_or("", |(_, below)| below);
+    let lines_of_the_module = tests_and_below.len() - below.len();
+    let kept_line_numbers =
+        "\n".repeat(tests_and_below[..lines_of_the_module].matches('\n').count());
+    format!("{above}{kept_line_numbers}{below}")
+}
+
+fn is_in_a_comment(source: &str, at: usize) -> bool {
+    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    source[line_start..at].trim_start().starts_with("//")
+}
+
+/// # Panics
+///
+/// On an escape other than the ones the rule files use.
+fn value_of_the_string_literal_opened_before(literal: &str, place: &str) -> String {
     let mut value = String::new();
     let mut chars = literal.chars().peekable();
     while let Some(c) = chars.next() {
@@ -505,12 +563,12 @@ fn string_literal_value(literal: &str) -> String {
                     value.push(char::from_u32(code_point).expect("a character"));
                 }
                 Some(escaped @ ('"' | '\\')) => value.push(escaped),
-                other => panic!("an escape this reader does not know: {other:?}"),
+                other => panic!("{place}: an escape the test does not read: {other:?}"),
             },
             other => value.push(other),
         }
     }
-    panic!("a string literal that does not end");
+    panic!("{place}: a string literal that does not end");
 }
 
 fn text_between_placeholders(template: &str) -> Vec<String> {
