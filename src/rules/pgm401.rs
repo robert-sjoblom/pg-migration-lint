@@ -22,7 +22,8 @@ pub(super) fn check(
             IrNode::DropTable(dt) if !dt.if_exists => {
                 findings.push(rule.make_finding(
                     finding_message!(
-                        "DROP TABLE '{table}' without IF EXISTS will fail if the table does not exist.",
+                        "`DROP TABLE` '{table}' without `IF EXISTS` will fail if the table does \
+                         not exist.",
                         table = dt.name.display_name()
                     ),
                     ctx.file,
@@ -32,7 +33,8 @@ pub(super) fn check(
             IrNode::DropIndex(di) if !di.if_exists => {
                 findings.push(rule.make_finding(
                     finding_message!(
-                        "DROP INDEX '{index}' without IF EXISTS will fail if the index does not exist.",
+                        "`DROP INDEX` '{index}' without `IF EXISTS` will fail if the index does \
+                         not exist.",
                         index = di.index_name.display_name()
                     ),
                     ctx.file,

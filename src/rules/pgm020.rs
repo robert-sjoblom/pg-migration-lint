@@ -36,26 +36,26 @@ pub(super) fn check(
             };
             let (label, detail) = match scope {
                 TriggerDisableScope::Named(name) => (
-                    format!("'{name}'"),
+                    finding_message!("'{name}'", name),
                     "suppresses the named trigger. If this trigger enforces \
                      business logic and is not re-enabled in the same migration, \
                      those guarantees are lost.",
                 ),
                 TriggerDisableScope::All => (
-                    "ALL".to_string(),
+                    finding_message!("`ALL`"),
                     "suppresses all triggers including foreign key enforcement. \
                      If this is not re-enabled in the same migration, \
                      referential integrity guarantees are lost.",
                 ),
                 TriggerDisableScope::User => (
-                    "USER".to_string(),
+                    finding_message!("`USER`"),
                     "suppresses user-defined triggers (FK enforcement triggers \
                      are not affected). If this is not re-enabled in the same \
                      migration, business logic guarantees are lost.",
                 ),
             };
             let message = finding_message!(
-                "DISABLE TRIGGER {label} on table '{table}' {detail}",
+                "`DISABLE TRIGGER` {label} on table '{table}' {detail}",
                 label,
                 table = at.name.display_name(),
                 detail

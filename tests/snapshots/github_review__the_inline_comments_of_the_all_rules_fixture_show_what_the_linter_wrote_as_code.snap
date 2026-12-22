@@ -1,0 +1,378 @@
+---
+source: tests/github_review.rs
+expression: "comments.join(\"\\n\")"
+---
+db/migrations/V002__violations.sql:2
+**error** `CREATE INDEX` on existing table 'products' should use `CONCURRENTLY` to avoid holding a SHARE lock that blocks writes. (PGM001)
+
+<!-- pg-migration-lint:inline scope=. key=PGM001-c0a5f00faf731156 -->
+
+db/migrations/V002__violations.sql:15
+**error** Adding column 'token' to 'customers' with the volatile default 'gen_random_uuid()' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the default is computed for every existing row. Add the column without a default, set the default with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. (PGM006)
+
+<!-- pg-migration-lint:inline scope=. key=PGM006-8071deb61b37469b -->
+
+db/migrations/V002__violations.sql:18
+**error** Changing column type on existing table 'customers' ('email': text → varchar(255)) rewrites the entire table under an ACCESS EXCLUSIVE lock. For large tables, this causes extended downtime. Consider creating a new column, backfilling, and swapping instead. (PGM007)
+
+<!-- pg-migration-lint:inline scope=. key=PGM007-dd37c9a2cec8337c -->
+
+db/migrations/V002__violations.sql:21
+**error** Adding `NOT NULL` column 'sku' to existing table 'products' without a `DEFAULT` will fail if the table has any rows. Add a `DEFAULT` value, or add the column as nullable and backfill. (PGM008)
+
+<!-- pg-migration-lint:inline scope=. key=PGM008-46c105c34ed0bf4c -->
+
+db/migrations/V002__violations.sql:24
+**note** Dropping column 'name' from existing table 'products'. The DDL is cheap but ensure no application code references this column. (PGM009)
+
+<!-- pg-migration-lint:inline scope=. key=PGM009-a2c79a6c6aa34ed9 -->
+
+db/migrations/V002__violations.sql:27
+**note** Dropping column 'product_code' from existing table 'products'. The DDL is cheap but ensure no application code references this column. (PGM009)
+
+<!-- pg-migration-lint:inline scope=. key=PGM009-f2e41e37a5914b67 -->
+
+db/migrations/V002__violations.sql:30
+**note** Dropping column 'account_id' from existing table 'accounts'. The DDL is cheap but ensure no application code references this column. (PGM009)
+
+<!-- pg-migration-lint:inline scope=. key=PGM009-a13f18e3ea0a6f13 -->
+
+db/migrations/V002__violations.sql:27
+**note** Dropping column 'product_code' from table 'products' silently removes unique constraint 'products_vendor_product_code_key' on (vendor, product_code). The remaining column(s) [vendor] lose that uniqueness guarantee. Add a unique constraint or index on them if it is still needed. (PGM010)
+
+<!-- pg-migration-lint:inline scope=. key=PGM010-717e6bf25cf47972 -->
+
+db/migrations/V002__violations.sql:30
+**warning** Dropping column 'account_id' from table 'accounts' silently removes the primary key. The table will have no row identity. Add a new primary key or reconsider the column drop. (PGM011)
+
+<!-- pg-migration-lint:inline scope=. key=PGM011-5768de49725bcbb9 -->
+
+db/migrations/V002__violations.sql:5
+**error** Adding `FOREIGN KEY` constraint on existing table 'customers' without `NOT VALID` will scan the entire table while holding a SHARE ROW EXCLUSIVE lock on both the referencing and referenced tables. Use `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration. (PGM014)
+
+<!-- pg-migration-lint:inline scope=. key=PGM014-ce502a8d4ae95bd1 -->
+
+db/migrations/V002__violations.sql:18
+**note** Column 'email' on 'customers' uses varchar(255). Prefer `text` — `varchar(n)` has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes. (PGM108)
+
+<!-- pg-migration-lint:inline scope=. key=PGM108-d8bf94044ebccfbc -->
+
+db/migrations/V002__violations.sql:2
+**note** `CREATE INDEX` 'idx_products_name' without `IF NOT EXISTS` will fail if the index already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-59e1ab8218e8e710 -->
+
+db/migrations/V002__violations.sql:9
+**note** `CREATE TABLE` 'audit_log' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-e98ae7de0e67504c -->
+
+db/migrations/V002__violations.sql:5
+**warning** Foreign key on 'customers(customer_id)' has no covering index. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table. (PGM501)
+
+<!-- pg-migration-lint:inline scope=. key=PGM501-74f3f9d9684253a0 -->
+
+db/migrations/V002__violations.sql:9
+**warning** Table 'audit_log' has no primary key. (PGM502)
+
+<!-- pg-migration-lint:inline scope=. key=PGM502-aa1c30e2fd519dfb -->
+
+db/migrations/V003__more_violations.sql:2
+**warning** `DROP INDEX` 'idx_customers_email' on existing table 'customers' should use `CONCURRENTLY` to avoid holding an exclusive lock. (PGM002)
+
+<!-- pg-migration-lint:inline scope=. key=PGM002-6fb5720d5230f8fa -->
+
+db/migrations/V003__more_violations.sql:12
+**error** `CONCURRENTLY` cannot run inside a transaction block. This file is linted as sent to PostgreSQL in one query, as golang-migrate sends it by default (`transaction_mode = "one_query_per_file"`, the default), and PostgreSQL runs every statement of a query of several statements in a transaction block. Move this statement to a file of its own that holds nothing else. If the migration tool sends one statement at a time (golang-migrate with `x-multi-statement=true`), say so under `[migrations]` in the config: `transaction_mode = "one_statement_at_a_time"`. If it runs each file in a transaction: `transaction_mode = "one_transaction_per_file"`. (PGM003)
+
+<!-- pg-migration-lint:inline scope=. key=PGM003-d73806435c7aed93 -->
+
+db/migrations/V003__more_violations.sql:15
+**error** `ADD PRIMARY KEY` on existing table 'events' without `USING INDEX` on column(s) [id]. Create a `UNIQUE` index `CONCURRENTLY` first, then use `ADD PRIMARY KEY USING INDEX`. (PGM016)
+
+<!-- pg-migration-lint:inline scope=. key=PGM016-a41f34f086f23603 -->
+
+db/migrations/V003__more_violations.sql:2
+**note** `DROP INDEX` 'idx_customers_email' without `IF EXISTS` will fail if the index does not exist. (PGM401)
+
+<!-- pg-migration-lint:inline scope=. key=PGM401-e5cf1970519bc817 -->
+
+db/migrations/V003__more_violations.sql:5
+**note** `CREATE TABLE` 'settings' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-43d76bbb88b65d18 -->
+
+db/migrations/V003__more_violations.sql:12
+**note** `CREATE INDEX` 'idx_customers_customer_id' without `IF NOT EXISTS` will fail if the index already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-1751cf861f25e5f9 -->
+
+db/migrations/V003__more_violations.sql:5
+**note** Table 'settings' uses `UNIQUE NOT NULL` instead of `PRIMARY KEY`. Functionally equivalent but `PRIMARY KEY` is conventional and more explicit. (PGM503)
+
+<!-- pg-migration-lint:inline scope=. key=PGM503-8c564fbd15845cb3 -->
+
+db/migrations/V004__dont_do_this_types.sql:4
+**note** Column 'created_at' on 'audit_log_v2' uses 'timestamp without time zone'. Use 'timestamptz' (timestamp with time zone) instead to store unambiguous points in time. (PGM101)
+
+<!-- pg-migration-lint:inline scope=. key=PGM101-67f2dfbaec5fc6a4 -->
+
+db/migrations/V004__dont_do_this_types.sql:11
+**note** Column 'updated_at' on 'audit_log_v2' uses 'timestamptz(0)'. Precision 0 causes rounding, not truncation — a value of '23:59:59.9' rounds to the next day. Use full precision and format on output instead. (PGM102)
+
+<!-- pg-migration-lint:inline scope=. key=PGM102-af700d8feba6d098 -->
+
+db/migrations/V004__dont_do_this_types.sql:14
+**note** Column 'country_code' on 'audit_log_v2' uses 'char(2)'. The `char(n)` type pads with spaces, wastes storage, and is no faster than `text` or `varchar` in PostgreSQL. Use `text` or `varchar` instead. (PGM103)
+
+<!-- pg-migration-lint:inline scope=. key=PGM103-9233927c5943b108 -->
+
+db/migrations/V004__dont_do_this_types.sql:17
+**note** Column 'fee' on 'audit_log_v2' uses the 'money' type. The money type depends on the `lc_monetary` locale setting, making it unreliable across environments. Use `numeric(p,s)` instead. (PGM104)
+
+<!-- pg-migration-lint:inline scope=. key=PGM104-647532f122acf499 -->
+
+db/migrations/V004__dont_do_this_types.sql:20
+**note** Column 'id' on 'legacy_ids' uses a sequence default (`serial`/`bigserial`). Prefer `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY` for new tables. Identity columns have better ownership semantics and are the SQL standard approach. (PGM105)
+
+<!-- pg-migration-lint:inline scope=. key=PGM105-f8f5a50c4b1b07bd -->
+
+db/migrations/V004__dont_do_this_types.sql:20
+**warning** Primary key column 'id' on 'legacy_ids' uses integer. Consider using `bigint` to avoid exhausting the integer range on high-write tables. (PGM107)
+
+<!-- pg-migration-lint:inline scope=. key=PGM107-b9fe54cb68fd3b3f -->
+
+db/migrations/V004__dont_do_this_types.sql:26
+**warning** Primary key column 'id' on 'small_ids' uses integer. Consider using `bigint` to avoid exhausting the integer range on high-write tables. (PGM107)
+
+<!-- pg-migration-lint:inline scope=. key=PGM107-74fd1f692628ecff -->
+
+db/migrations/V004__dont_do_this_types.sql:32
+**note** Column 'description' on 'audit_log_v2' uses varchar(255). Prefer `text` — `varchar(n)` has no performance benefit in PostgreSQL and adds an artificial limit that may require future schema changes. (PGM108)
+
+<!-- pg-migration-lint:inline scope=. key=PGM108-249b31682a524e34 -->
+
+db/migrations/V004__dont_do_this_types.sql:35
+**note** Column 'score' on 'audit_log_v2' uses 'double precision'. Floating-point types have precision issues (0.1 + 0.2 ≠ 0.3). Use `numeric` for exact values. (PGM109)
+
+<!-- pg-migration-lint:inline scope=. key=PGM109-71cc7f305d429f4e -->
+
+db/migrations/V004__dont_do_this_types.sql:4
+**note** `CREATE TABLE` 'audit_log_v2' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-c13f0d4e2e76136b -->
+
+db/migrations/V004__dont_do_this_types.sql:20
+**note** `CREATE TABLE` 'legacy_ids' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-4af3025cc3c45de4 -->
+
+db/migrations/V004__dont_do_this_types.sql:26
+**note** `CREATE TABLE` 'small_ids' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-1f2e3bbab7077486 -->
+
+db/migrations/V005__new_violations.sql:2
+**error** `SET NOT NULL` on column 'customer_id' of existing table 'customers' requires an ACCESS EXCLUSIVE lock and full table scan. Use a `CHECK` constraint with `NOT VALID`, validate it, then set `NOT NULL`. (PGM013)
+
+<!-- pg-migration-lint:inline scope=. key=PGM013-66bf5626721828f3 -->
+
+db/migrations/V005__new_violations.sql:5
+**error** Adding `FOREIGN KEY` constraint on existing table 'events' without `NOT VALID` will scan the entire table while holding a SHARE ROW EXCLUSIVE lock on both the referencing and referenced tables. Use `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration. (PGM014)
+
+<!-- pg-migration-lint:inline scope=. key=PGM014-c5e7b992476fd37d -->
+
+db/migrations/V005__new_violations.sql:10
+**error** Adding `CHECK` constraint on existing table 'customers' without `NOT VALID` will scan the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Use `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration. (PGM015)
+
+<!-- pg-migration-lint:inline scope=. key=PGM015-fd2fe52a6207fdae -->
+
+db/migrations/V005__new_violations.sql:19
+**error** `ADD UNIQUE` on existing table 'products' without `USING INDEX` on column(s) [name]. Create a unique index `CONCURRENTLY` first, then use `ADD CONSTRAINT ... UNIQUE USING INDEX`. (PGM017)
+
+<!-- pg-migration-lint:inline scope=. key=PGM017-8a7d34e940a41db1 -->
+
+db/migrations/V005__new_violations.sql:5
+**warning** Foreign key on 'events(event_type)' has no covering index. Queries joining or filtering on these columns, and referential integrity checks, cause sequential scans on the referencing table. (PGM501)
+
+<!-- pg-migration-lint:inline scope=. key=PGM501-fc5df740fc0fcbdd -->
+
+db/migrations/V005__new_violations.sql:13
+**warning** Renaming existing table 'accounts' to 'accounts_old' will break all queries, views, and functions referencing the old name. (PGM504)
+
+<!-- pg-migration-lint:inline scope=. key=PGM504-5902391b30501785 -->
+
+db/migrations/V005__new_violations.sql:16
+**warning** Renaming column 'address_id' to 'addr_id' on existing table 'addresses' will break queries referencing the old column name. (PGM505)
+
+<!-- pg-migration-lint:inline scope=. key=PGM505-0218f6356e1a41a3 -->
+
+db/migrations/V006__json_type.sql:2
+**note** Column 'payload' on 'events_v2' uses 'json'. Use 'jsonb' instead — it's faster, smaller, indexable, and supports containment operators. Only use 'json' if you need to preserve exact text representation or key order. (PGM106)
+
+<!-- pg-migration-lint:inline scope=. key=PGM106-4fd3f85c9a42badf -->
+
+db/migrations/V006__json_type.sql:2
+**note** `CREATE TABLE` 'events_v2' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-3a56c830dfe6dc09 -->
+
+db/migrations/V007__drop_cascade.sql:8
+**warning** `DROP TABLE` 'audit_trail' `CASCADE` removes an existing table and silently drops the objects that depend on it. This is irreversible and all data will be lost. Views, triggers, and rules referencing this table are not tracked by the catalog and may also be affected. (PGM201)
+
+<!-- pg-migration-lint:inline scope=. key=PGM201-264984c7c5ce8265 -->
+
+db/migrations/V007__drop_cascade.sql:2
+**note** `TRUNCATE TABLE` 'audit_trail' removes all rows from an existing table. This is irreversible and does not fire `ON DELETE` triggers. (PGM203)
+
+<!-- pg-migration-lint:inline scope=. key=PGM203-7ec4c46f9572e915 -->
+
+db/migrations/V007__drop_cascade.sql:5
+**warning** `TRUNCATE TABLE` 'audit_trail' `CASCADE` removes all rows from an existing table and silently extends to all tables with foreign key references to 'audit_trail', and recursively to their dependents. This is irreversible and does not fire `ON DELETE` triggers. Verify the full cascade chain is intentionally truncated. (PGM203)
+
+<!-- pg-migration-lint:inline scope=. key=PGM203-6885a731f8842f51 -->
+
+db/migrations/V007__drop_cascade.sql:8
+**note** `DROP TABLE` 'audit_trail' without `IF EXISTS` will fail if the table does not exist. (PGM401)
+
+<!-- pg-migration-lint:inline scope=. key=PGM401-40a9e40f5c65f667 -->
+
+db/migrations/V008__if_not_exists_redundant.sql:2
+**note** `CREATE TABLE IF NOT EXISTS` 'customers' is a no-op — the table already exists in the migration history. The definition in this statement is silently ignored by PostgreSQL. If the column definitions differ from the actual table state, this migration is misleading. (PGM403)
+
+<!-- pg-migration-lint:inline scope=. key=PGM403-5d951dbb2fee2021 -->
+
+db/migrations/V009__dml_and_unlogged.sql:2
+**note** `UPDATE` on existing table 'products' in a migration. Unbatched updates hold row locks until the transaction ends. Verify row volume and consider batched execution. (PGM302)
+
+<!-- pg-migration-lint:inline scope=. key=PGM302-d2e3e1a055378536 -->
+
+db/migrations/V009__dml_and_unlogged.sql:5
+**warning** `DELETE FROM` without a `WHERE` clause on existing table 'products' in a migration. It deletes every row of the table in one statement, holding the row locks until the transaction ends and generating WAL for every row. Add a `WHERE` clause, or delete in batches if every row must go. (PGM302)
+
+<!-- pg-migration-lint:inline scope=. key=PGM302-3b86c70ec2c790c7 -->
+
+db/migrations/V009__dml_and_unlogged.sql:8
+**note** `CREATE TABLE` 'scratch_data' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-857b5dc5a6769e49 -->
+
+db/migrations/V009__dml_and_unlogged.sql:8
+**warning** Table 'scratch_data' has no primary key. (PGM502)
+
+<!-- pg-migration-lint:inline scope=. key=PGM502-d79d2e24c0e93e6a -->
+
+db/migrations/V009__dml_and_unlogged.sql:8
+**note** `CREATE UNLOGGED TABLE` 'scratch_data'. Unlogged tables are truncated on crash recovery and are not replicated to standbys. (PGM506)
+
+<!-- pg-migration-lint:inline scope=. key=PGM506-5b885c99f8ab34b6 -->
+
+db/migrations/V010__cluster.sql:1
+**error** `CLUSTER` on table 'events' rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration. (PGM018)
+
+<!-- pg-migration-lint:inline scope=. key=PGM018-3b44c242a92d4115 -->
+
+db/migrations/V011__cluster_customers.sql:1
+**error** `CLUSTER` on table 'customers' `USING` 'idx_customers_email' rewrites the entire table under ACCESS EXCLUSIVE lock for the full duration. All reads and writes are blocked. This is rarely appropriate in an online migration. (PGM018)
+
+<!-- pg-migration-lint:inline scope=. key=PGM018-33d8b2a341d0f3d4 -->
+
+db/migrations/V013__partition_violations.sql:2
+**error** `DETACH PARTITION` on existing partitioned table 'measurements' without `CONCURRENTLY` acquires ACCESS EXCLUSIVE on the entire table, blocking all reads and writes. Use `DETACH PARTITION ... CONCURRENTLY`. (PGM004)
+
+<!-- pg-migration-lint:inline scope=. key=PGM004-7762d22e4e0bf7bc -->
+
+db/migrations/V013__partition_violations.sql:5
+**warning** `ATTACH PARTITION` of existing table 'measurements_2024' to 'measurements' will scan the entire child table under ACCESS EXCLUSIVE lock to verify the partition bound. Add a `CHECK` constraint mirroring the partition bound, validate it separately, then attach. (PGM005)
+
+<!-- pg-migration-lint:inline scope=. key=PGM005-613f97596878155e -->
+
+db/migrations/V014__exclude_constraint.sql:1
+**error** Adding `EXCLUDE` constraint on existing table 'customers' acquires ACCESS EXCLUSIVE lock and scans all rows. There is no online alternative — consider scheduling this during a maintenance window. (PGM019)
+
+<!-- pg-migration-lint:inline scope=. key=PGM019-ec719fbaa5d3843c -->
+
+db/migrations/V015__disable_trigger.sql:1
+**note** `DISABLE TRIGGER` `ALL` on table 'customers' suppresses all triggers including foreign key enforcement. If this is not re-enabled in the same migration, referential integrity guarantees are lost. (PGM020)
+
+<!-- pg-migration-lint:inline scope=. key=PGM020-e97be3a45c8798f9 -->
+
+db/migrations/V016__drop_schema_cascade.sql:2
+**error** `DROP SCHEMA` 'myschema' `CASCADE` drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible. Known affected tables: myschema.orders. (PGM205)
+
+<!-- pg-migration-lint:inline scope=. key=PGM205-c30b74994d7e4f82 -->
+
+db/migrations/V017__vacuum_full.sql:2
+**error** `VACUUM FULL` on table 'customers' rewrites the entire table under ACCESS EXCLUSIVE lock, blocking all reads and writes. Use pg_repack or pg_squeeze for online compaction. (PGM021)
+
+<!-- pg-migration-lint:inline scope=. key=PGM021-fcf336d101c35dbb -->
+
+db/migrations/V018__reindex.sql:2
+**error** `REINDEX TABLE` 'orders' blocks writes and nearly all reads on the table until its transaction ends. Use `REINDEX TABLE CONCURRENTLY` 'orders'. (PGM022)
+
+<!-- pg-migration-lint:inline scope=. key=PGM022-12e271a65ca60fed -->
+
+db/migrations/V019__duplicate_index.sql:2
+**error** `CREATE INDEX` on existing table 'customers' should use `CONCURRENTLY` to avoid holding a SHARE lock that blocks writes. (PGM001)
+
+<!-- pg-migration-lint:inline scope=. key=PGM001-45b573c05f9f3053 -->
+
+db/migrations/V019__duplicate_index.sql:2
+**note** `CREATE INDEX` 'idx_customers_customer_idx' without `IF NOT EXISTS` will fail if the index already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-14c5bc20ac64c2f4 -->
+
+db/migrations/V019__duplicate_index.sql:2
+**note** Index 'idx_customers_customer_idx' on 'customers' (customer_id) is an exact duplicate of index 'idx_customers_customer_id'. (PGM508)
+
+<!-- pg-migration-lint:inline scope=. key=PGM508-f2d558298d18756e -->
+
+db/migrations/V020__quoted_identifiers.sql:2
+**note** `CREATE TABLE` 'User' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-f6140210aa147312 -->
+
+db/migrations/V020__quoted_identifiers.sql:2
+**note** Table 'User' requires double-quoting (PostgreSQL reserved word). (PGM509)
+
+<!-- pg-migration-lint:inline scope=. key=PGM509-46ba250a48a21c34 -->
+
+db/migrations/V020__quoted_identifiers.sql:2
+**note** Column 'Id' on table 'User' requires double-quoting (contains uppercase characters). (PGM509)
+
+<!-- pg-migration-lint:inline scope=. key=PGM509-dd1ffa9e4c8b455f -->
+
+db/migrations/V020__quoted_identifiers.sql:2
+**note** Column 'order' on table 'User' requires double-quoting (PostgreSQL reserved word). (PGM509)
+
+<!-- pg-migration-lint:inline scope=. key=PGM509-de5c0a344c0d0e6f -->
+
+db/migrations/V022__partition_lock_hazard.sql:2
+**warning** `DROP TABLE` 'measurements_2024' is a partition of 'measurements': this acquires ACCESS EXCLUSIVE on 'measurements' for the duration, blocking all reads and writes routed through it until commit — and the data is permanently lost. `DETACH PARTITION` 'measurements_2024' `CONCURRENTLY` first, then drop the now-standalone table. (PGM024)
+
+<!-- pg-migration-lint:inline scope=. key=PGM024-b902a4f0ff468a5d -->
+
+db/migrations/V022__partition_lock_hazard.sql:2
+**note** `DROP TABLE` 'measurements_2024' removes an existing table. This is irreversible and all data will be lost. (PGM201)
+
+<!-- pg-migration-lint:inline scope=. key=PGM201-fffd3cb5bf506743 -->
+
+db/migrations/V022__partition_lock_hazard.sql:2
+**note** `DROP TABLE` 'measurements_2024' without `IF EXISTS` will fail if the table does not exist. (PGM401)
+
+<!-- pg-migration-lint:inline scope=. key=PGM401-ca23ba5c7a55ddcf -->
+
+db/migrations/V022__partition_lock_hazard.sql:5
+**note** `CREATE TABLE` 'measurements_2025' without `IF NOT EXISTS` will fail if the table already exists. (PGM402)
+
+<!-- pg-migration-lint:inline scope=. key=PGM402-e87a71ff1b132b68 -->
+
+db/migrations/V023__drop_exclude_column.sql:2
+**note** Dropping column 'room' from existing table 'room_bookings'. The DDL is cheap but ensure no application code references this column. (PGM009)
+
+<!-- pg-migration-lint:inline scope=. key=PGM009-12fc98137e600b3d -->
+
+db/migrations/V024__statement_fails_to_parse.sql:2
+**error** Statement fails to parse: syntax error at or near "text". It is not linted, and the statements and migrations after it are linted as if it changed nothing. The parser is that of PostgreSQL 18; `--explain PGM902` lists the causes. (PGM902)
+
+<!-- pg-migration-lint:inline scope=. key=PGM902-b98754f0c3884c90 -->

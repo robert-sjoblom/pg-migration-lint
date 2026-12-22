@@ -79,12 +79,12 @@ pub(super) fn check(
                 (CastSafety::RewritesForTimestamptzPrecision, _, _) => (
                     rule.default_severity(),
                     finding_message!(
-                        "Changing column type on existing table '{table}' \
-                         ('{column_name}': {old} \u{2192} {new_type}) rewrites the entire \
-                         table under an ACCESS EXCLUSIVE lock in every time zone, because \
-                         the new precision is below 6. With timestamptz without a precision, \
-                         or timestamptz(6), PostgreSQL keeps the table when the session's \
-                         TimeZone is UTC and rebuilds only the indexes on the column.",
+                        "Changing column type on existing table '{table}' ('{column_name}': {old} \
+                         \u{2192} {new_type}) rewrites the entire table under an ACCESS EXCLUSIVE \
+                         lock in every time zone, because the new precision is below 6. With \
+                         `timestamptz` without a precision, or `timestamptz(6)`, PostgreSQL keeps \
+                         the table when the session's `TimeZone` is UTC and rebuilds only the \
+                         indexes on the column.",
                         table,
                         column_name,
                         old,
@@ -120,9 +120,9 @@ pub(super) fn check(
                         old,
                         new_type,
                         with_using = if using.is_some() {
-                            " with a USING expression"
+                            finding_message!(" with a `USING` expression")
                         } else {
-                            ""
+                            Message::default()
                         }
                     ),
                 ),
@@ -196,16 +196,15 @@ impl RebuiltAtUtc {
     fn effect(&self) -> Message {
         match self {
             Self::Nothing => finding_message!(
-                "rewrites the entire table under an ACCESS EXCLUSIVE lock unless \
-                              the session's TimeZone is UTC or another name for it, such as \
-                              GMT. Then PostgreSQL rewrites nothing, as the linter knows of no \
-                              index it would have to rebuild."
+                "rewrites the entire table under an ACCESS EXCLUSIVE lock unless the session's \
+                 `TimeZone` is UTC or another name for it, such as GMT. Then PostgreSQL rewrites \
+                 nothing, as the linter knows of no index it would have to rebuild."
             ),
             Self::Indexes(names) => finding_message!(
-                "rebuilds {noun} {indexes} under an ACCESS EXCLUSIVE lock, also when the \
-                 session's TimeZone is UTC or another name for it, such as GMT. With a time \
-                 zone that has rules of its own, such as Europe/Stockholm, PostgreSQL \
-                 rewrites the entire table as well.",
+                "rebuilds {noun} {indexes} under an ACCESS EXCLUSIVE lock, also when the session's \
+                 `TimeZone` is UTC or another name for it, such as GMT. With a time zone that has \
+                 rules of its own, such as Europe/Stockholm, PostgreSQL rewrites the entire table \
+                 as well.",
                 noun = if names.len() == 1 { "index" } else { "indexes" },
                 indexes = listed_quoted(names)
             ),

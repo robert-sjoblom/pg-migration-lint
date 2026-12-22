@@ -74,9 +74,9 @@ fn statement_findings(
                     UsingIndex::in_catalog(state_before_statement, at.name.relation(), idx_name),
                 ),
                 None => Some(finding_message!(
-                    "ADD PRIMARY KEY on existing table '{table}' without USING INDEX \
-                     on column(s) [{columns}]. Create a UNIQUE index CONCURRENTLY \
-                     first, then use ADD PRIMARY KEY USING INDEX.",
+                    "`ADD PRIMARY KEY` on existing table '{table}' without `USING INDEX` on \
+                     column(s) [{columns}]. Create a `UNIQUE` index `CONCURRENTLY` first, then use \
+                     `ADD PRIMARY KEY USING INDEX`.",
                     table = at.name.display_name(),
                     columns = listed_columns(columns)
                 )),
@@ -106,29 +106,28 @@ fn partitioned_table_message(
 ) -> Option<Message> {
     let online_path = || {
         finding_message!(
-            "Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent, which \
-         builds nothing; the key columns must already be NOT NULL on the parent and on every \
-         partition. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and \
-         ADD PRIMARY KEY USING INDEX, and ALTER INDEX ... ATTACH PARTITION \
-         the partition's index to the parent's."
+            "Use `ALTER TABLE ONLY ... ADD PRIMARY KEY` on the parent, which builds nothing; the \
+             key columns must already be `NOT NULL` on the parent and on every partition. Then on \
+             each partition `CREATE UNIQUE INDEX CONCURRENTLY` and `ADD PRIMARY KEY USING INDEX`, \
+             and `ALTER INDEX ... ATTACH PARTITION` the partition's index to the parent's."
         )
     };
     let table = at.name.display_name();
     match using_index {
         Some(idx_name) => Some(finding_message!(
-            "ADD PRIMARY KEY USING INDEX '{idx_name}' on partitioned table '{table}': \
-             PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a \
-             partitioned table. {online_path}",
+            "`ADD PRIMARY KEY USING INDEX` '{idx_name}' on partitioned table '{table}': PostgreSQL \
+             does not support `ADD CONSTRAINT ... USING INDEX` on a partitioned table. \
+             {online_path}",
             idx_name,
             table,
             online_path = online_path()
         )),
         None if at.only => None,
         None => Some(finding_message!(
-            "ADD PRIMARY KEY on partitioned table '{table}' on column(s) [{columns}] \
-             holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
-             while it builds an index on each, and USING INDEX is not supported on a \
-             partitioned table. {online_path}",
+            "`ADD PRIMARY KEY` on partitioned table '{table}' on column(s) [{columns}] holds \
+             ACCESS EXCLUSIVE on the table and blocks writes to every partition while it builds an \
+             index on each, and `USING INDEX` is not supported on a partitioned table. \
+             {online_path}",
             table,
             columns = listed_columns(columns),
             online_path = online_path()
@@ -144,21 +143,21 @@ fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) 
     let table = at.name.display_name();
     match target {
         UsingIndex::Missing => Some(finding_message!(
-            "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index does not exist.",
+            "`ADD PRIMARY KEY USING INDEX` '{idx_name}' on table '{table}': referenced index does \
+             not exist.",
             idx_name,
             table
         )),
         UsingIndex::OfTable { index, .. } if !index.unique => Some(finding_message!(
-            "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index is not UNIQUE.",
+            "`ADD PRIMARY KEY USING INDEX` '{idx_name}' on table '{table}': referenced index is \
+             not `UNIQUE`.",
             idx_name,
             table
         )),
         UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(finding_message!(
-            "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index uses access method '{access_method}', but only btree \
-             indexes can back a PRIMARY KEY constraint.",
+            "`ADD PRIMARY KEY USING INDEX` '{idx_name}' on table '{table}': referenced index uses \
+             access method '{access_method}', but only btree indexes can back a `PRIMARY KEY` \
+             constraint.",
             idx_name,
             table,
             access_method = &index.access_method
@@ -175,11 +174,10 @@ fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) 
                 .collect();
             (!nullable_cols.is_empty()).then(|| {
                 finding_message!(
-                    "ADD PRIMARY KEY USING INDEX '{idx_name}' on table \
-                     '{table}': column(s) [{cols}] are nullable. PostgreSQL \
-                     will implicitly SET NOT NULL under ACCESS EXCLUSIVE \
-                     lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
-                     constraint first.",
+                    "`ADD PRIMARY KEY USING INDEX` '{idx_name}' on table '{table}': column(s) \
+                     [{cols}] are nullable. PostgreSQL will implicitly `SET NOT NULL` under ACCESS \
+                     EXCLUSIVE lock. Run `ALTER COLUMN ... SET NOT NULL` with a `CHECK` constraint \
+                     first.",
                     idx_name,
                     table,
                     cols = listed_columns(nullable_cols)

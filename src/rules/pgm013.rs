@@ -114,10 +114,9 @@ fn statement_findings(
                     &at.name,
                     rule.make_finding(
                         finding_message!(
-                            "SET NOT NULL on column '{col}' of existing table '{table}' \
-                             requires an ACCESS EXCLUSIVE lock and full table scan. \
-                             Use a CHECK constraint with NOT VALID, validate it, \
-                             then set NOT NULL.",
+                            "`SET NOT NULL` on column '{col}' of existing table '{table}' requires \
+                             an ACCESS EXCLUSIVE lock and full table scan. Use a `CHECK` \
+                             constraint with `NOT VALID`, validate it, then set `NOT NULL`.",
                             col = column_name,
                             table = at.name.display_name()
                         ),

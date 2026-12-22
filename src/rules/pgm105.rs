@@ -23,18 +23,17 @@ pub(super) fn check(
                 for col in &ct.columns {
                     if col.is_serial {
                         findings.push(rule.make_finding(
-                                finding_message!(
-                                    "Column '{column}' on '{table}' uses a sequence default \
-                                     (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                     AS IDENTITY for new tables. Identity columns \
-                                     have better ownership semantics and are the SQL standard \
-                                     approach.",
-                                    column = &col.name,
-                                    table = ct.name.display_name()
-                                ),
-                                ctx.file,
-                                &stmt.span,
-                            ));
+                            finding_message!(
+                                "Column '{column}' on '{table}' uses a sequence default \
+                                     (`serial`/`bigserial`). Prefer `GENERATED {{ ALWAYS | BY \
+                                     DEFAULT }} AS IDENTITY` for new tables. Identity columns have \
+                                     better ownership semantics and are the SQL standard approach.",
+                                column = &col.name,
+                                table = ct.name.display_name()
+                            ),
+                            ctx.file,
+                            &stmt.span,
+                        ));
                     }
                 }
             }
@@ -44,18 +43,18 @@ pub(super) fn check(
                         && col.is_serial
                     {
                         findings.push(rule.make_finding(
-                                    finding_message!(
-                                        "Column '{column}' on '{table}' uses a sequence default \
-                                         (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
-                                         AS IDENTITY for new tables. Identity columns \
+                            finding_message!(
+                                "Column '{column}' on '{table}' uses a sequence default \
+                                         (`serial`/`bigserial`). Prefer `GENERATED {{ ALWAYS | BY \
+                                         DEFAULT }} AS IDENTITY` for new tables. Identity columns \
                                          have better ownership semantics and are the SQL standard \
                                          approach.",
-                                        column = &col.name,
-                                        table = at.name.display_name()
-                                    ),
-                                    ctx.file,
-                                    &stmt.span,
-                                ));
+                                column = &col.name,
+                                table = at.name.display_name()
+                            ),
+                            ctx.file,
+                            &stmt.span,
+                        ));
                     }
                 }
             }

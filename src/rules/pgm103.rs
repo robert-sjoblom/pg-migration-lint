@@ -28,9 +28,9 @@ pub(super) fn check(
                 "char".to_string()
             };
             finding_message!(
-                "Column '{column}' on '{table}' uses '{type_name}'. The char(n) type pads with \
-                     spaces, wastes storage, and is no faster than text or varchar \
-                     in PostgreSQL. Use text or varchar instead.",
+                "Column '{column}' on '{table}' uses '{type_name}'. The `char(n)` type pads with \
+                 spaces, wastes storage, and is no faster than `text` or `varchar` in PostgreSQL. \
+                 Use `text` or `varchar` instead.",
                 column = col,
                 table = table.display_name(),
                 type_name = display

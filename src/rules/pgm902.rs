@@ -11,7 +11,7 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm902.md");
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
 
 fn where_the_causes_are_listed() -> Message {
-    finding_message!("The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.")
+    finding_message!("The parser is that of PostgreSQL 18; `--explain PGM902` lists the causes.")
 }
 
 pub(super) fn check(
@@ -48,11 +48,10 @@ fn message(raw_sql: &str, failure: &ParseFailure) -> Message {
         ),
         (ParseFailureExtent::Statement, Some(placeholder)) => finding_message!(
             "Statement holds the unresolved placeholder '{placeholder}' and fails to parse: \
-             {error}. The linter reads the text before the placeholder is replaced, so it \
-             cannot lint the statement, and the statements and migrations after it are linted \
-             as if it changed nothing. Define the value where the linter can see it (for \
-             Liquibase, a <property> tag in the changelog), or suppress PGM902 on this \
-             statement.",
+             {error}. The linter reads the text before the placeholder is replaced, so it cannot \
+             lint the statement, and the statements and migrations after it are linted as if it \
+             changed nothing. Define the value where the linter can see it (for Liquibase, a \
+             `<property>` tag in the changelog), or suppress PGM902 on this statement.",
             placeholder,
             error
         ),

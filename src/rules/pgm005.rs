@@ -44,11 +44,10 @@ pub(super) fn check(
                 .map(|child| {
                     let finding = rule.make_finding(
                         finding_message!(
-                            "ATTACH PARTITION of existing table '{child}' to '{parent}' will \
-                             scan the entire child table under ACCESS EXCLUSIVE lock \
-                             to verify the partition bound. Add a CHECK constraint \
-                             mirroring the partition bound, validate it separately, \
-                             then attach.",
+                            "`ATTACH PARTITION` of existing table '{child}' to '{parent}' will \
+                             scan the entire child table under ACCESS EXCLUSIVE lock to verify the \
+                             partition bound. Add a `CHECK` constraint mirroring the partition \
+                             bound, validate it separately, then attach.",
                             child = child.display_name(),
                             parent = at.name.display_name()
                         ),

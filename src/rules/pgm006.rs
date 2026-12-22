@@ -189,16 +189,16 @@ fn check_set_expression(
         }
         return Some(rule.make_finding(
             finding_message!(
-                "SET EXPRESSION with ONLY on stored generated column '{col}' of partitioned \
-                 table '{table_name}', which has an index that involves the column, leaves \
-                 that index unreadable on every existing partition. With a btree index, \
-                 reads and writes on such a partition then fail, plain SELECTs included, \
-                 until the partition's index is rebuilt with REINDEX. No data is lost. This \
-                 is a PostgreSQL defect, measured on PostgreSQL 17 to 19. With ONLY the \
-                 statement changes the expression of the parent alone and rewrites nothing: \
-                 existing partitions keep the old expression. Drop the index, or the \
-                 constraint it belongs to, first, or change the expression without ONLY, \
-                 which rewrites every partition under an ACCESS EXCLUSIVE lock.",
+                "`SET EXPRESSION` with `ONLY` on stored generated column '{col}' of partitioned \
+                 table '{table_name}', which has an index that involves the column, leaves that \
+                 index unreadable on every existing partition. With a btree index, reads and \
+                 writes on such a partition then fail, plain SELECTs included, until the \
+                 partition's index is rebuilt with `REINDEX`. No data is lost. This is a \
+                 PostgreSQL defect, measured on PostgreSQL 17 to 19. With `ONLY` the statement \
+                 changes the expression of the parent alone and rewrites nothing: existing \
+                 partitions keep the old expression. Drop the index, or the constraint it belongs \
+                 to, first, or change the expression without `ONLY`, which rewrites every \
+                 partition under an ACCESS EXCLUSIVE lock.",
                 col,
                 table_name
             ),
@@ -219,19 +219,19 @@ fn check_set_expression(
 
     let message = if column_before_statement.is_some() || added_by_statement.is_some() {
         finding_message!(
-            "SET EXPRESSION on stored generated column '{col}' of '{table_name}' \
-             {rewrite_and_fix} A VIRTUAL generated column (PostgreSQL 18 or later) is computed \
-             when it is read, and SET EXPRESSION on one rewrites nothing.",
+            "`SET EXPRESSION` on stored generated column '{col}' of '{table_name}' \
+             {rewrite_and_fix} A `VIRTUAL` generated column (PostgreSQL 18 or later) is computed \
+             when it is read, and `SET EXPRESSION` on one rewrites nothing.",
             col,
             table_name,
             rewrite_and_fix = rewrite_and_fix()
         )
     } else {
         finding_message!(
-            "SET EXPRESSION on column '{col}' of '{table_name}', unless it is a virtual \
-             generated column, {rewrite_and_fix} The linter has not seen '{col}' created, so \
-             it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): \
-             SET EXPRESSION on a virtual generated column rewrites nothing.",
+            "`SET EXPRESSION` on column '{col}' of '{table_name}', unless it is a virtual \
+             generated column, {rewrite_and_fix} The linter has not seen '{col}' created, so it \
+             cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): `SET \
+             EXPRESSION` on a virtual generated column rewrites nothing.",
             col,
             table_name,
             rewrite_and_fix = rewrite_and_fix()
@@ -253,15 +253,14 @@ fn check_column(
         Some(GeneratedColumn::Identity) => {
             return Some(rule.make_finding(
                 finding_message!(
-                    "Adding identity column '{col}' to '{table}' rewrites the whole table \
-                     under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until \
-                     it finishes: a sequence value is written to every existing row. To avoid \
-                     the rewrite, create a sequence, add the column as a plain integer type \
-                     without a default, set the default to nextval() with \
-                     ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
-                     rows), then backfill the existing rows with batched UPDATEs. That column \
-                     takes its values from the sequence, as a serial column does; it is not \
-                     an identity column.",
+                    "Adding identity column '{col}' to '{table}' rewrites the whole table under an \
+                     ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a \
+                     sequence value is written to every existing row. To avoid the rewrite, create \
+                     a sequence, add the column as a plain integer type without a default, set the \
+                     default to nextval() with `ALTER COLUMN ... SET DEFAULT` (a catalog-only \
+                     change that applies to new rows), then backfill the existing rows with \
+                     batched UPDATEs. That column takes its values from the sequence, as a \
+                     `serial` column does; it is not an identity column.",
                     col = &col.name,
                     table = table_name.display_name()
                 ),
@@ -272,13 +271,13 @@ fn check_column(
         Some(GeneratedColumn::StoredExpression) => {
             return Some(rule.make_finding(
                 finding_message!(
-                    "Adding stored generated column '{col}' to '{table}' rewrites the whole \
-                     table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes \
-                     until it finishes: the expression is computed and stored for every \
-                     existing row. On PostgreSQL 18 or later, a VIRTUAL generated column is \
-                     computed when it is read and rewrites nothing. Otherwise add a plain \
-                     column, backfill the existing rows with batched UPDATEs, and keep it up \
-                     to date with a trigger or in the application.",
+                    "Adding stored generated column '{col}' to '{table}' rewrites the whole table \
+                     under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
+                     finishes: the expression is computed and stored for every existing row. On \
+                     PostgreSQL 18 or later, a `VIRTUAL` generated column is computed when it is \
+                     read and rewrites nothing. Otherwise add a plain column, backfill the \
+                     existing rows with batched UPDATEs, and keep it up to date with a trigger or \
+                     in the application.",
                     col = &col.name,
                     table = table_name.display_name()
                 ),
@@ -330,14 +329,13 @@ fn check_column(
 
     let message = if default_expr.is_nextval() {
         finding_message!(
-            "Adding column '{col}' to '{table}' with a sequence default \
-             (smallserial, serial or bigserial, or nextval()) rewrites the whole table \
-             under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it \
-             finishes: a sequence value is written to every existing row. Create the \
-             sequence, add the column as a plain integer type without a default, set the \
-             default to nextval() with ALTER COLUMN ... SET DEFAULT (a catalog-only \
-             change that applies to new rows), then backfill the existing rows with \
-             batched UPDATEs.",
+            "Adding column '{col}' to '{table}' with a sequence default (`smallserial`, `serial` \
+             or `bigserial`, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE \
+             lock, which blocks all reads and writes until it finishes: a sequence value is \
+             written to every existing row. Create the sequence, add the column as a plain integer \
+             type without a default, set the default to nextval() with `ALTER COLUMN ... SET \
+             DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing \
+             rows with batched UPDATEs.",
             col,
             table
         )
@@ -356,12 +354,11 @@ fn check_column(
             )
         };
         finding_message!(
-            "Adding column '{col}' to '{table}' with {the_default} \
-             rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all \
-             reads and writes until it finishes: the default is computed for every \
-             existing row. Add the column without a default, set the default with \
-             ALTER COLUMN ... SET DEFAULT (a catalog-only change that applies to new \
-             rows), then backfill the existing rows with batched UPDATEs.",
+            "Adding column '{col}' to '{table}' with {the_default} rewrites the whole table under \
+             an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the \
+             default is computed for every existing row. Add the column without a default, set the \
+             default with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to \
+             new rows), then backfill the existing rows with batched UPDATEs.",
             col,
             table,
             the_default
@@ -391,23 +388,23 @@ fn check_set_default(
 
     let message = if default_expr.is_nextval() {
         finding_message!(
-            "SET DEFAULT 'nextval()' on column '{col}' of '{table}' sets a sequence \
-             default. It applies to new rows only and rewrites nothing: existing rows \
-             are NOT backfilled. To populate them, use batched UPDATEs.",
+            "`SET DEFAULT` 'nextval()' on column '{col}' of '{table}' sets a sequence default. It \
+             applies to new rows only and rewrites nothing: existing rows are NOT backfilled. To \
+             populate them, use batched UPDATEs.",
             col,
             table
         )
     } else {
         let set_default = if calls.one_function_is_the_whole_default {
             finding_message!(
-                "SET DEFAULT {listed} on column '{col}' of '{table}'",
+                "`SET DEFAULT` {listed} on column '{col}' of '{table}'",
                 listed,
                 col,
                 table
             )
         } else {
             finding_message!(
-                "SET DEFAULT on column '{col}' of '{table}' calls {listed}",
+                "`SET DEFAULT` on column '{col}' of '{table}' calls {listed}",
                 col,
                 table,
                 listed
@@ -415,27 +412,26 @@ fn check_set_default(
         };
         if calls.known_volatile {
             finding_message!(
-                "{set_default} (known volatile). \
-                 Note: SET DEFAULT only affects future INSERTs; existing rows are NOT \
-                 backfilled. If you need to populate existing rows, use a batched UPDATE.",
+                "{set_default} (known volatile). Note: `SET DEFAULT` only affects future INSERTs; \
+                 existing rows are NOT backfilled. If you need to populate existing rows, use a \
+                 batched UPDATE.",
                 set_default
             )
         } else if calls.one_function_is_the_whole_default {
             finding_message!(
-                "{set_default} uses a function \
-                 default. If this function is volatile, note that SET DEFAULT only affects \
-                 future INSERTs; existing rows are NOT backfilled.",
+                "{set_default} uses a function default. If this function is volatile, note that \
+                 `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.",
                 set_default
             )
         } else if calls.only_function().is_some() {
             finding_message!(
-                "{set_default}. If this function is volatile, note that SET DEFAULT only \
-                 affects future INSERTs; existing rows are NOT backfilled.",
+                "{set_default}. If this function is volatile, note that `SET DEFAULT` only affects \
+                 future INSERTs; existing rows are NOT backfilled.",
                 set_default
             )
         } else {
             finding_message!(
-                "{set_default}. If any of these functions is volatile, note that SET DEFAULT \
+                "{set_default}. If any of these functions is volatile, note that `SET DEFAULT` \
                  only affects future INSERTs; existing rows are NOT backfilled.",
                 set_default
             )

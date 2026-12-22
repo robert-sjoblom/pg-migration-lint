@@ -29,10 +29,9 @@ pub(super) fn check(
             ) {
                 vec![rule.make_finding(
                     finding_message!(
-                        "Adding EXCLUDE constraint on existing table '{table}' acquires \
-                         ACCESS EXCLUSIVE lock and scans all rows. There is no online \
-                         alternative \u{2014} consider scheduling this during a maintenance \
-                         window.",
+                        "Adding `EXCLUDE` constraint on existing table '{table}' acquires ACCESS \
+                         EXCLUSIVE lock and scans all rows. There is no online alternative \
+                         \u{2014} consider scheduling this during a maintenance window.",
                         table = at.name.display_name()
                     ),
                     ctx.file,

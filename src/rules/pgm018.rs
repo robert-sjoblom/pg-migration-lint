@@ -24,17 +24,15 @@ pub(super) fn check(
             if table.is_existing() {
                 let message = match &c.index {
                     Some(idx) => finding_message!(
-                        "CLUSTER on table '{table}' USING '{index}' rewrites the entire table \
-                         under ACCESS EXCLUSIVE lock for the full duration. \
-                         All reads and writes are blocked. \
-                         This is rarely appropriate in an online migration.",
+                        "`CLUSTER` on table '{table}' `USING` '{index}' rewrites the entire table \
+                         under ACCESS EXCLUSIVE lock for the full duration. All reads and writes \
+                         are blocked. This is rarely appropriate in an online migration.",
                         table = c.table.display_name(),
                         index = idx
                     ),
                     None => finding_message!(
-                        "CLUSTER on table '{table}' rewrites the entire table \
-                         under ACCESS EXCLUSIVE lock for the full duration. \
-                         All reads and writes are blocked. \
+                        "`CLUSTER` on table '{table}' rewrites the entire table under ACCESS \
+                         EXCLUSIVE lock for the full duration. All reads and writes are blocked. \
                          This is rarely appropriate in an online migration.",
                         table = c.table.display_name()
                     ),

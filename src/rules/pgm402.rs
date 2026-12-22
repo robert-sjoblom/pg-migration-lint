@@ -22,7 +22,8 @@ pub(super) fn check(
             IrNode::CreateTable(ct) if !ct.if_not_exists => {
                 findings.push(rule.make_finding(
                     finding_message!(
-                        "CREATE TABLE '{table}' without IF NOT EXISTS will fail if the table already exists.",
+                        "`CREATE TABLE` '{table}' without `IF NOT EXISTS` will fail if the table \
+                         already exists.",
                         table = ct.name.display_name()
                     ),
                     ctx.file,
@@ -36,7 +37,8 @@ pub(super) fn check(
             }) => {
                 findings.push(rule.make_finding(
                     finding_message!(
-                        "CREATE INDEX '{index}' without IF NOT EXISTS will fail if the index already exists.",
+                        "`CREATE INDEX` '{index}' without `IF NOT EXISTS` will fail if the index \
+                         already exists.",
                         index = index_name
                     ),
                     ctx.file,

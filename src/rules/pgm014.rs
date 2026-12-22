@@ -30,12 +30,10 @@ pub(super) fn check(
             {
                 vec![rule.make_finding(
                     finding_message!(
-                        "Adding FOREIGN KEY constraint on existing table '{table}' \
-                         without NOT VALID will scan the entire table while \
-                         holding a SHARE ROW EXCLUSIVE lock on both the \
-                         referencing and referenced tables. Use ADD CONSTRAINT \
-                         ... NOT VALID, then VALIDATE CONSTRAINT in a separate \
-                         migration.",
+                        "Adding `FOREIGN KEY` constraint on existing table '{table}' without `NOT \
+                         VALID` will scan the entire table while holding a SHARE ROW EXCLUSIVE \
+                         lock on both the referencing and referenced tables. Use `ADD CONSTRAINT \
+                         ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration.",
                         table = at.name.display_name()
                     ),
                     ctx.file,

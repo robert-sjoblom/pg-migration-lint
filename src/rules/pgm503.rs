@@ -42,9 +42,9 @@ pub(super) fn check(
                 if has_unique_not_null {
                     findings.push(rule.make_finding(
                         finding_message!(
-                            "Table '{table}' uses UNIQUE NOT NULL instead of PRIMARY KEY. \
-                                 Functionally equivalent but PRIMARY KEY is conventional \
-                                 and more explicit.",
+                            "Table '{table}' uses `UNIQUE NOT NULL` instead of `PRIMARY KEY`. \
+                             Functionally equivalent but `PRIMARY KEY` is conventional and more \
+                             explicit.",
                             table = ct.name.display_name()
                         ),
                         ctx.file,

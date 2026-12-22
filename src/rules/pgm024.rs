@@ -66,20 +66,18 @@ fn locked_parent_message(lock: &ParentLock<'_>) -> Message {
     let parent = &lock.parent.display_name;
     match lock.statement {
         ParentLockingStatement::DropPartition => finding_message!(
-            "DROP TABLE '{child}' is a partition of '{parent}': this acquires ACCESS \
-             EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes \
-             routed through it until commit — and the data is permanently lost. \
-             DETACH PARTITION '{child}' CONCURRENTLY first, then drop the \
-             now-standalone table.",
+            "`DROP TABLE` '{child}' is a partition of '{parent}': this acquires ACCESS EXCLUSIVE \
+             on '{parent}' for the duration, blocking all reads and writes routed through it until \
+             commit — and the data is permanently lost. `DETACH PARTITION` '{child}' \
+             `CONCURRENTLY` first, then drop the now-standalone table.",
             child,
             parent
         ),
         ParentLockingStatement::CreatePartitionOf => finding_message!(
-            "CREATE TABLE '{child}' PARTITION OF '{parent}' acquires ACCESS EXCLUSIVE on \
-             '{parent}' for the duration, blocking all reads and writes routed \
-             through it until commit. Create '{child}' as a standalone table and \
-             ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE \
-             EXCLUSIVE on the parent.",
+            "`CREATE TABLE` '{child}' `PARTITION OF` '{parent}' acquires ACCESS EXCLUSIVE on \
+             '{parent}' for the duration, blocking all reads and writes routed through it until \
+             commit. Create '{child}' as a standalone table and `ATTACH PARTITION` it instead — \
+             `ATTACH` only takes SHARE UPDATE EXCLUSIVE on the parent.",
             child,
             parent
         ),

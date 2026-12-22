@@ -220,6 +220,21 @@ finding_message!(
 - A placeholder inside backticks takes a `Code`. Make one with `code!("...")`, which takes a string literal.
 - A name from a migration is never a `Code`, so it doesn't compile inside backticks. Leave it outside, in quotes.
 
+What to mark:
+
+- SQL keywords and statements the message names, such as `CONCURRENTLY` or `ADD CONSTRAINT ... NOT VALID`.
+- Config keys, values and flags, tool annotations and suppression comments.
+- A fixed type the message recommends, such as `bigint`.
+
+What to leave as text:
+
+- Anything from the migration, type names included.
+- Tool names and lock mode names.
+- Fixed text the message already puts in quotes.
+- A keyword phrase with a name in the middle gets one span on each side of the name. A span never crosses a name.
+
+`src/rules/messages_as_markdown_tests.rs` and the snapshot of the `all-rules` comments in `tests/github_review.rs` show every message as a review comment shows it. Add a case there for a new message shape.
+
 Rules have two options for creating findings:
 
 ```rust

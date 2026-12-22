@@ -33,19 +33,17 @@ pub(super) fn check(
                     // A column constraint cannot be written NOT VALID, so the
                     // CHECK has to leave the ADD COLUMN.
                     ConstraintOrigin::AddColumn => finding_message!(
-                        "ADD COLUMN ... CHECK on existing table '{table}' will scan the \
-                         entire table while holding an ACCESS EXCLUSIVE lock, blocking \
-                         concurrent reads and writes. Add the column without the CHECK, \
-                         use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a \
-                         separate migration.",
+                        "`ADD COLUMN ... CHECK` on existing table '{table}' will scan the entire \
+                         table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads \
+                         and writes. Add the column without the `CHECK`, use `ADD CONSTRAINT ... \
+                         NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration.",
                         table
                     ),
                     ConstraintOrigin::AddConstraint => finding_message!(
-                        "Adding CHECK constraint on existing table '{table}' without \
-                         NOT VALID will scan the entire table while holding an \
-                         ACCESS EXCLUSIVE lock, blocking concurrent reads and \
-                         writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE \
-                         CONSTRAINT in a separate migration.",
+                        "Adding `CHECK` constraint on existing table '{table}' without `NOT VALID` \
+                         will scan the entire table while holding an ACCESS EXCLUSIVE lock, \
+                         blocking concurrent reads and writes. Use `ADD CONSTRAINT ... NOT VALID`, \
+                         then `VALIDATE CONSTRAINT` in a separate migration.",
                         table
                     ),
                 };

@@ -65,9 +65,8 @@ fn statement_findings(
         .map(|(name, column)| {
             rule.make_finding(
                 finding_message!(
-                    "Primary key column '{column}' on '{table}' uses {type_name}. \
-                     Consider using bigint to avoid exhausting the \
-                     integer range on high-write tables.",
+                    "Primary key column '{column}' on '{table}' uses {type_name}. Consider using \
+                     `bigint` to avoid exhausting the integer range on high-write tables.",
                     column = name,
                     table = table.display_name(),
                     type_name = display_type(&column.type_name.name)

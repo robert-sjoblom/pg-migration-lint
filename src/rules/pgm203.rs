@@ -51,8 +51,8 @@ pub(super) fn check(
 
 fn plain_message(table: &ResolvedName) -> Message {
     finding_message!(
-        "TRUNCATE TABLE '{table}' removes all rows from an existing table. \
-         This is irreversible and does not fire ON DELETE triggers.",
+        "`TRUNCATE TABLE` '{table}' removes all rows from an existing table. This is irreversible \
+         and does not fire `ON DELETE` triggers.",
         table = table.display_name()
     )
 }
@@ -64,9 +64,9 @@ fn cascade_message(
 ) -> Message {
     let table_name = table_as_written.display_name();
     let truncated_with_it = finding_message!(
-        "TRUNCATE TABLE '{table_name}' CASCADE removes all rows from an existing table and \
+        "`TRUNCATE TABLE` '{table_name}' `CASCADE` removes all rows from an existing table and \
          silently extends to all tables with foreign key references to '{table_name}', and \
-         recursively to their dependents. This is irreversible and does not fire ON DELETE \
+         recursively to their dependents. This is irreversible and does not fire `ON DELETE` \
          triggers.",
         table_name
     );
