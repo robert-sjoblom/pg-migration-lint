@@ -64,8 +64,6 @@ fn inline_comment_of_the_index_finding(scope: &str) -> String {
     )
 }
 
-/// The body version 3.0.0 posted for the index finding, which showed no
-/// part of a message as code.
 fn inline_comment_of_the_index_finding_as_3_0_0_posted_it() -> String {
     format!(
         "**error** {INDEX_FINDING} (PGM001)\n\n\
@@ -711,8 +709,8 @@ async fn a_finding_on_a_line_outside_the_diff_is_listed_in_the_summary_comment_a
     assert_eq!(
         findings_listed_in(&run.the_summary_comment()),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this pull \
-             request's diff)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this \
+             pull request's diff)"
         )]
     );
     assert_eq!(
@@ -765,8 +763,8 @@ async fn the_summary_comment_the_inline_comment_the_log_and_the_sarif_report_nam
     assert_eq!(
         findings_listed_in(&run.the_summary_comment()),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this pull \
-             request's diff)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (outside this \
+             pull request's diff)"
         )]
     );
     assert_eq!(
@@ -879,8 +877,7 @@ async fn a_second_run_on_the_comments_of_the_first_writes_nothing_to_the_pull_re
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_inline_comment_3_0_0_posted_is_edited_once_to_show_code_and_the_next_run_writes_nothing()
- {
+async fn an_inline_comment_3_0_0_posted_is_edited_once_and_the_next_run_writes_nothing() {
     let checkout = Checkout::with_an_index_created_without_concurrently();
     let summary_comment = GithubApi::of_a_pull_request_that_adds_the_index_migration()
         .await
@@ -944,8 +941,7 @@ async fn an_inline_comment_3_0_0_posted_is_edited_once_to_show_code_and_the_next
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_summary_comment_3_0_0_posted_is_edited_once_to_show_code_and_the_next_run_writes_nothing()
- {
+async fn a_summary_comment_3_0_0_posted_is_edited_once_and_the_next_run_writes_nothing() {
     let checkout = Checkout::whose_pull_request_adds(&format!(
         "{INDEX_WITHOUT_CONCURRENTLY}\n\nCOMMENT ON TABLE orders IS 'orders of customers';\n"
     ));
@@ -1002,7 +998,8 @@ async fn a_summary_comment_3_0_0_posted_is_edited_once_to_show_code_and_the_next
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_name_written_as_markdown_is_text_beside_the_code_of_the_inline_comment() {
     let checkout = Checkout::whose_pull_request_adds(
-        "CREATE INDEX idx_named_as_markdown ON \"o` *b* `x [a](http://e.example) @octocat\" (id);\n",
+        "CREATE INDEX idx_named_as_markdown \
+         ON \"o` *b* `x [a](http://e.example) @octocat\" (id);\n",
     );
     checkout.write(
         CREATE_ORDERS,
@@ -1024,8 +1021,7 @@ async fn a_table_name_written_as_markdown_is_text_beside_the_code_of_the_inline_
 }
 
 impl Checkout {
-    /// The migrations of the `all-rules` fixture, linted with every rule.
-    fn of_the_all_rules_fixture() -> Self {
+    fn of_the_all_rules_fixture_linted_with_every_rule() -> Self {
         let checkout = Self::whose_pull_request_adds("");
         let migrations = checkout.repository().join("db/migrations");
         std::fs::remove_dir_all(&migrations).expect("empty the migrations directory");
@@ -1062,7 +1058,7 @@ impl Checkout {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_inline_comments_of_the_all_rules_fixture_show_what_the_linter_wrote_as_code() {
-    let checkout = Checkout::of_the_all_rules_fixture();
+    let checkout = Checkout::of_the_all_rules_fixture_linted_with_every_rule();
     let api = GithubApi::of_a_pull_request_with_files(
         checkout.files_the_all_rules_fixture_adds_to_its_baseline(),
     )
@@ -1531,8 +1527,8 @@ async fn a_review_github_does_not_accept_puts_the_finding_in_the_summary_comment
     assert_eq!(
         findings_listed_in(&summary),
         [format!(
-            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (inline comment could \
-             not be posted)"
+            "- **error** `PGM001` {INDEX_ORDERS}:1-1 -- {INDEX_FINDING_IN_A_COMMENT} (inline \
+             comment could not be posted)"
         )]
     );
     assert!(

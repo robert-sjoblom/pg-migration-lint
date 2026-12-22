@@ -3,6 +3,7 @@
 //! code spans. The fixture's own are in the snapshot of
 //! `tests/github_review.rs`.
 
+use crate::catalog::builder::CatalogBuilder;
 use crate::input::{TransactionMode, TransactionOptOut};
 use crate::message::code;
 use crate::neutralise::markdown;
@@ -52,6 +53,26 @@ fn pgm003_findings(
     let mut ctx = make_ctx_with_mode(&catalog, &catalog, &file, &created, transaction_mode);
     ctx.transaction_opt_out = opt_out;
     RuleId::Pgm003.check(&normalized(parse_sql(change)), &ctx)
+}
+
+/// PG builds no unique hash index, so no SQL gives the catalog one.
+fn findings_using_a_unique_hash_index(rule: RuleId, change: &str) -> Vec<Finding> {
+    let catalog = CatalogBuilder::new()
+        .table("notes", |t| {
+            t.column("a", "bigint", false)
+                .index_with_method("notes_a_hash", &["a"], true, "hash");
+        })
+        .build();
+    let file = std::path::PathBuf::from("migrations/002.sql");
+    let created = std::collections::HashSet::new();
+    let ctx = make_ctx_with_mode(
+        &catalog,
+        &catalog,
+        &file,
+        &created,
+        TransactionMode::OneStatementAtATime,
+    );
+    rule.check(&normalized(parse_sql(change)), &ctx)
 }
 
 #[test]
@@ -105,7 +126,7 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
         ),
     ];
 
-    let cases: [(&str, RuleId, &str, &str); 37] = [
+    let cases: [(&str, RuleId, &str, &str); 40] = [
         (
             "PGM001 on a partitioned table",
             RuleId::Pgm001,
@@ -209,6 +230,12 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
             "ALTER TABLE notes ALTER COLUMN created TYPE timestamptz;",
         ),
         (
+            "PGM007 on a column of a type the linter does not know",
+            RuleId::Pgm007,
+            ORDERS,
+            "ALTER TABLE unseen ALTER COLUMN code TYPE bigint;",
+        ),
+        (
             "PGM015 ADD COLUMN with a CHECK",
             RuleId::Pgm015,
             ORDERS,
@@ -224,7 +251,8 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
             "PGM016 USING INDEX on a partitioned table",
             RuleId::Pgm016,
             MEASUREMENTS,
-            "ALTER TABLE measurements ADD CONSTRAINT measurements_pkey PRIMARY KEY USING INDEX measurements_taken_idx;",
+            "ALTER TABLE measurements ADD CONSTRAINT measurements_pkey \
+             PRIMARY KEY USING INDEX measurements_taken_idx;",
         ),
         (
             "PGM016 USING INDEX of no index",
@@ -260,7 +288,8 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
             "PGM017 USING INDEX on a partitioned table",
             RuleId::Pgm017,
             MEASUREMENTS,
-            "ALTER TABLE measurements ADD CONSTRAINT measurements_key UNIQUE USING INDEX measurements_taken_idx;",
+            "ALTER TABLE measurements ADD CONSTRAINT measurements_key \
+             UNIQUE USING INDEX measurements_taken_idx;",
         ),
         (
             "PGM017 USING INDEX of no index",
@@ -308,7 +337,20 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
             "PGM024 CREATE TABLE PARTITION OF",
             RuleId::Pgm024,
             MEASUREMENTS,
-            "CREATE TABLE measurements_2025 PARTITION OF measurements FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+            "CREATE TABLE measurements_2025 PARTITION OF measurements \
+             FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+        ),
+        (
+            "PGM105 ADD COLUMN serial",
+            RuleId::Pgm105,
+            ORDERS,
+            "ALTER TABLE orders ADD COLUMN number serial;",
+        ),
+        (
+            "PGM205 of a schema with no table the linter knows",
+            RuleId::Pgm205,
+            ORDERS,
+            "DROP SCHEMA reporting CASCADE;",
         ),
         (
             "PGM302 DELETE with a WHERE",
@@ -330,8 +372,26 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
         ),
     ];
 
+    let on_a_hash_index = [
+        (
+            "PGM016 USING INDEX of a hash index",
+            findings_using_a_unique_hash_index(
+                RuleId::Pgm016,
+                "ALTER TABLE notes ADD CONSTRAINT notes_pkey PRIMARY KEY USING INDEX notes_a_hash;",
+            ),
+        ),
+        (
+            "PGM017 USING INDEX of a hash index",
+            findings_using_a_unique_hash_index(
+                RuleId::Pgm017,
+                "ALTER TABLE notes ADD CONSTRAINT notes_key UNIQUE USING INDEX notes_a_hash;",
+            ),
+        ),
+    ];
+
     let rendered: Vec<String> = pgm003
         .iter()
+        .chain(&on_a_hash_index)
         .map(|(name, findings)| (*name, as_markdown(findings)))
         .chain(cases.iter().map(|(name, rule, history, change)| {
             (
@@ -343,4 +403,181 @@ fn messages_the_all_rules_fixture_does_not_reach_as_markdown() {
         .collect();
 
     insta::assert_snapshot!(rendered.join("\n"));
+}
+
+const RENDERED_UNIT_CASES: &str = include_str!(concat!(
+    "snapshots/pg_migration_lint__rules__messages_as_markdown_tests__",
+    "messages_the_all_rules_fixture_does_not_reach_as_markdown.snap"
+));
+const RENDERED_ALL_RULES_COMMENTS: &str = include_str!(concat!(
+    "../../tests/snapshots/github_review__",
+    "the_inline_comments_of_the_all_rules_fixture_show_what_the_linter_wrote_as_code.snap"
+));
+
+/// One `finding_message!` template of a rule file, as the rule wrote it.
+struct WrittenTemplate {
+    place: String,
+    /// The template's text between its placeholders, backticks included.
+    text_between_placeholders: Vec<String>,
+    /// The whole template, each placeholder as `{name}`.
+    text: String,
+}
+
+impl WrittenTemplate {
+    fn marks_code(&self) -> bool {
+        self.text.contains('`')
+    }
+
+    fn is_written_in_order_in(&self, line: &str) -> bool {
+        let mut rest = line;
+        self.text_between_placeholders.iter().all(|text| {
+            rest.find(text.as_str())
+                .map(|at| rest = &rest[at + text.len()..])
+                .is_some()
+        })
+    }
+}
+
+fn templates_of_every_rule() -> Vec<WrittenTemplate> {
+    let rules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rules");
+    let mut rule_files: Vec<_> = std::fs::read_dir(&rules)
+        .expect("read src/rules")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("pgm") && name.ends_with(".rs")
+        })
+        .collect();
+    rule_files.sort();
+    rule_files
+        .iter()
+        .flat_map(|file| {
+            let source = std::fs::read_to_string(file).expect("read a rule file");
+            let name = file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            templates_written_in(&name, &source)
+        })
+        .collect()
+}
+
+fn templates_written_in(file_name: &str, source: &str) -> Vec<WrittenTemplate> {
+    const INVOCATION: &str = "finding_message!(";
+    let rule_code = source
+        .split("\n#[cfg(test)]\nmod tests")
+        .next()
+        .unwrap_or(source);
+    rule_code
+        .match_indices(INVOCATION)
+        .filter_map(|(at, _)| {
+            let after = rule_code[at + INVOCATION.len()..].trim_start();
+            let literal = after.strip_prefix('"')?;
+            let text = string_literal_value(literal);
+            let line = rule_code[..at].matches('\n').count() + 1;
+            Some(WrittenTemplate {
+                place: format!("{file_name}:{line}"),
+                text_between_placeholders: text_between_placeholders(&text),
+                text,
+            })
+        })
+        .collect()
+}
+
+/// The value of the string literal whose text after the opening quote
+/// `literal` starts with, for the escapes the rule files use.
+fn string_literal_value(literal: &str) -> String {
+    let mut value = String::new();
+    let mut chars = literal.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return value,
+            '\\' => match chars.next() {
+                Some('\n') => while chars.next_if(|next| next.is_whitespace()).is_some() {},
+                Some('u') => {
+                    let hex: String = chars
+                        .by_ref()
+                        .skip(1)
+                        .take_while(|digit| *digit != '}')
+                        .collect();
+                    let code_point = u32::from_str_radix(&hex, 16).expect("a hex escape");
+                    value.push(char::from_u32(code_point).expect("a character"));
+                }
+                Some(escaped @ ('"' | '\\')) => value.push(escaped),
+                other => panic!("an escape this reader does not know: {other:?}"),
+            },
+            other => value.push(other),
+        }
+    }
+    panic!("a string literal that does not end");
+}
+
+fn text_between_placeholders(template: &str) -> Vec<String> {
+    let mut texts = vec![String::new()];
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' if chars.next_if_eq(&c).is_some() => texts.last_mut().expect("one").push(c),
+            '{' => {
+                while chars.next_if(|next| *next != '}').is_some() {}
+                chars.next();
+                texts.push(String::new());
+            }
+            other => texts.last_mut().expect("one").push(other),
+        }
+    }
+    texts
+}
+
+#[test]
+fn every_template_that_marks_code_has_a_rendered_case_in_a_snapshot() {
+    let rendered: Vec<&str> = RENDERED_UNIT_CASES
+        .lines()
+        .chain(RENDERED_ALL_RULES_COMMENTS.lines())
+        .collect();
+
+    let without_a_case: Vec<String> = templates_of_every_rule()
+        .into_iter()
+        .filter(WrittenTemplate::marks_code)
+        .filter(|template| {
+            !rendered
+                .iter()
+                .any(|line| template.is_written_in_order_in(line))
+        })
+        .map(|template| format!("{} {}", template.place, template.text))
+        .collect();
+
+    assert_eq!(
+        without_a_case,
+        Vec::<String>::new(),
+        "add a case to this file, or a violation to the all-rules fixture"
+    );
+}
+
+/// [`every_template_that_marks_code_has_a_rendered_case_in_a_snapshot`]
+/// finds a template by its text, so a template whose text another one
+/// holds would pass on the other's case.
+#[test]
+fn no_template_that_marks_code_is_written_inside_another_template() {
+    let templates = templates_of_every_rule();
+
+    let inside_another: Vec<String> = templates
+        .iter()
+        .filter(|template| template.marks_code())
+        .flat_map(|template| {
+            templates
+                .iter()
+                .filter(move |other| {
+                    other.place != template.place && template.is_written_in_order_in(&other.text)
+                })
+                .map(move |other| format!("{} is inside {}", template.place, other.place))
+        })
+        .collect();
+
+    assert_eq!(
+        inside_another,
+        Vec::<String>::new(),
+        "write the shared text once and put it in the other template through a placeholder"
+    );
 }

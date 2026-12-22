@@ -34,29 +34,29 @@ pub(super) fn check(
             let AlterTableAction::DisableTrigger { scope } = action else {
                 continue;
             };
-            let (label, detail) = match scope {
+            let (disabling, detail) = match scope {
                 TriggerDisableScope::Named(name) => (
-                    finding_message!("'{name}'", name),
+                    finding_message!("`DISABLE TRIGGER` '{name}'", name),
                     "suppresses the named trigger. If this trigger enforces \
                      business logic and is not re-enabled in the same migration, \
                      those guarantees are lost.",
                 ),
                 TriggerDisableScope::All => (
-                    finding_message!("`ALL`"),
+                    finding_message!("`DISABLE TRIGGER ALL`"),
                     "suppresses all triggers including foreign key enforcement. \
                      If this is not re-enabled in the same migration, \
                      referential integrity guarantees are lost.",
                 ),
                 TriggerDisableScope::User => (
-                    finding_message!("`USER`"),
+                    finding_message!("`DISABLE TRIGGER USER`"),
                     "suppresses user-defined triggers (FK enforcement triggers \
                      are not affected). If this is not re-enabled in the same \
                      migration, business logic guarantees are lost.",
                 ),
             };
             let message = finding_message!(
-                "`DISABLE TRIGGER` {label} on table '{table}' {detail}",
-                label,
+                "{disabling} on table '{table}' {detail}",
+                disabling,
                 table = at.name.display_name(),
                 detail
             );

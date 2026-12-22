@@ -17,6 +17,12 @@ This `CONCURRENTLY` statement follows the `ROLLBACK` on line 2, which ends the t
 PGM003 in a block the file opens
 `CONCURRENTLY` cannot run inside a transaction block, and this statement runs in the one the file opens on line 1. Move it out of the `BEGIN ... COMMIT` block.
 
+PGM016 USING INDEX of a hash index
+`ADD PRIMARY KEY USING INDEX` 'notes_a_hash' on table 'notes': referenced index uses access method 'hash', but only btree indexes can back a `PRIMARY KEY` constraint.
+
+PGM017 USING INDEX of a hash index
+`ADD UNIQUE USING INDEX` 'notes_a_hash' on table 'notes': referenced index uses access method 'hash', but only btree indexes can back a `UNIQUE` constraint.
+
 PGM001 on a partitioned table
 `CREATE INDEX` on partitioned table 'measurements' will lock all partitions. Use `CREATE INDEX ON ONLY`, then `CREATE INDEX CONCURRENTLY` on each partition, then `ALTER INDEX ... ATTACH PARTITION`.
 
@@ -33,19 +39,19 @@ PGM006 SET EXPRESSION on a column the linter has not seen
 `SET EXPRESSION` on column 'doubled' of 'unseen', unless it is a virtual generated column, rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the new expression is computed and stored for every existing row. To avoid the rewrite, add a plain column, backfill the existing rows with batched UPDATEs, keep it up to date with a trigger or in the application, then drop the generated column and rename the new one in its place. The linter has not seen 'doubled' created, so it cannot tell whether the column is stored or virtual (PostgreSQL 18 or later): `SET EXPRESSION` on a virtual generated column rewrites nothing. The linter has not seen 'unseen' created in the migration history: it assumes the table exists and knows nothing else about it.
 
 PGM006 identity column
-Adding identity column 'number' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. To avoid the rewrite, create a sequence, add the column as a plain integer type without a default, set the default to nextval() with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. That column takes its values from the sequence, as a `serial` column does; it is not an identity column.
+Adding identity column 'number' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. To avoid the rewrite, create a sequence, add the column as a plain integer type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs. That column takes its values from the sequence, as a `serial` column does; it is not an identity column.
 
 PGM006 stored generated column
 Adding stored generated column 'doubled' to 'orders' rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: the expression is computed and stored for every existing row. On PostgreSQL 18 or later, a `VIRTUAL` generated column is computed when it is read and rewrites nothing. Otherwise add a plain column, backfill the existing rows with batched UPDATEs, and keep it up to date with a trigger or in the application.
 
 PGM006 serial column
-Adding column 'number' to 'orders' with a sequence default (`smallserial`, `serial` or `bigserial`, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to nextval() with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs.
+Adding column 'number' to 'orders' with a sequence default (`smallserial`, `serial` or `bigserial`, or `nextval()`) rewrites the whole table under an ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a sequence value is written to every existing row. Create the sequence, add the column as a plain integer type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing rows with batched UPDATEs.
 
 PGM006 SET DEFAULT nextval
 `SET DEFAULT` 'nextval()' on column 'id' of 'orders' sets a sequence default. It applies to new rows only and rewrites nothing: existing rows are NOT backfilled. To populate them, use batched UPDATEs.
 
 PGM006 SET DEFAULT of a volatile function
-`SET DEFAULT` 'gen_random_uuid()' on column 'code' of 'orders' (known volatile). Note: `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled. If you need to populate existing rows, use a batched UPDATE.
+`SET DEFAULT` 'gen_random_uuid()' on column 'code' of 'orders' (known volatile). Note: `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled. If you need to populate existing rows, use a batched `UPDATE`.
 
 PGM006 SET DEFAULT of a function of unknown volatility
 `SET DEFAULT` 'next_code()' on column 'code' of 'orders' uses a function default. If this function is volatile, note that `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.
@@ -67,6 +73,9 @@ Changing column type on existing table 'orders' ('created': timestamp → timest
 
 PGM007 to timestamptz with an index
 Changing column type on existing table 'notes' ('created': timestamp → timestamptz) rebuilds index 'notes_created_idx' under an ACCESS EXCLUSIVE lock, also when the session's `TimeZone` is UTC or another name for it, such as GMT. With a time zone that has rules of its own, such as Europe/Stockholm, PostgreSQL rewrites the entire table as well.
+
+PGM007 on a column of a type the linter does not know
+The linter cannot tell whether changing column type on existing table 'unseen' ('code': unknown → int8) rewrites the table, because it does not know the column's current type. The change rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one of the safe casts, such as widening a `varchar`. For large tables, a rewrite causes extended downtime. Consider creating a new column, backfilling, and swapping instead. The linter has not seen 'unseen' created in the migration history: it assumes the table exists and knows nothing else about it.
 
 PGM015 ADD COLUMN with a CHECK
 `ADD COLUMN ... CHECK` on existing table 'orders' will scan the entire table while holding an ACCESS EXCLUSIVE lock, blocking concurrent reads and writes. Add the column without the `CHECK`, use `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate migration.
@@ -102,7 +111,7 @@ PGM017 USING INDEX of an index that is not unique
 `ADD UNIQUE USING INDEX` 'notes_a_idx' on table 'notes': referenced index is not `UNIQUE`.
 
 PGM020 of user triggers
-`DISABLE TRIGGER` `USER` on table 'orders' suppresses user-defined triggers (FK enforcement triggers are not affected). If this is not re-enabled in the same migration, business logic guarantees are lost.
+`DISABLE TRIGGER USER` on table 'orders' suppresses user-defined triggers (FK enforcement triggers are not affected). If this is not re-enabled in the same migration, business logic guarantees are lost.
 
 PGM020 of a named trigger
 `DISABLE TRIGGER` 'orders_audit' on table 'orders' suppresses the named trigger. If this trigger enforces business logic and is not re-enabled in the same migration, those guarantees are lost.
@@ -118,6 +127,12 @@ PGM022 of a schema
 
 PGM024 CREATE TABLE PARTITION OF
 `CREATE TABLE` 'measurements_2025' `PARTITION OF` 'measurements' acquires ACCESS EXCLUSIVE on 'measurements' for the duration, blocking all reads and writes routed through it until commit. Create 'measurements_2025' as a standalone table and `ATTACH PARTITION` it instead — `ATTACH` only takes SHARE UPDATE EXCLUSIVE on the parent.
+
+PGM105 ADD COLUMN serial
+Column 'number' on 'orders' uses a sequence default (`serial`/`bigserial`). Prefer `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY` for new tables. Identity columns have better ownership semantics and are the SQL standard approach.
+
+PGM205 of a schema with no table the linter knows
+`DROP SCHEMA` 'reporting' `CASCADE` drops every object in the schema — tables, views, sequences, functions, and types. This is irreversible.
 
 PGM302 DELETE with a WHERE
 `DELETE FROM` existing table 'orders' in a migration. Unbatched deletes hold row locks and generate significant WAL. Verify row volume and consider batched execution.

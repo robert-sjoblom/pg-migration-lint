@@ -293,7 +293,7 @@ db/migrations/V014__exclude_constraint.sql:1
 <!-- pg-migration-lint:inline scope=. key=PGM019-ec719fbaa5d3843c -->
 
 db/migrations/V015__disable_trigger.sql:1
-**note** `DISABLE TRIGGER` `ALL` on table 'customers' suppresses all triggers including foreign key enforcement. If this is not re-enabled in the same migration, referential integrity guarantees are lost. (PGM020)
+**note** `DISABLE TRIGGER ALL` on table 'customers' suppresses all triggers including foreign key enforcement. If this is not re-enabled in the same migration, referential integrity guarantees are lost. (PGM020)
 
 <!-- pg-migration-lint:inline scope=. key=PGM020-e97be3a45c8798f9 -->
 

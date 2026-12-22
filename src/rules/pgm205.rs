@@ -33,18 +33,17 @@ pub(super) fn check(
                 .collect();
             affected_tables.sort();
 
+            let drops_every_object = finding_message!(
+                "`DROP SCHEMA` '{schema}' `CASCADE` drops every object in the schema — tables, \
+                 views, sequences, functions, and types. This is irreversible.",
+                schema = &ds.schema_name
+            );
             let message = if affected_tables.is_empty() {
-                finding_message!(
-                    "`DROP SCHEMA` '{schema}' `CASCADE` drops every object in the schema — tables, \
-                     views, sequences, functions, and types. This is irreversible.",
-                    schema = &ds.schema_name
-                )
+                drops_every_object
             } else {
                 finding_message!(
-                    "`DROP SCHEMA` '{schema}' `CASCADE` drops every object in the schema — tables, \
-                     views, sequences, functions, and types. This is irreversible. Known affected \
-                     tables: {tables}.",
-                    schema = &ds.schema_name,
+                    "{drops_every_object} Known affected tables: {tables}.",
+                    drops_every_object,
                     tables = listed(affected_tables)
                 )
             };

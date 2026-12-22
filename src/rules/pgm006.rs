@@ -257,7 +257,7 @@ fn check_column(
                      ACCESS EXCLUSIVE lock, which blocks all reads and writes until it finishes: a \
                      sequence value is written to every existing row. To avoid the rewrite, create \
                      a sequence, add the column as a plain integer type without a default, set the \
-                     default to nextval() with `ALTER COLUMN ... SET DEFAULT` (a catalog-only \
+                     default to `nextval()` with `ALTER COLUMN ... SET DEFAULT` (a catalog-only \
                      change that applies to new rows), then backfill the existing rows with \
                      batched UPDATEs. That column takes its values from the sequence, as a \
                      `serial` column does; it is not an identity column.",
@@ -330,10 +330,10 @@ fn check_column(
     let message = if default_expr.is_nextval() {
         finding_message!(
             "Adding column '{col}' to '{table}' with a sequence default (`smallserial`, `serial` \
-             or `bigserial`, or nextval()) rewrites the whole table under an ACCESS EXCLUSIVE \
+             or `bigserial`, or `nextval()`) rewrites the whole table under an ACCESS EXCLUSIVE \
              lock, which blocks all reads and writes until it finishes: a sequence value is \
              written to every existing row. Create the sequence, add the column as a plain integer \
-             type without a default, set the default to nextval() with `ALTER COLUMN ... SET \
+             type without a default, set the default to `nextval()` with `ALTER COLUMN ... SET \
              DEFAULT` (a catalog-only change that applies to new rows), then backfill the existing \
              rows with batched UPDATEs.",
             col,
@@ -386,54 +386,61 @@ fn check_set_default(
     let table = table_name.display_name();
     let listed = calls.listed();
 
+    let set_default_to = |listed: &str| {
+        finding_message!(
+            "`SET DEFAULT` {listed} on column '{col}' of '{table}'",
+            listed,
+            col,
+            table = &table
+        )
+    };
+    let only_future_inserts = finding_message!(
+        "`SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled."
+    );
+
     let message = if default_expr.is_nextval() {
         finding_message!(
-            "`SET DEFAULT` 'nextval()' on column '{col}' of '{table}' sets a sequence default. It \
-             applies to new rows only and rewrites nothing: existing rows are NOT backfilled. To \
-             populate them, use batched UPDATEs.",
-            col,
-            table
+            "{set_default} sets a sequence default. It applies to new rows only and rewrites \
+             nothing: existing rows are NOT backfilled. To populate them, use batched UPDATEs.",
+            set_default = set_default_to("'nextval()'")
         )
     } else {
         let set_default = if calls.one_function_is_the_whole_default {
-            finding_message!(
-                "`SET DEFAULT` {listed} on column '{col}' of '{table}'",
-                listed,
-                col,
-                table
-            )
+            set_default_to(&listed)
         } else {
             finding_message!(
                 "`SET DEFAULT` on column '{col}' of '{table}' calls {listed}",
                 col,
-                table,
+                table = &table,
                 listed
             )
         };
         if calls.known_volatile {
             finding_message!(
-                "{set_default} (known volatile). Note: `SET DEFAULT` only affects future INSERTs; \
-                 existing rows are NOT backfilled. If you need to populate existing rows, use a \
-                 batched UPDATE.",
-                set_default
+                "{set_default} (known volatile). Note: {only_future_inserts} If you need to \
+                 populate existing rows, use a batched `UPDATE`.",
+                set_default,
+                only_future_inserts
             )
         } else if calls.one_function_is_the_whole_default {
             finding_message!(
                 "{set_default} uses a function default. If this function is volatile, note that \
-                 `SET DEFAULT` only affects future INSERTs; existing rows are NOT backfilled.",
-                set_default
+                 {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         } else if calls.only_function().is_some() {
             finding_message!(
-                "{set_default}. If this function is volatile, note that `SET DEFAULT` only affects \
-                 future INSERTs; existing rows are NOT backfilled.",
-                set_default
+                "{set_default}. If this function is volatile, note that {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         } else {
             finding_message!(
-                "{set_default}. If any of these functions is volatile, note that `SET DEFAULT` \
-                 only affects future INSERTs; existing rows are NOT backfilled.",
-                set_default
+                "{set_default}. If any of these functions is volatile, note that \
+                 {only_future_inserts}",
+                set_default,
+                only_future_inserts
             )
         }
     };

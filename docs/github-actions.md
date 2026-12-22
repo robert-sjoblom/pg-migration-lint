@@ -207,7 +207,7 @@ How it fits together:
 
 The action runs on every push. Each run compares its findings with the comments it already left on the pull request.
 
-- A finding that is still reported keeps its inline comment untouched, with the thread's replies and its resolved state. That also holds when its line shifted because lines above it were added or removed. A thread you resolved stays resolved. When only a line number in the finding's message changed, the comment's text is edited in place. So is a comment that a release with a different way of writing it left.
+- A finding that is still reported keeps its inline comment untouched, with the thread's replies and its resolved state. That also holds when its line shifted because lines above it were added or removed. A thread you resolved stays resolved. When only a line number in the finding's message changed, the comment's text is edited in place. A comment left by an older release is edited in place the same way.
 - A new finding gets a new inline comment. All new comments of a run are submitted as one review. A run with nothing new submits no review, so nobody is notified.
 - The comment of a finding that is gone is deleted. When someone replied in its thread, it's edited to say that the finding is no longer reported, and it isn't deleted, so the replies stay. The action never resolves a thread itself.
 - When you change the line a comment sits on and the finding is still there, GitHub marks the old comment as outdated. The action treats it like a finding that is gone and comments on the current line.

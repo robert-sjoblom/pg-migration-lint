@@ -94,14 +94,13 @@ pub(super) fn check(
                 (CastSafety::Unsafe, None, None) => (
                     rule.default_severity(),
                     finding_message!(
-                        "The linter cannot tell whether changing column type on existing \
-                         table '{table}' ('{column_name}': unknown \u{2192} {new_type}) \
-                         rewrites the table, because it does not know the column's current \
-                         type. The change rewrites the entire table under an ACCESS \
-                         EXCLUSIVE lock unless it is one of the safe casts, such as \
-                         widening a varchar. For large tables, a rewrite causes extended \
-                         downtime. Consider creating a new column, backfilling, and \
-                         swapping instead.",
+                        "The linter cannot tell whether changing column type on existing table \
+                         '{table}' ('{column_name}': unknown \u{2192} {new_type}) rewrites the \
+                         table, because it does not know the column's current type. The change \
+                         rewrites the entire table under an ACCESS EXCLUSIVE lock unless it is one \
+                         of the safe casts, such as widening a `varchar`. For large tables, a \
+                         rewrite causes extended downtime. Consider creating a new column, \
+                         backfilling, and swapping instead.",
                         table,
                         column_name,
                         new_type

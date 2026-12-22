@@ -59,7 +59,7 @@ pub(super) fn check(
     findings
 }
 
-/// The keyword of `kind`, as `REINDEX` takes it and as its `Display` writes it.
+// Must spell each kind as its `Display` does, or the message's text changes.
 fn keyword_of(kind: ReindexObjectKind) -> Code {
     match kind {
         ReindexObjectKind::Table => code!("TABLE"),

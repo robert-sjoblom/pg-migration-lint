@@ -22,21 +22,22 @@ pub(super) fn check(
             let table = ctx.table_before_unit(index, c.table.relation());
 
             if table.is_existing() {
-                let message = match &c.index {
-                    Some(idx) => finding_message!(
-                        "`CLUSTER` on table '{table}' `USING` '{index}' rewrites the entire table \
-                         under ACCESS EXCLUSIVE lock for the full duration. All reads and writes \
-                         are blocked. This is rarely appropriate in an online migration.",
-                        table = c.table.display_name(),
-                        index = idx
-                    ),
-                    None => finding_message!(
-                        "`CLUSTER` on table '{table}' rewrites the entire table under ACCESS \
-                         EXCLUSIVE lock for the full duration. All reads and writes are blocked. \
-                         This is rarely appropriate in an online migration.",
-                        table = c.table.display_name()
-                    ),
+                let cluster = finding_message!(
+                    "`CLUSTER` on table '{table}'",
+                    table = c.table.display_name()
+                );
+                let clustered = match &c.index {
+                    Some(idx) => {
+                        finding_message!("{cluster} `USING` '{index}'", cluster, index = idx)
+                    }
+                    None => cluster,
                 };
+                let message = finding_message!(
+                    "{clustered} rewrites the entire table under ACCESS EXCLUSIVE lock for the \
+                     full duration. All reads and writes are blocked. This is rarely appropriate \
+                     in an online migration.",
+                    clustered
+                );
 
                 findings.push(ctx.with_unseen_table_note(
                     &c.table,
