@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "v3.*"]
   schedule:
     # Weekly audit on Mondays at 06:00 UTC
     - cron: "0 6 * * 1"

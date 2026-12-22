@@ -13,7 +13,7 @@ name: Dockerfile.test
 # image has. The weekly run reports those.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "v3.*"]
     paths:
       - Dockerfile.test
       - .dockerignore
