@@ -151,7 +151,7 @@ fn test_gomigrate_single_rule_fires(
         assert!(
             findings
                 .iter()
-                .any(|f| f.message.contains(message_substring)),
+                .any(|f| f.message.as_str().contains(message_substring)),
             "Expected at least one finding to mention '{message_substring}'. Got:\n  {}",
             format_findings(&findings)
         );

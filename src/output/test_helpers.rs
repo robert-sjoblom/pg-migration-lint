@@ -1,5 +1,6 @@
 //! Shared test helpers for output module tests.
 
+use crate::message::plain_message_for_tests;
 use crate::output::ReportDirectory;
 use crate::parser::SourceSpan;
 use crate::rules::{Finding, FindingLocation, RuleId, Severity};
@@ -15,7 +16,7 @@ pub fn test_finding() -> Finding {
     Finding::new(
         RuleId::Pgm001,
         Severity::Critical,
-        "CREATE INDEX on existing table 'orders' should use CONCURRENTLY.".to_string(),
+        plain_message_for_tests("CREATE INDEX on existing table 'orders' should use CONCURRENTLY."),
         Path::new("db/migrations/V042__add_index.sql"),
         &SourceSpan::at(3, 3),
     )
@@ -35,7 +36,7 @@ pub fn grouped_test_finding_at(lines: &[usize]) -> Finding {
     let mut group = Finding::new(
         RuleId::Pgm401,
         Severity::Minor,
-        drop_table_message(*primary_line),
+        plain_message_for_tests(drop_table_message(*primary_line)),
         Path::new("db/migrations/V043__drop_legacy_reports.sql"),
         &SourceSpan::at(*primary_line, *primary_line),
     );
@@ -44,7 +45,7 @@ pub fn grouped_test_finding_at(lines: &[usize]) -> Finding {
         .map(|&line| FindingLocation {
             start_line: line,
             end_line: line,
-            message: drop_table_message(line),
+            message: plain_message_for_tests(drop_table_message(line)),
         })
         .collect();
     group

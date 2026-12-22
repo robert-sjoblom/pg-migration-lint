@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm015.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, ConstraintOrigin, IrNode, Located, TableConstraint};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableScope, alter_table_check};
 
@@ -31,19 +32,21 @@ pub(super) fn check(
                 let message = match origin {
                     // A column constraint cannot be written NOT VALID, so the
                     // CHECK has to leave the ADD COLUMN.
-                    ConstraintOrigin::AddColumn => format!(
+                    ConstraintOrigin::AddColumn => finding_message!(
                         "ADD COLUMN ... CHECK on existing table '{table}' will scan the \
                          entire table while holding an ACCESS EXCLUSIVE lock, blocking \
                          concurrent reads and writes. Add the column without the CHECK, \
                          use ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a \
-                         separate migration."
+                         separate migration.",
+                        table
                     ),
-                    ConstraintOrigin::AddConstraint => format!(
+                    ConstraintOrigin::AddConstraint => finding_message!(
                         "Adding CHECK constraint on existing table '{table}' without \
                          NOT VALID will scan the entire table while holding an \
                          ACCESS EXCLUSIVE lock, blocking concurrent reads and \
                          writes. Use ADD CONSTRAINT ... NOT VALID, then VALIDATE \
-                         CONSTRAINT in a separate migration."
+                         CONSTRAINT in a separate migration.",
+                        table
                     ),
                 };
                 vec![rule.make_finding(message, ctx.file, &stmt.span)]

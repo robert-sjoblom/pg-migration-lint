@@ -2,6 +2,7 @@
 
 use crate::catalog::replay::created_index_names;
 use crate::catalog::types::IndexState;
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed_columns;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -70,15 +71,15 @@ pub(super) fn check(
             first_overlaps.len()
         } else {
             findings.push(rule.make_finding(
-                format!(
-                    "Index '{}' on '{}' ({}) duplicates, is redundant with or makes redundant \
-                     {} other indexes on the table. Only the first {} are named, in findings \
-                     of their own.",
-                    index_name,
-                    table.display_name,
-                    key_columns(new_idx),
-                    first_overlaps.len() + further_overlaps,
-                    MAX_LISTED_OVERLAPS_PER_INDEX,
+                finding_message!(
+                    "Index '{index}' on '{table}' ({columns}) duplicates, is redundant with or \
+                     makes redundant {overlap_count} other indexes on the table. Only the first \
+                     {listed_count} are named, in findings of their own.",
+                    index = index_name,
+                    table = &table.display_name,
+                    columns = key_columns(new_idx),
+                    overlap_count = first_overlaps.len() + further_overlaps,
+                    listed_count = MAX_LISTED_OVERLAPS_PER_INDEX
                 ),
                 ctx.file,
                 &stmt.span,
@@ -154,50 +155,53 @@ impl Overlap {
         table: &str,
         new_idx: &IndexState,
         other_idx: &IndexState,
-    ) -> String {
+    ) -> Message {
         match self {
-            Self::ExactDuplicate => format!(
-                "Index '{}' on '{}' ({}) is an exact duplicate of index '{}'.",
-                index_name,
+            Self::ExactDuplicate => finding_message!(
+                "Index '{index}' on '{table}' ({columns}) is an exact duplicate of index \
+                 '{duplicated_index}'.",
+                index = index_name,
                 table,
-                key_columns(new_idx),
-                other_idx.name,
+                columns = key_columns(new_idx),
+                duplicated_index = &other_idx.name
             ),
-            Self::NewIsCoveredOnTheSameKeys => format!(
-                "Index '{}' on '{}' {} is redundant — \
-                 index '{}' {} covers the same columns.",
-                index_name,
+            Self::NewIsCoveredOnTheSameKeys => finding_message!(
+                "Index '{index}' on '{table}' {columns} is redundant — \
+                 index '{other_index}' {other_columns} covers the same columns.",
+                index = index_name,
                 table,
-                columns_with_include(new_idx),
-                other_idx.name,
-                columns_with_include(other_idx),
+                columns = columns_with_include(new_idx),
+                other_index = &other_idx.name,
+                other_columns = columns_with_include(other_idx)
             ),
-            Self::NewCoversOtherOnTheSameKeys => format!(
-                "Index '{}' on '{}' {} makes existing index '{}' {} redundant — \
+            Self::NewCoversOtherOnTheSameKeys => finding_message!(
+                "Index '{index}' on '{table}' {columns} makes existing index '{other_index}' \
+                 {other_columns} redundant — \
                  the new index covers the same columns.",
-                index_name,
+                index = index_name,
                 table,
-                columns_with_include(new_idx),
-                other_idx.name,
-                columns_with_include(other_idx),
+                columns = columns_with_include(new_idx),
+                other_index = &other_idx.name,
+                other_columns = columns_with_include(other_idx)
             ),
-            Self::NewIsPrefixOfOther => format!(
-                "Index '{}' on '{}' ({}) is redundant — \
-                 index '{}' ({}) covers the same prefix.",
-                index_name,
+            Self::NewIsPrefixOfOther => finding_message!(
+                "Index '{index}' on '{table}' ({columns}) is redundant — \
+                 index '{other_index}' ({other_columns}) covers the same prefix.",
+                index = index_name,
                 table,
-                key_columns(new_idx),
-                other_idx.name,
-                key_columns(other_idx),
+                columns = key_columns(new_idx),
+                other_index = &other_idx.name,
+                other_columns = key_columns(other_idx)
             ),
-            Self::OtherIsPrefixOfNew => format!(
-                "Index '{}' on '{}' ({}) makes existing index '{}' ({}) redundant — \
+            Self::OtherIsPrefixOfNew => finding_message!(
+                "Index '{index}' on '{table}' ({columns}) makes existing index '{other_index}' \
+                 ({other_columns}) redundant — \
                  the new index covers the same prefix.",
-                index_name,
+                index = index_name,
                 table,
-                key_columns(new_idx),
-                other_idx.name,
-                key_columns(other_idx),
+                columns = key_columns(new_idx),
+                other_index = &other_idx.name,
+                other_columns = key_columns(other_idx)
             ),
         }
     }
@@ -268,7 +272,7 @@ mod tests {
         RuleId::Pgm508
             .check(&stmts, &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 

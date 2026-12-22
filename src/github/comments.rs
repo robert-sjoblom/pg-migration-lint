@@ -911,8 +911,9 @@ struct ListedFinding<'a> {
 }
 
 /// One markdown list item per finding, each ending in a newline. The
-/// finding's path and message hold names from the migrations and are
-/// written as [`markdown::text`].
+/// finding's path and message hold names from the migrations: the path is
+/// written as [`markdown::text`], the message as
+/// [`markdown::text_with_code`].
 fn finding_lines(findings: &[ListedFinding<'_>]) -> Vec<String> {
     findings
         .iter()
@@ -928,7 +929,7 @@ fn finding_lines(findings: &[ListedFinding<'_>]) -> Vec<String> {
                 markdown::text(listed.path),
                 finding.start_line,
                 finding.end_line,
-                markdown::text(&finding.message),
+                markdown::text_with_code(finding.message.runs()),
                 listed.reason.describe(),
             )
         })

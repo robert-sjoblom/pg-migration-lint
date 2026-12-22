@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm509.md")]
 
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, reserved_keywords};
 
@@ -31,8 +32,13 @@ fn needs_quoting(name: &str) -> Option<&'static str> {
 }
 
 /// Build a column-level finding message.
-fn column_message(col_name: &str, table_display: &str, reason: &'static str) -> String {
-    format!("Column '{col_name}' on table '{table_display}' requires double-quoting ({reason}).")
+fn column_message(col_name: &str, table_display: &str, reason: &'static str) -> Message {
+    finding_message!(
+        "Column '{col_name}' on table '{table_display}' requires double-quoting ({reason}).",
+        col_name,
+        table_display,
+        reason
+    )
 }
 
 pub(super) fn check(
@@ -48,9 +54,10 @@ pub(super) fn check(
                 // Check table name
                 if let Some(reason) = needs_quoting(ct.name.name()) {
                     findings.push(rule.make_finding(
-                        format!(
-                            "Table '{}' requires double-quoting ({reason}).",
-                            ct.name.display_name(),
+                        finding_message!(
+                            "Table '{table}' requires double-quoting ({reason}).",
+                            table = ct.name.display_name(),
+                            reason
                         ),
                         ctx.file,
                         &stmt.span,
@@ -83,10 +90,12 @@ pub(super) fn check(
             IrNode::RenameTable { name, new_name, .. } => {
                 if let Some(reason) = needs_quoting(new_name) {
                     findings.push(rule.make_finding(
-                        format!(
-                            "Table '{}' (renamed from '{}') requires double-quoting ({reason}).",
+                        finding_message!(
+                            "Table '{new_name}' (renamed from '{old_name}') requires \
+                             double-quoting ({reason}).",
                             new_name,
-                            name.display_name(),
+                            old_name = name.display_name(),
+                            reason
                         ),
                         ctx.file,
                         &stmt.span,

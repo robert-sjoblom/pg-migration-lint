@@ -101,8 +101,16 @@ fn every_alter_table_rule_reports_a_statement_on_a_table_renamed_earlier_in_the_
         .collect();
     assert_eq!(reported, [(rule, 2)], "{on_the_renamed_table:?}");
     let message = &on_the_renamed_table[0].message;
-    assert!(message.contains("'purchases'"), "{message}");
-    assert!(!message.contains("has not seen"), "{message}");
+    assert!(
+        message.as_str().contains("'purchases'"),
+        "{}",
+        message.as_str()
+    );
+    assert!(
+        !message.as_str().contains("has not seen"),
+        "{}",
+        message.as_str()
+    );
     assert!(on_the_new_table.is_empty(), "{on_the_new_table:?}");
 }
 
@@ -120,12 +128,12 @@ fn a_type_change_on_a_renamed_table_is_critical_and_knows_the_columns_old_type()
     };
     assert_eq!(finding.severity, Severity::Critical);
     assert!(
-        finding.message.starts_with(
+        finding.message.as_str().starts_with(
             "Changing column type on existing table 'purchases' ('id': int8 \u{2192} int4) \
              rewrites the entire table"
         ),
         "{}",
-        finding.message
+        finding.message.as_str()
     );
 }
 
@@ -146,6 +154,7 @@ fn a_type_change_on_a_renamed_table_reads_the_column_as_the_files_earlier_statem
                 finding.start_line,
                 finding
                     .message
+                    .as_str()
                     .contains("('note': varchar(20) \u{2192} varchar(15))"),
             )
         })
@@ -249,9 +258,11 @@ fn a_rename_onto_a_taken_name_leaves_both_names_with_their_own_tables() {
                 finding.start_line,
                 finding
                     .message
+                    .as_str()
                     .contains("'taken' ('id': int4 \u{2192} int2)"),
                 finding
                     .message
+                    .as_str()
                     .contains("'orders' ('id': int8 \u{2192} int2)"),
             )
         })
@@ -335,7 +346,13 @@ fn a_rename_of_another_table_in_the_file_changes_no_finding(#[case] statements_o
     let messages = |findings: &[Finding], line_offset: usize| -> Vec<(usize, RuleId, String)> {
         findings
             .iter()
-            .map(|f| (f.start_line - line_offset, f.rule_id, f.message.clone()))
+            .map(|f| {
+                (
+                    f.start_line - line_offset,
+                    f.rule_id,
+                    f.message.as_str().to_string(),
+                )
+            })
             .collect()
     };
     assert_eq!(messages(&rename_first, 1), messages(&without, 0));
@@ -405,7 +422,13 @@ fn a_table_of_an_earlier_changed_file_renamed_in_this_file_stays_new_under_its_n
 fn reported(change: &str) -> Vec<(usize, RuleId, String)> {
     findings(&ALTER_TABLE_RULES, HISTORY, &[change])
         .into_iter()
-        .map(|finding| (finding.start_line, finding.rule_id, finding.message))
+        .map(|finding| {
+            (
+                finding.start_line,
+                finding.rule_id,
+                finding.message.as_str().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -547,7 +570,12 @@ impl Destroy {
         self.findings(change)
             .iter()
             .map(|finding| {
-                let named = finding.message.split('\'').nth(1).unwrap_or_default();
+                let named = finding
+                    .message
+                    .as_str()
+                    .split('\'')
+                    .nth(1)
+                    .unwrap_or_default();
                 (finding.start_line, finding.rule_id, named.to_string())
             })
             .collect()
@@ -638,10 +666,14 @@ fn cascade_on_a_renamed_table_lists_the_tables_with_a_foreign_key_to_it_from_bef
         (finding.start_line, finding.rule_id, finding.severity),
         (4, destroy.rule, Severity::Major)
     );
-    assert!(finding.message.contains("'t_old' CASCADE"), "{finding:?}");
+    assert!(
+        finding.message.as_str().contains("'t_old' CASCADE"),
+        "{finding:?}"
+    );
     assert!(
         finding
             .message
+            .as_str()
             .ends_with("Known FK dependencies from: t_refs."),
         "{finding:?}"
     );
@@ -661,12 +693,13 @@ fn cascade_lists_a_referencing_table_renamed_in_the_file_under_its_name_from_bef
         panic!("expected one finding, got {findings:?}");
     };
     assert!(
-        finding.message.contains("'purchases' CASCADE"),
+        finding.message.as_str().contains("'purchases' CASCADE"),
         "{finding:?}"
     );
     assert!(
         finding
             .message
+            .as_str()
             .ends_with("Known FK dependencies from: order_lines."),
         "{finding:?}"
     );
@@ -787,6 +820,7 @@ fn after_a_rename_onto_a_taken_name_both_names_are_reported_as_their_own_tables(
     assert!(
         findings[0]
             .message
+            .as_str()
             .ends_with("Known FK dependencies from: order_lines."),
         "{findings:?}"
     );
@@ -807,7 +841,7 @@ fn the_new_name_of_a_renamed_unseen_table_is_reported_with_the_unseen_note(
             (
                 f.start_line,
                 f.rule_id,
-                f.message.ends_with(
+                f.message.as_str().ends_with(
                     "The linter has not seen 'legacy_labels' created in the migration \
                      history: it assumes the table exists and knows nothing else about it.",
                 ),
@@ -976,7 +1010,12 @@ fn findings_on_one_table_under_two_names_share_a_dedup_key_and_two_tables_under_
         .iter()
         .map(|finding| {
             (
-                finding.message.split('\'').nth(1).unwrap_or_default(),
+                finding
+                    .message
+                    .as_str()
+                    .split('\'')
+                    .nth(1)
+                    .unwrap_or_default(),
                 finding.dedup_key.as_ref().map(|key| key.name.as_str()),
             )
         })
@@ -1096,8 +1135,10 @@ fn dropping_a_partition_before_its_parent_is_renamed_names_the_parent_as_it_was(
         .map(|f| {
             (
                 f.start_line,
-                f.message.contains("is a partition of 'events'"),
-                f.message.contains("is a partition of 'happenings'"),
+                f.message.as_str().contains("is a partition of 'events'"),
+                f.message
+                    .as_str()
+                    .contains("is a partition of 'happenings'"),
             )
         })
         .collect();
@@ -1141,7 +1182,12 @@ fn a_parent_in_a_written_schema_is_named_by_its_bare_new_name_after_a_rename() {
 }
 
 fn parent_named_by(finding: &Finding) -> &str {
-    finding.message.split('\'').nth(3).unwrap_or_default()
+    finding
+        .message
+        .as_str()
+        .split('\'')
+        .nth(3)
+        .unwrap_or_default()
 }
 
 #[test]
@@ -1218,6 +1264,7 @@ fn dropping_a_partition_renamed_earlier_in_the_file_is_reported_under_its_new_na
     assert!(
         findings[0]
             .message
+            .as_str()
             .starts_with("DROP TABLE 'events_2023_old' is a partition of 'events':"),
         "{findings:?}"
     );
@@ -1233,13 +1280,13 @@ fn creating_a_partition_of_a_parent_renamed_earlier_in_the_file_is_reported() {
 
     assert_eq!(lines_and_rules(&findings), [(2, RuleId::Pgm024)]);
     assert!(
-        findings[0].message.starts_with(
+        findings[0].message.as_str().starts_with(
             "CREATE TABLE 'happenings_2025' PARTITION OF 'happenings' acquires ACCESS EXCLUSIVE"
         ),
         "{findings:?}"
     );
     assert!(
-        !findings[0].message.contains("has not seen"),
+        !findings[0].message.as_str().contains("has not seen"),
         "{findings:?}"
     );
 }
@@ -1287,6 +1334,7 @@ fn two_parents_locked_in_one_transaction_are_listed_by_their_names_as_of_each_fi
                 f.start_line,
                 f.severity,
                 f.message
+                    .as_str()
                     .contains("on 2 partitioned parents ('happenings', 'readings')"),
             )
         })
@@ -1341,6 +1389,7 @@ fn dropping_the_new_table_under_a_parents_old_name_leaves_the_lock_on_the_old_pa
     assert!(
         findings[0]
             .message
+            .as_str()
             .contains("is a partition of 'events_old'"),
         "{findings:?}"
     );
@@ -1372,6 +1421,7 @@ fn a_partition_of_a_parent_renamed_away_and_created_again_still_locks_the_old_pa
     assert!(
         findings[0]
             .message
+            .as_str()
             .contains("is a partition of 'events_old'"),
         "{findings:?}"
     );
@@ -1429,11 +1479,12 @@ fn attaching_to_a_parent_renamed_earlier_in_the_file_is_reported_under_the_new_n
     assert!(
         findings[0]
             .message
+            .as_str()
             .starts_with("ATTACH PARTITION of existing table 'loose' to 'happenings' will scan"),
         "{findings:?}"
     );
     assert!(
-        !findings[0].message.contains("has not seen"),
+        !findings[0].message.as_str().contains("has not seen"),
         "{findings:?}"
     );
 }
@@ -1449,6 +1500,7 @@ fn attaching_a_table_renamed_earlier_in_the_file_is_reported_under_its_new_name(
     assert!(
         findings[0]
             .message
+            .as_str()
             .starts_with("ATTACH PARTITION of existing table 'events_2025' to 'events' will scan"),
         "{findings:?}"
     );
@@ -1535,7 +1587,10 @@ fn the_partition_rules_do_not_follow_a_rename_in_a_file_that_rolls_something_bac
         [(6, RuleId::Pgm005), (4, RuleId::Pgm024)]
     );
     assert!(
-        findings[1].message.contains("is a partition of 'events'"),
+        findings[1]
+            .message
+            .as_str()
+            .contains("is a partition of 'events'"),
         "{findings:?}"
     );
 }
@@ -1701,7 +1756,10 @@ fn a_statement_on_a_table_renamed_earlier_in_the_file_is_reported_under_the_new_
         panic!("expected one finding, got {findings:?}");
     };
     assert_eq!(finding.start_line, 2);
-    assert!(finding.message.contains("'purchases'"), "{finding:?}");
+    assert!(
+        finding.message.as_str().contains("'purchases'"),
+        "{finding:?}"
+    );
     assert!(!finding.has_unseen_table_note, "{finding:?}");
 }
 
@@ -1787,7 +1845,7 @@ fn after_a_swap_a_statement_is_reported_on_the_old_table_and_not_on_the_new_one(
         panic!("expected one finding, got {on_the_old_table:?}");
     };
     assert_eq!(finding.start_line, 4);
-    assert!(finding.message.contains("'t_old'"), "{finding:?}");
+    assert!(finding.message.as_str().contains("'t_old'"), "{finding:?}");
 }
 
 #[rstest]
@@ -1991,7 +2049,7 @@ fn a_rename_of_another_table_in_the_file_changes_no_finding_of_the_other_rules(
             &[change],
         )
         .into_iter()
-        .filter(|f| !f.message.contains("'y'"))
+        .filter(|f| !f.message.as_str().contains("'y'"))
         .map(|f| {
             (
                 f.start_line - line_offset,
@@ -2070,7 +2128,10 @@ fn a_key_added_to_a_renamed_partitioned_table_gets_the_partitioned_table_advice(
         panic!("expected one finding, got {findings:?}");
     };
     assert_eq!(finding.start_line, 2);
-    assert!(finding.message.starts_with(message_start), "{finding:?}");
+    assert!(
+        finding.message.as_str().starts_with(message_start),
+        "{finding:?}"
+    );
 }
 
 #[test]
@@ -2120,7 +2181,12 @@ fn row_changes_on_one_table_under_two_names_share_a_dedup_key_and_two_tables_und
         .iter()
         .map(|finding| {
             (
-                finding.message.split('\'').nth(1).unwrap_or_default(),
+                finding
+                    .message
+                    .as_str()
+                    .split('\'')
+                    .nth(1)
+                    .unwrap_or_default(),
                 finding.dedup_key.as_ref().map(|key| key.name.as_str()),
             )
         })
@@ -2234,6 +2300,7 @@ fn dropping_an_index_of_a_table_whose_name_the_file_gives_to_a_new_table_is_repo
     assert!(
         finding
             .message
+            .as_str()
             .contains(&format!("on existing table {table_named}")),
         "{finding:?}"
     );
@@ -2338,6 +2405,7 @@ fn create_table_if_not_exists_is_a_no_op_under_the_new_name_of_a_renamed_table_o
     assert!(
         finding
             .message
+            .as_str()
             .starts_with("CREATE TABLE IF NOT EXISTS 'purchases' is a no-op"),
         "{finding:?}"
     );
@@ -2383,7 +2451,12 @@ fn renames_reported(changes: &[&str]) -> Vec<(usize, String)> {
     findings(&[RuleId::Pgm504], HISTORY_WITH_INDEXES, changes)
         .iter()
         .map(|finding| {
-            let renamed = finding.message.split('\'').nth(1).unwrap_or_default();
+            let renamed = finding
+                .message
+                .as_str()
+                .split('\'')
+                .nth(1)
+                .unwrap_or_default();
             (finding.start_line, renamed.to_string())
         })
         .collect()
@@ -2630,7 +2703,7 @@ fn an_index_name_of_a_table_no_rename_touches_is_judged_as_without_the_rename_wh
     let on_x = |findings: &[Finding]| -> Vec<_> {
         findings
             .iter()
-            .filter(|finding| finding.message.contains("'x'"))
+            .filter(|finding| finding.message.as_str().contains("'x'"))
             .map(|finding| finding.message.clone())
             .collect()
     };

@@ -12,7 +12,7 @@ fn test_clean_repo_no_findings() {
         findings.len(),
         findings
             .iter()
-            .map(|f| format!("{}: {}", f.rule_id, f.message))
+            .map(|f| format!("{}: {}", f.rule_id, f.message.as_str()))
             .collect::<Vec<_>>()
     );
 }
@@ -120,7 +120,7 @@ fn test_suppressed_repo_no_findings() {
         findings.len(),
         findings
             .iter()
-            .map(|f| format!("{}: {}", f.rule_id, f.message))
+            .map(|f| format!("{}: {}", f.rule_id, f.message.as_str()))
             .collect::<Vec<_>>()
     );
 }

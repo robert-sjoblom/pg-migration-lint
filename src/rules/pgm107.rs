@@ -3,6 +3,7 @@
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_state_before_if_needed;
 use crate::catalog::types::{ColumnState, TableState};
+use crate::message::finding_message;
 use crate::parser::ir::{
     AlterTable, AlterTableAction, ColumnDef, CreateTable, DefaultExpr, GeneratedColumn, IrNode,
     Located, TableConstraint, TypeName,
@@ -63,13 +64,13 @@ fn statement_findings(
         .into_iter()
         .map(|(name, column)| {
             rule.make_finding(
-                format!(
-                    "Primary key column '{}' on '{}' uses {}. \
+                finding_message!(
+                    "Primary key column '{column}' on '{table}' uses {type_name}. \
                      Consider using bigint to avoid exhausting the \
                      integer range on high-write tables.",
-                    name,
-                    table.display_name(),
-                    display_type(&column.type_name.name),
+                    column = name,
+                    table = table.display_name(),
+                    type_name = display_type(&column.type_name.name)
                 ),
                 ctx.file,
                 &stmt.span,
@@ -263,7 +264,7 @@ mod tests {
         RuleId::Pgm107
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 

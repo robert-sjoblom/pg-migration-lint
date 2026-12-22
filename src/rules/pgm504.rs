@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm504.md")]
 
+use crate::message::finding_message;
 use std::collections::HashMap;
 
 use crate::catalog::Catalog;
@@ -90,11 +91,11 @@ fn reported_rename<'s>(
     }
 
     let finding = rule.make_finding(
-        format!(
-            "Renaming existing table '{}' to '{}' will break all \
+        finding_message!(
+            "Renaming existing table '{table}' to '{new_name}' will break all \
              queries, views, and functions referencing the old name.",
-            name.display_name(),
-            new_name,
+            table = name.display_name(),
+            new_name
         ),
         ctx.file,
         &stmt.span,
@@ -340,7 +341,7 @@ mod tests {
         RuleId::Pgm504
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -441,7 +442,12 @@ mod tests {
             .into_iter()
             .flatten()
             .map(|finding| {
-                let renamed = finding.message.split('\'').nth(1).unwrap_or_default();
+                let renamed = finding
+                    .message
+                    .as_str()
+                    .split('\'')
+                    .nth(1)
+                    .unwrap_or_default();
                 (finding.start_line, renamed.to_string())
             })
             .collect()

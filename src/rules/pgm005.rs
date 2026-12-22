@@ -1,6 +1,7 @@
 #![doc = include_str!("docs/pgm005.md")]
 
 use crate::catalog::types::ConstraintState;
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity, TableBeforeUnit};
 
@@ -42,14 +43,14 @@ pub(super) fn check(
                 })
                 .map(|child| {
                     let finding = rule.make_finding(
-                        format!(
-                            "ATTACH PARTITION of existing table '{}' to '{}' will \
+                        finding_message!(
+                            "ATTACH PARTITION of existing table '{child}' to '{parent}' will \
                              scan the entire child table under ACCESS EXCLUSIVE lock \
                              to verify the partition bound. Add a CHECK constraint \
                              mirroring the partition bound, validate it separately, \
                              then attach.",
-                            child.display_name(),
-                            at.name.display_name(),
+                            child = child.display_name(),
+                            parent = at.name.display_name()
                         ),
                         ctx.file,
                         &stmt.span,

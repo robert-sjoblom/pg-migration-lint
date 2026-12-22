@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm109.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::column_type_check;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -31,12 +32,12 @@ pub(super) fn check(
         |tn| tn.name.eq_ignore_ascii_case("float4") || tn.name.eq_ignore_ascii_case("float8"),
         |col, table, tn| {
             let display = display_name(&tn.name);
-            format!(
-                "Column '{}' on '{}' uses '{}'. Floating-point types have \
+            finding_message!(
+                "Column '{column}' on '{table}' uses '{type_name}'. Floating-point types have \
                  precision issues (0.1 + 0.2 ≠ 0.3). Use numeric for exact values.",
-                col,
-                table.display_name(),
-                display,
+                column = col,
+                table = table.display_name(),
+                type_name = display
             )
         },
     )

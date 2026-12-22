@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{AlterTable, AlterTableAction, IrNode, Located, TableConstraint};
 use crate::rules::listing::listed_columns;
 use crate::rules::using_index::{UsingIndex, has_using_index};
@@ -72,12 +73,12 @@ fn statement_findings(
                     idx_name,
                     UsingIndex::in_catalog(state_before_statement, at.name.relation(), idx_name),
                 ),
-                None => Some(format!(
+                None => Some(finding_message!(
                     "ADD PRIMARY KEY on existing table '{table}' without USING INDEX \
                      on column(s) [{columns}]. Create a UNIQUE index CONCURRENTLY \
                      first, then use ADD PRIMARY KEY USING INDEX.",
                     table = at.name.display_name(),
-                    columns = listed_columns(columns),
+                    columns = listed_columns(columns)
                 )),
             }
         };
@@ -102,26 +103,35 @@ fn partitioned_table_message(
     at: &AlterTable,
     columns: &[String],
     using_index: Option<&str>,
-) -> Option<String> {
-    const ONLINE_PATH: &str = "Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent, which \
+) -> Option<Message> {
+    let online_path = || {
+        finding_message!(
+            "Use ALTER TABLE ONLY ... ADD PRIMARY KEY on the parent, which \
          builds nothing; the key columns must already be NOT NULL on the parent and on every \
          partition. Then on each partition CREATE UNIQUE INDEX CONCURRENTLY and \
          ADD PRIMARY KEY USING INDEX, and ALTER INDEX ... ATTACH PARTITION \
-         the partition's index to the parent's.";
+         the partition's index to the parent's."
+        )
+    };
     let table = at.name.display_name();
     match using_index {
-        Some(idx_name) => Some(format!(
+        Some(idx_name) => Some(finding_message!(
             "ADD PRIMARY KEY USING INDEX '{idx_name}' on partitioned table '{table}': \
              PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a \
-             partitioned table. {ONLINE_PATH}"
+             partitioned table. {online_path}",
+            idx_name,
+            table,
+            online_path = online_path()
         )),
         None if at.only => None,
-        None => Some(format!(
+        None => Some(finding_message!(
             "ADD PRIMARY KEY on partitioned table '{table}' on column(s) [{columns}] \
              holds ACCESS EXCLUSIVE on the table and blocks writes to every partition \
              while it builds an index on each, and USING INDEX is not supported on a \
-             partitioned table. {ONLINE_PATH}",
+             partitioned table. {online_path}",
+            table,
             columns = listed_columns(columns),
+            online_path = online_path()
         )),
     }
 }
@@ -130,22 +140,28 @@ fn partitioned_table_message(
 /// where `target` is what `idx_name` refers to just before the statement.
 /// `None` when there is nothing to report: attaching the index takes no long
 /// lock.
-fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) -> Option<String> {
+fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) -> Option<Message> {
     let table = at.name.display_name();
     match target {
-        UsingIndex::Missing => Some(format!(
+        UsingIndex::Missing => Some(finding_message!(
             "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index does not exist."
+             referenced index does not exist.",
+            idx_name,
+            table
         )),
-        UsingIndex::OfTable { index, .. } if !index.unique => Some(format!(
+        UsingIndex::OfTable { index, .. } if !index.unique => Some(finding_message!(
             "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index is not UNIQUE."
+             referenced index is not UNIQUE.",
+            idx_name,
+            table
         )),
-        UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(format!(
+        UsingIndex::OfTable { index, .. } if !index.is_btree() => Some(finding_message!(
             "ADD PRIMARY KEY USING INDEX '{idx_name}' on table '{table}': \
-             referenced index uses access method '{}', but only btree \
+             referenced index uses access method '{access_method}', but only btree \
              indexes can back a PRIMARY KEY constraint.",
-            index.access_method,
+            idx_name,
+            table,
+            access_method = &index.access_method
         )),
         UsingIndex::OfTable {
             index,
@@ -158,13 +174,15 @@ fn using_index_message(at: &AlterTable, idx_name: &str, target: UsingIndex<'_>) 
                 .filter(|c| table_state.get_column(c).is_some_and(|col| col.nullable))
                 .collect();
             (!nullable_cols.is_empty()).then(|| {
-                format!(
+                finding_message!(
                     "ADD PRIMARY KEY USING INDEX '{idx_name}' on table \
                      '{table}': column(s) [{cols}] are nullable. PostgreSQL \
                      will implicitly SET NOT NULL under ACCESS EXCLUSIVE \
                      lock. Run ALTER COLUMN ... SET NOT NULL with a CHECK \
                      constraint first.",
-                    cols = listed_columns(nullable_cols),
+                    idx_name,
+                    table,
+                    cols = listed_columns(nullable_cols)
                 )
             })
         }
@@ -194,7 +212,7 @@ mod tests {
         RuleId::Pgm016
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -231,12 +249,12 @@ mod tests {
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD PRIMARY KEY USING INDEX 'events_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -257,12 +275,12 @@ mod tests {
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD PRIMARY KEY USING INDEX 'customers_uq' on partitioned table 'events': \
                  PostgreSQL does not support ADD CONSTRAINT ... USING INDEX on a partitioned table."
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -294,9 +312,9 @@ mod tests {
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(message_start),
+            findings[0].message.as_str().starts_with(message_start),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -317,11 +335,11 @@ mod tests {
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert!(
-            findings[0].message.starts_with(
+            findings[0].message.as_str().starts_with(
                 "ADD PRIMARY KEY USING INDEX 'events_uq' on partitioned table 'events':"
             ),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -357,9 +375,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .starts_with("ADD PRIMARY KEY on existing table 'orders' without USING INDEX"),
             "got {}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 
@@ -413,7 +432,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm016
             .check(&normalized(parse_sql(&change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -782,7 +801,7 @@ mod tests {
     fn messages_for_change(history: &str, change: &str) -> Vec<String> {
         findings_for_change(history, change, true)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 
@@ -909,7 +928,7 @@ mod tests {
             1,
             "Should fire when column became nullable via DROP NOT NULL"
         );
-        assert!(findings[0].message.contains("nullable"));
+        assert!(findings[0].message.as_str().contains("nullable"));
     }
 
     #[test]
@@ -931,8 +950,8 @@ mod tests {
 
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("hash"));
-        assert!(findings[0].message.contains("btree"));
+        assert!(findings[0].message.as_str().contains("hash"));
+        assert!(findings[0].message.as_str().contains("btree"));
     }
 
     #[test]
@@ -952,7 +971,7 @@ mod tests {
 
         let findings = RuleId::Pgm016.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("nullable"));
+        assert!(findings[0].message.as_str().contains("nullable"));
     }
 
     #[test]

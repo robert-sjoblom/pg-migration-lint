@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm105.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -22,13 +23,14 @@ pub(super) fn check(
                 for col in &ct.columns {
                     if col.is_serial {
                         findings.push(rule.make_finding(
-                                format!(
-                                    "Column '{}' on '{}' uses a sequence default \
+                                finding_message!(
+                                    "Column '{column}' on '{table}' uses a sequence default \
                                      (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
                                      AS IDENTITY for new tables. Identity columns \
                                      have better ownership semantics and are the SQL standard \
                                      approach.",
-                                    col.name, ct.name.display_name(),
+                                    column = &col.name,
+                                    table = ct.name.display_name()
                                 ),
                                 ctx.file,
                                 &stmt.span,
@@ -42,13 +44,14 @@ pub(super) fn check(
                         && col.is_serial
                     {
                         findings.push(rule.make_finding(
-                                    format!(
-                                        "Column '{}' on '{}' uses a sequence default \
+                                    finding_message!(
+                                        "Column '{column}' on '{table}' uses a sequence default \
                                          (serial/bigserial). Prefer GENERATED {{ ALWAYS | BY DEFAULT }} \
                                          AS IDENTITY for new tables. Identity columns \
                                          have better ownership semantics and are the SQL standard \
                                          approach.",
-                                        col.name, at.name.display_name(),
+                                        column = &col.name,
+                                        table = at.name.display_name()
                                     ),
                                     ctx.file,
                                     &stmt.span,

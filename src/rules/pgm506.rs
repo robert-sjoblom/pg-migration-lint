@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm506.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located, TablePersistence};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -21,10 +22,10 @@ pub(super) fn check(
             && ct.persistence == TablePersistence::Unlogged
         {
             findings.push(rule.make_finding(
-                format!(
-                    "CREATE UNLOGGED TABLE '{}'. Unlogged tables are truncated on \
+                finding_message!(
+                    "CREATE UNLOGGED TABLE '{table}'. Unlogged tables are truncated on \
                      crash recovery and are not replicated to standbys.",
-                    ct.name.display_name()
+                    table = ct.name.display_name()
                 ),
                 ctx.file,
                 &stmt.span,

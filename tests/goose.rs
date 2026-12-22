@@ -148,9 +148,9 @@ fn a_later_migration_still_sees_the_table_that_an_earlier_down_section_drops() {
         common::format_findings(&findings)
     );
     assert!(
-        !findings[0].message.contains("has not seen"),
+        !findings[0].message.as_str().contains("has not seen"),
         "{}",
-        findings[0].message
+        findings[0].message.as_str()
     );
 }
 
@@ -195,9 +195,9 @@ fn a_changed_statement_with_an_envsub_placeholder_is_a_parse_failure_at_its_line
     );
     assert_eq!(findings[0].severity, Severity::Critical);
     assert!(
-        findings[0].message.contains("'${REPORTING_ROLE}'"),
+        findings[0].message.as_str().contains("'${REPORTING_ROLE}'"),
         "{}",
-        findings[0].message
+        findings[0].message.as_str()
     );
 }
 

@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm203.md")]
 
+use crate::message::{Message, finding_message};
 use crate::names::{RelationName, ResolvedName};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
@@ -48,11 +49,11 @@ pub(super) fn check(
         .collect()
 }
 
-fn plain_message(table: &ResolvedName) -> String {
-    format!(
-        "TRUNCATE TABLE '{}' removes all rows from an existing table. \
+fn plain_message(table: &ResolvedName) -> Message {
+    finding_message!(
+        "TRUNCATE TABLE '{table}' removes all rows from an existing table. \
          This is irreversible and does not fire ON DELETE triggers.",
-        table.display_name()
+        table = table.display_name()
     )
 }
 
@@ -60,24 +61,29 @@ fn cascade_message(
     table_as_written: &ResolvedName,
     table_name_before_unit: &RelationName,
     ctx: &LintContext<'_>,
-) -> String {
+) -> Message {
     let table_name = table_as_written.display_name();
-    let truncated_with_it = format!(
+    let truncated_with_it = finding_message!(
         "TRUNCATE TABLE '{table_name}' CASCADE removes all rows from an existing table and \
          silently extends to all tables with foreign key references to '{table_name}', and \
          recursively to their dependents. This is irreversible and does not fire ON DELETE \
-         triggers."
+         triggers.",
+        table_name
     );
     let referencing = existing_table_check::tables_with_foreign_key_to(
         ctx.catalog_before,
         table_name_before_unit,
     );
     if referencing.is_empty() {
-        format!("{truncated_with_it} Verify the full cascade chain is intentionally truncated.")
+        finding_message!(
+            "{truncated_with_it} Verify the full cascade chain is intentionally truncated.",
+            truncated_with_it
+        )
     } else {
-        format!(
-            "{truncated_with_it} Known FK dependencies from: {}.",
-            listed(referencing)
+        finding_message!(
+            "{truncated_with_it} Known FK dependencies from: {referencing}.",
+            truncated_with_it,
+            referencing = listed(referencing)
         )
     }
 }
@@ -281,7 +287,12 @@ mod tests {
         let line_severity_and_first_words: Vec<(usize, Severity, &str)> = findings
             .iter()
             .map(|finding| {
-                let first_words = finding.message.split(" removes").next().unwrap_or_default();
+                let first_words = finding
+                    .message
+                    .as_str()
+                    .split(" removes")
+                    .next()
+                    .unwrap_or_default();
                 (finding.start_line, finding.severity, first_words)
             })
             .collect();
@@ -295,9 +306,10 @@ mod tests {
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .ends_with("Known FK dependencies from: orders."),
             "{}",
-            findings[0].message
+            findings[0].message.as_str()
         );
     }
 

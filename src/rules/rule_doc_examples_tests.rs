@@ -424,7 +424,10 @@ fn describe(findings: &[Finding]) -> String {
         .map(|finding| {
             format!(
                 "{} {} line {}: {}",
-                finding.rule_id, finding.severity, finding.start_line, finding.message
+                finding.rule_id,
+                finding.severity,
+                finding.start_line,
+                finding.message.as_str()
             )
         })
         .collect::<Vec<_>>()

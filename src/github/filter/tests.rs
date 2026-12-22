@@ -1,6 +1,7 @@
 use super::*;
 use pg_migration_lint::Rule as _;
 use pg_migration_lint::Severity;
+use pg_migration_lint::message::finding_message;
 use pg_migration_lint::parser::SourceSpan;
 use std::path::Path;
 
@@ -8,7 +9,7 @@ fn finding_at(rule_id: RuleId, severity: Severity, file: &str, line: usize) -> F
     Finding::new(
         rule_id,
         severity,
-        format!("{rule_id} test finding"),
+        finding_message!("{rule_id} test finding", rule_id),
         Path::new(file),
         &SourceSpan::at(line, line),
     )
@@ -18,7 +19,7 @@ fn finding_spanning(rule_id: RuleId, file: &str, start: usize, end: usize) -> Fi
     Finding::new(
         rule_id,
         rule_id.default_severity(),
-        format!("{rule_id} test finding"),
+        finding_message!("{rule_id} test finding", rule_id),
         Path::new(file),
         &SourceSpan::at(start, end),
     )
@@ -395,7 +396,7 @@ fn grouped_drops(lines: &[usize]) -> Finding {
             Finding::new(
                 RuleId::Pgm401,
                 Severity::Minor,
-                format!("DROP TABLE at line {line}"),
+                finding_message!("DROP TABLE at line {line}", line),
                 Path::new("a.sql"),
                 &SourceSpan::at(line, line),
             )

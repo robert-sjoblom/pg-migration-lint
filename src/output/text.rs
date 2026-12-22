@@ -38,7 +38,11 @@ fn format_finding(finding: &Finding) -> String {
     let mut buf = String::new();
     // Using write! on String is infallible, but we handle the result properly.
     let _ = writeln!(buf, "{}", terminal::line(&location));
-    let _ = writeln!(buf, "{}", terminal::line(&format!("  {}", finding.message)));
+    let _ = writeln!(
+        buf,
+        "{}",
+        terminal::line(&format!("  {}", finding.message.as_str()))
+    );
     if let Some(also_at) = super::also_at_lines(finding.start_line, &finding.additional_locations) {
         let _ = writeln!(buf, "  {also_at}");
     }
@@ -100,6 +104,7 @@ impl Reporter for TextReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
     use crate::output::test_helpers::{
         grouped_test_finding, grouped_test_finding_at, test_finding,
     };
@@ -123,14 +128,14 @@ mod tests {
             Finding::new(
                 RuleId::Pgm001,
                 Severity::Critical,
-                "first finding".to_string(),
+                plain_message_for_tests("first finding"),
                 Path::new("a.sql"),
                 &SourceSpan::at(1, 1),
             ),
             Finding::new(
                 RuleId::Pgm501,
                 Severity::Major,
-                "second finding".to_string(),
+                plain_message_for_tests("second finding"),
                 Path::new("b.sql"),
                 &SourceSpan::at(7, 7),
             ),
@@ -171,7 +176,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            message.to_string(),
+            plain_message_for_tests(message),
             Path::new(file),
             &SourceSpan::at(1, 1),
         )
@@ -234,7 +239,7 @@ mod tests {
         let finding = Finding::new(
             RuleId::Pgm001,
             Severity::Critical,
-            "test".to_string(),
+            plain_message_for_tests("test"),
             Path::new("db/migrations/V042__add_index.sql"),
             &SourceSpan::at(1, 1),
         );

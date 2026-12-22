@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm205.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -33,19 +34,19 @@ pub(super) fn check(
             affected_tables.sort();
 
             let message = if affected_tables.is_empty() {
-                format!(
-                    "DROP SCHEMA '{}' CASCADE drops every object in the schema \
+                finding_message!(
+                    "DROP SCHEMA '{schema}' CASCADE drops every object in the schema \
                      — tables, views, sequences, functions, and types. \
                      This is irreversible.",
-                    ds.schema_name
+                    schema = &ds.schema_name
                 )
             } else {
-                format!(
-                    "DROP SCHEMA '{}' CASCADE drops every object in the schema \
+                finding_message!(
+                    "DROP SCHEMA '{schema}' CASCADE drops every object in the schema \
                      — tables, views, sequences, functions, and types. \
-                     This is irreversible. Known affected tables: {}.",
-                    ds.schema_name,
-                    listed(affected_tables)
+                     This is irreversible. Known affected tables: {tables}.",
+                    schema = &ds.schema_name,
+                    tables = listed(affected_tables)
                 )
             };
 
@@ -116,7 +117,7 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 1, "Should fire even with empty catalog");
-        assert!(findings[0].message.contains("emptyschema"));
+        assert!(findings[0].message.as_str().contains("emptyschema"));
     }
 
     #[test]
@@ -139,11 +140,11 @@ mod tests {
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "Should list myschema.orders"
         );
         assert!(
-            !findings[0].message.contains("myschema_extra"),
+            !findings[0].message.as_str().contains("myschema_extra"),
             "Should NOT match myschema_extra prefix"
         );
     }
@@ -161,8 +162,8 @@ mod tests {
 
         let findings = rule_id().check(&stmts, &ctx);
         assert_eq!(findings.len(), 2);
-        assert!(findings[0].message.contains("schema_a"));
-        assert!(findings[1].message.contains("schema_b"));
+        assert!(findings[0].message.as_str().contains("schema_a"));
+        assert!(findings[1].message.as_str().contains("schema_b"));
     }
 
     #[test]

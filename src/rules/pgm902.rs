@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm902.md")]
 
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{IrNode, Located, ParseFailure, ParseFailureExtent};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -9,8 +10,9 @@ pub(super) const EXPLAIN: &str = include_str!("docs/pgm902.md");
 
 pub(super) const DEFAULT_SEVERITY: Severity = Severity::Critical;
 
-const WHERE_THE_CAUSES_ARE_LISTED: &str =
-    "The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.";
+fn where_the_causes_are_listed() -> Message {
+    finding_message!("The parser is that of PostgreSQL 18; --explain PGM902 lists the causes.")
+}
 
 pub(super) fn check(
     rule: impl Rule,
@@ -29,30 +31,37 @@ pub(super) fn check(
         .collect()
 }
 
-fn message(raw_sql: &str, failure: &ParseFailure) -> String {
+fn message(raw_sql: &str, failure: &ParseFailure) -> Message {
     let error = &failure.error;
     match (failure.extent, first_placeholder(raw_sql)) {
-        (ParseFailureExtent::UnsplitSource, _) => format!(
+        (ParseFailureExtent::UnsplitSource, _) => finding_message!(
             "This migration cannot be split into statements: {error}. None of its statements \
              is linted, and the migrations after it are linted as if it changed nothing. \
-             {WHERE_THE_CAUSES_ARE_LISTED}"
+             {where_the_causes_are_listed}",
+            error,
+            where_the_causes_are_listed = where_the_causes_are_listed()
         ),
-        (ParseFailureExtent::FileRejectedByItsTool, _) => format!(
+        (ParseFailureExtent::FileRejectedByItsTool, _) => finding_message!(
             "{error}. None of its statements is linted, and the migrations after it are \
-             linted as if it changed nothing."
+             linted as if it changed nothing.",
+            error
         ),
-        (ParseFailureExtent::Statement, Some(placeholder)) => format!(
+        (ParseFailureExtent::Statement, Some(placeholder)) => finding_message!(
             "Statement holds the unresolved placeholder '{placeholder}' and fails to parse: \
              {error}. The linter reads the text before the placeholder is replaced, so it \
              cannot lint the statement, and the statements and migrations after it are linted \
              as if it changed nothing. Define the value where the linter can see it (for \
              Liquibase, a <property> tag in the changelog), or suppress PGM902 on this \
-             statement."
+             statement.",
+            placeholder,
+            error
         ),
-        (ParseFailureExtent::Statement, None) => format!(
+        (ParseFailureExtent::Statement, None) => finding_message!(
             "Statement fails to parse: {error}. It is not linted, and the statements and \
              migrations after it are linted as if it changed nothing. \
-             {WHERE_THE_CAUSES_ARE_LISTED}"
+             {where_the_causes_are_listed}",
+            error,
+            where_the_causes_are_listed = where_the_causes_are_listed()
         ),
     }
 }
@@ -149,7 +158,7 @@ mod tests {
     fn messages_for(change: &str) -> Vec<String> {
         findings_for(change)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect()
     }
 

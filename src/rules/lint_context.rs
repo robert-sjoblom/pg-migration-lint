@@ -487,6 +487,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::builder::{rel, rel_in, test_relation};
+    use crate::message::plain_message_for_tests;
     use crate::parser::SourceSpan;
     use crate::parser::pg_query::parse_sql;
     use crate::rules::test_helpers::{catalog_from_sql, lint_ctx, make_ctx, normalized};
@@ -568,7 +569,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm203,
             Severity::Minor,
-            "Finding.".to_string(),
+            plain_message_for_tests("Finding."),
             ctx.file,
             &SourceSpan::at(1, 1),
         )
@@ -593,7 +594,12 @@ mod tests {
         let noted: Vec<(String, bool)> = tables
             .into_iter()
             .map(|table| ctx.with_unseen_table_note(table, finding(&ctx)))
-            .map(|finding| (finding.message, finding.has_unseen_table_note))
+            .map(|finding| {
+                (
+                    finding.message.as_str().to_string(),
+                    finding.has_unseen_table_note,
+                )
+            })
             .collect();
 
         assert_eq!(

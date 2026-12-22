@@ -41,8 +41,10 @@ fn test_schema_qualified_no_collision() {
     // mentions just 'orders' (unqualified — display_name omits the synthetic public. prefix).
     let mentions_myschema = pgm001
         .iter()
-        .any(|f| f.message.contains("myschema.customers"));
-    let mentions_orders = pgm001.iter().any(|f| f.message.contains("'orders'"));
+        .any(|f| f.message.as_str().contains("myschema.customers"));
+    let mentions_orders = pgm001
+        .iter()
+        .any(|f| f.message.as_str().contains("'orders'"));
     assert!(
         mentions_myschema,
         "Expected a PGM001 finding mentioning 'myschema.customers'. Got:\n  {}",
@@ -133,14 +135,14 @@ fn test_schema_qualified_pgm001_fires() {
         format_findings(&findings)
     );
     assert!(
-        findings[0].message.contains("myschema.customers"),
+        findings[0].message.as_str().contains("myschema.customers"),
         "PGM001 message should mention 'myschema.customers'. Got: {}",
-        findings[0].message
+        findings[0].message.as_str()
     );
     assert!(
-        findings[0].message.contains("CONCURRENTLY"),
+        findings[0].message.as_str().contains("CONCURRENTLY"),
         "PGM001 message should mention CONCURRENTLY. Got: {}",
-        findings[0].message
+        findings[0].message.as_str()
     );
 }
 

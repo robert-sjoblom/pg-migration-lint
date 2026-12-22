@@ -534,12 +534,22 @@ mod tests {
             assert_eq!(row_changes.len(), 1, "{row_changes:?}");
             let group = row_changes[0];
             assert_eq!(group.severity, Severity::Major);
-            assert!(group.message.starts_with("UPDATE without a WHERE clause"));
+            assert!(
+                group
+                    .message
+                    .as_str()
+                    .starts_with("UPDATE without a WHERE clause")
+            );
             let first_words_of_the_other_messages: Vec<(usize, &str)> = group
                 .additional_locations
                 .iter()
                 .map(|location| {
-                    let first_word = location.message.split(' ').next().unwrap_or_default();
+                    let first_word = location
+                        .message
+                        .as_str()
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default();
                     (location.start_line, first_word)
                 })
                 .collect();

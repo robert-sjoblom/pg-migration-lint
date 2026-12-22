@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm021.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -24,11 +25,11 @@ pub(super) fn check(
                         findings.push(ctx.with_unseen_table_note(
                             table,
                             rule.make_finding(
-                                format!(
-                                    "VACUUM FULL on table '{}' rewrites the entire table under \
+                                finding_message!(
+                                    "VACUUM FULL on table '{table}' rewrites the entire table under \
                                      ACCESS EXCLUSIVE lock, blocking all reads and writes. \
                                      Use pg_repack or pg_squeeze for online compaction.",
-                                    table.display_name(),
+                                    table = table.display_name()
                                 ),
                                 ctx.file,
                                 &stmt.span,
@@ -37,16 +38,15 @@ pub(super) fn check(
                     }
                 }
                 None => {
-                    findings.push(
-                        rule.make_finding(
+                    findings.push(rule.make_finding(
+                        finding_message!(
                             "VACUUM FULL without a table list targets every table in the \
                          database, each rewritten under ACCESS EXCLUSIVE lock. \
                          Use pg_repack or pg_squeeze for online compaction."
-                                .to_string(),
-                            ctx.file,
-                            &stmt.span,
                         ),
-                    );
+                        ctx.file,
+                        &stmt.span,
+                    ));
                 }
             }
         }
@@ -119,9 +119,9 @@ mod tests {
         let findings = RuleId::Pgm021.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("myschema.orders"),
+            findings[0].message.as_str().contains("myschema.orders"),
             "message should include schema-qualified name, got: {}",
-            findings[0].message,
+            findings[0].message.as_str(),
         );
     }
 
@@ -150,9 +150,9 @@ mod tests {
         let findings = RuleId::Pgm021.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("every table"),
+            findings[0].message.as_str().contains("every table"),
             "message should mention all tables, got: {}",
-            findings[0].message,
+            findings[0].message.as_str(),
         );
     }
 }

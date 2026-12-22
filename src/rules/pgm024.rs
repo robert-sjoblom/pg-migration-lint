@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm024.md")]
 
+use crate::message::{Message, finding_message};
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::listing::listed_quoted;
 use crate::rules::partition_parent_lock::{
@@ -42,7 +43,11 @@ pub(super) fn check(
                         Some(held_together) => Finding::new(
                             rule.id(),
                             SEVERAL_PARENTS_SEVERITY,
-                            format!("{message} {held_together}"),
+                            finding_message!(
+                                "{message} {held_together}",
+                                message,
+                                held_together = held_together.clone()
+                            ),
                             ctx.file,
                             &stmt.span,
                         ),
@@ -56,23 +61,27 @@ pub(super) fn check(
         .collect()
 }
 
-fn locked_parent_message(lock: &ParentLock<'_>) -> String {
+fn locked_parent_message(lock: &ParentLock<'_>) -> Message {
     let child = lock.child.display_name();
     let parent = &lock.parent.display_name;
     match lock.statement {
-        ParentLockingStatement::DropPartition => format!(
+        ParentLockingStatement::DropPartition => finding_message!(
             "DROP TABLE '{child}' is a partition of '{parent}': this acquires ACCESS \
              EXCLUSIVE on '{parent}' for the duration, blocking all reads and writes \
              routed through it until commit — and the data is permanently lost. \
              DETACH PARTITION '{child}' CONCURRENTLY first, then drop the \
              now-standalone table.",
+            child,
+            parent
         ),
-        ParentLockingStatement::CreatePartitionOf => format!(
+        ParentLockingStatement::CreatePartitionOf => finding_message!(
             "CREATE TABLE '{child}' PARTITION OF '{parent}' acquires ACCESS EXCLUSIVE on \
              '{parent}' for the duration, blocking all reads and writes routed \
              through it until commit. Create '{child}' as a standalone table and \
              ATTACH PARTITION it instead — ATTACH only takes SHARE UPDATE \
              EXCLUSIVE on the parent.",
+            child,
+            parent
         ),
     }
 }
@@ -82,7 +91,7 @@ fn locked_parent_message(lock: &ParentLock<'_>) -> String {
 /// the order the transaction first locks it.
 fn several_parents_held_together<'p>(
     parents: impl Iterator<Item = &'p LockedParent>,
-) -> Option<String> {
+) -> Option<Message> {
     let mut distinct: Vec<&LockedParent> = Vec::new();
     for parent in parents {
         if !distinct.iter().any(|seen| seen.key == parent.key) {
@@ -93,13 +102,14 @@ fn several_parents_held_together<'p>(
         return None;
     }
     let names = listed_quoted(distinct.iter().map(|parent| &parent.display_name));
-    Some(format!(
+    Some(finding_message!(
         "The same transaction takes ACCESS EXCLUSIVE on {count} partitioned parents \
          ({names}) and holds each lock until it ends: each parent stays locked while the \
          transaction waits for the next, and if a lock times out, the work on every parent \
          rolls back. If these locks are acceptable, change one parent per transaction, for \
          example one migration per parent.",
         count = distinct.len(),
+        names
     ))
 }
 
@@ -450,8 +460,9 @@ mod tests {
     fn several_parents_sentences(finding: &Finding) -> Option<&str> {
         finding
             .message
+            .as_str()
             .find("The same transaction")
-            .map(|start| &finding.message[start..])
+            .map(|start| &finding.message.as_str()[start..])
     }
 
     const HOLDS_MEASUREMENTS_THEN_READINGS: &str = "The same transaction takes ACCESS EXCLUSIVE \

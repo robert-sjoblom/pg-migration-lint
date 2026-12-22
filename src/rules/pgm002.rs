@@ -2,6 +2,7 @@
 
 use crate::catalog::Catalog;
 use crate::catalog::replay::map_with_index_and_state_before_if_needed;
+use crate::message::finding_message;
 use crate::parser::ir::{IrNode, Located};
 use crate::rules::names_given_by_renames::NamesGivenByRenames;
 use crate::rules::{Finding, LintContext, Rule, Severity};
@@ -123,19 +124,19 @@ fn drop_index_finding(
     let message = if is_partitioned {
         // PG does not support DROP INDEX CONCURRENTLY on a partitioned
         // parent's index, so the usual advice would not work here.
-        format!(
-            "DROP INDEX '{}' on partitioned table '{}' will lock all \
+        finding_message!(
+            "DROP INDEX '{index}' on partitioned table '{table}' will lock all \
              partitions. CONCURRENTLY is not supported for partitioned \
              parent indexes.",
-            di.index_name.display_name(),
-            display_name,
+            index = di.index_name.display_name(),
+            table = display_name
         )
     } else {
-        format!(
-            "DROP INDEX '{}' on existing table '{}' should use CONCURRENTLY \
+        finding_message!(
+            "DROP INDEX '{index}' on existing table '{table}' should use CONCURRENTLY \
              to avoid holding an exclusive lock.",
-            di.index_name.display_name(),
-            display_name,
+            index = di.index_name.display_name(),
+            table = display_name
         )
     };
     Some(rule.make_finding(message, ctx.file, &stmt.span))
@@ -283,7 +284,7 @@ mod tests {
         let messages: Vec<String> = RuleId::Pgm002
             .check(&normalized(parse_sql(change)), &ctx)
             .into_iter()
-            .map(|finding| finding.message)
+            .map(|finding| finding.message.as_str().to_string())
             .collect();
         assert_eq!(
             messages,
@@ -385,7 +386,7 @@ mod tests {
         let findings = RuleId::Pgm002.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("CONCURRENTLY"),
+            findings[0].message.as_str().contains("CONCURRENTLY"),
             "Non-partitioned table should get standard CONCURRENTLY message"
         );
     }
@@ -412,12 +413,13 @@ mod tests {
         let findings = RuleId::Pgm002.check(&stmts, &ctx);
         assert_eq!(findings.len(), 1);
         assert!(
-            findings[0].message.contains("partitioned table"),
+            findings[0].message.as_str().contains("partitioned table"),
             "After ATTACH, should get partition-specific message"
         );
         assert!(
             findings[0]
                 .message
+                .as_str()
                 .contains("CONCURRENTLY is not supported"),
             "Should explain CONCURRENTLY not supported for partitioned indexes"
         );

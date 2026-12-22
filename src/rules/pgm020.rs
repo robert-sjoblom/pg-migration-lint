@@ -1,5 +1,6 @@
 #![doc = include_str!("docs/pgm020.md")]
 
+use crate::message::finding_message;
 use crate::parser::ir::{AlterTableAction, IrNode, Located, TriggerDisableScope};
 use crate::rules::{Finding, LintContext, Rule, Severity};
 
@@ -53,9 +54,11 @@ pub(super) fn check(
                      migration, business logic guarantees are lost.",
                 ),
             };
-            let message = format!(
+            let message = finding_message!(
                 "DISABLE TRIGGER {label} on table '{table}' {detail}",
+                label,
                 table = at.name.display_name(),
+                detail
             );
             findings.push(ctx.with_unseen_table_note(
                 &at.name,

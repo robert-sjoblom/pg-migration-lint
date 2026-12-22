@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::message::{Message, finding_message};
 use crate::{RuleId, Severity, names::RelationName, parser::SourceSpan};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
     pub rule_id: RuleId,
     pub severity: Severity,
-    pub message: String,
+    pub message: Message,
     #[serde(serialize_with = "serialize_path_forward_slash")]
     pub file: PathBuf,
     pub start_line: usize,
@@ -48,7 +49,7 @@ pub struct Finding {
 pub struct FindingLocation {
     pub start_line: usize,
     pub end_line: usize,
-    pub message: String,
+    pub message: Message,
 }
 
 #[allow(clippy::ptr_arg)] // serde serialize_with requires &PathBuf, not &Path
@@ -64,7 +65,7 @@ impl Finding {
     pub fn new(
         rule_id: RuleId,
         severity: Severity,
-        message: String,
+        message: Message,
         file: &Path,
         span: &SourceSpan,
     ) -> Self {
@@ -86,10 +87,11 @@ impl Finding {
     /// the reader why the table counts as existing and why the finding has
     /// no details of its columns, indexes or constraints.
     pub fn with_unseen_table_note(mut self, display_name: &str) -> Self {
-        self.message = format!(
-            "{} The linter has not seen '{display_name}' created in the migration history: \
+        self.message = finding_message!(
+            "{message} The linter has not seen '{display_name}' created in the migration history: \
              it assumes the table exists and knows nothing else about it.",
-            self.message
+            message = self.message,
+            display_name
         );
         self.has_unseen_table_note = true;
         self
@@ -241,13 +243,15 @@ pub fn group_repeated_findings(findings: Vec<Finding>, threshold: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::plain_message_for_tests;
+    use crate::neutralise::markdown::Run;
     use crate::{catalog::builder::rel, rules::Rule};
 
     fn make_finding(rule_id: RuleId, dedup_key: Option<&str>, line: usize) -> Finding {
         let mut f = Finding::new(
             rule_id,
             rule_id.default_severity(),
-            "test".to_string(),
+            plain_message_for_tests("test"),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         );
@@ -311,7 +315,7 @@ mod tests {
         Finding::new(
             RuleId::Pgm024,
             severity,
-            "test".to_string(),
+            plain_message_for_tests("test"),
             Path::new("test.sql"),
             &SourceSpan::at(line, line),
         )
@@ -373,7 +377,7 @@ mod tests {
         Finding::new(
             rule_id,
             severity,
-            format!("{rule_id} at line {line}"),
+            plain_message_for_tests(format!("{rule_id} at line {line}")),
             Path::new(file),
             &SourceSpan::at(line, line),
         )
@@ -390,7 +394,7 @@ mod tests {
         FindingLocation {
             start_line: line,
             end_line: line,
-            message: message.to_string(),
+            message: plain_message_for_tests(message),
         }
     }
 
@@ -479,6 +483,50 @@ mod tests {
         index_on_existing_table(line).with_unseen_table_note("legacy")
     }
 
+    fn create_index_on(table: &str, line: usize) -> Finding {
+        let mut finding = index_on_existing_table(line);
+        finding.message = finding_message!("`CREATE INDEX` on '{table}'", table);
+        finding
+    }
+
+    fn code_of(message: &Message) -> Vec<&str> {
+        message
+            .runs()
+            .filter_map(|run| match run {
+                Run::Code(code) => Some(code),
+                Run::Text(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_unseen_table_note_keeps_the_code_of_the_message() {
+        let finding = create_index_on("legacy", 3).with_unseen_table_note("legacy");
+
+        assert_eq!(code_of(&finding.message), ["CREATE INDEX"]);
+        assert!(
+            finding
+                .message
+                .as_str()
+                .starts_with("CREATE INDEX on 'legacy' The linter has not seen")
+        );
+    }
+
+    #[test]
+    fn every_location_of_a_group_keeps_the_code_of_its_message() {
+        let findings = vec![create_index_on("b", 7), create_index_on("a", 2)];
+
+        let grouped = group_repeated_findings(findings, 2);
+
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].message, "CREATE INDEX on 'a'");
+        assert_eq!(code_of(&grouped[0].message), ["CREATE INDEX"]);
+        assert_eq!(
+            code_of(&grouped[0].additional_locations[0].message),
+            ["CREATE INDEX"]
+        );
+    }
+
     #[test]
     fn the_unseen_table_note_ends_the_message_and_marks_the_finding() {
         let finding = index_on_unseen_table(3);
@@ -523,15 +571,16 @@ mod tests {
             lines_and_notes,
             [(1, vec![3, 5], false), (2, vec![4, 6], true)]
         );
-        assert!(
-            grouped[1]
-                .locations()
-                .all(|location| location.message.ends_with("knows nothing else about it."))
-        );
+        assert!(grouped[1].locations().all(|location| {
+            location
+                .message
+                .as_str()
+                .ends_with("knows nothing else about it.")
+        }));
         assert!(
             grouped[0]
                 .locations()
-                .all(|location| !location.message.contains("has not seen"))
+                .all(|location| !location.message.as_str().contains("has not seen"))
         );
     }
 
@@ -723,7 +772,7 @@ mod tests {
                 Finding::new(
                     RuleId::Pgm401,
                     Severity::Minor,
-                    "m".to_string(),
+                    plain_message_for_tests("m"),
                     Path::new("a.sql"),
                     &SourceSpan::at(start, end),
                 )
